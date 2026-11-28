@@ -110,16 +110,14 @@ See [design-m1.md](design-m1.md). The ones that bear on your limits:
 
 ## Decisions for you
 
-1. **Upstream skill.** Should I propose the format 3 bridge and the
-   `--verdict` instruction to the review-exchange skill in skills-mcp?
-   Until then, an agent that re-runs the skill's installer drops a clone
-   back to format 2.
-2. **Agrippa's bridge.** Agrippa's clone has format 2. Upgrade it to
-   format 3 for the shadow run? Without verdicts, every Agrippa reviewer
-   round predicts "waiting on Yao: no verdict".
-3. **Agrippa registration.** Give me the Agrippa branch and the `--as`
-   names its agents use, or run the commands below yourself. I have not
-   read Agrippa's threads.
+Settled: the format 3 bridge is proposed upstream as
+iopsystems/skills-mcp#96, and Agrippa's clone is upgraded to format 3.
+Until #96 merges, ask reviewers for `--verdict` in the prompts you relay
+to Agrippa.
+
+Open: **Agrippa registration.** Give me the Agrippa branch and the `--as`
+names its agents use, or run the commands below yourself. I have not read
+Agrippa's threads.
 
 ```sh
 callboard initiative add agrippa --client agrippa --name "Agrippa" --goal "<goal>" --repo ~/workspace/agrippa/agrippa-core

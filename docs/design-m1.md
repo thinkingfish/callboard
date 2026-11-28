@@ -29,19 +29,17 @@ rounds. Rounds without the flag keep the format 2 header. Callboard holds
 such a round and asks you, offering `callboard verdict <task> <round>
 converged|findings`; it never reads the prose.
 
-Still open, and needs your approval because it is an upstream protocol
-change:
+Where it stands:
 
-- **The review-exchange skill text in skills-mcp still describes format
-  2.** Agents that load the skill do not learn `--verdict` from it.
-  Callboard's prompts and `AGENTS.md` tell them. If an agent re-runs the
-  skill's installer, the bridge drops back to format 2 and verdicts stop
-  being written. Upgrading the upstream skill (installer, `VERSION` 3, and
-  a sentence under Reviewing) would close this. I have not opened that
-  change.
-- **Agrippa's clone has format 2.** Shadow predictions there will show
-  "waiting on Yao: no verdict" after every reviewer round unless the
-  bridge is upgraded and your relay prompts ask for `--verdict`.
+- **Upstream.** You approved proposing it upstream:
+  iopsystems/skills-mcp#96 changes the skill's installer to format 3 and
+  tells reviewers to pass `--verdict` on every round. Until it merges,
+  agents that load the skill do not learn `--verdict` from it, and
+  re-running the old installer drops a clone back to format 2.
+  Callboard's prompts and `AGENTS.md` still tell agents to pass it.
+- **Agrippa.** Upgraded to format 3 at your request. Until #96 merges,
+  the prompts you relay there need to ask reviewers for `--verdict`, or
+  each reviewer round predicts "waiting on Yao: no verdict".
 
 ## Signals from agents
 

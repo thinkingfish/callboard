@@ -3,7 +3,9 @@
 #
 # Format 3 is format 2 from the review-exchange skill
 # (iopsystems/skills-mcp, skills/repository/review-exchange) plus one
-# optional reviewer flag, approved for Callboard M1:
+# optional reviewer flag, approved for Callboard M1 and proposed upstream in
+# iopsystems/skills-mcp#96. Below this comment, this file matches that PR's
+# installer byte for byte; once it merges, the skill's installer replaces it.
 #
 #   git review-note --role reviewer --verdict converged|findings ...
 #
@@ -23,8 +25,8 @@ printf '3\n' > "$store/VERSION"
 cat > "$store/bin/review-bridge" <<'REVIEW_BRIDGE_EOF'
 #!/usr/bin/env bash
 # review-bridge — threaded review notes between two local agents.
-# Written by the review-exchange skill (format 3: adds --verdict). Do not edit
-# in place; re-run the installer to upgrade.
+# Written by the review-exchange skill. Do not edit in place; re-run the
+# installer to upgrade.
 set -euo pipefail
 
 FORMAT_VERSION=3
