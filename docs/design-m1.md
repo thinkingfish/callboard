@@ -1,0 +1,182 @@
+# M1 design choices
+
+These are the choices I made while building M1 that you should know
+about. Choices that touch account boundaries, reviewer independence, or
+when Callboard acts are marked **for you**.
+
+## Conflicts with the letter
+
+- The letter names `docs/requirements-v1.md`. The repo has
+  `docs/requirements-m1.md`, titled "Callboard v1 requirements". I used
+  that file.
+- The letter says Paseo is AGPL-3.0. Paseo 0.18.1 is Apache-2.0; it was
+  AGPL from February to August 2026. See
+  [adapter evaluation](adapter-evaluation.md).
+
+## Review-exchange protocol: bridge format 3 (**for you**, approved)
+
+The format 2 header has no field that says whether a reviewer round is
+empty. You approved adding one. `bridge/install.sh` installs format 3,
+which is format 2 plus an optional reviewer flag:
+
+```sh
+git review-note --as <name> --role reviewer --verdict converged|findings ...
+```
+
+The flag writes `verdict:` into the round header. `converged` means no
+findings and no open questions. The bridge rejects `--verdict` on author
+rounds. Rounds without the flag keep the format 2 header. Callboard holds
+such a round and asks you, offering `callboard verdict <task> <round>
+converged|findings`; it never reads the prose.
+
+Still open, and needs your approval because it is an upstream protocol
+change:
+
+- **The review-exchange skill text in skills-mcp still describes format
+  2.** Agents that load the skill do not learn `--verdict` from it.
+  Callboard's prompts and `AGENTS.md` tell them. If an agent re-runs the
+  skill's installer, the bridge drops back to format 2 and verdicts stop
+  being written. Upgrading the upstream skill (installer, `VERSION` 3, and
+  a sentence under Reviewing) would close this. I have not opened that
+  change.
+- **Agrippa's clone has format 2.** Shadow predictions there will show
+  "waiting on Yao: no verdict" after every reviewer round unless the
+  bridge is upgraded and your relay prompts ask for `--verdict`.
+
+## Signals from agents
+
+Both signals are CLI commands an agent runs from its shell:
+
+- `callboard submit --task T --revision REV --input PATH…` names the
+  revision and the inputs. An input inside the repo is pinned to the
+  submitted commit, and the prompt says `git show <commit>:<path>`.
+  Callboard forwards exactly the named inputs and nothing else from the
+  author's session.
+- `callboard ask --task T "question"` raises a question for you, scoped to
+  the named task.
+
+Neither command opens the database. Each writes a JSON file into
+`$CALLBOARD_HOME/spool`, so a sandboxed Codex can send it with
+`--add-dir` on that one directory. The next `tick` validates the signal:
+the task must exist, the revision must resolve, the inputs must exist,
+and a submission must come from the task's author. A signal that fails
+validation appears in `callboard attention`.
+
+## When Callboard types into a session
+
+Callboard delivers only when every check in `deliverable()`
+(`src/engine.ts`) passes:
+
+1. Callboard launched the session, and startup was confirmed from the
+   harness's own records: session ID, and a transcript or rollout under
+   the bound profile.
+2. The tmux session still carries that launch's stamp and creation time.
+3. Hook or notify events say the session is idle.
+4. The screen shows no busy marker, no dialog, and an empty input box,
+   and it stays unchanged for 0.8 s.
+
+A prompt is pasted with bracketed paste, so newlines cannot submit early,
+and it never contains keystrokes that could answer a dialog. Callboard
+never sends to sessions recorded with `callboard assign`; those exist for
+shadow mode only.
+
+Delivery is off for every initiative until you run
+`callboard delivery on <initiative>`. While off, Callboard only records
+predictions.
+
+## Restarts and uncertainty
+
+- **Launch.** Callboard writes the intent first, then asks tmux to launch,
+  then records the result. After a crash between those steps, it matches
+  the planned tmux session name and its `@callboard_launch` stamp. Any
+  other evidence marks the launch ambiguous and holds the role. Callboard
+  never relaunches on its own; `callboard retry` refuses while a launch is
+  live or unresolved.
+- **Delivery.** Callboard marks a handoff `sending` before it pastes. A
+  `sending` handoff found by a later pass means delivery was interrupted.
+  Callboard checks the evidence: a signed next round, the recipient's read
+  position, the nonce echoed by a hook, or the nonce in the transcript or
+  rollout. If none settles it, the handoff becomes `uncertain` and waits
+  for `callboard handoff resolve`.
+- **Startup window.** 60 s by default, changeable with
+  `callboard config set launch-timeout`. After that, the launch shows as
+  unconfirmed. Callboard keeps reconciling it from the harness's records
+  and confirms it if they turn up.
+- **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|after-send`,
+  optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status
+  70 at that point.
+
+## Profiles
+
+- **Client bindings.** `callboard client set` stores one binding per
+  harness. Launch plans resolve the binding from the initiative's client.
+  A missing directory blocks that role and shows a `[profile]` attention
+  item. No other profile is tried.
+- **Claude's default profile.** It is selected by leaving
+  `CLAUDE_CONFIG_DIR` unset. Setting the variable to `~/.claude` makes
+  Claude Code read a different `.claude.json` and start as a fresh install.
+- **Scrubbed environment.** Every launch removes inherited
+  `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and Claude Code session variables
+  before it sets the bound profile.
+- **Codex trust (for you).** Codex launches carry a per-launch trust
+  override for the repo root, shown in the preview. Without it, every new
+  worktree stops at a trust dialog. The override is not saved to
+  `config.toml`. Claude has no equivalent flag, so a never-trusted repo
+  stops at Claude's dialog for you to answer.
+
+## Roles, worktrees, and names
+
+- **Agent names.** `<harness>-<role>`, for example `claude-author` or
+  `codex-reviewer`. Threads are per branch, so names only need to be
+  unique within a task.
+- **Author worktree.** The author uses the worktree that already has the
+  branch checked out, or a new one at `<repo>/.callboard-worktrees/<branch>-author`.
+- **Reviewer worktree.** The reviewer gets a detached worktree at
+  `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
+  check out the revision under review and to pass `--branch`.
+- **Ignored directory.** `.callboard-worktrees/` is added to
+  `.git/info/exclude`.
+- **Templates.** The default template `pair` is Claude author and Codex
+  reviewer. `callboard plan --swap` reverses the roles, and
+  `callboard template set` saves another template.
+- **Tasks.** A task is one branch and its thread. Task IDs are
+  `<initiative>.<n>`.
+
+## Pauses, caps, and signatures
+
+- **Open questions.** An open question holds the task's pending handoffs.
+  Other tasks continue. An answer given through `callboard answer` is
+  delivered to the asker. `callboard answered` records that you replied
+  in the terminal, and Callboard sends nothing.
+- **Round cap.** After five reviewer rounds without convergence,
+  Callboard stops and asks. `callboard cap <task> <n>` raises the limit
+  for that task.
+- **Signatures.** Callboard checks the latest round's `agent` and `role`
+  against the assignment. A mismatch is held and shown, including when
+  the name belongs to the other role.
+- **After convergence.** An author round that follows a converged review
+  is held. A new `callboard submit` reopens the review.
+
+## Stored data
+
+SQLite holds:
+
+- assignments, launch intent and outcomes, and submissions
+- each round's number, agent, role, verdict, commit, and sha256 hash
+- handoffs: trigger, round, commit, round hash, exact prompt, and the
+  sent, read, and acted-on times
+- questions, predictions and your marks, and timestamped events
+
+Hook events store only the event name, session ID, transcript path,
+notification type, and the Callboard nonces found in prompt text. They
+store no prompt text and no environment values.
+
+## Not in M1
+
+- PR tracking, artifacts, knowledge capture, repo norms, TODOs, and the
+  cold-project view, as the letter scoped them out.
+- Enrolling sessions started elsewhere. `callboard assign` records an
+  external session for shadow predictions, but it never makes that
+  session deliverable.
+- A terminal UI. `status` and `attention` are the views.
+- A per-account filter beyond `status --client`.
