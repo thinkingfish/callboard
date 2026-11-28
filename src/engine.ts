@@ -600,6 +600,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
     }
     run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ? WHERE id = ?", now(), h.id);
     const res = c.adapter.deliver(target.adapter_ref!, h.prompt);
+    const sentAt = now();
     crashPoint('after-send', target.role);
     if (!res.accepted) {
       run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
@@ -617,11 +618,12 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
       continue;
     }
     tx(c.db, () => {
-      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", now(), h.id);
+      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
       const launch = q.latestLaunch(c.db, target.id)!;
+      // Stamped at send time so the harness's own later events (Stop) order after it.
       run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
-        `delivered-H${h.id}`, now(), launch.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
-      run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", now(), target.id);
+        `delivered-H${h.id}`, sentAt, launch.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
+      run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
       logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
     });
     c.out(`H${h.id} sent to ${target.agent_name}`);
