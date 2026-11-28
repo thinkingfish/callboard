@@ -73,6 +73,11 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       out.push(`    Stage   ${stage(snap.rounds, snap.prediction)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.parts.length === 0) out.push('    (no participants assigned)');
+      else {
+        for (const role of ['author', 'reviewer'] as const) {
+          if (!snap.parts.some((p) => p.role === role)) out.push(`    ${role.padEnd(8)} (none: callboard plan ${t.id} --role ${role}, or callboard assign)`);
+        }
+      }
       for (const part of snap.parts) {
         const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
         out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(c.db, part)}`);
@@ -144,7 +149,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (p.next === 'waiting-on-yao' && p.why !== 'question') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
           p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
-          p.why === 'missing-role' ? `assign the role: callboard plan ${t.id} then callboard start ${t.id}` :
+          p.why === 'missing-role' ? `fill the role: callboard plan ${t.id} --role <role> then callboard start ${t.id} --role <role>, or callboard assign ${t.id} --role <role> ... for a session started elsewhere` :
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
         items.push({ kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
       }

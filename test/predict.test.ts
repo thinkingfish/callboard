@@ -32,6 +32,12 @@ test('author works until an explicit submission', () => {
   assert.equal(p.next === 'author' && p.trigger, null);
 });
 
+test('with no author assigned, nobody can start: waiting on the developer', () => {
+  const p = predict({ ...base, author: null, rounds: [] });
+  assert.equal(p.next, 'waiting-on-yao');
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role');
+});
+
 test('submission makes it the reviewer turn with a first review', () => {
   const p = predict({ ...base, rounds: [], submission: { id: 1, revision: 'abc', commit: 'abc', roundsBefore: 0 } });
   assert.equal(p.next, 'reviewer');

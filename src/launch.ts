@@ -101,7 +101,11 @@ export interface PlanOpts {
   harness?: Partial<Record<'author' | 'reviewer', HarnessName>>;
   context?: Partial<Record<'author' | 'reviewer', string[]>>;
   authorWorktree?: string;
+  /** Plan only these roles; the others are left as they are, or absent. */
+  roles?: Role[];
 }
+
+type Role = 'author' | 'reviewer';
 
 /** Creates or updates planned participants. Starts zero sessions. */
 export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] {
@@ -115,10 +119,11 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
   const slug = task.branch.replaceAll('/', '-');
   const root = repoRoot(task.repo);
   tx(db, () => {
-    for (const role of ['author', 'reviewer'] as const) {
+    for (const role of o.roles ?? (['author', 'reviewer'] as const)) {
       const id = `${task.id}.${role}`;
       const existing = q.participant(db, id);
-      if (existing && !['planned', 'failed'].includes(existing.status)) continue; // keep a live or pending participant
+      // Keep a live, pending, or external participant as it is.
+      if (existing && !['planned', 'failed'].includes(existing.status)) continue;
       const spec = roles[role];
       if (o.harness?.[role]) spec.harness = o.harness[role]!;
       if (o.models?.[role] !== undefined) spec.model = o.models[role]!;
@@ -136,7 +141,8 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
           id, task.id, role, spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context);
       }
     }
-    logEvent(db, 'plan', `launch plan ${o.swap ? 'with roles swapped ' : ''}from template ${o.template ?? 'pair'}`, { task: task.id });
+    const only = o.roles ? ` for the ${o.roles.join(' and ')} only` : '';
+    logEvent(db, 'plan', `launch plan${only} ${o.swap ? 'with roles swapped ' : ''}from template ${o.template ?? 'pair'}`, { task: task.id });
   });
   return q.participantsOf(db, task.id);
 }
@@ -159,6 +165,13 @@ function profileDefault(p: ParticipantRow, what: 'model' | 'permission'): string
 }
 
 export function previewParticipant(db: DB, p: ParticipantRow): string[] {
+  if (p.status === 'external') {
+    return [
+      `${p.role.toUpperCase()}  ${p.id}  [external]`,
+      `  session          ${p.agent_name} (${p.harness}, profile ${p.profile}), recorded with callboard assign`,
+      '  Callboard does not launch or deliver to it.',
+    ];
+  }
   const chk = checkProfile(db, p);
   const task = q.task(db, p.task_id)!;
   const lines = [
@@ -222,21 +235,30 @@ export interface StartResult {
   outcome: string;
 }
 
-/** The explicit Start: launches every planned role of the task, author first. */
-export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: ('author' | 'reviewer')[]): StartResult[] {
+/**
+ * The explicit Start: launches every planned role of the task, author first,
+ * or only the named roles. A role that is not planned is reported, not
+ * launched; retry relaunches a failed one.
+ */
+export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: Role[]): StartResult[] {
   const out: StartResult[] = [];
-  for (const p of q.participantsOf(db, taskId)) {
+  const parts = q.participantsOf(db, taskId);
+  for (const role of roles ?? []) {
+    if (!parts.some((p) => p.role === role)) out.push({ participant: `${taskId}.${role}`, launch: null, outcome: `not planned; run: callboard plan ${taskId} --role ${role}` });
+  }
+  for (const p of parts) {
     if (roles && !roles.includes(p.role)) continue;
-    if (!roles && p.status !== 'planned') {
-      out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
-      continue;
-    }
-    out.push(launchParticipant(db, adapter, p));
+    if (p.status === 'external') out.push({ participant: p.id, launch: null, outcome: roles ? EXTERNAL : 'kept existing external participant' });
+    else if (p.status !== 'planned') out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
+    else out.push(launchParticipant(db, adapter, p));
   }
   return out;
 }
 
+const EXTERNAL = 'refused: external session recorded with callboard assign; Callboard does not launch it';
+
 export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow): StartResult {
+  if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
   const last = q.latestLaunch(db, p.id);
   if (last && last.status === 'confirmed' && p.status === 'offline') {
     // The confirmed session has exited; a new launch replaces it.

@@ -29,9 +29,10 @@ Setup
 Sessions
   plan <task> [--template T] [--swap] [--author-model M] [--reviewer-model M] [--author-permission P]
               [--reviewer-permission P] [--author-context PATH]... [--reviewer-context PATH]... [--author-worktree PATH]
-                                        preview a launch plan (starts nothing)
+              [--role author|reviewer]
+                                        preview a launch plan (starts nothing); --role plans one role only
   plan show <task>
-  start <task>                          launch every planned role (one explicit Start)
+  start <task> [--role R]               launch every planned role (one explicit Start), or only role R
   retry <participant>                   relaunch one role whose launch failed
   launch abandon L<id>                  stop a bad launch so the role can be retried
   assign <task> --role R --agent NAME --harness H --profile DIR
@@ -54,9 +55,9 @@ Views
   attention [--client C]                what needs you, across initiatives
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
-  shadow list [task] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
+  shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
-  shadow report
+  shadow report [task] [--client C]
 
 Loop
   tick                                  one reconciliation pass
@@ -74,6 +75,12 @@ function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: str
   } catch (e) {
     die((e as Error).message);
   }
+}
+
+function roleOpt(r: string | undefined): ('author' | 'reviewer')[] | undefined {
+  if (r === undefined) return undefined;
+  if (r !== 'author' && r !== 'reviewer') die(`--role must be author or reviewer, not ${r}`);
+  return [r];
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -293,7 +300,7 @@ function main(argv: string[]): void {
         'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' },
         'author-harness': { type: 'string' }, 'reviewer-harness': { type: 'string' },
         'author-context': { type: 'string', multiple: true }, 'reviewer-context': { type: 'string', multiple: true },
-        'author-worktree': { type: 'string' },
+        'author-worktree': { type: 'string' }, role: { type: 'string' },
       });
       for (const h of [a.values['author-harness'], a.values['reviewer-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
       const parts = planTask(db, task, {
@@ -303,6 +310,7 @@ function main(argv: string[]): void {
         harness: { author: a.values['author-harness'] as HarnessName | undefined, reviewer: a.values['reviewer-harness'] as HarnessName | undefined },
         context: { author: a.values['author-context'], reviewer: a.values['reviewer-context'] },
         authorWorktree: a.values['author-worktree'],
+        roles: roleOpt(a.values.role),
       });
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
       for (const p of parts) say(previewParticipant(db, p).join('\n') + '\n');
@@ -310,8 +318,9 @@ function main(argv: string[]): void {
     }
     case 'start': {
       const task = rest[0];
-      if (!task || !q.task(db, task)) die('usage: start <task>');
-      for (const r of startTask(db, c.adapter, task)) say(`${r.participant}: ${r.outcome}`);
+      if (!task || !q.task(db, task)) die('usage: start <task> [--role author|reviewer]');
+      const a = args(rest.slice(1), { role: { type: 'string' } });
+      for (const r of startTask(db, c.adapter, task, roleOpt(a.values.role))) say(`${r.participant}: ${r.outcome}`);
       return;
     }
     case 'retry': {
@@ -448,9 +457,22 @@ function main(argv: string[]): void {
       return;
     }
     case 'shadow': {
-      const [sub, x] = rest;
+      const [sub] = rest;
+      // list and report take an optional task and --client, so one client's
+      // predictions can be read without printing another's.
+      const scoped = (): PredictionRow[] => {
+        const a = args(rest.slice(1), { client: { type: 'string' } });
+        const task = a.positionals[0];
+        const where: string[] = [];
+        const params: string[] = [];
+        if (task) { where.push('p.task_id = ?'); params.push(task); }
+        if (a.values.client) { where.push('i.client = ?'); params.push(a.values.client); }
+        return all<PredictionRow>(db, `SELECT p.* FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.task_id, p.id`, ...params);
+      };
+      const x = rest[1];
       if (sub === 'list') {
-        const rows = all<PredictionRow>(db, `SELECT * FROM predictions ${x ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(x ? [x] : []));
+        const rows = scoped();
         for (const p of rows) say(`P${p.id} ${p.at} ${p.task_id} r${p.rounds} → ${p.next}${p.agent ? ` ${p.agent} @ ${p.profile}` : ''}: ${p.reason}  [${p.mark ?? 'unmarked'}${p.mark_reason ? `: ${p.mark_reason}` : ''}]`);
         return;
       }
@@ -480,7 +502,7 @@ function main(argv: string[]): void {
         return;
       }
       if (sub === 'report') {
-        const rows = all<PredictionRow>(db, 'SELECT * FROM predictions ORDER BY task_id, id');
+        const rows = scoped();
         const byTask = new Map<string, PredictionRow[]>();
         for (const p of rows) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p]);
         for (const [task, ps] of byTask) {

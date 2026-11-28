@@ -134,6 +134,12 @@ predictions.
   check out the revision under review and to pass `--branch`.
 - **Ignored directory.** `.callboard-worktrees/` is added to
   `.git/info/exclude`.
+- **One role alone.** `callboard plan <task> --role reviewer` plans only
+  that role, and `callboard start <task> --role reviewer` launches only
+  it. A role recorded with `callboard assign` is an external session:
+  `plan` shows it as external, and `start` and `retry` refuse to launch
+  it. A task with no author at all predicts "waiting on Yao
+  (missing-role)", and status shows the empty slot.
 - **Templates.** The default template `pair` is Claude author and Codex
   reviewer. `callboard plan --swap` reverses the roles, and
   `callboard template set` saves another template.

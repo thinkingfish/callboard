@@ -149,4 +149,16 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   const report = e.cb('shadow', 'report');
   assert.match(report, /demo\.1: 7 predictions, 7 right, 0 wrong, 0 unmarked; 1 pause prediction\(s\); converged/);
   assert.match(e.cbRaw({}, 'shadow', 'mark', 'P1', 'wrong').out, /needs --reason/);
+
+  // A second client's predictions stay out of a view filtered to the first.
+  e.cb('client', 'set', 'bolt', '--fake', prof);
+  e.cb('initiative', 'add', 'other', '--client', 'bolt', '--name', 'Other', '--repo', e.repo);
+  e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other');
+  e.cb('assign', 'other.1', '--role', 'author', '--agent', 'bolt-author', '--harness', 'claude', '--profile', prof);
+  e.cb('tick');
+  assert.match(e.cb('shadow', 'list'), /other\.1/);
+  assert.doesNotMatch(e.cb('shadow', 'list', '--client', 'acme'), /other\.1|bolt/);
+  assert.match(e.cb('shadow', 'list', 'demo.1'), /demo\.1/);
+  assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
+  assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
 });

@@ -86,6 +86,7 @@ export function predict(input: PredictInput): Prediction {
 
   if (!last || (submissionIsLatest && last.role !== 'author')) {
     if (!submission || !submissionIsLatest) {
+      if (!author) return hold('missing-role', last, 'no author is assigned to write and submit the first revision');
       return {
         next: 'author',
         trigger: null,

@@ -158,3 +158,35 @@ test('template on two clients, reversed, partial second launch reuses its author
   assert.ok(parts.every((p) => p.verified === 1));
   spawnSync('true');
 });
+
+test('one role alone: an external author is never launched; the reviewer starts by itself', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const task = basicInitiative(e, { profileDir: prof });
+
+  // The author is a session started elsewhere; only the reviewer is Callboard's.
+  e.cb('assign', task, '--role', 'author', '--agent', 'me-author', '--harness', 'fake', '--profile', prof);
+  const plan = e.cb('plan', task, '--template', 'fakepair');
+  assert.match(plan, /AUTHOR\s+demo\.1\.author\s+\[external\][\s\S]*Callboard does not launch or deliver to it/);
+  assert.match(plan, /REVIEWER\s+demo\.1\.reviewer\s+\[planned\][\s\S]*command/);
+  const start = e.cb('start', task);
+  assert.match(start, /demo\.1\.author: kept existing external participant/);
+  assert.match(start, /demo\.1\.reviewer: started/);
+  assert.match(e.cb('start', task, '--role', 'author'), /demo\.1\.author: refused: external session/);
+  assert.match(e.cb('retry', 'demo.1.author'), /refused: external session/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.author'").length, 0);
+  assert.equal(e.sessions().length, 1);
+
+  // Without an assignment, --role plans and starts one role and leaves the other unplanned.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/solo');
+  const solo = e.cb('plan', 'demo.2', '--template', 'fakepair', '--role', 'reviewer');
+  assert.doesNotMatch(solo, /AUTHOR/);
+  assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = 'demo.2'").length, 1);
+  assert.match(e.cb('start', 'demo.2', '--role', 'reviewer'), /demo\.2\.reviewer: started/);
+  assert.equal(e.sessions().filter((s) => s.includes('demo-2')).length, 1);
+  const st = e.cb('status');
+  assert.match(st, /demo\.2[\s\S]*Next\s+nobody, waiting on Yao \(missing-role\): no author is assigned/);
+  assert.match(st, /demo\.2[\s\S]*author\s+\(none: callboard plan demo\.2 --role author, or callboard assign\)/);
+});

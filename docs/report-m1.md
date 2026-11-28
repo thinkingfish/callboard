@@ -39,7 +39,8 @@ pause.
 | 2 | callboard | to follow | Planned to include a real decision pause. |
 | Agrippa | agrippa-core (Agrippa profiles) | — | Not registered: I need the branch and agent names from you (see below). |
 
-`callboard shadow report` prints the current tally.
+`callboard shadow report --client iop` prints the current tally for this
+repo's exchanges; leave out `--client` to include every client.
 
 ## Paseo
 
