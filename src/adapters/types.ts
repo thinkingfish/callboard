@@ -18,8 +18,10 @@ export interface SessionInfo {
   launchId: number | null;
   alive: boolean;
   exitStatus: number | null;
-  /** Last lines of visible output; used for failure causes and idle checks. */
+  /** Visible output without colours; used for failure causes and idle checks. */
   screen: string;
+  /** Visible output with colour codes, to tell placeholders from drafts. */
+  rawScreen: string;
 }
 
 export interface DeliveryResult {

@@ -82,7 +82,10 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     for (const e of events) {
       hooks[e] = [{ hooks: [{ type: 'command', command: hook('claude').map(shq).join(' ') }] }];
     }
-    const argv = ['claude', '--settings', JSON.stringify({ hooks }), '--add-dir', spool];
+    // No --add-dir for the spool: Claude asks the developer to trust an added
+    // directory (2.1.332), and `callboard ask/submit` write the spool as a
+    // subprocess, which Claude's file permissions do not govern.
+    const argv = ['claude', '--settings', JSON.stringify({ hooks })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
@@ -158,12 +161,15 @@ export function confirmStartup(
   }
   // Codex: the briefing turn completes with our launch nonce; the rollout
   // for that thread must live under CODEX_HOME.
+  // Codex 0.164 also reports a hidden title-generation thread whose input
+  // repeats the briefing but which has no rollout, so a candidate counts only
+  // once its rollout exists under CODEX_HOME. Until then, keep waiting.
   const nonce = launchNonce(launchId);
-  const done = events.find((e) => e.event === 'agent-turn-complete' && e.sessionId && e.nonces.includes(nonce));
-  if (!done) return null;
-  const rollout = findCodexRollout(p, done.sessionId!);
-  if (!rollout) return { mismatch: `no rollout for thread ${done.sessionId} under ${p}/sessions` };
-  return { sessionId: done.sessionId!, how: `harness wrote rollout ${rollout}` };
+  const candidates = [...new Set(events.filter((e) => e.event === 'agent-turn-complete' && e.sessionId && e.nonces.includes(nonce)).map((e) => e.sessionId!))];
+  const found = candidates.map((id) => ({ id, rollout: findCodexRollout(p, id) })).filter((x) => x.rollout);
+  if (found.length > 1) return { mismatch: `launch reported ${found.length} threads with rollouts: ${found.map((x) => x.id).join(', ')}` };
+  if (found.length === 0) return null;
+  return { sessionId: found[0]!.id, how: `harness wrote rollout ${found[0]!.rollout}` };
 }
 
 export function findCodexRollout(codexHome: string, threadId: string): string | null {

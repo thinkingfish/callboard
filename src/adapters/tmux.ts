@@ -34,6 +34,34 @@ const DIALOG = [
   /Esc to cancel/,
 ];
 
+// eslint-disable-next-line no-control-regex
+const SGR = /\x1b\[[0-9;:]*m/g;
+
+export function stripSgr(s: string): string {
+  return s.replace(SGR, '');
+}
+
+/**
+ * Text in the harness's input box, or null when no input box is visible.
+ * The input box is the last line that starts with ❯ (Claude Code) or ›
+ * (Codex); earlier such lines are submitted messages. Dim text is a
+ * placeholder, not a draft (observed in Codex 0.164.0).
+ */
+export function composerDraft(raw: string): string | null {
+  const lines = raw.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    const plain = stripSgr(line);
+    const m = /^\s*[❯›]/.exec(plain);
+    if (!m) continue;
+    // Drop dim spans (SGR 2 ... reset), then the marker, then remaining codes.
+    const undimmed = line.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '');
+    const text = stripSgr(undimmed).replace(/^\s*[❯›]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
+    return text;
+  }
+  return null;
+}
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
 
@@ -81,19 +109,22 @@ export class TmuxAdapter implements RuntimeAdapter {
       return null;
     }
     const [created, launch, dead, status] = line.split('\t');
-    let screen = '';
+    let raw = '';
     try {
+      // -e keeps colours, which tell a dim placeholder from typed text.
       // A dead pane's last output may already be in history; include it.
-      screen = tmux(['capture-pane', '-p', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`]);
+      raw = tmux(['capture-pane', '-p', '-e', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`]);
     } catch {
-      screen = '';
+      raw = '';
     }
+    const screen = stripSgr(raw);
     return {
       tag: created ?? '',
       launchId: launch ? Number(launch) : null,
       alive: dead !== '1',
       exitStatus: dead === '1' && status ? Number(status) : null,
       screen,
+      rawScreen: raw,
     };
   }
 
@@ -101,7 +132,10 @@ export class TmuxAdapter implements RuntimeAdapter {
     if (!info.alive) return { idle: false, why: 'session exited' };
     for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
     for (const re of DIALOG) if (re.test(info.screen)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
-    return { idle: true, why: 'input prompt with no dialog' };
+    const draft = composerDraft(info.rawScreen);
+    if (draft === null) return { idle: false, why: 'no input prompt visible' };
+    if (draft) return { idle: false, why: `input box holds unsent text ("${draft.slice(0, 40)}")` };
+    return { idle: true, why: 'empty input prompt with no dialog' };
   }
 
   /** Screen must be unchanged across a short interval as well as idle. */

@@ -35,3 +35,17 @@ test('startup confirmation requires the transcript under the bound profile', () 
 test('nonces are extracted without keeping prompt text', () => {
   assert.deepEqual(extractNonces('x [callboard handoff H12] y [callboard launch L3]'), ['[callboard handoff H12]', '[callboard launch L3]']);
 });
+
+test('input box: dim placeholder is empty, typed text is a draft (captured from live panes)', async () => {
+  const { composerDraft } = await import('../src/adapters/tmux.ts');
+  const E = '\x1b';
+  const codexEmpty = `${E}[1;2m› ${E}[0m[callboard launch L6]\n  ready\n${E}[1m›${E}[0m ${E}[2mAsk Codex to do anything${E}[0m\n  GPT-6-Astra high`;
+  const codexDraft = `${E}[1;2m› ${E}[0m[callboard launch L6]\n${E}[1m›${E}[0m Run the shell command sleep 10\n  GPT-6-Astra high`;
+  const claudeEmpty = `❯ earlier prompt\n────\n${E}[39m❯ \n────`;
+  const claudeDraft = `────\n${E}[39m❯ draft text\n────`;
+  assert.equal(composerDraft(codexEmpty), '');
+  assert.equal(composerDraft(codexDraft), 'Run the shell command sleep 10');
+  assert.equal(composerDraft(claudeEmpty), '');
+  assert.equal(composerDraft(claudeDraft), 'draft text');
+  assert.equal(composerDraft('no prompt here'), null);
+});

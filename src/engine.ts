@@ -14,7 +14,7 @@ import { bridgeVersion, readPosition, readThread, type Round } from './core/thre
 import { predict, predictionKey, signatureProblem, type Assigned, type Prediction, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
-import type { TmuxAdapter } from './adapters/tmux.ts';
+import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 
 export interface Ctx {
@@ -198,7 +198,7 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
 
 function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string, how: string, tag: string | null): void {
   tx(c.db, () => {
-    run(c.db, "UPDATE launches SET status = 'confirmed', harness_session = ?, resolved_at = ? WHERE id = ?", sessionId, now(), launch.id);
+    run(c.db, "UPDATE launches SET status = 'confirmed', harness_session = ?, cause = NULL, resolved_at = ? WHERE id = ?", sessionId, now(), launch.id);
     run(
       c.db,
       "UPDATE participants SET status = 'running', verified = 1, harness_session = ?, adapter_ref = ?, adapter_tag = COALESCE(?, adapter_tag), last_seen_at = ? WHERE id = ?",
@@ -605,6 +605,17 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
       run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
       continue;
     }
+    // A TUI can take a paste as a draft and the Enter as a newline. If our
+    // prompt is still in the input box, it was not submitted: say so.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+    const after = c.adapter.inspect(target.adapter_ref!);
+    const draft = after ? composerDraft(after.rawScreen) : null;
+    if (draft && draft.includes(P.handoffNonce(h.id).slice(0, 20))) {
+      run(c.db, "UPDATE handoffs SET status = 'uncertain', hold_reason = ? WHERE id = ?",
+        `the prompt is sitting unsubmitted in ${target.agent_name}'s input box; submit or clear it in ${c.adapter.attachCommand(target.adapter_ref!)}, then callboard handoff resolve H${h.id} --delivered|--resend`, h.id);
+      logEvent(c.db, 'handoff-uncertain', `H${h.id} pasted but not submitted`, { task: task.id, participant: target.id });
+      continue;
+    }
     tx(c.db, () => {
       run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", now(), h.id);
       const launch = q.latestLaunch(c.db, target.id)!;
@@ -646,3 +657,13 @@ export function tick(c: Ctx): void {
 }
 
 export { signatureProblem };
+
+/** The prompt Callboard would send for the task's current turn (shadow relay aid). */
+export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string } | null {
+  const snap = taskSnapshot(c, task);
+  const p = snap.prediction;
+  if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return null;
+  const to = q.participant(c.db, p.target.participantId)!;
+  const text = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  return { to, text };
+}

@@ -8,7 +8,7 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { tick, type Ctx } from './engine.ts';
+import { deliverable, eventState, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { attentionText, statusText } from './view.ts';
 import { bridgeVersion } from './core/thread.ts';
@@ -52,8 +52,10 @@ Decisions
 Views
   status [--all] [--client C]           every initiative and participant
   attention                             what needs you, across initiatives
+  probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
   shadow list [task] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
+  shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow report
 
 Loop
@@ -420,6 +422,17 @@ function main(argv: string[]): void {
       say(statusText(c, { all: a.values.all, client: a.values.client }));
       return;
     }
+    case 'probe': {
+      // Read-only: would Callboard deliver to this participant right now?
+      const p = q.participant(db, rest[0] ?? '');
+      if (!p) die(`no participant ${rest[0] ?? ''}`);
+      const d = deliverable(c, p);
+      const ev = eventState(db, p);
+      say(`${p.id}: status ${p.status}, verified ${p.verified ? 'yes' : 'no'}, session ${p.harness_session ?? '-'}, hook state ${ev.state} (${ev.at ?? 'no events'})`);
+      say(`deliverable now: ${d.ok ? 'yes' : 'no'} (${d.why})`);
+      if (p.adapter_ref) say(`open it: ${c.adapter.attachCommand(p.adapter_ref)}`);
+      return;
+    }
     case 'attention':
       say(attentionText(c));
       return;
@@ -448,6 +461,20 @@ function main(argv: string[]): void {
         if (verdict === 'wrong' && (!a.values.reason || !reasons.includes(a.values.reason))) die(`a wrong mark needs --reason ${reasons.join('|')}`);
         run(db, 'UPDATE predictions SET mark = ?, mark_reason = ?, mark_note = ?, marked_at = ? WHERE id = ?', verdict, a.values.reason ?? null, a.values.note ?? null, now(), id);
         say(`P${id} marked ${verdict}`);
+        return;
+      }
+      if (sub === 'prompt') {
+        const t = q.task(db, x ?? '');
+        if (!t) die('usage: shadow prompt <task>');
+        const w = wouldSend(c, t);
+        if (!w) {
+          say('No prompt is due: nobody is to be prompted for this task right now.');
+          return;
+        }
+        say(`Paste into ${w.to.agent_name} (${w.to.role}, ${w.to.harness}, profile ${w.to.profile}):`);
+        say('-----');
+        say(w.text);
+        say('-----');
         return;
       }
       if (sub === 'report') {
