@@ -94,10 +94,11 @@ export interface AttentionItem {
   at: string | null;
 }
 
-export function attention(c: Ctx): AttentionItem[] {
+export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
-  const tasks = all<TaskRow & { lifecycle: string; ini_name: string }>(c.db,
-    "SELECT t.*, i.lifecycle, i.name AS ini_name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'");
+  const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string }>(c.db,
+    "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
+    .filter((t) => !client || t.client === client);
   for (const t of tasks) {
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
@@ -154,7 +155,7 @@ export function attention(c: Ctx): AttentionItem[] {
       items.push({ kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
     }
   }
-  for (const r of all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
+  for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
     items.push({ kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, then launch problems, then the rest; oldest first within a kind.
@@ -162,8 +163,8 @@ export function attention(c: Ctx): AttentionItem[] {
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
-export function attentionText(c: Ctx): string {
-  const items = attention(c);
+export function attentionText(c: Ctx, client?: string): string {
+  const items = attention(c, client);
   if (items.length === 0) return 'Nothing needs your attention.';
   return items
     .map((i, n) => `${n + 1}. [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`)

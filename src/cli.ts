@@ -51,7 +51,7 @@ Decisions
 
 Views
   status [--all] [--client C]           every initiative and participant
-  attention                             what needs you, across initiatives
+  attention [--client C]                what needs you, across initiatives
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
   shadow list [task] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
@@ -433,9 +433,11 @@ function main(argv: string[]): void {
       if (p.adapter_ref) say(`open it: ${c.adapter.attachCommand(p.adapter_ref)}`);
       return;
     }
-    case 'attention':
-      say(attentionText(c));
+    case 'attention': {
+      const a = args(rest, { client: { type: 'string' } });
+      say(attentionText(c, a.values.client));
       return;
+    }
     case 'log': {
       const a = args(rest, { n: { type: 'string', short: 'n' } });
       const task = a.positionals[0];
