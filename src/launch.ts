@@ -1,0 +1,319 @@
+// Launch plans, the explicit Start, and single-role retry.
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
+import { type ParticipantRow, type TaskRow, type LaunchRow, all, one, q, run } from './store.ts';
+import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import type { TmuxAdapter } from './adapters/tmux.ts';
+import { briefing } from './core/prompts.ts';
+import { partCtx, taskCtx } from './engine.ts';
+import { callboardBin, callboardHome, expandHome } from './paths.ts';
+import { crashPoint } from './faults.ts';
+
+export interface RoleSpec {
+  harness: HarnessName;
+  model: string;
+  permission: string;
+}
+
+export interface Template {
+  author: RoleSpec;
+  reviewer: RoleSpec;
+}
+
+const DEFAULT_TEMPLATE: Template = {
+  author: { harness: 'claude', model: '', permission: '' },
+  reviewer: { harness: 'codex', model: '', permission: '' },
+};
+
+export function getTemplate(db: DB, name: string): Template {
+  const raw = getSetting(db, `template:${name}`, '');
+  if (!raw) {
+    if (name === 'pair') return DEFAULT_TEMPLATE;
+    throw new Error(`no template named ${name}`);
+  }
+  return JSON.parse(raw) as Template;
+}
+
+export function saveTemplate(db: DB, name: string, t: Template): void {
+  for (const r of [t.author, t.reviewer]) {
+    if (!HARNESSES.includes(r.harness)) throw new Error(`unknown harness ${r.harness}`);
+  }
+  setSetting(db, `template:${name}`, JSON.stringify(t));
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function worktreeForBranch(repo: string, branch: string): string | null {
+  const out = git(repo, ['worktree', 'list', '--porcelain']);
+  let path: string | null = null;
+  for (const line of out.split('\n')) {
+    if (line.startsWith('worktree ')) path = line.slice(9);
+    if (line === `branch refs/heads/${branch}` && path) return path;
+  }
+  return null;
+}
+
+export function repoRoot(path: string): string {
+  const common = git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return resolve(common, '..');
+}
+
+export interface ProfileCheck {
+  profile: string;
+  ok: boolean;
+  problem: string | null;
+  describe: string;
+}
+
+/** Resolve the client's binding for a harness. Never falls back. */
+export function resolveProfile(db: DB, client: string, harness: HarnessName): ProfileCheck {
+  const c = q.client(db, client);
+  if (!c) return { profile: '', ok: false, problem: `client ${client} is not configured`, describe: '' };
+  const raw = harness === 'claude' ? c.claude_profile : harness === 'codex' ? c.codex_profile : c.fake_profile;
+  if (!raw) return { profile: '', ok: false, problem: `client ${client} has no ${harness} profile binding`, describe: '' };
+  const profile = resolve(expandHome(raw));
+  if (!existsSync(profile)) {
+    return { profile, ok: false, problem: `profile directory ${profile} for client ${client} does not exist`, describe: profile };
+  }
+  return { profile, ok: true, problem: null, describe: profileSelection(harness, profile).describe };
+}
+
+export function checkProfile(db: DB, p: ParticipantRow): ProfileCheck {
+  const task = q.task(db, p.task_id)!;
+  const ini = q.initiative(db, task.initiative_id)!;
+  const r = resolveProfile(db, ini.client, p.harness);
+  if (r.ok && r.profile !== resolve(p.profile)) {
+    return { ...r, ok: false, problem: `plan names profile ${p.profile} but client ${ini.client} is bound to ${r.profile}` };
+  }
+  return r;
+}
+
+export interface PlanOpts {
+  template?: string;
+  swap?: boolean;
+  models?: Partial<Record<'author' | 'reviewer', string>>;
+  permissions?: Partial<Record<'author' | 'reviewer', string>>;
+  harness?: Partial<Record<'author' | 'reviewer', HarnessName>>;
+  context?: Partial<Record<'author' | 'reviewer', string[]>>;
+  authorWorktree?: string;
+}
+
+/** Creates or updates planned participants. Starts zero sessions. */
+export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] {
+  const task = q.task(db, taskId);
+  if (!task) throw new Error(`no task ${taskId}`);
+  const ini = q.initiative(db, task.initiative_id)!;
+  const t = getTemplate(db, o.template ?? 'pair');
+  const roles: Record<'author' | 'reviewer', RoleSpec> = o.swap
+    ? { author: { ...t.reviewer }, reviewer: { ...t.author } }
+    : { author: { ...t.author }, reviewer: { ...t.reviewer } };
+  const slug = task.branch.replaceAll('/', '-');
+  const root = repoRoot(task.repo);
+  tx(db, () => {
+    for (const role of ['author', 'reviewer'] as const) {
+      const id = `${task.id}.${role}`;
+      const existing = q.participant(db, id);
+      if (existing && !['planned', 'failed'].includes(existing.status)) continue; // keep a live or pending participant
+      const spec = roles[role];
+      if (o.harness?.[role]) spec.harness = o.harness[role]!;
+      if (o.models?.[role] !== undefined) spec.model = o.models[role]!;
+      if (o.permissions?.[role] !== undefined) spec.permission = o.permissions[role]!;
+      const prof = resolveProfile(db, ini.client, spec.harness);
+      let worktree = join(root, '.callboard-worktrees', `${slug}-${role}`);
+      if (role === 'author') worktree = o.authorWorktree ? resolve(o.authorWorktree) : (worktreeForBranch(task.repo, task.branch) ?? worktree);
+      const context = JSON.stringify((o.context?.[role] ?? (existing ? (JSON.parse(existing.context_json) as string[]) : [])).map((p) => resolve(p)));
+      const agent = `${spec.harness}-${role}`;
+      if (existing) {
+        run(db, `UPDATE participants SET harness = ?, model = ?, permission_mode = ?, worktree = ?, agent_name = ?, profile = ?, context_json = ?, status = 'planned' WHERE id = ?`,
+          spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context, id);
+      } else {
+        run(db, `INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, context_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned')`,
+          id, task.id, role, spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context);
+      }
+    }
+    logEvent(db, 'plan', `launch plan ${o.swap ? 'with roles swapped ' : ''}from template ${o.template ?? 'pair'}`, { task: task.id });
+  });
+  return q.participantsOf(db, task.id);
+}
+
+function profileDefault(p: ParticipantRow, what: 'model' | 'permission'): string {
+  try {
+    if (p.harness === 'claude') {
+      const s = JSON.parse(readFileSync(join(p.profile, 'settings.json'), 'utf8')) as { model?: string; permissions?: { defaultMode?: string } };
+      return (what === 'model' ? s.model : s.permissions?.defaultMode) ?? 'harness default';
+    }
+    if (p.harness === 'codex') {
+      const s = readFileSync(join(p.profile, 'config.toml'), 'utf8');
+      const key = what === 'model' ? /^model\s*=\s*"([^"]+)"/m : /^(?:sandbox_mode|approvals_reviewer)\s*=\s*"([^"]+)"/m;
+      return key.exec(s)?.[1] ?? 'harness default';
+    }
+  } catch {
+    /* unreadable profile: shown as unknown */
+  }
+  return 'unknown';
+}
+
+export function previewParticipant(db: DB, p: ParticipantRow): string[] {
+  const chk = checkProfile(db, p);
+  const task = q.task(db, p.task_id)!;
+  const lines = [
+    `${p.role.toUpperCase()}  ${p.id}  [${p.status}]`,
+    `  harness          ${p.harness}`,
+    `  model            ${p.model || `(profile default: ${profileDefault(p, 'model')})`}`,
+    `  permission mode  ${p.permission_mode || `(profile default: ${profileDefault(p, 'permission')})`}`,
+    `  worktree         ${p.worktree}${p.role === 'reviewer' ? ` (detached; bridge uses --branch ${task.branch})` : ''}`,
+    `  agent name       ${p.agent_name}  (--as ${p.agent_name})`,
+    `  client profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
+    `  context          ${(JSON.parse(p.context_json) as string[]).join(', ') || '(none beyond the task brief)'}`,
+  ];
+  if (chk.ok) {
+    const cmd = buildLaunch({
+      launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
+      worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
+      briefing: '<briefing>', callboardBin: callboardBin(), callboardHome: callboardHome(),
+    });
+    const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? "'<hook settings>'" : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
+    lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
+  }
+  return lines;
+}
+
+function ensureExclude(root: string): void {
+  const f = join(git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'info', 'exclude');
+  const cur = existsSync(f) ? readFileSync(f, 'utf8') : '';
+  if (!cur.split('\n').includes('.callboard-worktrees/')) appendFileSync(f, `${cur.endsWith('\n') || !cur ? '' : '\n'}.callboard-worktrees/\n`);
+}
+
+function prepareWorktree(task: TaskRow, p: ParticipantRow): void {
+  if (existsSync(p.worktree)) return;
+  const root = repoRoot(task.repo);
+  if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
+  const hasBranch = (() => {
+    try {
+      git(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (p.role === 'author') {
+    if (hasBranch) git(task.repo, ['worktree', 'add', p.worktree, task.branch]);
+    else git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, task.base]);
+  } else {
+    git(task.repo, ['worktree', 'add', '--detach', p.worktree, hasBranch ? task.branch : task.base]);
+  }
+}
+
+/** Distinguishes session names from different Callboard homes (launch IDs restart per home). */
+function homeTag(): string {
+  return createHash('sha256').update(resolve(callboardHome())).digest('hex').slice(0, 4);
+}
+
+const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
+
+export interface StartResult {
+  participant: string;
+  launch: number | null;
+  outcome: string;
+}
+
+/** The explicit Start: launches every planned role of the task, author first. */
+export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: ('author' | 'reviewer')[]): StartResult[] {
+  const out: StartResult[] = [];
+  for (const p of q.participantsOf(db, taskId)) {
+    if (roles && !roles.includes(p.role)) continue;
+    if (!roles && p.status !== 'planned') {
+      out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
+      continue;
+    }
+    out.push(launchParticipant(db, adapter, p));
+  }
+  return out;
+}
+
+export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow): StartResult {
+  const last = q.latestLaunch(db, p.id);
+  if (last && last.status === 'confirmed' && p.status === 'offline') {
+    // The confirmed session has exited; a new launch replaces it.
+    run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
+  } else if (last && LIVE.includes(last.status)) {
+    return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
+  }
+  const chk = checkProfile(db, p);
+  if (!chk.ok) {
+    logEvent(db, 'launch-blocked', `${p.role}: ${chk.problem}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
+  }
+  const task = q.task(db, p.task_id)!;
+  try {
+    prepareWorktree(task, p);
+  } catch (e) {
+    return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
+  }
+  const sessionId = p.harness === 'codex' ? null : randomUUID();
+  // Record intent before asking the adapter, so a restart can reconcile.
+  const launchId = tx(db, () => {
+    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, requested_at) VALUES (?, 'requested', '', ?, ?)", p.id, sessionId, now());
+    const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
+    run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
+    run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
+    logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile} as ${ref}`, { task: p.task_id, participant: p.id });
+    return r.lastId;
+  });
+  const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
+  const cmd = buildLaunch({
+    launchId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
+    worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
+    briefing: briefing(taskCtx(db, task), partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(),
+  });
+  let tag: string;
+  try {
+    tag = adapter.launch(launch.adapter_ref, launchId, cmd);
+  } catch (e) {
+    const cause = (e as Error).message.split('\n')[0] ?? 'adapter error';
+    tx(db, () => {
+      run(db, "UPDATE launches SET status = 'failed', cause = ?, resolved_at = ? WHERE id = ?", cause, now(), launchId);
+      run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", p.id);
+      logEvent(db, 'launch-failed', `L${launchId} ${p.role}: ${cause}`, { task: p.task_id, participant: p.id });
+    });
+    return { participant: p.id, launch: launchId, outcome: `failed: ${cause}` };
+  }
+  crashPoint('after-launch', p.role);
+  tx(db, () => {
+    run(db, "UPDATE launches SET status = 'started', started_at = ? WHERE id = ?", now(), launchId);
+    run(db, 'UPDATE participants SET adapter_tag = ? WHERE id = ?', tag, p.id);
+  });
+  return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}; awaiting startup confirmation` };
+}
+
+/** Relaunch one role whose last launch failed. */
+export function retryParticipant(db: DB, adapter: TmuxAdapter, participantId: string): StartResult {
+  const p = q.participant(db, participantId);
+  if (!p) throw new Error(`no participant ${participantId}`);
+  if (p.status === 'running') return { participant: p.id, launch: null, outcome: 'refused: participant is running' };
+  return launchParticipant(db, adapter, p);
+}
+
+/** Stop a launch the developer has judged bad, so the role can be retried. */
+export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number): string {
+  const l = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId);
+  if (!l) throw new Error(`no launch L${launchId}`);
+  const info = adapter.inspect(l.adapter_ref);
+  if (info && info.launchId === launchId) adapter.kill(l.adapter_ref);
+  tx(db, () => {
+    run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), launchId);
+    run(db, "UPDATE participants SET status = 'failed', verified = 0 WHERE id = ?", l.participant_id);
+    const p = q.participant(db, l.participant_id)!;
+    logEvent(db, 'launch-abandoned', `L${launchId} abandoned by the developer${info ? '; session stopped' : ''}`, { task: p.task_id, participant: p.id });
+  });
+  return `L${launchId} abandoned`;
+}
+
+export function liveLaunches(db: DB): LaunchRow[] {
+  return all<LaunchRow>(db, `SELECT * FROM launches WHERE status IN (${LIVE.map(() => '?').join(',')})`, ...LIVE);
+}

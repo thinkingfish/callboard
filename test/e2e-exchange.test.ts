@@ -1,0 +1,88 @@
+// Demos 2, 3 and 5; walkthroughs 2, 3, 5 and 20 — with the fake harness in tmux.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
+
+const envs: Env[] = [];
+after(() => envs.forEach((e) => e.cleanup()));
+
+interface H { id: number; kind: string; to_participant: string; prompt: string; status: string; acted_at: string | null }
+
+test('exchange runs to convergence without a relay, forwarding only explicit context', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const task = basicInitiative(e, { profileDir: prof, brief: 'Write the draft. ASSUME-PRIVATE-42: retries are per request.' });
+  e.cb('plan', task, '--template', 'fakepair', '--reviewer-context', `${e.repo}/spec.md`);
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  const hs = rows<H>(e, 'SELECT * FROM handoffs ORDER BY id');
+  assert.deepEqual(hs.map((h) => h.kind), ['first-review', 'findings', 're-review']);
+  assert.ok(hs.every((h) => h.status === 'sent' && h.acted_at), 'every handoff acted on');
+
+  // Demo 2 / walkthrough 20: the reviewer sees the draft and the explicit input, not the author's private assumption.
+  assert.match(hs[0]!.prompt, /spec\.md at [0-9a-f]{12}/);
+  for (const h of hs) assert.doesNotMatch(h.prompt, /ASSUME-PRIVATE-42/);
+  // The revision returns to the same reviewer session, pointed at its prior finding.
+  assert.equal(hs[2]!.to_participant, hs[0]!.to_participant);
+  assert.match(hs[2]!.prompt, /Your earlier findings are in round 1/);
+  const launches = rows<{ n: number }>(e, "SELECT COUNT(*) AS n FROM launches WHERE participant_id = ?", `${task}.reviewer`);
+  assert.equal(launches[0]!.n, 1, 'one reviewer session throughout');
+
+  // Demo 5: converged; nothing further is sent and the initiative stays visible.
+  for (let i = 0; i < 3; i++) {
+    e.cb('tick');
+    sleep(300);
+  }
+  assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 3);
+  const status = e.cb('status');
+  assert.match(status, /review converged at round 3/);
+  assert.match(status, /Goal of demo/);
+  assert.match(e.cb('attention'), /Nothing needs your attention/);
+  // The exact prompt text is inspectable.
+  assert.match(e.cb('handoff', 'show', `H${hs[1]!.id}`), /git review-note --as fake-author --role author --branch feat\/demo --replies-to 1/);
+});
+
+test('a question pauses only its task; the answer resumes the pending exchange', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'task demo\\.2', do: [{ commit: { file: 'other.md', text: 'x\n', message: 'other' } }, { submit: { inputs: [] } }] },
+      ...AUTHOR_STD,
+    ],
+    reviewer: [
+      { match: 'Review request for task demo\\.1', do: [{ ask: 'Should the retry budget apply per request or per operation?' }] },
+      { match: 'answered your question', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'findings', body: 'Findings\n1. budget must be per operation' } }] },
+      { match: 'Review request for task demo\\.2', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
+      { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Resolved.' } }] },
+    ],
+  });
+  const t1 = basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Independent task');
+  e.cb('plan', t1, '--template', 'fakepair');
+  e.cb('plan', 'demo.2', '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', t1);
+  e.cb('start', 'demo.2');
+
+  e.tickUntil(() => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0, 60000);
+  const att = e.cb('attention');
+  assert.match(att, /\[decision\].*demo\.1/);
+  assert.match(att, /Should the retry budget apply per request or per operation\?/);
+  assert.match(att, /callboard answer Q1/);
+  assert.match(att, /tmux attach -t '=cb[0-9a-f]{4}-demo-1-reviewer-L\d+'/);
+
+  // The independent task converges while the question is open.
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.2' AND next = 'converged'").length > 0, 60000);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
+  assert.match(e.cb('status'), /waiting on Yao: Q1/);
+
+  e.cb('answer', 'Q1', 'Per operation.');
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1' AND next = 'converged'").length > 0, 60000);
+  const answer = rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'answer'");
+  assert.equal(answer.length, 1);
+  assert.match(answer[0]!.prompt, /Answer: Per operation\./);
+});

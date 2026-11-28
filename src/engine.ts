@@ -1,0 +1,648 @@
+// One reconciliation pass: ingest signals and hook events, reconcile launches
+// and interrupted deliveries, read every task's thread, predict whose turn it
+// is, and (only for initiatives with delivery on) deliver handoffs.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { readSpool, removeSpool } from './spool.ts';
+import {
+  type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
+  all, one, q, run,
+} from './store.ts';
+import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
+import { predict, predictionKey, signatureProblem, type Assigned, type Prediction, type Turn } from './core/predict.ts';
+import * as P from './core/prompts.ts';
+import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
+import type { TmuxAdapter } from './adapters/tmux.ts';
+import { crashPoint } from './faults.ts';
+
+export interface Ctx {
+  db: DB;
+  adapter: TmuxAdapter;
+  out: (line: string) => void;
+}
+
+const sec = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : Infinity);
+
+export function launchTimeout(db: DB): number {
+  return Number(getSetting(db, 'launch_timeout_s', '60'));
+}
+
+// ---------------------------------------------------------------- spool
+
+export function ingestSpool(c: Ctx): void {
+  for (const { name, data } of readSpool()) {
+    const kind = String(data['kind'] ?? '');
+    try {
+      if (kind === 'hook') ingestHook(c, name, data);
+      else if (kind === 'submit') ingestSubmit(c, name, data);
+      else if (kind === 'ask') ingestAsk(c, name, data);
+      else reject(c, name, `unknown signal kind "${kind}"`, data);
+    } catch (e) {
+      reject(c, name, (e as Error).message, data);
+    }
+    removeSpool(name);
+  }
+}
+
+function reject(c: Ctx, name: string, reason: string, data: Record<string, unknown>): void {
+  run(c.db, 'INSERT OR IGNORE INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)', now(), name, reason, JSON.stringify(data));
+  c.out(`rejected signal ${name}: ${reason}`);
+}
+
+function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
+  const launchId = d['launch'] ? Number(d['launch']) : null;
+  const launch = launchId ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ?', launchId) : undefined;
+  run(
+    c.db,
+    'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    name, String(d['at'] ?? now()), launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''),
+    String(d['event'] ?? ''), (d['session_id'] as string) ?? null,
+    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces: d['nonces'] ?? [] }),
+  );
+}
+
+function resolveParticipant(c: Ctx, task: TaskRow, d: Record<string, unknown>): ParticipantRow | null {
+  const pid = d['participant'] as string | undefined;
+  if (pid) {
+    const p = q.participant(c.db, pid);
+    if (!p) throw new Error(`unknown participant ${pid}`);
+    return p;
+  }
+  const as = d['as'] as string | undefined;
+  if (as) {
+    const p = one<ParticipantRow>(
+      c.db,
+      'SELECT p.* FROM participants p JOIN tasks t ON t.id = p.task_id WHERE t.initiative_id = ? AND p.agent_name = ? ORDER BY p.task_id = ? DESC LIMIT 1',
+      task.initiative_id, as, task.id,
+    );
+    if (!p) throw new Error(`no participant named ${as} in initiative ${task.initiative_id}`);
+    return p;
+  }
+  return null;
+}
+
+function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`submit names unknown task "${d['task']}"`);
+  const by = resolveParticipant(c, task, d);
+  if (by && (by.task_id !== task.id || by.role !== 'author')) {
+    throw new Error(`submit for ${task.id} came from ${by.id}, which is not that task's author`);
+  }
+  const revision = String(d['revision'] ?? '');
+  let commit: string;
+  try {
+    commit = execFileSync('git', ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`], { cwd: task.repo, encoding: 'utf8' }).trim();
+  } catch {
+    throw new Error(`revision "${revision}" does not resolve in ${task.repo}`);
+  }
+  const inputs = (d['inputs'] as string[] | undefined) ?? [];
+  const base = typeof d['cwd'] === 'string' ? (d['cwd'] as string) : task.repo;
+  // An input inside the author's checkout is pinned to the submitted commit,
+  // so the reviewer reads what was submitted, not a later edit.
+  let top = '';
+  try {
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: base, encoding: 'utf8' }).trim();
+  } catch {
+    top = '';
+  }
+  const resolved: string[] = [];
+  const missing: string[] = [];
+  for (const i of inputs) {
+    const abs = resolve(base, i);
+    if (top && abs.startsWith(top + '/')) {
+      const rel = abs.slice(top.length + 1);
+      try {
+        execFileSync('git', ['cat-file', '-e', `${commit}:${rel}`], { cwd: task.repo, stdio: 'ignore' });
+        resolved.push(`${rel} at ${commit.slice(0, 12)} (git show ${commit.slice(0, 12)}:${rel})`);
+      } catch {
+        missing.push(`${rel} (not in commit ${commit.slice(0, 12)})`);
+      }
+    } else if (existsSync(abs)) {
+      resolved.push(abs);
+    } else {
+      missing.push(abs);
+    }
+  }
+  if (missing.length) throw new Error(`submit inputs not found: ${missing.join(', ')}`);
+  const rounds = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const r = run(
+    c.db,
+    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(),
+  );
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)`, { task: task.id, participant: by?.id });
+  c.out(`submission S${r.lastId} recorded for ${task.id}`);
+}
+
+function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`question names unknown task "${d['task']}"`);
+  const text = String(d['text'] ?? '').trim();
+  if (!text) throw new Error('question text is empty');
+  const by = resolveParticipant(c, task, d);
+  const r = run(
+    c.db,
+    "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES (?, ?, ?, 'open', ?)",
+    task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()),
+  );
+  logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}: ${text}`, { task: task.id, participant: by?.id });
+  c.out(`question Q${r.lastId} opened on ${task.id}`);
+}
+
+// ---------------------------------------------------------------- launches
+
+function hookEvidence(db: DB, launchId: number): HookEvidence[] {
+  return all<{ event: string; session_id: string | null; payload: string }>(
+    db, 'SELECT event, session_id, payload FROM hook_events WHERE launch_id = ? ORDER BY at, spool_name', launchId,
+  ).map((r) => {
+    const p = JSON.parse(r.payload) as { transcript_path?: string | null; nonces?: string[] };
+    return { event: r.event, sessionId: r.session_id, transcriptPath: p.transcript_path ?? null, nonces: p.nonces ?? [] };
+  });
+}
+
+/** Look for the session's own record under the profile when hooks are missing. */
+function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: string; how: string } | null {
+  const profile = resolve(p.profile);
+  if (p.harness === 'codex') {
+    // Find a rollout started after the launch whose briefing carries the nonce.
+    const nonce = `[callboard launch L${launch.id}]`;
+    const root = join(profile, 'sessions');
+    const t0 = Date.parse(launch.requested_at) - 60_000;
+    const days = new Set<string>();
+    for (const t of [t0, Date.now()]) {
+      const d = new Date(t);
+      days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
+    }
+    for (const day of days) {
+      if (!existsSync(day)) continue;
+      for (const f of readdirSync(day)) {
+        const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
+        if (!m) continue;
+        const text = readFileSync(join(day, f), 'utf8');
+        if (text.includes(nonce)) return { sessionId: m[1]!, how: `found rollout ${join(day, f)} carrying ${nonce}` };
+      }
+    }
+    return null;
+  }
+  if (!launch.harness_session) return null;
+  const projects = join(profile, 'projects');
+  if (!existsSync(projects)) return null;
+  for (const dir of readdirSync(projects)) {
+    const f = join(projects, dir, `${launch.harness_session}.jsonl`);
+    if (existsSync(f)) return { sessionId: launch.harness_session, how: `found transcript ${f}` };
+  }
+  return null;
+}
+
+function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string, how: string, tag: string | null): void {
+  tx(c.db, () => {
+    run(c.db, "UPDATE launches SET status = 'confirmed', harness_session = ?, resolved_at = ? WHERE id = ?", sessionId, now(), launch.id);
+    run(
+      c.db,
+      "UPDATE participants SET status = 'running', verified = 1, harness_session = ?, adapter_ref = ?, adapter_tag = COALESCE(?, adapter_tag), last_seen_at = ? WHERE id = ?",
+      sessionId, launch.adapter_ref, tag, now(), p.id,
+    );
+    logEvent(c.db, 'launch-confirmed', `L${launch.id} ${p.role} ${p.harness} session ${sessionId}: ${how}`, { task: p.task_id, participant: p.id });
+  });
+  c.out(`launch L${launch.id} confirmed (${p.id})`);
+}
+
+function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string, cause: string, participantStatus: string): void {
+  if (launch.status === status && launch.cause === cause) return;
+  tx(c.db, () => {
+    run(c.db, 'UPDATE launches SET status = ?, cause = ? WHERE id = ?', status, cause, launch.id);
+    run(c.db, 'UPDATE participants SET status = ?, verified = 0 WHERE id = ?', participantStatus, p.id);
+    logEvent(c.db, `launch-${status}`, `L${launch.id} ${p.role} ${p.harness}: ${cause}`, { task: p.task_id, participant: p.id });
+  });
+  c.out(`launch L${launch.id} ${status}: ${cause}`);
+}
+
+function lastLines(screen: string, n = 6): string {
+  return screen.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() && !/^Pane is dead/.test(l)).slice(-n).join(' | ');
+}
+
+export function reconcileLaunches(c: Ctx): void {
+  const open = all<LaunchRow>(c.db, "SELECT * FROM launches WHERE status IN ('requested', 'started', 'unconfirmed', 'ambiguous') ORDER BY id");
+  const timeout = launchTimeout(c.db);
+  for (const launch of open) {
+    const p = q.participant(c.db, launch.participant_id)!;
+    const info = c.adapter.inspect(launch.adapter_ref);
+
+    if (launch.status === 'requested') {
+      // Callboard stopped between asking the adapter and recording the result.
+      if (!info) {
+        setLaunch(c, launch, p, 'failed', 'launch was interrupted before a session started; no session exists', 'failed');
+        continue;
+      }
+      if (info.launchId !== launch.id) {
+        setLaunch(c, launch, p, 'ambiguous', `a session named ${launch.adapter_ref} exists but carries launch ${info.launchId ?? 'none'}`, 'ambiguous');
+        continue;
+      }
+      tx(c.db, () => {
+        run(c.db, "UPDATE launches SET status = 'started', started_at = ? WHERE id = ?", now(), launch.id);
+        run(c.db, 'UPDATE participants SET adapter_ref = ?, adapter_tag = ? WHERE id = ?', launch.adapter_ref, info.tag, p.id);
+        logEvent(c.db, 'launch-reconciled', `L${launch.id}: interrupted launch matched surviving session ${launch.adapter_ref}`, { task: p.task_id, participant: p.id });
+      });
+      c.out(`launch L${launch.id} reconciled with surviving session ${launch.adapter_ref}`);
+      launch.status = 'started';
+    }
+
+    if (!info) {
+      setLaunch(c, launch, p, 'failed', 'session is gone', 'failed');
+      continue;
+    }
+    if (!info.alive) {
+      setLaunch(c, launch, p, 'failed', `harness exited with status ${info.exitStatus ?? '?'}: ${lastLines(info.screen)}`, 'failed');
+      continue;
+    }
+    if (info.launchId !== launch.id) {
+      setLaunch(c, launch, p, 'ambiguous', `session ${launch.adapter_ref} now carries launch ${info.launchId ?? 'none'}`, 'ambiguous');
+      continue;
+    }
+
+    const ev = hookEvidence(c.db, launch.id);
+    const sessions = new Set(ev.filter((e) => e.event === 'SessionStart' && e.sessionId).map((e) => e.sessionId));
+    if (sessions.size > 1) {
+      setLaunch(c, launch, p, 'ambiguous', `launch reported ${sessions.size} different sessions: ${[...sessions].join(', ')}`, 'ambiguous');
+      continue;
+    }
+    const confirmed = confirmStartup(p.harness as HarnessName, p.profile, launch.id, launch.harness_session, ev);
+    if (confirmed && 'mismatch' in confirmed) {
+      setLaunch(c, launch, p, 'ambiguous', confirmed.mismatch, 'ambiguous');
+      continue;
+    }
+    if (confirmed) {
+      confirm(c, launch, p, confirmed.sessionId, confirmed.how, info.tag);
+      continue;
+    }
+    const age = sec(launch.started_at ?? launch.requested_at);
+    if (launch.status === 'unconfirmed') {
+      // Startup acknowledgment is overdue; reconcile with the harness's own records.
+      const found = scanForSession(p, launch);
+      if (found) confirm(c, launch, p, found.sessionId, `${found.how} (startup acknowledgment was missing)`, info.tag);
+      continue;
+    }
+    if (age > timeout) {
+      const screen = c.adapter.screenLooksIdle(info);
+      const why = screen.idle ? 'no startup confirmation' : `no startup confirmation; ${screen.why}`;
+      setLaunch(c, launch, p, 'unconfirmed', `${why} after ${Math.round(age)}s (limit ${timeout}s)`, 'unconfirmed');
+    }
+  }
+}
+
+// ---------------------------------------------------------------- participant state
+
+const CLAUDE_STATE: Record<string, string> = {
+  SessionStart: 'idle',
+  UserPromptSubmit: 'working',
+  PreToolUse: 'working',
+  PostToolUse: 'working',
+  PermissionRequest: 'permission',
+  Stop: 'idle',
+  delivered: 'working',
+};
+
+export function eventState(db: DB, p: ParticipantRow): { state: string; at: string | null } {
+  const launch = q.latestLaunch(db, p.id);
+  if (!launch) return { state: 'unknown', at: null };
+  const rows = all<{ event: string; at: string; payload: string }>(
+    db, 'SELECT event, at, payload FROM hook_events WHERE launch_id = ? ORDER BY at, spool_name', launch.id,
+  );
+  let state = 'unknown';
+  let at: string | null = null;
+  for (const r of rows) {
+    let s: string | undefined;
+    if (p.harness === 'codex') {
+      s = r.event === 'agent-turn-complete' ? 'idle' : r.event === 'approval-requested' ? 'permission' : r.event === 'delivered' ? 'working' : undefined;
+    } else if (r.event === 'Notification') {
+      const t = (JSON.parse(r.payload) as { notification_type?: string }).notification_type;
+      s = t === 'permission_prompt' ? 'permission' : t === 'idle_prompt' ? 'idle' : undefined;
+    } else {
+      s = CLAUDE_STATE[r.event];
+    }
+    if (s) {
+      state = s;
+      at = r.at;
+    }
+  }
+  return { state, at };
+}
+
+export function refreshParticipants(c: Ctx): void {
+  const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status IN ('running', 'offline')");
+  for (const p of parts) {
+    const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
+    let state: string;
+    let status = p.status;
+    if (!info || info.tag !== p.adapter_tag) {
+      state = 'exited';
+      status = 'offline';
+    } else if (!info.alive) {
+      state = 'exited';
+      status = 'offline';
+    } else {
+      const ev = eventState(c.db, p);
+      const screen = c.adapter.screenLooksIdle(info);
+      state = ev.state;
+      if (!screen.idle && /dialog|permission/.test(screen.why)) state = 'permission';
+      else if (!screen.idle && /working/.test(screen.why)) state = 'working';
+      status = 'running';
+    }
+    if (state !== p.state || status !== p.status) {
+      run(c.db, 'UPDATE participants SET state = ?, status = ?, state_at = ?, last_seen_at = CASE WHEN ? = \'exited\' THEN last_seen_at ELSE ? END WHERE id = ?',
+        state, status, now(), state, now(), p.id);
+      if (status !== p.status) logEvent(c.db, `participant-${status}`, `${p.id} is ${status}`, { task: p.task_id, participant: p.id });
+    } else if (status === 'running') {
+      run(c.db, 'UPDATE participants SET last_seen_at = ? WHERE id = ?', now(), p.id);
+    }
+  }
+}
+
+/** Every check that must pass before Callboard types into a session. */
+export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: string } {
+  if (p.status === 'external') return { ok: false, why: `${p.agent_name} was not launched by Callboard; relay by hand` };
+  if (p.status !== 'running') return { ok: false, why: `${p.agent_name} is ${p.status}` };
+  if (!p.verified || !p.harness_session) return { ok: false, why: `${p.agent_name} is not verified` };
+  const launch = q.latestLaunch(c.db, p.id);
+  if (!launch || launch.status !== 'confirmed' || launch.adapter_ref !== p.adapter_ref) return { ok: false, why: `${p.agent_name} has no confirmed launch` };
+  const ev = eventState(c.db, p);
+  if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
+  const settled = c.adapter.settledIdle(p.adapter_ref!);
+  if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
+  if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
+  if (!settled.idle) return { ok: false, why: `${p.agent_name}: ${settled.why}` };
+  return { ok: true, why: 'idle at input' };
+}
+
+// ---------------------------------------------------------------- tasks
+
+function assigned(p: ParticipantRow | undefined): Assigned | null {
+  return p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null;
+}
+
+export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
+  const ini = q.initiative(db, t.initiative_id)!;
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief };
+}
+
+export function partCtx(p: ParticipantRow): P.PartCtx {
+  return { role: p.role, agentName: p.agent_name, worktree: p.worktree, context: JSON.parse(p.context_json) as string[] };
+}
+
+function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
+  for (const r of rounds) {
+    const prev = one<{ hash: string }>(c.db, 'SELECT hash FROM rounds WHERE task_id = ? AND n = ?', task.id, r.n);
+    if (!prev) {
+      run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now());
+      logEvent(c.db, 'round', `round ${r.n} by ${r.agent} as ${r.role}${r.verdict ? ` (verdict ${r.verdict})` : ''} at ${r.commit.slice(0, 10)}`, { task: task.id });
+    } else if (prev.hash !== r.hash) {
+      logEvent(c.db, 'round-changed', `round ${r.n} content changed after Callboard first read it`, { task: task.id });
+      run(c.db, 'UPDATE rounds SET hash = ? WHERE task_id = ? AND n = ?', r.hash, task.id, r.n);
+    }
+  }
+}
+
+export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[] } {
+  const bridge = bridgeVersion(task.repo);
+  const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
+  for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
+    const r = rounds.find((x) => x.n === o.n);
+    if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
+  }
+  const parts = q.participantsOf(c.db, task.id);
+  const sub = q.latestSubmission(c.db, task.id);
+  const prediction = predict({
+    rounds,
+    author: assigned(parts.find((p) => p.role === 'author')),
+    reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
+    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
+    openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
+    cap: task.cap ?? undefined,
+  });
+  return { rounds, prediction, bridge, parts };
+}
+
+function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number): void {
+  const key = predictionKey(p);
+  const last = q.lastPrediction(c.db, task.id);
+  if (last && last.key === key) return;
+  const target = p.next === 'author' || p.next === 'reviewer' ? p.target : null;
+  const r = run(c.db, 'INSERT INTO predictions (task_id, at, rounds, next, agent, profile, reason, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, now(), rounds, p.next, target?.agentName ?? null, target?.profile ?? null, p.reason, key);
+  c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
+}
+
+export function describePrediction(p: Prediction): string {
+  if (p.next === 'author' || p.next === 'reviewer') {
+    const who = p.target ? `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})` : p.next;
+    return p.trigger ? `${who}'s turn: ${p.reason}` : `${who} is working: ${p.reason}`;
+  }
+  if (p.next === 'converged') return `nobody, the review has converged: ${p.reason}`;
+  return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
+}
+
+function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[]): string {
+  const t = taskCtx(c.db, task);
+  const pc = partCtx(target);
+  if (p.kind === 'findings') {
+    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+  }
+  const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
+  if (p.kind === 'first-review' && !p.round) {
+    const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission!.id)!;
+    return P.firstReviewPrompt(t, pc, { id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note });
+  }
+  const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
+  const commit = p.round ? p.round.commit : p.submission!.commit;
+  return P.reReviewPrompt(t, pc, {
+    id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
+    author: p.round?.agent ?? 'the author', inputs,
+  });
+}
+
+function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
+  if (p.next !== 'author' && p.next !== 'reviewer') return;
+  if (!p.trigger || !p.target) return;
+  const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
+  if (existing) return;
+  const target = q.participant(c.db, p.target.participantId)!;
+  let hold: string | null = null;
+  if (p.kind === 'first-review' && !p.submission) hold = 'the first review needs an explicit author submission (callboard submit)';
+  tx(c.db, () => {
+    const r = run(c.db,
+      `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, round_hash, prompt, status, hold_reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
+      task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, rounds.length,
+      p.round?.commit ?? p.submission?.commit ?? null, p.round?.hash ?? null, hold, now());
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
+    logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
+  });
+}
+
+function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
+  const answered = all<{ id: number; raised_by: string | null; text: string; answer: string }>(c.db,
+    "SELECT id, raised_by, text, answer FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
+  for (const qn of answered) {
+    const key = `answer:Q${qn.id}`;
+    if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
+    const target = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
+    if (!target) continue; // External asker: the developer replies in that terminal.
+    tx(c.db, () => {
+      const r = run(c.db,
+        `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
+         VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, rounds.length, now());
+      run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
+        P.answerPrompt(taskCtx(c.db, task), { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer }), r.lastId);
+      logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
+    });
+  }
+}
+
+/** Evidence that a handoff reached its recipient, strongest first. */
+export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
+  const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
+  if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
+  const task = q.task(c.db, h.task_id)!;
+  if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+    return `read: ${target.agent_name}'s read position passed round ${h.round}`;
+  }
+  const nonce = P.handoffNonce(h.id);
+  const launch = q.latestLaunch(c.db, target.id);
+  if (launch) {
+    const ev = all<{ payload: string; event: string }>(c.db, 'SELECT payload, event FROM hook_events WHERE launch_id = ?', launch.id);
+    if (ev.some((e) => e.event !== 'delivered' && ((JSON.parse(e.payload) as { nonces?: string[] }).nonces ?? []).includes(nonce))) {
+      return `received: the harness reported a prompt carrying ${nonce}`;
+    }
+  }
+  const transcript = transcriptFor(target);
+  if (transcript && readFileSync(transcript, 'utf8').includes(nonce)) return `received: ${nonce} is in ${transcript}`;
+  return null;
+}
+
+function transcriptFor(p: ParticipantRow): string | null {
+  if (!p.harness_session) return null;
+  const profile = resolve(p.profile);
+  if (p.harness === 'codex') return findCodexRollout(profile, p.harness_session);
+  const projects = join(profile, 'projects');
+  if (!existsSync(projects)) return null;
+  for (const d of readdirSync(projects)) {
+    const f = join(projects, d, `${p.harness_session}.jsonl`);
+    if (existsSync(f)) return f;
+  }
+  return null;
+}
+
+/** A handoff left in 'sending' means Callboard stopped mid-delivery. */
+function reconcileSending(c: Ctx, task: TaskRow, rounds: Round[]): void {
+  for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sending'", task.id)) {
+    const target = q.participant(c.db, h.to_participant)!;
+    const ev = deliveryEvidence(c, h, target, rounds);
+    if (ev) {
+      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, ?), hold_reason = NULL WHERE id = ?", now(), h.id);
+      logEvent(c.db, 'handoff-reconciled', `H${h.id} delivery confirmed after interruption (${ev})`, { task: task.id, participant: target.id });
+      c.out(`H${h.id} reconciled as delivered: ${ev}`);
+    } else {
+      run(c.db, "UPDATE handoffs SET status = 'uncertain', hold_reason = ? WHERE id = ?",
+        'Callboard stopped while sending; no evidence the prompt arrived. Resolve with: callboard handoff resolve H' + h.id + ' --delivered|--resend', h.id);
+      logEvent(c.db, 'handoff-uncertain', `H${h.id} delivery uncertain after interruption`, { task: task.id, participant: target.id });
+      c.out(`H${h.id} delivery uncertain; shown in attention`);
+    }
+  }
+}
+
+function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
+  for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
+    const target = q.participant(c.db, h.to_participant)!;
+    if (h.kind === 'answer') continue;
+    const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
+    if (acted) {
+      run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
+      logEvent(c.db, 'handoff-acted', `H${h.id} acted on: ${target.agent_name} signed round ${acted.n}`, { task: task.id, participant: target.id });
+      continue;
+    }
+    if (!h.read_at && h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+      run(c.db, 'UPDATE handoffs SET read_at = ? WHERE id = ?', now(), h.id);
+      logEvent(c.db, 'handoff-read', `H${h.id} read: ${target.agent_name} passed round ${h.round}`, { task: task.id, participant: target.id });
+    }
+  }
+}
+
+function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
+  if (h.hold_reason === why) return;
+  run(c.db, 'UPDATE handoffs SET hold_reason = ? WHERE id = ?', why, h.id);
+  if (why) logEvent(c.db, 'handoff-held', `H${h.id} held: ${why}`, { task: h.task_id, participant: h.to_participant });
+}
+
+function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
+  const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id);
+  const openQ = q.openQuestions(c.db, task.id);
+  for (const h of pending) {
+    // A pending review handoff that the thread has moved past is obsolete.
+    const current = p.next === 'author' || p.next === 'reviewer' ? p.trigger : null;
+    if (h.kind !== 'answer' && h.trigger_key !== current) {
+      if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
+        setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
+        continue;
+      }
+      run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${describePrediction(p)}`, h.id);
+      logEvent(c.db, 'handoff-cancelled', `H${h.id} cancelled; the thread moved on`, { task: task.id });
+      continue;
+    }
+    if (h.hold_reason && h.hold_reason.startsWith('the first review needs')) continue;
+    const target = q.participant(c.db, h.to_participant)!;
+    const d = deliverable(c, target);
+    if (!d.ok) {
+      setHold(c, h, `waiting: ${d.why}`);
+      continue;
+    }
+    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ? WHERE id = ?", now(), h.id);
+    const res = c.adapter.deliver(target.adapter_ref!, h.prompt);
+    crashPoint('after-send', target.role);
+    if (!res.accepted) {
+      run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
+      continue;
+    }
+    tx(c.db, () => {
+      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", now(), h.id);
+      const launch = q.latestLaunch(c.db, target.id)!;
+      run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
+        `delivered-H${h.id}`, now(), launch.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
+      run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", now(), target.id);
+      logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
+    });
+    c.out(`H${h.id} sent to ${target.agent_name}`);
+  }
+}
+
+export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
+  const snap = taskSnapshot(c, task);
+  recordRounds(c, task, snap.rounds);
+  reconcileSending(c, task, snap.rounds);
+  trackProgress(c, task, snap.rounds);
+  recordPrediction(c, task, snap.prediction, snap.rounds.length);
+  if (!delivery) return;
+  ensureHandoff(c, task, snap.prediction, snap.rounds);
+  ensureAnswerHandoffs(c, task, snap.rounds);
+  deliverPending(c, task, snap.prediction);
+}
+
+export function tick(c: Ctx): void {
+  ingestSpool(c);
+  reconcileLaunches(c);
+  refreshParticipants(c);
+  for (const ini of all<{ id: string; delivery: number }>(c.db, "SELECT id, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")) {
+    for (const task of q.tasksOf(c.db, ini.id)) {
+      try {
+        processTask(c, task, ini.delivery === 1);
+      } catch (e) {
+        logEvent(c.db, 'error', (e as Error).message, { task: task.id });
+        c.out(`error on ${task.id}: ${(e as Error).message}`);
+      }
+    }
+  }
+}
+
+export { signatureProblem };

@@ -1,0 +1,160 @@
+// Demos 1 and 4; walkthroughs 1, 15, 21, 22 and 23.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, type Env } from './helpers.ts';
+
+const envs: Env[] = [];
+after(() => envs.forEach((e) => e.cleanup()));
+
+interface L { id: number; participant_id: string; status: string; cause: string | null; adapter_ref: string }
+
+test('preview starts nothing, roles can be reversed, a missing profile blocks without fallback', () => {
+  const e = setup();
+  envs.push(e);
+  const acmeClaude = join(e.dir, 'acme-claude');
+  const acmeCodex = join(e.dir, 'acme-codex');
+  mkdirSync(acmeClaude);
+  mkdirSync(acmeCodex);
+  e.cb('client', 'set', 'acme', '--claude', acmeClaude, '--codex', acmeCodex);
+  e.cb('client', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex);
+  e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One', '--repo', e.repo);
+  e.cb('initiative', 'add', 'two', '--client', 'acme', '--name', 'Two', '--repo', e.repo);
+  e.cb('initiative', 'add', 'three', '--client', 'ghost', '--name', 'Three', '--repo', e.repo);
+  e.cb('task', 'add', 'one', '--repo', e.repo, '--branch', 'feat/one');
+  e.cb('task', 'add', 'two', '--repo', e.repo, '--branch', 'feat/two');
+  e.cb('task', 'add', 'three', '--repo', e.repo, '--branch', 'feat/three');
+
+  const p1 = e.cb('plan', 'one.1', '--reviewer-model', 'gpt-test');
+  const p2 = e.cb('plan', 'two.1', '--swap');
+  assert.match(p1, /AUTHOR[\s\S]*harness\s+claude[\s\S]*REVIEWER[\s\S]*harness\s+codex/);
+  assert.match(p2, /AUTHOR[\s\S]*harness\s+codex[\s\S]*REVIEWER[\s\S]*harness\s+claude/);
+  for (const f of ['harness', 'model', 'permission mode', 'worktree', 'agent name', 'client profile', 'command']) assert.match(p1, new RegExp(f));
+  assert.match(p1, /model\s+gpt-test/);
+  assert.match(p1, new RegExp(`CLAUDE_CONFIG_DIR=${acmeClaude}`));
+  assert.match(p1, new RegExp(`CODEX_HOME=${acmeCodex}`));
+  assert.equal(e.sessions().length, 0, 'previewing starts zero sessions');
+
+  // Missing client profile: blocked, called out, and no other profile used.
+  const p3 = e.cb('plan', 'three.1');
+  assert.match(p3, /client profile\s+BLOCKED: profile directory .*no-such-profile.* does not exist/);
+  const att = e.cb('attention');
+  assert.match(att, /\[profile\].*three\.1[\s\S]*No other profile will be used/);
+  const start = e.cb('start', 'three.1');
+  assert.match(start, /three\.1\.author: blocked: profile directory/);
+  assert.equal(e.sessions().filter((s) => s.includes('three')).length, 1, 'only the codex reviewer, which has a valid binding, starts');
+  const authorLaunches = rows(e, "SELECT 1 FROM launches WHERE participant_id = 'three.1.author'");
+  assert.equal(authorLaunches.length, 0);
+});
+
+test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {
+    author: [{ match: 'You are the author', do: [{ sleep: 6000 }, { commit: { file: 'draft.md', text: 'v1\n', message: 'draft' } }, { submit: { inputs: [] } }] }, AUTHOR_STD[1]],
+    reviewer: REVIEWER_STD,
+  });
+  writeFileSync(join(prof, 'reviewer.fail'), 'error: model "bogus" is not available for this account');
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  // Both launches requested by one Start, before any draft exists.
+  assert.equal(rows(e, 'SELECT 1 FROM launches').length, 2);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM launches WHERE status = 'failed'").length > 0, 20000);
+  assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 0, 'the author is still working');
+  const att = e.cb('attention');
+  assert.match(att, /\[launch-failed\] Initiative demo · demo\.1/);
+  assert.match(att, /reviewer fake-reviewer \(fake, profile .*profile-acme\)/);
+  assert.match(att, /model "bogus" is not available/);
+  assert.match(att, /callboard retry demo\.1\.reviewer/);
+
+  rmSync(join(prof, 'reviewer.fail'));
+  assert.match(e.cb('retry', 'demo.1.reviewer'), /started/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  assert.doesNotMatch(e.cb('attention'), /launch-failed/);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.author'").length, 1, 'author untouched');
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+});
+
+test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  writeFileSync(join(prof, 'reviewer.drop'), 'SessionStart');
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'launch-timeout', '3');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length > 0, 20000);
+  assert.match(e.cb('log', task), /launch-unconfirmed .*no startup confirmation after \d+s \(limit 3s\)/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  assert.match(e.cb('log', task), /startup acknowledgment was missing/);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.reviewer'").length, 1);
+  assert.equal(e.sessions().filter((s) => s.includes('reviewer')).length, 1);
+});
+
+test('interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  const r = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-launch', CALLBOARD_CRASH_ROLE: 'reviewer' }, 'start', task);
+  assert.equal(r.status, 70);
+  assert.match(r.out, /simulated interruption at after-launch \(reviewer\)/);
+  assert.equal(rows<L>(e, "SELECT * FROM launches WHERE participant_id = 'demo.1.reviewer'")[0]!.status, 'requested');
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2, 20000);
+  assert.match(e.cb('log', task), /interrupted launch matched surviving session/);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.reviewer'").length, 1);
+  assert.equal(e.sessions().filter((s) => s.includes('reviewer')).length, 1);
+
+  // Ambiguous: a second task whose surviving session carries different evidence.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/amb');
+  e.cb('plan', 'demo.2', '--template', 'fakepair');
+  const r2 = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-launch', CALLBOARD_CRASH_ROLE: 'reviewer' }, 'start', 'demo.2');
+  assert.equal(r2.status, 70);
+  const l = rows<L>(e, "SELECT * FROM launches WHERE participant_id = 'demo.2.reviewer'")[0]!;
+  execFileSync('tmux', ['set-option', '-t', l.adapter_ref, '@callboard_launch', '999']);
+  e.cb('tick');
+  assert.equal(rows<L>(e, 'SELECT * FROM launches WHERE id = ?', l.id)[0]!.status, 'ambiguous');
+  const att = e.cb('attention');
+  assert.match(att, /\[launch-ambiguous\].*demo\.2/);
+  assert.match(att, /carries launch 999/);
+  assert.match(e.cb('retry', 'demo.2.reviewer'), /refused: launch L\d+ is ambiguous/);
+});
+
+test('template on two clients, reversed, partial second launch reuses its author', () => {
+  const e = setup();
+  envs.push(e);
+  const pa = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const pb = e.profile('bolt', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
+  e.cb('client', 'set', 'acme', '--fake', pa);
+  e.cb('client', 'set', 'bolt', '--fake', pb);
+  e.cb('initiative', 'add', 'a', '--client', 'acme', '--name', 'A', '--repo', e.repo);
+  e.cb('initiative', 'add', 'b', '--client', 'bolt', '--name', 'B', '--repo', e.repo);
+  e.cb('task', 'add', 'a', '--repo', e.repo, '--branch', 'feat/a');
+  e.cb('task', 'add', 'b', '--repo', e.repo, '--branch', 'feat/b');
+  assert.match(e.cb('plan', 'a.1', '--template', 'fakepair'), new RegExp(`FAKE_PROFILE=${pa}`));
+  const planB = e.cb('plan', 'b.1', '--template', 'fakepair', '--swap');
+  assert.match(planB, new RegExp(`FAKE_PROFILE=${pb}`));
+  assert.doesNotMatch(planB, new RegExp(pa));
+  assert.equal(e.sessions().length, 0);
+  e.cb('start', 'a.1');
+  const r = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-launch', CALLBOARD_CRASH_ROLE: 'author' }, 'start', 'b.1');
+  assert.equal(r.status, 70);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'b.1.author' AND status = 'running'").length > 0, 20000);
+  assert.equal(rows(e, "SELECT status FROM participants WHERE id = 'b.1.reviewer'").map((x) => (x as { status: string }).status)[0], 'planned');
+  const again = e.cb('start', 'b.1');
+  assert.match(again, /b\.1\.author: kept existing running participant/);
+  assert.match(again, /b\.1\.reviewer: started/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 4, 20000);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'b.1.author'").length, 1);
+  const parts = rows<{ id: string; profile: string; verified: number }>(e, 'SELECT id, profile, verified FROM participants ORDER BY id');
+  for (const p of parts) assert.equal(p.profile, p.id.startsWith('a.') ? pa : pb);
+  assert.ok(parts.every((p) => p.verified === 1));
+  spawnSync('true');
+});

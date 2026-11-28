@@ -1,0 +1,199 @@
+// How each harness is launched under a profile and how Callboard confirms,
+// from evidence the harness itself produced, which session and profile it is.
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { LaunchCommand } from './types.ts';
+
+export type HarnessName = 'claude' | 'codex' | 'fake';
+export const HARNESSES: HarnessName[] = ['claude', 'codex', 'fake'];
+
+export interface LaunchSpec {
+  launchId: number;
+  participantId: string;
+  taskId: string;
+  harness: HarnessName;
+  model: string;
+  permissionMode: string;
+  worktree: string;
+  repoRoot: string;
+  profile: string;
+  /** Pre-assigned harness session id where the harness accepts one. */
+  sessionId: string | null;
+  briefing: string;
+  callboardBin: string;
+  callboardHome: string;
+}
+
+/** Environment variables that must never leak from the launching shell. */
+const SCRUB = [
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CLAUDE_CODE_SSE_PORT',
+  'CODEX_THREAD_ID',
+  'CODEX_SANDBOX',
+  'CODEX_SANDBOX_NETWORK_DISABLED',
+  'FAKE_PROFILE',
+];
+
+const DEFAULT_CLAUDE = join(homedir(), '.claude');
+
+export function profileEnvVar(h: HarnessName): string {
+  return h === 'claude' ? 'CLAUDE_CONFIG_DIR' : h === 'codex' ? 'CODEX_HOME' : 'FAKE_PROFILE';
+}
+
+/**
+ * How the profile is selected. Claude Code's default profile must be selected
+ * by leaving CLAUDE_CONFIG_DIR unset: when the variable is set, even to
+ * ~/.claude, Claude reads ~/.claude/.claude.json instead of ~/.claude.json and
+ * starts as a fresh install (observed with 2.1.332).
+ */
+export function profileSelection(h: HarnessName, profile: string): { env: Record<string, string>; describe: string } {
+  const p = resolve(profile);
+  if (h === 'claude' && p === DEFAULT_CLAUDE) {
+    return { env: {}, describe: `${p} (Claude default: CLAUDE_CONFIG_DIR unset)` };
+  }
+  return { env: { [profileEnvVar(h)]: p }, describe: `${p} (${profileEnvVar(h)}=${p})` };
+}
+
+export function launchNonce(launchId: number): string {
+  return `[callboard launch L${launchId}]`;
+}
+
+export function buildLaunch(spec: LaunchSpec): LaunchCommand {
+  const sel = profileSelection(spec.harness, spec.profile);
+  const env: Record<string, string> = {
+    ...sel.env,
+    CALLBOARD_HOME: spec.callboardHome,
+    CALLBOARD_PARTICIPANT: spec.participantId,
+    CALLBOARD_TASK: spec.taskId,
+    CALLBOARD_LAUNCH: String(spec.launchId),
+    PATH: `${resolve(spec.callboardBin, '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
+  };
+  const hook = (h: string) => [spec.callboardBin, 'hook', h, '--launch', String(spec.launchId)];
+  const spool = join(spec.callboardHome, 'spool');
+  const briefing = `${launchNonce(spec.launchId)}\n${spec.briefing}`;
+
+  if (spec.harness === 'claude') {
+    const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification', 'Stop'];
+    const hooks: Record<string, unknown> = {};
+    for (const e of events) {
+      hooks[e] = [{ hooks: [{ type: 'command', command: hook('claude').map(shq).join(' ') }] }];
+    }
+    const argv = ['claude', '--settings', JSON.stringify({ hooks }), '--add-dir', spool];
+    if (spec.sessionId) argv.push('--session-id', spec.sessionId);
+    if (spec.model) argv.push('--model', spec.model);
+    if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
+    argv.push(briefing);
+    return { argv, env, unset: SCRUB, cwd: spec.worktree };
+  }
+
+  if (spec.harness === 'codex') {
+    const argv = [
+      'codex',
+      // Trust is scoped to this launch; Codex otherwise stops at a trust
+      // dialog for every new worktree of the repo.
+      '-c', `projects={${JSON.stringify(spec.repoRoot)}={trust_level="trusted"}}`,
+      '-c', `notify=${JSON.stringify(hook('codex'))}`,
+      '--add-dir', spool,
+    ];
+    if (spec.model) argv.push('-m', spec.model);
+    if (spec.permissionMode) argv.push(...codexPermission(spec.permissionMode));
+    argv.push(briefing);
+    return { argv, env, unset: SCRUB, cwd: spec.worktree };
+  }
+
+  // Fake harness for tests: a scripted TUI stand-in.
+  const fake = resolve(import.meta.dirname, '..', '..', 'test', 'fake-agent.ts');
+  const argv = ['node', '--disable-warning=ExperimentalWarning', fake, '--launch', String(spec.launchId)];
+  if (spec.sessionId) argv.push('--session-id', spec.sessionId);
+  argv.push(briefing);
+  return { argv, env, unset: SCRUB, cwd: spec.worktree };
+}
+
+function codexPermission(mode: string): string[] {
+  // Accept either a sandbox name or "sandbox/approval", e.g. workspace-write/on-request.
+  const [sandbox, approval] = mode.split('/');
+  const out: string[] = [];
+  if (sandbox) out.push('-s', sandbox);
+  if (approval) out.push('-a', approval);
+  return out;
+}
+
+function shq(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+export interface HookEvidence {
+  event: string;
+  sessionId: string | null;
+  transcriptPath: string | null;
+  nonces: string[];
+}
+
+/**
+ * Startup confirmation from the harness's own evidence. Returns the harness
+ * session id and a description of how the profile was confirmed, or null.
+ */
+export function confirmStartup(
+  harness: HarnessName,
+  profile: string,
+  launchId: number,
+  expectedSession: string | null,
+  events: HookEvidence[],
+): { sessionId: string; how: string } | { mismatch: string } | null {
+  const p = resolve(profile);
+  if (harness === 'claude' || harness === 'fake') {
+    const start = events.find((e) => e.event === 'SessionStart' && e.sessionId);
+    if (!start) return null;
+    if (expectedSession && start.sessionId !== expectedSession) {
+      return { mismatch: `harness reported session ${start.sessionId}, expected ${expectedSession}` };
+    }
+    if (!start.transcriptPath || !start.transcriptPath.startsWith(p + '/')) {
+      return { mismatch: `harness transcript ${start.transcriptPath ?? '(none)'} is not under profile ${p}` };
+    }
+    return { sessionId: start.sessionId!, how: `harness wrote transcript ${start.transcriptPath}` };
+  }
+  // Codex: the briefing turn completes with our launch nonce; the rollout
+  // for that thread must live under CODEX_HOME.
+  const nonce = launchNonce(launchId);
+  const done = events.find((e) => e.event === 'agent-turn-complete' && e.sessionId && e.nonces.includes(nonce));
+  if (!done) return null;
+  const rollout = findCodexRollout(p, done.sessionId!);
+  if (!rollout) return { mismatch: `no rollout for thread ${done.sessionId} under ${p}/sessions` };
+  return { sessionId: done.sessionId!, how: `harness wrote rollout ${rollout}` };
+}
+
+export function findCodexRollout(codexHome: string, threadId: string): string | null {
+  const root = join(codexHome, 'sessions');
+  if (!existsSync(root)) return null;
+  // sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl; newest days first.
+  const walk = (dir: string, depth: number): string | null => {
+    let names: string[];
+    try {
+      names = readdirSync(dir).sort().reverse();
+    } catch {
+      return null;
+    }
+    for (const n of names) {
+      const full = join(dir, n);
+      if (depth < 3) {
+        if (statSync(full).isDirectory()) {
+          const hit = walk(full, depth + 1);
+          if (hit) return hit;
+        }
+      } else if (n.endsWith(`${threadId}.jsonl`)) {
+        return full;
+      }
+    }
+    return null;
+  };
+  return walk(root, 0);
+}
+
+/** Prompt nonces found in a hook payload, without storing the prompt text. */
+export function extractNonces(text: string): string[] {
+  return [...text.matchAll(/\[callboard (?:launch L\d+|handoff H\d+)\]/g)].map((m) => m[0]);
+}

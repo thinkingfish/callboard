@@ -1,0 +1,163 @@
+// Decides whose turn it is on one task from the thread, the role assignment,
+// and the explicit signals Callboard holds. Pure: no I/O.
+import type { Round } from './thread.ts';
+
+export const REVIEWER_ROUND_CAP = 5;
+
+export interface Assigned {
+  participantId: string;
+  agentName: string;
+  profile: string;
+  harness: string;
+}
+
+export interface SubmissionRef {
+  id: number;
+  revision: string;
+  commit: string;
+  roundsBefore: number;
+}
+
+export interface PredictInput {
+  rounds: Round[];
+  author: Assigned | null;
+  reviewer: Assigned | null;
+  /** Latest explicit author submission, if any. */
+  submission: SubmissionRef | null;
+  /** Open human questions on this task. */
+  openQuestions: { id: number; text: string }[];
+  cap?: number;
+}
+
+export type HoldWhy =
+  | 'question'
+  | 'no-verdict'
+  | 'signature-mismatch'
+  | 'round-cap'
+  | 'missing-role'
+  | 'after-convergence';
+
+interface TurnFields {
+  /** Event that makes it this participant's turn; null while the author works unprompted. */
+  trigger: string | null;
+  kind: 'first-review' | 're-review' | 'findings' | null;
+  target: Assigned | null;
+  round: Round | null;
+  submission: SubmissionRef | null;
+  reason: string;
+}
+
+export type Turn = (TurnFields & { next: 'author' }) | (TurnFields & { next: 'reviewer' });
+
+export type Prediction =
+  | Turn
+  | { next: 'converged'; round: Round; reason: string }
+  | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string };
+
+function hold(why: HoldWhy, round: Round | null, reason: string): Prediction {
+  return { next: 'waiting-on-yao', why, round, reason };
+}
+
+/** Checks a round's signature against the assignment for its claimed role. */
+export function signatureProblem(r: Round, author: Assigned | null, reviewer: Assigned | null): string | null {
+  if (r.role !== 'author' && r.role !== 'reviewer') return `round ${r.n} has unknown role "${r.role}"`;
+  const expected = r.role === 'author' ? author : reviewer;
+  if (!expected) return `round ${r.n} is signed as ${r.role} but no ${r.role} is assigned`;
+  if (r.agent !== expected.agentName) {
+    const other = r.role === 'author' ? reviewer : author;
+    const swapped = other && other.agentName === r.agent ? ` (${r.agent} is assigned as ${r.role === 'author' ? 'reviewer' : 'author'})` : '';
+    return `round ${r.n} is signed by ${r.agent} as ${r.role}, but the assigned ${r.role} is ${expected.agentName}${swapped}`;
+  }
+  return null;
+}
+
+export function predict(input: PredictInput): Prediction {
+  const { rounds, author, reviewer, submission } = input;
+  const cap = input.cap ?? REVIEWER_ROUND_CAP;
+  const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
+
+  if (input.openQuestions.length > 0) {
+    const q = input.openQuestions[0]!;
+    return hold('question', last, `question Q${q.id} is open: ${q.text}`);
+  }
+
+  // A submission newer than every round is the latest event.
+  const submissionIsLatest = submission !== null && submission.roundsBefore >= rounds.length;
+
+  if (!last || (submissionIsLatest && last.role !== 'author')) {
+    if (!submission || !submissionIsLatest) {
+      return {
+        next: 'author',
+        trigger: null,
+        kind: null,
+        target: author,
+        round: null,
+        submission: null,
+        reason: 'no submission yet; the author is working',
+      };
+    }
+    // A new explicit submission after a reviewer round (even a converged one)
+    // asks for review of that revision.
+    if (!reviewer) return hold('missing-role', last, `revision ${submission.revision} is submitted but no reviewer is assigned`);
+    const first = !rounds.some((r) => r.role === 'reviewer');
+    return {
+      next: 'reviewer',
+      trigger: `submission:${submission.id}`,
+      kind: first ? 'first-review' : 're-review',
+      target: reviewer,
+      round: null,
+      submission,
+      reason: `author submitted ${submission.revision} for review`,
+    };
+  }
+
+  const problem = signatureProblem(last, author, reviewer);
+  if (problem) return hold('signature-mismatch', last, problem);
+
+  if (last.role === 'reviewer') {
+    if (last.verdict === null) {
+      return hold('no-verdict', last, `reviewer round ${last.n} has no verdict field; Callboard cannot tell whether it is empty`);
+    }
+    if (last.verdict === 'converged') {
+      return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };
+    }
+    const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
+    if (reviewerRounds >= cap) {
+      return hold('round-cap', last, `${reviewerRounds} reviewer rounds without convergence (cap ${cap})`);
+    }
+    if (!author) return hold('missing-role', last, `reviewer round ${last.n} needs an author but none is assigned`);
+    return {
+      next: 'author',
+      trigger: `round:${last.n}`,
+      kind: 'findings',
+      target: author,
+      round: last,
+      submission: null,
+      reason: `reviewer round ${last.n} has findings`,
+    };
+  }
+
+  // Last round is the author's.
+  const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
+  if (convergedBefore && convergedBefore.verdict === 'converged' && !submissionIsLatest) {
+    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
+  }
+  if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
+  const first = !rounds.some((r) => r.role === 'reviewer');
+  return {
+    next: 'reviewer',
+    trigger: `round:${last.n}`,
+    kind: first ? 'first-review' : 're-review',
+    target: reviewer,
+    round: last,
+    submission: submissionIsLatest ? submission : null,
+    reason: `author round ${last.n} answers the review`,
+  };
+}
+
+/** Short stable key: a prediction is re-recorded only when this changes. */
+export function predictionKey(p: Prediction): string {
+  if (p.next === 'author' || p.next === 'reviewer') return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
+  if (p.next === 'converged') return `converged|${p.round.n}`;
+  return `yao|${p.why}|${p.round?.n ?? 0}`;
+}

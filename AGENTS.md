@@ -1,0 +1,73 @@
+# Working on Callboard
+
+These conventions apply to every agent working in this repo, Claude Code and
+Codex alike. `CLAUDE.md` imports this file, so both harnesses read the same
+text. Change it here, not in a harness-specific copy.
+
+## Stack
+
+- TypeScript run directly by Node ≥ 22.18 through type stripping. There is
+  no build step: `bin/callboard` executes `src/cli.ts`.
+- Use only erasable TypeScript syntax (no `enum`, no parameter properties,
+  no namespaces). `tsconfig.json` enforces this with `erasableSyntaxOnly`.
+- Relative imports name the `.ts` file, for example `./db.ts`.
+- SQLite through the built-in `node:sqlite`. Do not add a native driver.
+- Tests use `node:test`. Keep runtime dependencies at zero; ask before
+  adding one.
+
+## Commands
+
+- `npm run typecheck`: runs `tsc --noEmit`.
+- `npm test`: runs the unit tests and the tmux end-to-end tests. The
+  end-to-end tests use a fake harness and never start Claude or Codex.
+- `npm run check`: runs both. It must pass before you sign an author round.
+
+## Layout
+
+- `src/core/` holds pure workflow logic: thread parsing, turn prediction,
+  and prompt text. It does no I/O beyond reading the thread, and it never
+  imports an adapter.
+- `src/adapters/` holds the runtime adapter (tmux) and the harness
+  definitions (Claude, Codex, and the fake harness used by tests).
+  Workflow state in SQLite refers to sessions only by adapter ref and tag,
+  so replacing the adapter does not invalidate it.
+- `src/engine.ts` is one reconciliation pass (`callboard tick`).
+  `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
+  and attention. `src/cli.ts` holds the commands.
+- `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
+  run in tmux.
+- `bridge/install.sh` installs review-exchange bridge format 3.
+- `docs/` holds the kickoff letter, the requirements, the design notes,
+  and the reports.
+
+## Review exchange
+
+Every Callboard change is reviewed through the review-exchange bridge
+(format 3, installed by `bridge/install.sh`) before it reaches a PR. The
+agent that authors a change does not review it.
+
+- Agent names are assigned by Callboard. Use the `--as` name in your
+  handoff prompt. Without one, ask; do not guess.
+- Reviewers must pass `--verdict converged` (no findings and no open
+  questions) or `--verdict findings` (at least one of either) on every
+  reviewer round. Callboard holds a reviewer round that has no verdict and
+  asks the developer instead of reading the prose.
+- Reviewers work in their own worktree with a detached HEAD, so they pass
+  `--branch <name>` on every bridge command.
+- Read threads with `--peek` whenever you are not the participant whose
+  position should move.
+
+## Signals to Callboard
+
+- `callboard submit --task <task> --revision <rev> [--input <path>]...`:
+  the author submits a revision for review with the named inputs.
+- `callboard ask --task <task> "<question>"`: raise a question that needs
+  the developer's judgment. Callboard never infers one from prose. A
+  reviewer's open questions for the author belong in the review round, not
+  here.
+
+## Commits
+
+- Write commit messages in the imperative mood, with a subject under 72
+  characters.
+- Do not commit the review thread. It lives under `.git/review-feedback/`.

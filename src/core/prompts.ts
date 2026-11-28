@@ -1,0 +1,136 @@
+// Exact text Callboard sends. Every handoff prompt starts with a nonce so the
+// harness's own records can prove whether it arrived.
+
+export interface TaskCtx {
+  taskId: string;
+  title: string;
+  initiative: string;
+  goal: string;
+  branch: string;
+  base: string;
+  brief: string;
+}
+
+export interface PartCtx {
+  role: 'author' | 'reviewer';
+  agentName: string;
+  worktree: string;
+  context: string[];
+}
+
+export function handoffNonce(id: number): string {
+  return `[callboard handoff H${id}]`;
+}
+
+const SIGNALS = (t: TaskCtx) =>
+  `If you need the developer's judgment (not the other agent's), run:\n` +
+  `  callboard ask --task ${t.taskId} "<your question>"\n` +
+  `then stop and wait. Callboard pauses this exchange until the developer answers.`;
+
+export function briefing(t: TaskCtx, p: PartCtx): string {
+  const head =
+    `You are the ${p.role} on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +
+    (t.goal ? `Initiative goal: ${t.goal}\n` : '') +
+    `Branch: ${t.branch} (base ${t.base}). Your worktree: ${p.worktree}\n` +
+    `Your review-exchange name is ${p.agentName}. Pass --as ${p.agentName} to every git review-note and git review-feedback command.\n`;
+  const ctx = p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '';
+  if (p.role === 'author') {
+    return (
+      head +
+      ctx +
+      (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+      `\nWhen a revision is ready for review, commit it and run:\n` +
+      `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
+      `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
+      `When review findings arrive, Callboard will prompt you here. Answer them with git review-note --role author --replies-to <round>.\n` +
+      SIGNALS(t)
+    );
+  }
+  return (
+    head +
+    ctx +
+    `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
+    `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
+    `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`
+  );
+}
+
+export interface FirstReviewArgs {
+  id: number;
+  revision: string;
+  commit: string;
+  inputs: string[];
+  note: string;
+  verdictRule?: boolean;
+}
+
+function reviewerSteps(t: TaskCtx, p: PartCtx): string {
+  return (
+    `Write exactly one round:\n` +
+    `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch} --verdict converged|findings -F <file>\n` +
+    `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
+    `Questions for the author go in the round under Open questions. ` +
+    SIGNALS(t)
+  );
+}
+
+export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
+    (a.inputs.length
+      ? `The author supplied these inputs for review. They are the only context from the author:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n`
+      : `The author supplied no inputs beyond the diff.\n`) +
+    (a.note ? `Author's note: ${a.note}\n` : '') +
+    `\nSteps:\n` +
+    `1. In your worktree: git checkout --detach ${a.commit}\n` +
+    `2. Review the changes since the merge base with ${t.base}, following the review-exchange skill.\n` +
+    `3. ${reviewerSteps(t, p)}`
+  );
+}
+
+export function reReviewPrompt(
+  t: TaskCtx,
+  p: PartCtx,
+  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[] },
+): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
+    (a.inputs.length ? `Inputs the author named with this revision:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
+    `\nSteps:\n` +
+    `1. In your worktree: git checkout --detach ${a.commit}\n` +
+    `2. Read the unread rounds: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
+    (a.priorRounds.length ? `   Your earlier findings are in round${a.priorRounds.length > 1 ? 's' : ''} ${a.priorRounds.join(', ')}.\n` : '') +
+    `3. For each earlier finding, state whether it is resolved or still open, and why. Then review what changed.\n` +
+    `4. ${reviewerSteps(t, p)}`
+  );
+}
+
+export function findingsPrompt(
+  t: TaskCtx,
+  p: PartCtx,
+  a: { id: number; round: number; commit: string; reviewer: string },
+): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.reviewer} signed review round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict findings.\n` +
+    `\nSteps:\n` +
+    `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
+    `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.\n` +
+    `3. Commit your fixes, then sign one round:\n` +
+    `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round} -F <file>\n` +
+    `Signing the round returns the work to the same reviewer.\n` +
+    SIGNALS(t)
+  );
+}
+
+export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
+    `Question: ${a.question}\n` +
+    `Answer: ${a.answer}\n` +
+    `Continue the work that was waiting on this answer.`
+  );
+}

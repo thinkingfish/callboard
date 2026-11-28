@@ -1,0 +1,152 @@
+// Demo 4 (send interrupted before acknowledgment), walkthrough 17 restart case,
+// and the guards: signature mismatch, missing verdict, round cap, shadow mode.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, type Env } from './helpers.ts';
+
+const envs: Env[] = [];
+after(() => envs.forEach((e) => e.cleanup()));
+
+interface H { id: number; status: string; kind: string; hold_reason: string | null }
+
+function transcriptCount(profile: string, needle: string): number {
+  let n = 0;
+  for (const d of readdirSync(join(profile, 'projects'))) {
+    for (const f of readdirSync(join(profile, 'projects', d))) {
+      n += readFileSync(join(profile, 'projects', d, f), 'utf8').split(needle).length - 1;
+    }
+  }
+  return n;
+}
+
+test('interrupted after a prompt is sent: restart finds the evidence and never resends', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  e.tickUntil(() => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
+  e.cb('delivery', 'on', 'demo');
+  // Tick until the crash fires right after the adapter accepts the first prompt.
+  let crashed = false;
+  for (let i = 0; i < 20 && !crashed; i++) {
+    const r = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-send' }, 'tick');
+    crashed = r.status === 70;
+  }
+  assert.ok(crashed, 'interruption fired');
+  assert.equal(rows<H>(e, 'SELECT * FROM handoffs')[0]!.status, 'sending');
+  e.cb('tick');
+  const h = rows<H>(e, 'SELECT * FROM handoffs')[0]!;
+  assert.equal(h.status, 'sent');
+  assert.match(e.cb('log', task), /H1 delivery confirmed after interruption \((received|read|acted on)/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  assert.equal(transcriptCount(prof, '[callboard handoff H1]'), 1, 'prompt delivered exactly once');
+  // One history entry for the handoff's delivery.
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE detail LIKE 'H1 %' AND kind IN ('handoff-sent', 'handoff-reconciled')").length, 1);
+});
+
+test('no evidence after an interrupted send: shown as uncertain, not resent', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: [{ match: 'Review request', do: [{ sleep: 60000 }] }] });
+  // The reviewer stand-in reports nothing and keeps no transcript of prompts.
+  writeFileSync(join(prof, 'reviewer.drop'), 'UserPromptSubmit,transcript');
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  e.tickUntil(() => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
+  e.cb('delivery', 'on', 'demo');
+  let crashed = false;
+  for (let i = 0; i < 20 && !crashed; i++) crashed = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-send' }, 'tick').status === 70;
+  assert.ok(crashed);
+  e.cb('tick');
+  e.cb('tick');
+  const h = rows<H>(e, 'SELECT * FROM handoffs')[0]!;
+  assert.equal(h.status, 'uncertain');
+  const att = e.cb('attention');
+  assert.match(att, /\[handoff-uncertain\].*demo\.1/);
+  assert.match(att, /callboard handoff resolve H1 --delivered or --resend/);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-sent'").length, 0, 'not resent');
+  e.cb('handoff', 'resolve', 'H1', '--delivered');
+  assert.equal(rows<H>(e, 'SELECT * FROM handoffs')[0]!.status, 'sent');
+  assert.doesNotMatch(e.cb('attention'), /handoff-uncertain/);
+});
+
+test('signature mismatch and missing verdict are held for the developer', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [{ commit: { file: 'd.md', text: '1\n', message: 'd' } }, { submit: { inputs: [] } }] }], reviewer: [] });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE status = 'sent'").length > 0);
+  // A round signed under the wrong name.
+  e.git('review-note', '--as', 'fake-author', '--role', 'reviewer', '--branch', 'feat/demo', '--verdict', 'findings', '-m', 'impostor');
+  e.cb('tick');
+  let att = e.cb('attention');
+  assert.match(att, /\[hold-signature-mismatch\][\s\S]*round 1 is signed by fake-author as reviewer, but the assigned reviewer is fake-reviewer \(fake-author is assigned as author\)/);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'findings'").length, 0, 'not acted on');
+  // The right reviewer, but no verdict.
+  e.git('review-note', '--as', 'fake-reviewer', '--role', 'reviewer', '--branch', 'feat/demo', '-m', 'Findings\n1. x');
+  e.cb('tick');
+  att = e.cb('attention');
+  assert.match(att, /\[hold-no-verdict\][\s\S]*reviewer round 2 has no verdict field/);
+  assert.match(att, /callboard verdict demo\.1 2 converged\|findings/);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'findings'").length, 0);
+  e.cb('verdict', task, '2', 'findings');
+  e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'findings'").length, 1, 'proceeds once the developer supplies the verdict');
+});
+
+test('fifth reviewer round without convergence stops and asks', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'a1', '--harness', 'claude', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'r1', '--harness', 'codex', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  for (let i = 0; i < 5; i++) {
+    e.git('review-note', '--as', 'r1', '--role', 'reviewer', '--verdict', 'findings', '-m', `round ${i}`);
+    if (i < 4) e.git('review-note', '--as', 'a1', '--role', 'author', '--replies-to', String(2 * i + 1), '-m', 'reply');
+  }
+  e.cb('tick');
+  assert.match(e.cb('attention'), /\[hold-round-cap\][\s\S]*5 reviewer rounds without convergence \(cap 5\)/);
+});
+
+test('shadow mode predicts without delivering, and predictions can be marked', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'codex', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  e.cb('tick');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
+  e.cb('tick');
+  e.cb('ask', '--task', task, '--as', 'claude-author', 'Per request or per operation?');
+  e.cb('tick');
+  e.cb('answered', 'Q1');
+  e.cb('tick');
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  const preds = rows<{ id: number; next: string; agent: string | null }>(e, 'SELECT id, next, agent FROM predictions ORDER BY id');
+  assert.deepEqual(preds.map((p) => `${p.next}:${p.agent ?? '-'}`), [
+    'author:claude-author', 'reviewer:codex-reviewer', 'author:claude-author', 'waiting-on-yao:-', 'author:claude-author', 'reviewer:codex-reviewer', 'converged:-',
+  ]);
+  assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 0, 'shadow mode never creates handoffs');
+  for (const p of preds) e.cb('shadow', 'mark', `P${p.id}`, 'right');
+  const report = e.cb('shadow', 'report');
+  assert.match(report, /demo\.1: 7 predictions, 7 right, 0 wrong, 0 unmarked; 1 pause prediction\(s\); converged/);
+  assert.match(e.cbRaw({}, 'shadow', 'mark', 'P1', 'wrong').out, /needs --reason/);
+});

@@ -1,0 +1,175 @@
+// The status overview and the attention list.
+import type { DB } from './db.ts';
+import {
+  type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow,
+  all, one, q,
+} from './store.ts';
+import { checkProfile } from './launch.ts';
+import { describePrediction, taskSnapshot, type Ctx } from './engine.ts';
+import type { Prediction } from './core/predict.ts';
+import type { Round } from './core/thread.ts';
+
+function ago(iso: string | null): string {
+  if (!iso) return 'never';
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 90) return `${s}s ago`;
+  if (s < 5400) return `${Math.round(s / 60)}m ago`;
+  if (s < 129600) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+function stage(rounds: Round[], p: Prediction): string {
+  const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
+  if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
+  if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
+  return `agent review: ${rounds.length} round(s), ${reviewerRounds} by the reviewer`;
+}
+
+/** What one participant is doing or waiting for, in words. */
+function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+  const mine = pending.find((h) => h.to_participant === part.id);
+  const asked = questions.find((x) => x.raised_by === part.id);
+  if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
+  if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
+  if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
+  const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
+  if (p.next === 'converged') return 'done: review converged';
+  if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
+  if (p.next === part.role) {
+    if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
+    return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
+  }
+  return part.role === 'reviewer'
+    ? (p.next === 'author' && !p.trigger ? 'waiting for the author to submit' : "waiting for the author's reply")
+    : 'waiting for the reviewer';
+}
+
+function launchLine(db: DB, part: ParticipantRow): string {
+  const l = q.latestLaunch(db, part.id);
+  if (!l) return '';
+  return ` · L${l.id} ${l.status}${l.cause ? ` (${l.cause})` : ''}`;
+}
+
+export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
+  const out: string[] = [];
+  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? '' : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
+    .filter((i) => !opts.client || i.client === opts.client);
+  if (inis.length === 0) out.push('No initiatives tracked.');
+  for (const ini of inis) {
+    out.push(`■ ${ini.name} [${ini.id}]  client ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
+    out.push(`  Goal      ${ini.goal || '(not set)'}`);
+    if (ini.progress) out.push(`  Progress  ${ini.progress} (noted ${ago(ini.progress_at)})`);
+    for (const t of q.tasksOf(c.db, ini.id)) {
+      let snap;
+      try {
+        snap = taskSnapshot(c, t);
+      } catch (e) {
+        out.push(`  ▸ ${t.id} ${t.title || t.branch}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
+        continue;
+      }
+      const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", t.id);
+      const questions = q.openQuestions(c.db, t.id);
+      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (branch ${t.branch}${snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'})`);
+      out.push(`    Stage   ${stage(snap.rounds, snap.prediction)}`);
+      out.push(`    Next    ${describePrediction(snap.prediction)}`);
+      if (snap.parts.length === 0) out.push('    (no participants assigned)');
+      for (const part of snap.parts) {
+        const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
+        out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(c.db, part)}`);
+        out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
+      }
+      for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
+    }
+    out.push('');
+  }
+  return out.join('\n');
+}
+
+export interface AttentionItem {
+  kind: string;
+  initiative: string;
+  task: string;
+  text: string;
+  action: string;
+  at: string | null;
+}
+
+export function attention(c: Ctx): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const tasks = all<TaskRow & { lifecycle: string; ini_name: string }>(c.db,
+    "SELECT t.*, i.lifecycle, i.name AS ini_name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'");
+  for (const t of tasks) {
+    for (const qn of q.openQuestions(c.db, t.id)) {
+      const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
+      const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
+      items.push({
+        kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
+        text: `Q${qn.id} from ${asker?.agent_name ?? qn.raised_by ?? 'unknown'} (${asker ? `${asker.role}, ${asker.harness}, ${asker.profile}` : 'external'}), blocking task ${t.id} "${t.title || t.branch}": ${qn.text}`,
+        action: `callboard answer Q${qn.id} "<answer>"${where}`,
+      });
+    }
+    for (const part of q.participantsOf(c.db, t.id)) {
+      const l = q.latestLaunch(c.db, part.id);
+      const who = `${part.role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;
+      if (['planned', 'failed'].includes(part.status)) {
+        const chk = checkProfile(c.db, part);
+        if (!chk.ok) {
+          items.push({ kind: 'profile', initiative: t.ini_name, task: t.id, at: null, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
+        }
+      }
+      if (!l) continue;
+      if (l.status === 'failed' && part.status === 'failed') {
+        items.push({ kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
+      } else if (l.status === 'unconfirmed') {
+        items.push({ kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
+      } else if (l.status === 'ambiguous') {
+        items.push({ kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
+      }
+      if (part.status === 'running' && part.state === 'permission') {
+        items.push({ kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
+      }
+    }
+    for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'pending')", t.id)) {
+      const to = q.participant(c.db, h.to_participant)!;
+      if (h.status === 'uncertain') {
+        items.push({ kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
+      } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:')) {
+        items.push({ kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+      }
+    }
+    try {
+      const snap = taskSnapshot(c, t);
+      const p = snap.prediction;
+      if (p.next === 'waiting-on-yao' && p.why !== 'question') {
+        const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
+          p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
+          p.why === 'missing-role' ? `assign the role: callboard plan ${t.id} then callboard start ${t.id}` :
+          `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
+        items.push({ kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
+      }
+    } catch {
+      /* status shows thread errors */
+    }
+    for (const e of all<{ at: string; detail: string }>(c.db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", t.id)) {
+      items.push({ kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
+    }
+  }
+  for (const r of all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
+    items.push({ kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
+  }
+  // Predictable order: decisions, then launch problems, then the rest; oldest first within a kind.
+  const rank = (k: string) => (k === 'decision' ? 0 : k.startsWith('launch') || k === 'profile' ? 1 : k.startsWith('handoff') ? 2 : 3);
+  return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
+}
+
+export function attentionText(c: Ctx): string {
+  const items = attention(c);
+  if (items.length === 0) return 'Nothing needs your attention.';
+  return items
+    .map((i, n) => `${n + 1}. [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`)
+    .join('\n');
+}
+
+export function launchRows(db: DB, participantId: string): LaunchRow[] {
+  return all<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id', participantId);
+}

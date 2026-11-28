@@ -1,0 +1,492 @@
+// callboard — command-line interface.
+import { parseArgs, type ParseArgsConfig } from 'node:util';
+import { closeSync, openSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { callboardHome, dbPath, expandHome } from './paths.ts';
+import { writeSpool } from './spool.ts';
+import { all, one, q, run, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
+import { TmuxAdapter } from './adapters/tmux.ts';
+import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { tick, type Ctx } from './engine.ts';
+import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
+import { attentionText, statusText } from './view.ts';
+import { bridgeVersion } from './core/thread.ts';
+
+const USAGE = `callboard — coordinate local agent sessions
+
+Setup
+  client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
+  client list
+  initiative add <id> --client C --name N [--goal G] [--repo PATH]
+  initiative archive|reopen <id>
+  initiative progress <id> "<text>"
+  delivery on|off <initiative>          turn automatic delivery on (default: shadow)
+  task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F]
+  template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
+  config set launch-timeout <seconds> | config show
+
+Sessions
+  plan <task> [--template T] [--swap] [--author-model M] [--reviewer-model M] [--author-permission P]
+              [--reviewer-permission P] [--author-context PATH]... [--reviewer-context PATH]... [--author-worktree PATH]
+                                        preview a launch plan (starts nothing)
+  plan show <task>
+  start <task>                          launch every planned role (one explicit Start)
+  retry <participant>                   relaunch one role whose launch failed
+  launch abandon L<id>                  stop a bad launch so the role can be retried
+  assign <task> --role R --agent NAME --harness H --profile DIR
+                                        record an externally started session (shadow only)
+
+Signals (run by agents)
+  submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
+  ask --task T "<question>" [--as NAME]
+
+Decisions
+  answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
+  answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
+  verdict <task> <round> converged|findings   verdict for a reviewer round that has none
+  cap <task> <n>                        raise the reviewer-round cap for a task
+  handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
+  signal dismiss <id>
+
+Views
+  status [--all] [--client C]           every initiative and participant
+  attention                             what needs you, across initiatives
+  log <task> [-n N]                     history for a task
+  shadow list [task] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
+  shadow report
+
+Loop
+  tick                                  one reconciliation pass
+  watch [--interval S]                  reconcile continuously
+`;
+
+function die(msg: string): never {
+  process.stderr.write(`callboard: ${msg}\n`);
+  process.exit(2);
+}
+
+function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
+  try {
+    return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+  } catch (e) {
+    die((e as Error).message);
+  }
+}
+
+function idNum(s: string | undefined, prefix: string): number {
+  const m = new RegExp(`^${prefix}?(\\d+)$`, 'i').exec(s ?? '');
+  if (!m) die(`expected ${prefix}<number>, got "${s ?? ''}"`);
+  return Number(m[1]);
+}
+
+function ctx(db: DB): Ctx {
+  return { db, adapter: new TmuxAdapter(), out: (l) => process.stdout.write(`${l}\n`) };
+}
+
+function withLock<T>(fn: () => T): T {
+  const lock = join(callboardHome(), 'tick.lock');
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = openSync(lock, 'wx');
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      break;
+    } catch {
+      const pid = Number(readFileSync(lock, 'utf8') || '0');
+      let alive = false;
+      try {
+        if (pid) process.kill(pid, 0);
+        alive = pid > 0;
+      } catch {
+        alive = false;
+      }
+      if (alive && pid !== process.pid) die(`another callboard process (pid ${pid}) is reconciling`);
+      rmSync(lock, { force: true });
+    }
+  }
+  const release = () => rmSync(lock, { force: true });
+  process.once('exit', release);
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+function hookCommand(argv: string[]): void {
+  // Must never fail the harness: swallow every error.
+  try {
+    const harness = argv[0] ?? '';
+    const a = parseArgs({ args: argv.slice(1), options: { launch: { type: 'string' } }, allowPositionals: true, strict: false });
+    let payload: Record<string, unknown> = {};
+    if (harness === 'codex') {
+      payload = JSON.parse(a.positionals[a.positionals.length - 1] ?? '{}');
+    } else {
+      payload = JSON.parse(readFileSync(0, 'utf8') || '{}');
+    }
+    let event: string, session: unknown, text = '';
+    if (harness === 'codex') {
+      event = String(payload['type'] ?? '');
+      session = payload['thread-id'];
+      text = ((payload['input-messages'] as string[] | undefined) ?? []).join('\n');
+    } else {
+      event = String(payload['hook_event_name'] ?? '');
+      session = payload['session_id'];
+      text = String(payload['prompt'] ?? '');
+    }
+    writeSpool('hook', {
+      harness,
+      launch: a.values['launch'] ?? process.env['CALLBOARD_LAUNCH'] ?? null,
+      event,
+      session_id: session ?? null,
+      transcript_path: payload['transcript_path'] ?? null,
+      notification_type: payload['notification_type'] ?? null,
+      nonces: extractNonces(text),
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+function main(argv: string[]): void {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
+    process.stdout.write(USAGE);
+    return;
+  }
+  if (cmd === 'hook') return hookCommand(rest);
+
+  // Agent signals go through the spool so a sandboxed agent never opens the database.
+  if (cmd === 'submit') {
+    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
+    const name = writeSpool('submit', {
+      task: a.values.task, revision: a.values.revision, inputs: a.values.input ?? [], note: a.values.note ?? '',
+      participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
+    });
+    process.stdout.write(`submission queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    return;
+  }
+  if (cmd === 'ask') {
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    const text = a.positionals.join(' ').trim();
+    if (!a.values.task || !text) die('ask needs --task and the question text');
+    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
+    process.stdout.write(`question queued for the developer on ${a.values.task}. Stop and wait; Callboard will deliver the answer here.\n`);
+    return;
+  }
+
+  const db = openDb(dbPath());
+  const c = ctx(db);
+  const say = (s: string) => process.stdout.write(`${s}\n`);
+
+  switch (cmd) {
+    case 'client': {
+      const [sub, name] = rest;
+      if (sub === 'list') {
+        for (const r of all<Record<string, string | null>>(db, 'SELECT * FROM clients ORDER BY name')) {
+          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}`);
+        }
+        return;
+      }
+      if (sub !== 'set' || !name) die('usage: client set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
+      const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
+      const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
+      run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
+               codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
+        name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      say(`client ${name} saved`);
+      return;
+    }
+    case 'initiative': {
+      const [sub, id] = rest;
+      if (!id) die('initiative needs an id');
+      if (sub === 'add') {
+        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true } });
+        if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
+        tx(db, () => {
+          run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', now());
+          for (const r of a.values.repo ?? []) run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, repoRoot(resolve(r)));
+        });
+        say(`initiative ${id} added (shadow mode: Callboard predicts but does not deliver)`);
+        return;
+      }
+      if (sub === 'archive' || sub === 'reopen') {
+        run(db, 'UPDATE initiatives SET lifecycle = ? WHERE id = ?', sub === 'archive' ? 'archived' : 'active', id);
+        say(`initiative ${id} ${sub === 'archive' ? 'archived' : 'reopened'}`);
+        return;
+      }
+      if (sub === 'progress') {
+        run(db, 'UPDATE initiatives SET progress = ?, progress_at = ? WHERE id = ?', rest.slice(2).join(' '), now(), id);
+        say('progress noted');
+        return;
+      }
+      die('usage: initiative add|archive|reopen|progress');
+    }
+    case 'delivery': {
+      const [mode, id] = rest;
+      if ((mode !== 'on' && mode !== 'off') || !id || !q.initiative(db, id)) die('usage: delivery on|off <initiative>');
+      run(db, 'UPDATE initiatives SET delivery = ? WHERE id = ?', mode === 'on' ? 1 : 0, id);
+      logEvent(db, 'delivery', `delivery turned ${mode} for ${id}`);
+      say(`delivery ${mode} for ${id}`);
+      return;
+    }
+    case 'task': {
+      const [sub, ini] = rest;
+      if (sub !== 'add' || !ini || !q.initiative(db, ini)) die('usage: task add <initiative> --repo PATH --branch B');
+      const a = args(rest.slice(2), { repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' } });
+      if (!a.values.repo || !a.values.branch) die('task add needs --repo and --branch');
+      const repo = repoRoot(resolve(a.values.repo));
+      const n = (one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ?', ini)?.n ?? 0) + 1;
+      const id = `${ini}.${n}`;
+      const brief = a.values['brief-file'] ? readFileSync(a.values['brief-file'], 'utf8') : (a.values.brief ?? '');
+      tx(db, () => {
+        run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, ini, repo, a.values.branch!, a.values.base ?? 'main', a.values.title ?? '', a.values.origin ?? '', brief, now());
+        run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
+      });
+      const v = bridgeVersion(repo);
+      say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'NOT installed'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+      return;
+    }
+    case 'template': {
+      const [sub, name] = rest;
+      if (sub !== 'set' || !name) die('usage: template set <name> --author H --reviewer H ...');
+      const a = args(rest.slice(2), { author: { type: 'string' }, reviewer: { type: 'string' }, 'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' }, 'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' } });
+      saveTemplate(db, name, {
+        author: { harness: (a.values.author ?? 'claude') as HarnessName, model: a.values['author-model'] ?? '', permission: a.values['author-permission'] ?? '' },
+        reviewer: { harness: (a.values.reviewer ?? 'codex') as HarnessName, model: a.values['reviewer-model'] ?? '', permission: a.values['reviewer-permission'] ?? '' },
+      });
+      say(`template ${name} saved: ${JSON.stringify(getTemplate(db, name))}`);
+      return;
+    }
+    case 'config': {
+      const [sub, key, value] = rest;
+      if (sub === 'set' && key === 'launch-timeout' && value && Number(value) > 0) {
+        setSetting(db, 'launch_timeout_s', String(Number(value)));
+        say(`launch timeout ${value}s`);
+        return;
+      }
+      if (sub === 'show') {
+        say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
+        say(`home ${callboardHome()}`);
+        return;
+      }
+      die('usage: config set launch-timeout <seconds> | config show');
+    }
+    case 'plan': {
+      if (rest[0] === 'show') {
+        const parts = q.participantsOf(db, rest[1] ?? '');
+        if (!parts.length) die(`no plan for ${rest[1]}`);
+        for (const p of parts) say(previewParticipant(db, p).join('\n'));
+        return;
+      }
+      const task = rest[0];
+      if (!task) die('usage: plan <task> [...]');
+      const a = args(rest.slice(1), {
+        template: { type: 'string' }, swap: { type: 'boolean' },
+        'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' },
+        'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' },
+        'author-harness': { type: 'string' }, 'reviewer-harness': { type: 'string' },
+        'author-context': { type: 'string', multiple: true }, 'reviewer-context': { type: 'string', multiple: true },
+        'author-worktree': { type: 'string' },
+      });
+      for (const h of [a.values['author-harness'], a.values['reviewer-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      const parts = planTask(db, task, {
+        template: a.values.template, swap: a.values.swap,
+        models: { author: a.values['author-model'], reviewer: a.values['reviewer-model'] },
+        permissions: { author: a.values['author-permission'], reviewer: a.values['reviewer-permission'] },
+        harness: { author: a.values['author-harness'] as HarnessName | undefined, reviewer: a.values['reviewer-harness'] as HarnessName | undefined },
+        context: { author: a.values['author-context'], reviewer: a.values['reviewer-context'] },
+        authorWorktree: a.values['author-worktree'],
+      });
+      say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
+      for (const p of parts) say(previewParticipant(db, p).join('\n') + '\n');
+      return;
+    }
+    case 'start': {
+      const task = rest[0];
+      if (!task || !q.task(db, task)) die('usage: start <task>');
+      for (const r of startTask(db, c.adapter, task)) say(`${r.participant}: ${r.outcome}`);
+      return;
+    }
+    case 'retry': {
+      const r = retryParticipant(db, c.adapter, rest[0] ?? '');
+      say(`${r.participant}: ${r.outcome}`);
+      return;
+    }
+    case 'launch': {
+      if (rest[0] !== 'abandon') die('usage: launch abandon L<id>');
+      say(abandonLaunch(db, c.adapter, idNum(rest[1], 'L')));
+      return;
+    }
+    case 'assign': {
+      const task = rest[0];
+      const a = args(rest.slice(1), { role: { type: 'string' }, agent: { type: 'string' }, harness: { type: 'string' }, profile: { type: 'string' } });
+      const t = q.task(db, task ?? '');
+      if (!t || !a.values.role || !a.values.agent || !a.values.harness || !a.values.profile) die('usage: assign <task> --role R --agent NAME --harness H --profile DIR');
+      if (a.values.role !== 'author' && a.values.role !== 'reviewer') die('role must be author or reviewer');
+      const id = `${t.id}.${a.values.role}`;
+      const existing = q.participant(db, id);
+      if (existing && existing.status !== 'external' && existing.status !== 'planned') die(`${id} is a Callboard-launched participant (${existing.status})`);
+      run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'external')
+               ON CONFLICT(id) DO UPDATE SET harness = excluded.harness, agent_name = excluded.agent_name, profile = excluded.profile, status = 'external'`,
+        id, t.id, a.values.role, a.values.harness, t.repo, a.values.agent, resolve(expandHome(a.values.profile)));
+      say(`${id} recorded as external ${a.values.harness} session ${a.values.agent} (Callboard never delivers to external sessions)`);
+      return;
+    }
+    case 'answer':
+    case 'answered': {
+      const id = idNum(rest[0], 'Q');
+      const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id);
+      if (!qn) die(`no question Q${id}`);
+      if (qn.status !== 'open') die(`Q${id} is already ${qn.status}`);
+      if (cmd === 'answer') {
+        const text = rest.slice(1).join(' ').trim();
+        if (!text) die('answer needs the answer text');
+        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
+        logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
+        say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
+      } else {
+        const a = args(rest.slice(1), { note: { type: 'string' } });
+        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", a.values.note ?? '(answered in the terminal)', now(), id);
+        logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
+        say(`Q${id} marked answered; the exchange resumes`);
+      }
+      return;
+    }
+    case 'verdict': {
+      const [task, n, v] = rest;
+      if (!task || !q.task(db, task) || !n || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings');
+      run(db, 'INSERT OR REPLACE INTO verdict_overrides (task_id, n, verdict, at) VALUES (?, ?, ?, ?)', task, Number(n), v, now());
+      logEvent(db, 'verdict', `developer set verdict ${v} for round ${n}`, { task });
+      say(`round ${n} of ${task}: verdict ${v} (from you)`);
+      return;
+    }
+    case 'cap': {
+      const [task, n] = rest;
+      if (!task || !q.task(db, task) || !n || !(Number(n) > 0)) die('usage: cap <task> <n>');
+      run(db, 'UPDATE tasks SET cap = ? WHERE id = ?', Number(n), task);
+      logEvent(db, 'cap', `developer set the reviewer-round cap to ${n}`, { task });
+      say(`cap for ${task}: ${n} reviewer rounds`);
+      return;
+    }
+    case 'handoff': {
+      const [sub, target] = rest;
+      if (sub === 'list') {
+        const rows = all<HandoffRow>(db, `SELECT * FROM handoffs ${target ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(target ? [target] : []));
+        for (const h of rows) {
+          const to = q.participant(db, h.to_participant);
+          say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
+        }
+        return;
+      }
+      const id = idNum(target, 'H');
+      const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', id);
+      if (!h) die(`no handoff H${id}`);
+      if (sub === 'show') {
+        const to = q.participant(db, h.to_participant)!;
+        say(`H${h.id} ${h.kind} for task ${h.task_id} → ${to.agent_name} (${to.role}, ${to.harness}, ${to.profile}, ${to.adapter_ref ?? 'no session'})`);
+        say(`trigger ${h.trigger_key} · branch ${h.branch}${h.round !== null ? ` · round ${h.round}` : ''} · commit ${h.commit_sha ?? '-'} · round hash ${h.round_hash?.slice(0, 16) ?? '-'}`);
+        say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
+        if (h.hold_reason) say(`note: ${h.hold_reason}`);
+        say('----- exact prompt text -----');
+        say(h.prompt);
+        say('-----------------------------');
+        return;
+      }
+      if (sub === 'resolve') {
+        const a = args(rest.slice(2), { delivered: { type: 'boolean' }, resend: { type: 'boolean' } });
+        if (h.status !== 'uncertain') die(`H${id} is ${h.status}, not uncertain`);
+        if (!!a.values.delivered === !!a.values.resend) die('pass exactly one of --delivered or --resend');
+        if (a.values.delivered) run(db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sending_at, ?), hold_reason = 'marked delivered by the developer' WHERE id = ?", now(), id);
+        else run(db, "UPDATE handoffs SET status = 'pending', hold_reason = 'resend approved by the developer' WHERE id = ?", id);
+        logEvent(db, 'handoff-resolved', `H${id} resolved by the developer: ${a.values.delivered ? 'delivered' : 'resend'}`, { task: h.task_id });
+        say(`H${id} ${a.values.delivered ? 'marked delivered' : 'will be resent when the recipient is idle'}`);
+        return;
+      }
+      die('usage: handoff show|list|resolve');
+    }
+    case 'signal': {
+      if (rest[0] !== 'dismiss') die('usage: signal dismiss <id>');
+      run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', Number(rest[1]));
+      say('dismissed');
+      return;
+    }
+    case 'status': {
+      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' } });
+      say(statusText(c, { all: a.values.all, client: a.values.client }));
+      return;
+    }
+    case 'attention':
+      say(attentionText(c));
+      return;
+    case 'log': {
+      const a = args(rest, { n: { type: 'string', short: 'n' } });
+      const task = a.positionals[0];
+      if (!task) die('usage: log <task>');
+      const rows = all<{ at: string; kind: string; detail: string; participant_id: string | null }>(db,
+        'SELECT * FROM (SELECT * FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id', task, Number(a.values.n ?? 40));
+      for (const r of rows) say(`${r.at}  ${r.kind.padEnd(20)} ${r.detail}`);
+      return;
+    }
+    case 'shadow': {
+      const [sub, x] = rest;
+      if (sub === 'list') {
+        const rows = all<PredictionRow>(db, `SELECT * FROM predictions ${x ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(x ? [x] : []));
+        for (const p of rows) say(`P${p.id} ${p.at} ${p.task_id} r${p.rounds} → ${p.next}${p.agent ? ` ${p.agent} @ ${p.profile}` : ''}: ${p.reason}  [${p.mark ?? 'unmarked'}${p.mark_reason ? `: ${p.mark_reason}` : ''}]`);
+        return;
+      }
+      if (sub === 'mark') {
+        const id = idNum(x, 'P');
+        const verdict = rest[2];
+        if (verdict !== 'right' && verdict !== 'wrong') die('usage: shadow mark P<id> right|wrong [--reason R] [--note TEXT]');
+        const a = args(rest.slice(3), { reason: { type: 'string' }, note: { type: 'string' } });
+        const reasons = ['wrong-role', 'wrong-account', 'missed-pause', 'other'];
+        if (verdict === 'wrong' && (!a.values.reason || !reasons.includes(a.values.reason))) die(`a wrong mark needs --reason ${reasons.join('|')}`);
+        run(db, 'UPDATE predictions SET mark = ?, mark_reason = ?, mark_note = ?, marked_at = ? WHERE id = ?', verdict, a.values.reason ?? null, a.values.note ?? null, now(), id);
+        say(`P${id} marked ${verdict}`);
+        return;
+      }
+      if (sub === 'report') {
+        const rows = all<PredictionRow>(db, 'SELECT * FROM predictions ORDER BY task_id, id');
+        const byTask = new Map<string, PredictionRow[]>();
+        for (const p of rows) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p]);
+        for (const [task, ps] of byTask) {
+          const right = ps.filter((p) => p.mark === 'right').length;
+          const wrong = ps.filter((p) => p.mark === 'wrong');
+          const conv = ps.some((p) => p.next === 'converged');
+          const pauses = ps.filter((p) => p.next === 'waiting-on-yao').length;
+          say(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${conv ? 'converged' : 'not converged'}`);
+          for (const w of wrong) say(`  wrong P${w.id} (${w.mark_reason}): ${w.next} ${w.agent ?? ''} — ${w.reason}${w.mark_note ? ` — note: ${w.mark_note}` : ''}`);
+        }
+        return;
+      }
+      die('usage: shadow list|mark|report');
+    }
+    case 'tick':
+      withLock(() => tick(c));
+      return;
+    case 'watch': {
+      const a = args(rest, { interval: { type: 'string' } });
+      const ms = Number(a.values.interval ?? '3') * 1000;
+      say(`watching every ${ms / 1000}s (Ctrl-C to stop)`);
+      withLock(() => {
+        for (;;) {
+          tick(c);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+        }
+      });
+      return;
+    }
+    default:
+      die(`unknown command "${cmd}"; run callboard help`);
+  }
+}
+
+if (!existsSync(callboardHome())) {
+  /* created on first database open */
+}
+main(process.argv.slice(2));
