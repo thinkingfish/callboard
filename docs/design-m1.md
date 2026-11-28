@@ -140,6 +140,12 @@ predictions.
   `plan` shows it as external, and `start` and `retry` refuse to launch
   it. A task with no author at all predicts "waiting on Yao
   (missing-role)", and status shows the empty slot.
+- **Sessions are not shared (decided with Yao).** A session Callboard
+  launches serves exactly one task and role. Sessions are reused by
+  people for other work, so one session must not carry prompts for two
+  tasks or two clients. Several tasks may name the same external session
+  in shadow mode; Callboard treats them as separate participants and never
+  delivers to them.
 - **Templates.** The default template `pair` is Claude author and Codex
   reviewer. `callboard plan --swap` reverses the roles, and
   `callboard template set` saves another template.
