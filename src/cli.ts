@@ -182,7 +182,7 @@ function main(argv: string[]): void {
     const text = a.positionals.join(' ').trim();
     if (!a.values.task || !text) die('ask needs --task and the question text');
     writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
-    process.stdout.write(`question queued for the developer on ${a.values.task}. Stop and wait; Callboard will deliver the answer here.\n`);
+    process.stdout.write(`question queued for the developer on ${a.values.task}. Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
 
