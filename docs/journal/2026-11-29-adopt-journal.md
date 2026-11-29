@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -27,7 +27,8 @@ Set by the developer in the task brief before the work:
 - Skill rosters are not backfilled: each says the record is incomplete and
   lists only skills the PR bodies or threads show were used.
 - The developer decides what happens to `docs/report-m1.md`, the status
-  report the kickoff letter named as a deliverable.
+  report the kickoff letter named as a deliverable, after a proposal
+  raised with `callboard ask`.
 - `AGENTS.md` makes the journal the convention for each non-trivial
   change.
 - Docs only, and `npm run check` still passes.
@@ -49,6 +50,8 @@ source changes.
   c9f9825.
 - `npm run check` at c9f9825, before this change: typecheck and 81 tests
   passed (measured).
+- `npm run check` with this change: typecheck and 81 tests passed
+  (measured). The change touches no source or test file.
 
 ## Design and Implementation
 
@@ -72,23 +75,33 @@ source changes.
   the test-to-demo map. `docs/adapter-evaluation.md`, `docs/kickoff-m1.md`,
   and `docs/requirements-m1.md` are historical records. Entries link to
   them.
-- **`docs/report-m1.md`.** Its durable content now lives in the M1 core,
-  Paseo, close, and solo entries. What happens to the file awaits the
-  developer's answer.
+- **`docs/report-m1.md` reduced to a pointer** (the developer's answer to
+  Q4). Its durable content moved into the M1 core, Paseo, and close
+  entries, which cite it at a named commit. The rest duplicated
+  `README.md` and `docs/design-m1.md`, and the file had gone stale in
+  places although every PR edited it. A pointer, not a deletion, keeps the
+  link in the PR #1 body working and leaves the kickoff deliverable
+  findable. The `docs/design.html` footer no longer names it.
+- **When an entry closes** (also Q4). The author closes it in the revision
+  that merges, naming the branch, so `main` never shows an open entry for
+  merged work. The PR number follows in one docs-only commit after the PR
+  opens, which the reviewer gets as a catch-up. `AGENTS.md` states this.
 
 ## Outcome
 
-Open. The entries, index, and `AGENTS.md` convention are written and await
-review and the developer's decision on `docs/report-m1.md`.
+Shipped on branch `adopt-journal`: the index, nine entries, the pointer
+in `docs/report-m1.md`, and the `AGENTS.md` section. The PR number follows
+once the PR opens.
 
 ## Derived Documents
 
 - `docs/journal/README.md`, the index.
 - `AGENTS.md`, "Engineering journal".
+- `docs/report-m1.md`, now a pointer to the entries.
 
 ## Deferred or Reopen Items
 
-- The developer's decision on `docs/report-m1.md`.
+None.
 
 ## Appendix: Skills Invoked
 

@@ -60,7 +60,7 @@ never touched. Branches are never deleted.
 - **Review result.** Converged at round 3 on 5bcc39f. `npm run check`
   passed with 64 tests (measured by the reviewer).
 - **Live closes on 2026-11-29**, with the developer's approval, measured
-  by the author and reported in `docs/report-m1.md`. Times run
+  by the author and reported in `docs/report-m1.md` at e509007. Times run
   from the paste of `/exit` and include the 0.4 s pause before Enter.
 
   | Task | Session | Harness | Exit path | Time to exit | Worktree |

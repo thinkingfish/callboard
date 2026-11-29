@@ -64,8 +64,9 @@ agent that authors a change does not review it.
 
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
-- The entry closes (`shipped` or `no-go`, with its index row) when the PR
-  merges.
+- Close the entry (`shipped` or `no-go`, with its index row) in the
+  revision that merges, naming the branch. Once the PR is open, add its
+  number in one docs-only commit, which the reviewer gets as a catch-up.
 
 ## Signals to Callboard
 

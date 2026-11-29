@@ -17,4 +17,4 @@ date is the effort's first commit, in the developer's time zone (UTC−8).
 | 2026-11-29 | [Acknowledge or close several tasks at once](2026-11-29-ack-close-all.md) | shipped | `ack` and `close` on several tasks or `--all` (#4) |
 | 2026-11-29 | [Safe schema upgrades when two processes open the database at once](2026-11-29-migration-race.md) | shipped | 160 concurrent `openDb` processes, all succeeded (#5) |
 | 2026-11-29 | [Solo tasks, and honest names for converged and finished](2026-11-29-solo-tasks.md) | shipped | `solo` template, `callboard done`, `[converged]` and `[finished]` (#6) |
-| 2026-11-29 | [Adopt the engineering journal](2026-11-29-adopt-journal.md) | open | — |
+| 2026-11-29 | [Adopt the engineering journal](2026-11-29-adopt-journal.md) | shipped | Index, entries through #6, and the journal convention in `AGENTS.md` (branch `adopt-journal`) |
