@@ -244,6 +244,18 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   Other tasks continue. An answer given through `callboard answer` is
   delivered to the asker. `callboard answered` records that you replied
   in the terminal, and Callboard sends nothing.
+- **Repeated commands.** A developer command whose effect already happened
+  says what happened, when, and how, instead of only refusing. `answer` or
+  `answered` on an answered question prints, for example, "Q2 was already
+  answered at 07:58 through Callboard: 'no alias'". Repeating it is
+  harmless and exits 0; a different answer or note is not recorded and
+  exits non-zero. `ack` names when the round was acknowledged and whether
+  `ack` or `close` did it. `release` names the earlier release. `verdict`
+  names the verdict you already set and when; a different one replaces it
+  and the output says what it replaced. A round that carries its own
+  verdict ignores yours, so `verdict` says which verdict the reviewer
+  wrote, and when, and records nothing. Times are local, with the date
+  when it is not today.
 - **Round cap.** After five reviewer rounds without convergence,
   Callboard stops and asks. The hold stays in force if the author replies
   or submits again; only `callboard cap <task> <n>` raises the limit for
@@ -302,6 +314,18 @@ without you, so `callboard attention` also lists news:
   task. A new `callboard submit` that reopens the task and converges again
   gives a new round and a new `[done]` item. `ack` refuses for a task that
   has not converged.
+- **Several at once.** `callboard ack <task>...` handles each task on its
+  own: one that is unknown or has not converged gets its own error line,
+  the rest are acknowledged, and the exit status is non-zero if any
+  failed. `callboard ack --all` acknowledges every task with a `[done]`
+  item: open, in an active initiative, converged, and not yet
+  acknowledged. `--client <name>` and `--initiative <id>` narrow it.
+  Either form prints one line per task, then a total such as
+  "acknowledged 4 tasks". With nothing to acknowledge, `ack --all` says so
+  and exits 0. When `attention` lists two or more `[done]` items, their
+  action also offers `callboard ack --all` (with `--client` when the view
+  is filtered). Agents never run `ack` or `close`, and no prompt mentions
+  them.
 
 `callboard config set notify-command '<command>'` pushes each new
 attention item, idle turns included, so you need not poll. After each
@@ -397,6 +421,25 @@ running. `callboard reopen <task>` makes the task active again and plans
 its ended participants again. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
 closed task.
+
+`callboard close <task>...` closes several tasks, each on its own. A task
+that is refused, for example one that has not converged, gets its own
+`refused:` and error lines; the rest still close, and the exit status is
+non-zero if any task was not closed. A total follows, such as "closed 2
+tasks; 1 failed (demo.1)". `--abandon` stays per task: it takes exactly
+one named task.
+
+`callboard close --all` closes every open task in an active initiative
+whose prediction is converged, narrowed by `--client <name>` or
+`--initiative <id>`. It never includes a task that has not converged, and
+it refuses `--abandon`. It is never silent. It first lists what it would
+close: each task with its converged round, each session it would end,
+each external session it leaves alone, each worktree with whether it
+would be removed (and why) or kept, and any refusal that would apply
+now. On a terminal it then asks `[y/N]`, and anything but yes closes
+nothing. With no terminal on standard input it requires `--yes`, and
+without it closes nothing. Each close is judged again when it runs, with
+the same refusals as `callboard close`.
 
 `callboard initiative archive <id>` refuses while the initiative has open
 tasks, and lists them. `--close-tasks` closes each first, with the same

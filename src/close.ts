@@ -280,7 +280,7 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
       run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
       // Closing a converged task acknowledges it.
       if (pred?.next === 'converged' && !ackedAt(c.db, task.id, pred.round.n)) {
-        run(c.db, 'INSERT INTO acks (task_id, round, commit_sha, at) VALUES (?, ?, ?, ?)', task.id, pred.round.n, pred.round.commit, now());
+        run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, pred.round.n, pred.round.commit, now());
         logEvent(c.db, 'ack', `acknowledged by callboard close at round ${pred.round.n} (${pred.round.commit.slice(0, 10)})`, { task: task.id });
       }
       const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'task closed' WHERE task_id = ? AND status IN ('pending', 'uncertain')", task.id).changes;
@@ -333,6 +333,39 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   }
   if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
   return { refused: [], lines, leftRunning };
+}
+
+/**
+ * What closing this task would do, without doing it: each session it would
+ * end, each external session it leaves alone, and what would happen to each
+ * worktree. A worktree goes only if its session ends, so its line says
+ * "if the session ends" while the session is still running.
+ */
+export function closePreview(c: Ctx, task: TaskRow): string[] {
+  const lines: string[] = [];
+  for (const p of q.participantsOf(c.db, task.id)) {
+    if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session; left alone, with its worktree`);
+  }
+  for (const l of launchedParticipants(c.db, task)) {
+    const who = `${l.p.id} (${l.p.agent_name}, ${l.p.harness}, ${l.launch.adapter_ref})`;
+    if (l.p.status === 'ended') continue;
+    const state = sessionState(c, l);
+    const how = state === 'live' ? 'session ends with /exit'
+      : state === 'dead' ? 'the harness has exited; its tmux session is killed'
+      : state === 'foreign' ? `the session named ${l.launch.adapter_ref} carries another launch; left alone`
+      : 'no session left to end';
+    lines.push(`${who}: ${how}`);
+    if (state === 'foreign') continue;
+    let v: { remove: boolean; why: string };
+    try {
+      v = worktreeVerdict(task, l.p);
+    } catch (e) {
+      v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
+    }
+    if (v.why === 'already gone') continue;
+    lines.push(`worktree ${l.p.worktree}: ${v.remove ? `removed${state === 'live' ? ' if the session ends' : ''} (${v.why})` : `kept; ${v.why}`}`);
+  }
+  return lines;
 }
 
 /** Makes a closed task active again. Sessions start fresh with callboard start. */
