@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [10]
 ---
 
 # No false close-left while a close is running; show each task's template
@@ -118,7 +119,8 @@ in `planTask` (`src/launch.ts`), the task lines in `status`
 
 Shipped on branch `close-left-race`: `[close-left]` waits for the close to
 finish, through `close`, `close --all`, and `initiative archive
---close-tasks`, and `status` names each task's template.
+--close-tasks`, and `status` names each task's template. Opened as #10
+(`close-left-race` into `main`).
 
 ## Derived Documents
 
