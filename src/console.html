@@ -140,7 +140,7 @@ a { color: var(--focus); }
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>Tab</td><td>Cycle workstreams → attention → repositories.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach.</td></tr>
-      <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, so Callboard holds its handoffs to that session until you release it.</td></tr>
+      <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
@@ -156,7 +156,7 @@ a { color: var(--focus); }
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
       <tr><td>:ack [TASK]</td><td>You have seen that the task converged or finished.</td></tr>
-      <tr><td>:release [PARTICIPANT]</td><td>You are done typing into a session; Callboard may deliver to it again.</td></tr>
+      <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
       <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, done) are not available here.</td></tr>
@@ -234,7 +234,7 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
-      t.sessions.length ? t.sessions.map((s) => row(s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · typed into, held') : ''])) : row('roles', 'none planned', 'dim'),
+      t.sessions.length ? t.sessions.map((s) => row(s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
@@ -251,7 +251,8 @@ function sessionPane(t, s) {
       row('tmux', s.attach || 'not launched by Callboard', 'dim'),
     ];
     if (s.typed) {
-      out.push(h('div', { class: 'held' }, `● delivery held: you typed into this session at ${clock(s.typed.at)} (${s.typed.event})`,
+      out.push(h('div', { class: 'held', title: `Callboard saw your message through the session's ${s.typed.event} hook.` },
+        `● You typed into this session at ${clock(s.typed.at)}. Callboard won't type into it until you hand it back:`,
         h('button', { type: 'button', class: 'small', onclick: (e) => { e.stopPropagation(); runAction('release', [s.id]); } }, 'release')));
     }
     if (s.external) {
@@ -269,7 +270,7 @@ function sessionPane(t, s) {
       });
       input.value = drafts[s.id] || '';
       out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input); } }, input));
-      if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, 'Sending types it in as if you typed in tmux; Callboard then holds its handoffs to this session until you release it.'));
+      if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, 'If you send a message here, Callboard stops typing into this session so it doesn\'t talk over you. When you\'re done, release the session to hand it back: the release button that appears here, a, or :release.'));
     }
     return out;
   };
@@ -489,7 +490,7 @@ function renderStatus() {
     if (c.decisions) bits.push(h('span', { class: 'hold' }, `◆ ${c.decisions} decision${c.decisions === 1 ? '' : 's'}`));
     bits.push(h('span', { class: c.attention ? 'hold' : 'dim' }, `${c.attention} need${c.attention === 1 ? 's' : ''} you`));
     if (c.idle) bits.push(h('span', { class: 'hold' }, `${c.idle} idle`));
-    if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} held (typed)`));
+    if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} waiting for you to release`));
     bits.push(h('span', { class: 'dim' }, `● ${c.live} live`));
   }
   if (B && B.client) bits.push(h('span', { class: 'dim' }, `client ${B.client}`));

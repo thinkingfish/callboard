@@ -379,7 +379,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       sendJson(res, r.accepted ? 200 : 502, {
         ok: r.accepted,
         detail: r.accepted
-          ? `sent to ${p.agent_name} as your own prompt; once a pass reads its prompt hook, Callboard holds its handoffs to ${p.id} until you release it`
+          ? `sent to ${p.agent_name} as your own message. Callboard will stop typing into ${p.id} so it doesn't talk over you; when you're done, release the session to hand it back: the release button, a, or :release`
           : `not sent: ${r.detail}`,
       });
       return;
