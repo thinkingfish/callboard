@@ -155,7 +155,7 @@ a { color: var(--focus); }
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
-      <tr><td>:ack [TASK]</td><td>You have seen that the task converged or finished.</td></tr>
+      <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go.</td></tr>
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
@@ -207,9 +207,9 @@ const heading = (t) => h('div', { class: 'h' }, t);
 const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
 const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
 const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
-const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', planned: '○', unplanned: '○', error: '✗' };
-const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', planned: 'dim', unplanned: 'dim', error: 'bad' };
-const whoTone = (w) => (w === 'you' ? 'hold' : w === 'converged' || w === 'finished' || w === 'nobody' ? 'dim' : 'fx');
+const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', unplanned: '○', error: '✗' };
+const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', unplanned: 'dim', error: 'bad' };
+const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : w === 'converged' || w === 'finished' || w === 'nobody' ? 'dim' : 'fx');
 const sessTone = (s) => (s.external ? 'dim' : s.typed ? 'hold' : s.status !== 'running' ? (s.status === 'failed' || s.status === 'offline' ? 'bad' : 'dim') : s.state === 'permission' ? 'hold' : s.state === 'working' ? 'go' : '');
 const sessState = (s) => (s.external ? 'external' : s.status === 'running' ? s.state : s.status);
 function clock(iso) {
@@ -238,7 +238,7 @@ function taskPane(t) {
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
-    act: () => (t.state === 'converged' || t.state === 'finished' ? startCmd(`ack ${t.id}`) : show(`the thread: ${t.peek}`, t.peek)),
+    act: () => (t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : show(`the thread: ${t.peek}`, t.peek)),
   };
 }
 
@@ -326,7 +326,7 @@ function streamPane(s) {
 function attentionPane(i) {
   return {
     key: `att:${i.key}`, title: `[${i.idle ? 'idle' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}`,
-    tone: i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : '',
+    tone: i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => [
       h('div', { class: 'v' }, i.text),
       sep(),

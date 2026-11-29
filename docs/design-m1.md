@@ -73,8 +73,9 @@ Signals are CLI commands an agent runs from its shell:
   the named task. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
-- `callboard done --task T --note-file F` is a solo task's worker
-  reporting that its chore is done (see Solo tasks).
+- `callboard done --task T [--outcome done|no-go] --note-file F` is a
+  solo task's worker reporting that its chore is done, or that it could
+  not do it (see Solo tasks).
 
 No signal opens the database. Each writes a JSON file into
 `$CALLBOARD_HOME/spool`, so a sandboxed Codex can send it with
@@ -83,7 +84,8 @@ the task must exist, the inputs must exist, a submission must come from
 the task's author, from a checkout of the task's repository, and name a
 commit that holds the branch's changes (not the base or a commit already
 on it, unless the branch has no commits of its own), and a `done` must come
-from the task's worker with a report of 1 byte to 64 KiB. A solo task
+from the task's worker with a report of 1 byte to 64 KiB and an outcome
+of `done` or `no-go` (`done` when the signal names none). A solo task
 takes no `submit`. A signal that fails validation appears in
 `callboard attention`. A submission of a commit that is not on the task's
 branch is accepted, since an author may name another commit on purpose,
@@ -304,19 +306,37 @@ no bridge, and no thread.
   a reviewer meets a repo without one.
 - **Turns.** The worker is working until it signals. `callboard ask`
   pauses the task as for any task, and the answer is delivered the same
-  way. `callboard done --task T --note-file <report>` finishes it. The
-  report states what the worker did, what it verified and how, what it
-  did not do, and anything you should check. Callboard validates it like
-  other signals: the task exists and is open, the sender is that task's
-  worker, and the report is not empty and at most 64 KiB. The prediction
-  is `worker` (working), `waiting-on-yao` while a question is open (even
-  after `done`), or `finished` after `done`. A task with no worker would
-  be the `missing-role` hold.
-- **Showing it.** `attention` lists a `[finished]` item that summarizes
-  the report; `callboard report show <task>` prints all of it. `ack`
-  acknowledges the report, and `close` ends the task with outcome
-  `finished` and acknowledges the report too. `reopen` supersedes the
-  report, so the worker works again until its next `done`.
+  way. `callboard done --task T --note-file <report>` finishes it.
+  `--outcome no-go` reports that the worker could not do the chore, for
+  example because the build fails and fixing it is outside the chore;
+  `--outcome done` is the default. Before outcomes existed, a worker whose
+  build failed could only `ask`, and nothing recorded the result.
+  Callboard validates the signal like the others: the task exists and is
+  open, the sender is that task's worker, the outcome is `done` or
+  `no-go`, and the report is not empty and at most 64 KiB. It does not
+  check the report's content. The prediction is `worker` (working),
+  `waiting-on-yao` while a question is open (even after `done`), or
+  `finished` after `done`, whatever the outcome. A task with no worker
+  would be the `missing-role` hold.
+- **The report's contract** (decided with Yao on 2026-11-29, borrowing
+  from the `engineering-journal` skill; solo chores get no journal
+  entry). The briefing asks for a first line that states the result,
+  then: what the worker did, with commits, paths, and hashes; the
+  evidence, each item labeled "run" (the worker ran it and observed the
+  result) or "reported" (a reviewer's result, a tool's claim, a log);
+  what it did not do, and why; for a no-go, the mechanism and what would
+  reopen the chore; and the skills it invoked, only those actually used,
+  with each beta skill marked and given concrete friction or a
+  confirmation. Nobody reviews a solo task, so the briefing is the only
+  place this contract lives.
+- **Showing it.** `attention` lists a `[finished]` item for a `done`
+  report and a `[no-go]` item for a `no-go` report, each with the
+  report's first line; `callboard report show <task>` prints all of it
+  with its outcome. `ack` acknowledges the report, and `close` ends the
+  task with outcome `finished` or `no-go` and acknowledges the report
+  too; a no-go needs no `--abandon`. `reopen` supersedes the report, so
+  the worker works again until its next `done`. Reports recorded before
+  outcomes existed are `done`.
 - **Guardrails.** The briefing tells the worker never to open a pull
   request or push to a branch someone else is using; to `ask` before
   anything that leaves the machine (a push, a publish, a message; a push
@@ -469,11 +489,13 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
   the same span. With delivery off and no recorded input, the item says
   you relayed its prompts. `[converged]` items come after everything that
   needs a decision.
-- **`[finished]`.** One item for each solo task whose worker signalled
-  `done` with a report you have not acknowledged. It names the worker,
-  how many questions it asked you, and the start of the report;
-  `callboard report show <task>` prints the rest. It sorts with
-  `[converged]`.
+- **`[finished]` and `[no-go]`.** One item for each solo task whose
+  worker signalled `done` with a report you have not acknowledged:
+  `[finished]` for the outcome `done`, `[no-go]` when the worker could
+  not do the chore. It names the worker, how many questions it asked
+  you, and the report's first line; `callboard report show <task>`
+  prints the rest. Both sort with `[converged]`. "Finished" elsewhere in
+  this section covers both outcomes: the worker has stopped.
 - **`callboard ack <task>`** acknowledges the converged round or the
   finished report, not the task. A new `callboard submit` that reopens
   the task and converges again gives a new round and a new `[converged]`
@@ -496,13 +518,13 @@ attention item, idle turns included, so you need not poll. After each
 pass, `tick` and `watch` run the command once for every item never
 notified before. It runs under `sh -c`, with a one-line summary as its
 last argument and in `CALLBOARD_NOTIFY_TEXT`, and the item's kind (for
-example `converged`, `finished`, or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
+example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
 
     callboard config set notify-command 'notify-send Callboard'
 
 - **One push per item.** Each item has a key that stays the same across
   passes, for example `decision:Q4`, `relay:<task>:round:6`, or
-  `converged:<task>:<round>`, or `finished:<task>:R<report>`. The pass records the key before it starts the
+  `converged:<task>:<round>`, `finished:<task>:R<report>`, or `no-go:<task>:R<report>`. The pass records the key before it starts the
   command, so a restarted watcher never pushes an item twice. A crash
   between the two loses that push rather than repeating it.
 - **No backlog.** Setting the command records every item listed at that
@@ -528,7 +550,7 @@ example `converged`, `finished`, or `decision`) in `CALLBOARD_NOTIFY_KIND`. For 
 `callboard close <task>` ends a converged or finished task; it is the
 step that ends a task. `callboard close <task> --abandon --reason
 "<text>"` does the same for one that has neither converged nor finished.
-The close records the outcome (converged, finished, or abandoned), the
+The close records the outcome (converged, finished, no-go, or abandoned), the
 reason, and the time. Closing a converged or finished task also
 acknowledges it, as `ack` would. Then it shuts down what Callboard started
 for the task, in three steps.
@@ -683,6 +705,11 @@ test checks that it does not.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
+
+A converged or finished task shows `✓`, dimmed. A solo task whose worker
+reported a no-go shows `⊘` in red instead, and so do its `[no-go]`
+attention item and the report's row in its thread. `a` on either offers
+`:ack`, as for a finished task.
 
 **Keys and commands.** Normal mode: `h`/`l`, arrows, or `1`–`9` move
 focus, `Enter` zooms in, `-` or Backspace zooms out, `o` shows only the

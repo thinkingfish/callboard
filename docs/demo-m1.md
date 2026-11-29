@@ -200,7 +200,8 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
 | `the notify timeout also stops processes the command left running after its shell exited` | — | — |
 | `template list shows pair and solo with their roles; template set takes one shape` | — | — |
-| `a solo task needs no bridge: the worker signals done, the developer reads the report, and close ends it` | — | — |
+| `a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it` | — | — |
 | `a solo worker asks, gets the answer, then finishes; ack clears the item` | — | — |
+| `a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go` | — | — |
 | `done is refused unless the task's worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts` | — | — |
 | `a worker never launches into a path that is not its own worktree; a retry reuses its own` | — | — |

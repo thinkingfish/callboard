@@ -1,5 +1,6 @@
 // Typed row access over the SQLite store.
 import type { DB } from './db.ts';
+import type { ReportOutcome } from './core/predict.ts';
 
 export interface ClientRow {
   name: string;
@@ -33,7 +34,7 @@ export interface TaskRow {
   derived_from: string | null;
   created_at: string;
   closed_at: string | null;
-  outcome: 'converged' | 'finished' | 'abandoned' | null;
+  outcome: 'converged' | 'finished' | 'no-go' | 'abandoned' | null;
   close_reason: string | null;
   close_started_at: string | null;
   close_progress_at: string | null;
@@ -155,6 +156,7 @@ export interface ReportRow {
   acked_at: string | null;
   acked_via: string | null;
   superseded_at: string | null;
+  outcome: ReportOutcome;
 }
 
 export interface PredictionRow {

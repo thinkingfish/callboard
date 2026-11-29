@@ -84,6 +84,12 @@ Shipped in #1. The hold works in the fake-harness tests and in the
 reviewer's reproduction. The author's change also stopped a Codex turn
 with empty `input-messages` from holding, which the reviewer accepted.
 
+**Later change.** The rule above, that a prompt without a nonce means
+someone typed, held as shipped in #1. #7 (merged as f909dab) narrowed it:
+a prompt made only of Claude Code's own `<task-notification>` or
+`<agent-message>` blocks never holds. See
+[Ignore harness-internal prompts in the typed-prompt hold](2026-11-29-typed-hold-internal.md).
+
 ## Derived Documents
 
 - `docs/design-m1.md`, "When Callboard types into a session".

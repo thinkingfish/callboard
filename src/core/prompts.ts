@@ -50,8 +50,20 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `\n${renderPrefs(t.prefs)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
     `  callboard done --task ${t.taskId} --note-file <file>\n` +
-    `The report states what you did, what you verified and how, what you did not do, and anything the developer should check. ` +
-    `It must not be empty, and it is limited to ${REPORT_LIMIT / 1024} KiB. After signalling done, stop: the developer reads the report and closes the task.\n` +
+    `If you could not do the chore, report a no-go instead of leaving the task waiting:\n` +
+    `  callboard done --task ${t.taskId} --outcome no-go --note-file <file>\n` +
+    `A no-go is a result, not a failure to report: for example, the build fails and fixing it is outside the chore. ` +
+    `If the developer's judgment or permission could unblock you, ask first (below).\n` +
+    `\nThe report's first line states the result in one sentence; the developer sees it in attention. Then the report states:\n` +
+    `- What you did, with the commits, paths, and hashes where they apply.\n` +
+    `- The evidence, each item labeled. "Run": you ran it and observed the result yourself; give the command and what it showed. ` +
+    `"Reported": someone or something else claims it, such as a reviewer's result, a tool's claim, or a log, and you did not observe it yourself.\n` +
+    `- What you did not do, and why, and anything the developer should check.\n` +
+    `- For a no-go: the mechanism, meaning what failed and why, and what would reopen the chore.\n` +
+    `- Skills invoked: list only the skills you actually invoked, or say none. Mark a skill (beta) when its own text says it is beta. ` +
+    `For each beta skill, give concrete friction (what was asked, which instruction misfired, what you did instead) or a confirmation (a default that held). ` +
+    `Leave out friction you cannot state that concretely. The pr-guide skill is beta and asks for exactly this feedback.\n` +
+    `The report must not be empty, and it is limited to ${REPORT_LIMIT / 1024} KiB. After signalling done, stop: the developer reads the report and closes the task.\n` +
     `If you need the developer's judgment or permission, run:\n` +
     `  callboard ask --task ${t.taskId} "<your question>"\n` +
     `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +

@@ -62,7 +62,7 @@ type Action =
   | { commit: { file: string; text: string; message: string } }
   | { submit: { inputs: string[]; note?: string; revision?: string } }
   | { ask: string }
-  | { done: string }
+  | { done: string; outcome?: string }
   | { checkout: string }
   | { sleep: number }
   | { permission: true }
@@ -124,7 +124,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('done' in x) {
       const file = join(profile!, `report-${process.pid}.md`);
       writeFileSync(file, sub(x.done, replyRound));
-      log.push(`$ callboard done → ${sh(bin, ['done', '--task', taskId, '--note-file', file])}`);
+      const outcome = x.outcome ? ['--outcome', x.outcome] : [];
+      log.push(`$ callboard done → ${sh(bin, ['done', '--task', taskId, ...outcome, '--note-file', file])}`);
     } else if ('checkout' in x) {
       sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
     } else if ('sleep' in x) {

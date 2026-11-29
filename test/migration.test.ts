@@ -109,8 +109,8 @@ const LEFTOVERS: Record<string, string[]> = {
 test('a database created by any earlier version upgrades to the current schema and keeps its rows', () => {
   const fixtures = join(import.meta.dirname, 'fixtures', 'schemas');
   const files = readdirSync(fixtures).filter((f) => f.endsWith('.sql')).sort();
-  // One per distinct schema on main up to #10; generate.ts adds the next ones.
-  assert.ok(files.length >= 12, `expected the historical schemas in ${fixtures}`);
+  // One per distinct schema on main up to #11; generate.ts adds the next ones.
+  assert.ok(files.length >= 14, `expected the historical schemas in ${fixtures}`);
   const dir = mkdtempSync(join(tmpdir(), 'cb-upgrade-'));
   try {
     const freshDb = openDb(join(dir, 'fresh.db'));
@@ -124,6 +124,12 @@ test('a database created by any earlier version upgrades to the current schema a
       old.exec("INSERT INTO clients (name) VALUES ('acme')");
       old.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
       old.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
+      // A solo report, in every version that has reports: it predates outcomes, so it upgrades as done.
+      const reports = !!old.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reports'").get();
+      if (reports) {
+        old.exec("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name) VALUES ('i.1.worker', 'i.1', 'worker', 'fake', '/w', 'fake-worker')");
+        old.exec("INSERT INTO reports (task_id, by_participant, text, at) VALUES ('i.1', 'i.1.worker', 'Installed.', 't1')");
+      }
       old.close();
       for (let pass = 0; pass < 2; pass++) {
         const db = openDb(path);
@@ -132,6 +138,10 @@ test('a database created by any earlier version upgrades to the current schema a
         assert.deepEqual(got, fresh, `${f}, open ${pass + 1}`);
         assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
           [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
+        if (reports) {
+          assert.deepEqual(db.prepare('SELECT task_id, text, outcome FROM reports').all().map((r) => ({ ...r })),
+            [{ task_id: 'i.1', text: 'Installed.', outcome: 'done' }], f);
+        }
         db.close();
       }
     }

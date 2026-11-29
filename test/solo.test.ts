@@ -25,16 +25,21 @@ test('a solo worker is working until it signals done', () => {
 
 test('an open question holds a solo task on the developer, even after done', () => {
   const q = [{ id: 3, text: 'Install over the running binary?' }];
-  for (const report of [null, { id: 1, at: '2026-11-29T00:00:00Z' }]) {
+  for (const report of [null, { id: 1, at: '2026-11-29T00:00:00Z', outcome: 'done' as const }]) {
     const p = predict({ ...base, report, openQuestions: q });
     assert.ok(p.next === 'waiting-on-yao' && p.why === 'question', JSON.stringify(p));
   }
 });
 
-test('a report finishes a solo task; a missing worker is the missing-role hold', () => {
-  const p = predict({ ...base, report: { id: 2, at: '2026-11-29T00:00:00Z' } });
+test('a report finishes a solo task, whatever its outcome; a missing worker is the missing-role hold', () => {
+  const p = predict({ ...base, report: { id: 2, at: '2026-11-29T00:00:00Z', outcome: 'done' } });
   assert.ok(p.next === 'finished' && p.report.id === 2);
   assert.equal(predictionKey(p), 'finished|R2');
+  assert.match(p.reason, /the worker signalled done with report R2/);
+  const nogo = predict({ ...base, report: { id: 3, at: '2026-11-29T00:00:00Z', outcome: 'no-go' } });
+  assert.ok(nogo.next === 'finished' && nogo.report.outcome === 'no-go');
+  assert.equal(predictionKey(nogo), 'finished|R3');
+  assert.match(nogo.reason, /the worker reported no-go with report R3/);
   const none = predict({ ...base, worker: null });
   assert.ok(none.next === 'waiting-on-yao' && none.why === 'missing-role');
   assert.match(none.reason, /no worker/);
@@ -55,7 +60,7 @@ test('templates declare their roles: pair and solo are built in; a template neve
   assert.equal(getTemplate(db, 'solo').worker?.model, 'x');
 });
 
-test('the worker briefing names the signals and the guardrails, and no review', () => {
+test('the worker briefing names the signals, the developer preferences, the report contract, and the guardrails, and no review', () => {
   const text = briefing(
     { taskId: 'ops.2', title: 'Refresh skills-mcp', initiative: 'Ops', goal: '', branch: 'chore/refresh', base: 'origin/main', brief: 'Build from origin/main and install.', prefs: resolvePrefs([]) },
     { role: 'worker', agentName: 'claude-worker', worktree: '/r/.callboard-worktrees/chore-refresh-worker', context: [] },
@@ -63,7 +68,20 @@ test('the worker briefing names the signals and the guardrails, and no review', 
   assert.match(text, /^You are the worker on Callboard task ops\.2 \("Refresh skills-mcp"\)/);
   assert.match(text, /Task:\nBuild from origin\/main and install\./);
   assert.match(text, /callboard done --task ops\.2 --note-file <file>/);
-  assert.match(text, /what you did, what you verified and how, what you did not do, and anything the developer should check/);
+  assert.match(text, /callboard done --task ops\.2 --outcome no-go --note-file <file>/);
+  assert.match(text, /first line states the result in one sentence/);
+  assert.match(text, /What you did, with the commits, paths, and hashes where they apply/);
+  assert.match(text, /"Run": you ran it and observed the result yourself/);
+  assert.match(text, /"Reported": someone or something else claims it, such as a reviewer's result, a tool's claim/);
+  assert.match(text, /What you did not do, and why/);
+  assert.match(text, /For a no-go: the mechanism, meaning what failed and why, and what would reopen the chore/);
+  assert.match(text, /list only the skills you actually invoked/);
+  assert.match(text, /Mark a skill \(beta\) when its own text says it is beta/);
+  assert.match(text, /concrete friction \(what was asked, which instruction misfired, what you did instead\) or a confirmation \(a default that held\)/);
+  assert.match(text, /The pr-guide skill is beta/);
+  // The preferences section and the report contract both appear, the preferences first.
+  const prefs = text.indexOf('Developer preferences (set by the developer for this task):');
+  assert.ok(prefs > 0 && prefs < text.indexOf("The report's first line"), 'Developer preferences, then the report contract');
   assert.match(text, /callboard ask --task ops\.2/);
   assert.match(text, /Never open a pull request, and never push to a branch someone else is using/);
   assert.match(text, /Anything that leaves this machine \(a push, a publish, a message\) needs callboard ask/);

@@ -37,7 +37,7 @@ export function clock(iso: string): string {
 
 /** The stage line of status: where a task's exchange stands. */
 export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
-  if (solo) return p.next === 'finished' ? `solo: finished, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
+  if (solo) return p.next === 'finished' ? `solo: ${p.report.outcome === 'no-go' ? 'no-go' : 'finished'}, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
@@ -53,7 +53,10 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
   const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
   if (p.next === 'converged') return 'review converged';
-  if (p.next === 'finished') return `finished: signalled done with report R${p.report.id} (callboard report show ${part.task_id})`;
+  if (p.next === 'finished') {
+    const how = p.report.outcome === 'no-go' ? 'no-go: could not do the chore' : 'finished: signalled done';
+    return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
+  }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
@@ -214,9 +217,10 @@ export function endingOf(db: DB, p: Prediction): Ending | null {
   return null;
 }
 
-/** One line on how a task ended: "converged at round 3 (commit abc)" or "finished (report R1)". */
+/** One line on how a task ended: "converged at round 3 (commit abc)", "finished (report R1)", or "no-go (report R1)". */
 export function endingText(e: Ending): string {
-  return e.kind === 'converged' ? `converged at round ${e.round.n} (commit ${e.round.commit.slice(0, 10)})` : `finished (report R${e.report.id})`;
+  if (e.kind === 'converged') return `converged at round ${e.round.n} (commit ${e.round.commit.slice(0, 10)})`;
+  return `${e.report.outcome === 'no-go' ? 'no-go' : 'finished'} (report R${e.report.id})`;
 }
 
 /** When and how the developer acknowledged the ending, if they have. */
@@ -278,14 +282,24 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   };
 }
 
-/** News that a solo task's worker signalled done, until the developer acknowledges that report. */
+/**
+ * News that a solo task's worker signalled done, until the developer
+ * acknowledges that report: [finished] for the outcome done, [no-go] when
+ * the worker could not do the chore. The text ends with the report's first
+ * line.
+ */
 function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportRow): AttentionItem | null {
   if (report.acked_at) return null;
   const by = q.participant(c.db, report.by_participant);
   const questions = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM questions WHERE task_id = ? AND created_at <= ?', t.id, report.at)!.n;
-  const head = `Task ${t.id} "${t.title || t.branch}" finished: ${by?.agent_name ?? 'the worker'} signalled done${questions ? ` after ${plural(questions, 'question')} to you` : ''}. Report R${report.id}`;
+  const after = questions ? ` after ${plural(questions, 'question')} to you` : '';
+  const who = by?.agent_name ?? 'the worker';
+  const kind = report.outcome === 'no-go' ? 'no-go' : 'finished';
+  const head = kind === 'no-go'
+    ? `Task ${t.id} "${t.title || t.branch}" is a no-go: ${who} could not do the chore${after}. Report R${report.id}`
+    : `Task ${t.id} "${t.title || t.branch}" finished: ${who} signalled done${after}. Report R${report.id}`;
   return {
-    key: `finished:${t.id}:R${report.id}`, kind: 'finished', initiative: t.ini_name, task: t.id, at: report.at,
+    key: `${kind}:${t.id}:R${report.id}`, kind, initiative: t.ini_name, task: t.id, at: report.at,
     text: `${head}: ${reportSummary(report.text)}`,
     action: `read it: callboard report show ${t.id}; then callboard ack ${t.id}, or callboard close ${t.id}`,
   };
@@ -420,9 +434,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
-  // the rest, and converged and finished tasks last: they are news, not
+  // the rest, and converged, finished, and no-go tasks last: they are news, not
   // blockers. Oldest first within a kind.
-  const news = (k: string) => k === 'converged' || k === 'finished';
+  const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   // Two or more such tasks: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind));

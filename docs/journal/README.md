@@ -17,8 +17,10 @@ date is the effort's first commit, in the developer's time zone (UTC−8).
 | 2026-11-29 | [Acknowledge or close several tasks at once](2026-11-29-ack-close-all.md) | shipped | `ack` and `close` on several tasks or `--all` (#4) |
 | 2026-11-29 | [Safe schema upgrades when two processes open the database at once](2026-11-29-migration-race.md) | shipped | 160 concurrent `openDb` processes, all succeeded (#5) |
 | 2026-11-29 | [Solo tasks, and honest names for converged and finished](2026-11-29-solo-tasks.md) | shipped | `solo` template, `callboard done`, `[converged]` and `[finished]` (#6) |
-| 2026-11-29 | [Adopt the engineering journal](2026-11-29-adopt-journal.md) | shipped | Index, entries through #6, and the journal convention in `AGENTS.md` (branch `adopt-journal`) |
+| 2026-11-29 | [Adopt the engineering journal](2026-11-29-adopt-journal.md) | shipped | Index, entries through #6, and the journal convention in `AGENTS.md` (#8) |
+| 2026-11-29 | [Ignore harness-internal prompts in the typed-prompt hold](2026-11-29-typed-hold-internal.md) | shipped | `<task-notification>` and `<agent-message>` prompts never hold (#7) |
 | 2026-11-29 | [Resolve a submitted revision in the author's checkout](2026-11-29-submit-resolve.md) | shipped | `submit` resolves `--revision` in the sender's checkout; base commits refused (#9) |
 | 2026-11-29 | [No false close-left while a close is running; show each task's template](2026-11-29-close-left-race.md) | shipped | `[close-left]` only after a close finishes; template on the task line (#10) |
 | 2026-11-29 | [Developer preferences carried into every briefing](2026-11-29-developer-preferences.md) | shipped | `callboard pref` and a Developer preferences section in every briefing (#11) |
 | 2026-11-29 | [A local web console with vim-style panes, attention, and repositories](2026-11-29-web-console.md) | shipped | `callboard console` and `watch --console`: workstreams, attention, and repositories, with the view model in `src/board.ts` (#12) |
+| 2026-11-29 | [Solo reports: explicit outcome, labeled evidence, skills used](2026-11-29-solo-report-outcome.md) | shipped | `done --outcome no-go`, `[no-go]`, and the report contract in the worker briefing (branch `solo-report-outcome`) |
