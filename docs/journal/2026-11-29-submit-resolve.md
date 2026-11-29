@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -60,6 +60,8 @@ appears in the developer's `attention`, as every rejected signal does.
 - The first test fails on the previous code: ingest resolved `HEAD` in the
   primary checkout, which is the base (reasoned from the code, not run).
 - `npm run check` passed, 90 tests (measured by the author).
+- Agent review converged at round 1 on f5f96a0 with no findings and no
+  open questions.
 - `test/helpers.ts` now runs the CLI from the test repository. Before
   this, tests ran `submit` from the Callboard checkout and passed only
   because ingest ignored the sender's directory.
@@ -97,7 +99,18 @@ checkout.
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `submit-resolve` at f5f96a0: `callboard submit`
+resolves the revision in the sender's checkout, ingest refuses a sender
+outside the task's repository and a commit that holds none of the
+branch's changes, and `[submission-warning]` lists a commit off the
+branch. Agent review converged at round 1 on f5f96a0. The PR number
+follows once the PR opens.
+
+While the old `callboard` was still installed, the author's own
+`--revision HEAD` submission of this change resolved to 0eb25e9 in the
+primary checkout, the bug this entry fixes. It was rejected only because
+its input was not in that commit. The author then resubmitted with the
+full SHA.
 
 ## Derived Documents
 
