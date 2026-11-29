@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -68,6 +68,8 @@ it the values and their layers.
      `receipt follows the launch a handoff was sent to` fails on the
      c83c106 logic (`ASK2` reported instead of `ALLOWED`) and passes with
      the fix.
+- **Review result.** Converged at round 3 on 3582dcc, with no findings
+  on the round 1 fix.
 - **Check.** `npm run check` passed with 91 tests at c83c106 (measured
   by the author and the reviewer) and 92 with the round 1 fix (measured
   by the author), 2026-11-29.
@@ -102,7 +104,12 @@ The choices that were not dictated by the brief:
 
 ## Outcome
 
-Open: submitted for review on branch `preferences`.
+Shipped on branch `preferences`: `callboard pref set|unset|show`, the
+`prefs` table, the key list in `src/core/prefs.ts`, the "Developer
+preferences" section in author, reviewer, and worker briefings, and the
+section appended to a session's next handoff after a change. Agent review
+converged at round 3 on 3582dcc. The console's preferences pane is
+deferred. The PR number follows once the PR opens.
 
 ## Deferred or Reopen Items
 
