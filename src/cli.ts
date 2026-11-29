@@ -8,9 +8,10 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, eventState, releaseHold, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
-import { attentionText, statusText } from './view.ts';
+import { ackedAt, attentionText, statusText } from './view.ts';
+import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -30,6 +31,9 @@ Setup
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set notify-command '<command>' run it once per new attention item, with a one-line summary
+                                        as its last argument; '' turns it off
+  config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
   config show
 
 Sessions
@@ -56,6 +60,7 @@ Decisions
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
   cap <task> <n>                        raise the reviewer-round cap for a task
+  ack <task>                            you have seen that the task converged; clears its [done] item
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
@@ -201,6 +206,7 @@ function main(argv: string[]): void {
     return;
   }
   if (cmd === 'hook') return hookCommand(rest);
+  if (cmd === 'notify-run') return runNotify();
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
   if (cmd === 'submit') {
@@ -368,6 +374,20 @@ function main(argv: string[]): void {
         say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
         return;
       }
+      if (sub === 'set' && key === 'notify-command' && value !== undefined) {
+        // Quoted or not: everything after the key is the command.
+        const command = rest.slice(2).join(' ').trim();
+        const seeded = setNotifyCommand(c, command);
+        say(command
+          ? `notify-command set: each new attention item runs it once. ${seeded} item(s) listed now were recorded as already notified.`
+          : 'notify-command off: nothing is pushed');
+        return;
+      }
+      if (sub === 'set' && key === 'notify-timeout' && value && Number(value) > 0) {
+        setSetting(db, NOTIFY_TIMEOUT_SETTING, String(Number(value)));
+        say(`a notify-command run is killed after ${value}s`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-template' && value) {
         getTemplate(db, value);
         setSetting(db, 'derive_template', value);
@@ -378,10 +398,11 @@ function main(argv: string[]): void {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min`);
+        say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die('usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | config show');
+      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | notify-command '<command>' | notify-timeout <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -490,6 +511,21 @@ function main(argv: string[]): void {
       run(db, 'UPDATE tasks SET cap = ? WHERE id = ?', Number(n), task);
       logEvent(db, 'cap', `developer set the reviewer-round cap to ${n}`, { task });
       say(`cap for ${task}: ${n} reviewer rounds`);
+      return;
+    }
+    case 'ack': {
+      // Acknowledges the converged round, not the task: a later convergence is news again.
+      const t = q.task(db, rest[0] ?? '');
+      if (!t) die(`usage: ack <task>; no task ${rest[0] ?? ''}`);
+      const p = taskSnapshot(c, t).prediction;
+      if (p.next !== 'converged') die(`${t.id} has not converged (${describePrediction(p)}); nothing to acknowledge`);
+      if (ackedAt(db, t.id, p.round.n)) {
+        say(`${t.id}: round ${p.round.n} was already acknowledged`);
+        return;
+      }
+      run(db, 'INSERT INTO acks (task_id, round, commit_sha, at) VALUES (?, ?, ?, ?)', t.id, p.round.n, p.round.commit, now());
+      logEvent(db, 'ack', `developer acknowledged convergence at round ${p.round.n} (${p.round.commit.slice(0, 10)})`, { task: t.id });
+      say(`${t.id}: convergence at round ${p.round.n} acknowledged; a new submission that converges again is listed again`);
       return;
     }
     case 'handoff': {
@@ -694,7 +730,10 @@ function main(argv: string[]): void {
       die('usage: shadow list|mark|review|prompt|relayed|report');
     }
     case 'tick':
-      withLock(() => tick(c));
+      withLock(() => {
+        tick(c);
+        notifyPass(c);
+      });
       return;
     case 'watch': {
       const a = args(rest, { interval: { type: 'string' } });
@@ -703,6 +742,7 @@ function main(argv: string[]): void {
       withLock(() => {
         for (;;) {
           tick(c);
+          notifyPass(c);
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
         }
       });

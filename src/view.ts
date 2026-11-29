@@ -8,7 +8,7 @@ import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, taskSnapshot, typedHold, type Ctx } from './engine.ts';
-import type { Prediction } from './core/predict.ts';
+import { exchangeRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
 export function ago(iso: string | null): string {
@@ -98,10 +98,14 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
 }
 
 export interface AttentionItem {
+  /** Identity across passes: an item with the same key is the same item. */
+  key: string;
   kind: string;
   initiative: string;
   task: string;
   text: string;
+  /** The text for a push, when text carries more than a one-line summary should (a question's own words). */
+  brief?: string;
   action: string;
   at: string | null;
 }
@@ -133,6 +137,40 @@ export function relayDue(c: Ctx, t: TaskRow & { delivery: number }, p: Predictio
   return true;
 }
 
+/** The developer's acknowledgment of a task's converged round, if any (callboard ack). */
+export function ackedAt(db: DB, taskId: string, round: number): string | null {
+  return one<{ at: string }>(db, 'SELECT at FROM acks WHERE task_id = ? AND round = ?', taskId, round)?.at ?? null;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * News that a task converged, until the developer acknowledges that round:
+ * who converged, where, how long the exchange took, and what the developer
+ * put into it. The exchange is the rounds since the last convergence the task
+ * reopened from, and the developer's input is counted over the same span.
+ */
+function doneItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, round: Round, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
+  if (ackedAt(c.db, t.id, round.n)) return null;
+  const exchange = exchangeRounds(rounds, submissions, round);
+  const reviewerRounds = exchange.filter((r) => r.role === 'reviewer').length;
+  const first = exchange[0]!;
+  const prev = rounds[rounds.indexOf(first) - 1];
+  // Questions and relays are timed by Callboard's clock: the exchange began when Callboard saw the round it reopened from.
+  const since = prev ? one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, prev.n)?.seen_at ?? prev.written : '';
+  const questions = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM questions WHERE task_id = ? AND created_at > ?', t.id, since)!.n;
+  const relays = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM relays WHERE task_id = ? AND at > ?', t.id, since)!.n;
+  const verdicts = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM verdict_overrides WHERE task_id = ? AND n >= ? AND n <= ?', t.id, first.n, round.n)!.n;
+  const input = [questions && plural(questions, 'question'), verdicts && plural(verdicts, 'verdict'), relays && plural(relays, 'relay')].filter(Boolean);
+  const yours = input.length ? `your input: ${input.join(', ')}` : t.delivery ? 'no input from you' : 'no recorded input from you, though delivery is off, so you relayed its prompts';
+  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? null;
+  return {
+    key: `done:${t.id}:${round.n}`, kind: 'done', initiative: t.ini_name, task: t.id, at: seen,
+    text: `Task ${t.id} "${t.title || t.branch}" is done: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.`,
+    action: `callboard ack ${t.id}`,
+  };
+}
+
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
@@ -143,7 +181,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const by = d.by_participant ? q.participant(c.db, d.by_participant) : undefined;
       const widen = d.remote ? `; to also let the next one start by itself, add --add-scope owner (${ownerOf(d.remote)}) or --add-scope repo (${d.remote})` : '';
       items.push({
-        kind: 'derive', initiative: t.ini_name, task: t.id, at: d.at,
+        key: `derive:D${d.id}`, kind: 'derive', initiative: t.ini_name, task: t.id, at: d.at,
         text: `D${d.id}: ${by?.agent_name ?? 'the author'} hands work off to branch ${d.branch} in ${d.remote ?? d.repo}. Waiting because ${d.reason}.`,
         action: `callboard derive accept D${d.id}${widen}; or callboard derive reject D${d.id}`,
       });
@@ -151,9 +189,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
+      const from = `Q${qn.id} from ${asker?.agent_name ?? qn.raised_by ?? 'unknown'} (${asker ? `${asker.role}, ${asker.harness}, ${asker.profile}` : 'external'}), blocking task ${t.id} "${t.title || t.branch}"`;
       items.push({
-        kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `Q${qn.id} from ${asker?.agent_name ?? qn.raised_by ?? 'unknown'} (${asker ? `${asker.role}, ${asker.harness}, ${asker.profile}` : 'external'}), blocking task ${t.id} "${t.title || t.branch}": ${qn.text}`,
+        key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
+        text: `${from}: ${qn.text}`, brief: `${from}; the question is in callboard attention`,
         action: `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
@@ -163,16 +202,16 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
         if (!chk.ok) {
-          items.push({ kind: 'profile', initiative: t.ini_name, task: t.id, at: null, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
+          items.push({ key: `profile:${part.id}:${chk.problem}`, kind: 'profile', initiative: t.ini_name, task: t.id, at: null, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
         }
       }
       if (!l) continue;
       if (l.status === 'failed' && part.status === 'failed') {
-        items.push({ kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
+        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
       } else if (l.status === 'unconfirmed') {
-        items.push({ kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
+        items.push({ key: `launch-unconfirmed:L${l.id}`, kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
       } else if (l.status === 'ambiguous') {
-        items.push({ kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
+        items.push({ key: `launch-ambiguous:L${l.id}`, kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
       }
       const held = typedHold(c.db, part);
       if (held && t.delivery) {
@@ -180,22 +219,22 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const waiting = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
         items.push({
-          kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
+          key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
           text: `${part.role} ${part.agent_name} (${part.id}) was typed into at ${held.at} (${held.event}), so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
       }
       if (part.status === 'running' && part.state === 'permission') {
-        items.push({ kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
+        items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
     }
     for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'pending')", t.id)) {
       const to = q.participant(c.db, h.to_participant)!;
       if (h.status === 'uncertain') {
-        items.push({ kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
+        items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above.
-        items.push({ kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
     }
     try {
@@ -206,7 +245,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
         items.push({
-          kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
+          key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
           text: `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
           action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id} ${p.trigger}`,
         });
@@ -216,20 +255,26 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
           p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
           p.why === 'missing-role' ? `fill the role: callboard plan ${t.id} --role <role> then callboard start ${t.id} --role <role>, or callboard assign ${t.id} --role <role> ... for a session started elsewhere` :
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
-        items.push({ kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
+        items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
+      }
+      if (p.next === 'converged') {
+        const done = doneItem(c, t, p.round, snap.rounds, snap.submissions);
+        if (done) items.push(done);
       }
     } catch {
       /* status shows thread errors */
     }
-    for (const e of all<{ at: string; detail: string }>(c.db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", t.id)) {
-      items.push({ kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
+    for (const e of all<{ id: number; at: string; detail: string }>(c.db, "SELECT id, at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", t.id)) {
+      items.push({ key: `round-changed:E${e.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
     }
   }
   for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
-    items.push({ kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
+    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
-  // Predictable order: decisions, relays, launch problems and typed holds, then the rest; oldest first within a kind.
-  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' ? 2 : k.startsWith('handoff') ? 3 : 4);
+  // Predictable order: decisions, relays, launch problems and typed holds, then
+  // the rest, and finished tasks last: they are news, not blockers. Oldest
+  // first within a kind.
+  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' ? 2 : k.startsWith('handoff') ? 3 : k === 'done' ? 5 : 4);
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
@@ -270,7 +315,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
       if (Date.now() - Date.parse(quiet) < limitMs) continue;
       items.push({
-        kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
         text: `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
@@ -278,7 +323,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       // An external session: Callboard cannot see it, only how long the turn has been open.
       if (Date.now() - Date.parse(since) < limitMs) continue;
       items.push({
-        kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
         action: 'check the session yourself',
       });

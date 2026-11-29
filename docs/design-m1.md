@@ -284,6 +284,55 @@ An author working on a first revision
 is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you.
 
+## Finished tasks and pushes
+
+With delivery on, an exchange can run from submission to convergence
+without you, so `callboard attention` also lists news:
+
+- **`[done]`.** One item for each task whose current prediction is
+  converged and that you have not acknowledged. It names the reviewer
+  that converged, the round and commit, how many reviewer rounds the
+  exchange took, and your input to it: questions, verdicts you set, and
+  relays you acknowledged. The exchange is the rounds since the
+  convergence the task last reopened from, and your input is counted over
+  the same span. With delivery off and no recorded input, the item says
+  you relayed its prompts. `[done]` items come after everything that needs
+  a decision.
+- **`callboard ack <task>`** acknowledges the converged round, not the
+  task. A new `callboard submit` that reopens the task and converges again
+  gives a new round and a new `[done]` item. `ack` refuses for a task that
+  has not converged.
+
+`callboard config set notify-command '<command>'` pushes each new
+attention item, idle turns included, so you need not poll. After each
+pass, `tick` and `watch` run the command once for every item never
+notified before. It runs under `sh -c`, with a one-line summary as its
+last argument and in `CALLBOARD_NOTIFY_TEXT`, and the item's kind (for
+example `done` or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
+
+    callboard config set notify-command 'notify-send Callboard'
+
+- **One push per item.** Each item has a key that stays the same across
+  passes, for example `decision:Q4`, `relay:<task>:round:6`, or
+  `done:<task>:<round>`. The pass records the key before it starts the
+  command, so a restarted watcher never pushes an item twice. A crash
+  between the two loses that push rather than repeating it.
+- **No backlog.** Setting the command records every item listed at that
+  moment as already notified. Only items that appear afterwards are
+  pushed. `callboard config set notify-command ''` turns pushes off.
+- **Never in the way.** A detached runner (`callboard notify-run`) starts
+  the command in its own process group and kills it after
+  `notify-timeout` seconds (default 30). The pass does not wait for it. A
+  command that fails or times out is logged as a `notify-failed` event on
+  the item's task, and each push as a `notify` event.
+- **One line.** The summary is the item's kind, task, and text on one
+  line, at most 240 characters. A `[decision]` summary names the question
+  and who asked it but leaves out the question's words, so no question
+  text or prompt text from any client reaches a notification. Read the
+  question in `callboard attention`.
+
+`callboard config show` prints the command and timeout.
+
 ## Stored data
 
 SQLite holds:
@@ -293,6 +342,8 @@ SQLite holds:
 - handoffs: trigger, round, commit, round hash, exact prompt, and the
   sent, read, and acted-on times
 - questions, predictions and your marks, and timestamped events
+- acknowledged convergences (task and round), and the keys of attention
+  items already pushed through notify-command
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. They

@@ -26,10 +26,14 @@ stays in shadow mode.
 - **Views.** `callboard status` covers every initiative and participant,
   and `callboard attention` gathers what needs you, including each prompt
   due for your relay in shadow mode, followed by turns that have been idle
-  longer than `idle-after` minutes.
+  longer than `idle-after` minutes. A task that converged is listed last
+  as a `[done]` item, with who converged, the round count, and whether you
+  had any input, until you run `callboard ack <task>`.
+  `callboard config set notify-command '<command>'` pushes each new item
+  once, across watcher restarts, without pushing the backlog.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 52 tests. The 23 end-to-end tests
+`npm run check` passes: typecheck plus 55 tests. The 25 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

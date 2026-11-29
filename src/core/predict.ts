@@ -120,6 +120,18 @@ function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]
   return n;
 }
 
+/**
+ * The rounds of the exchange that ends with round `last`: every round after
+ * the latest accepted convergence before it. A task reopened by a new
+ * submission after converging starts a new exchange.
+ */
+export function exchangeRounds(rounds: Round[], submissions: SubmissionRef[], last: Round): Round[] {
+  const end = rounds.findIndex((r) => r.n === last.n);
+  let start = 0;
+  for (let k = 0; k < end; k++) if (acceptedConvergence(rounds, submissions, rounds[k]!)) start = k + 1;
+  return rounds.slice(start, end + 1);
+}
+
 const short = (sha: string) => sha.slice(0, 10);
 
 export function predict(input: PredictInput): Prediction {
