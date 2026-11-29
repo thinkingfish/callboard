@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -135,9 +135,15 @@ change-brief feature, which does not exist yet; there is no
 
 ## Outcome
 
-Implementation and tests are on branch `console-web`, submitted for
-review. The outcome remains open until review converges and the change
-merges.
+Shipped on branch `console-web`. Agent review converged at round 3 on
+`145f0a3`, after round 1 found the two command-dispatch bugs described
+under Evidence. Every decision criterion holds: unit tests for the view
+model including the shared repository and the left-over worktree; end-to-end
+tests for the token and Origin rules, an SSE update after a tick, answering
+a question, and the typed-prompt hold; `node --check` on the page's
+script; agreement with `status` and `attention` through shared code; and
+`npm run check` passing (99 of 99 on `145f0a3`) with no new dependency.
+The brief editor (item 5 of the brief) is deferred, as listed below.
 
 ## Derived Documents
 
