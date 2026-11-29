@@ -145,8 +145,6 @@ export interface PredictionRow {
   mark_reason: string | null;
   mark_note: string | null;
   marked_at: string | null;
-  /** When the developer said they relayed this turn's prompt (shadow mode). */
-  relayed_at: string | null;
 }
 
 export function all<T>(db: DB, sql: string, ...params: (string | number | null)[]): T[] {

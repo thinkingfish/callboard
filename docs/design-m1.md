@@ -227,8 +227,11 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
 With delivery off, relaying each prompt is your job, so `callboard
 attention` lists every agent turn whose prompt is due as a `[relay]` item
 with the command to run. It clears when you run `callboard shadow relayed
-<task>` after pasting, or by itself once the recipient reads the round
-that gave it the turn. A first review has no such round, so it clears only
+<task> <trigger>` after pasting, or by itself once the recipient reads
+the round that gave it the turn. The trigger (for example `round:6` or
+`submission:3`) is printed by `shadow prompt` and names the turn whose
+prompt you pasted. Callboard refuses it if the thread has moved to a newer
+turn, so an acknowledgement never covers a turn you have not seen. A first review has no such round, so it clears only
 on `shadow relayed`. With delivery on, Callboard's own handoffs replace
 these items.
 

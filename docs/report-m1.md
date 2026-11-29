@@ -28,7 +28,7 @@ report is not final.
   longer than `idle-after` minutes.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 44 tests. The 21 end-to-end tests
+`npm run check` passes: typecheck plus 45 tests. The 22 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

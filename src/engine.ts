@@ -692,11 +692,11 @@ export function tick(c: Ctx): void {
 export { signatureProblem };
 
 /** The prompt Callboard would send for the task's current turn (shadow relay aid). */
-export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string } | null {
+export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;
   if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
   const text = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
-  return { to, text };
+  return { to, text, trigger: p.trigger };
 }

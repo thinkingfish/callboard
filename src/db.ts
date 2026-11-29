@@ -193,6 +193,15 @@ CREATE TABLE IF NOT EXISTS questions (
   answered_at  TEXT
 );
 
+-- Shadow mode: the developer's acknowledgement that a turn's prompt was
+-- relayed, keyed by the turn's trigger so it never covers a newer turn.
+CREATE TABLE IF NOT EXISTS relays (
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  trigger_key TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  PRIMARY KEY (task_id, trigger_key)
+);
+
 CREATE TABLE IF NOT EXISTS predictions (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
@@ -252,7 +261,6 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
-  addColumn(db, 'predictions', 'relayed_at', 'TEXT');
   return db;
 }
 

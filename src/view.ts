@@ -104,15 +104,23 @@ export interface AttentionItem {
   at: string | null;
 }
 
+/** When the developer acknowledged relaying the prompt for this trigger, if ever. */
+export function relayedAt(c: Ctx, taskId: string, trigger: string | null): string | null {
+  if (!trigger) return null;
+  return one<{ at: string }>(c.db, 'SELECT at FROM relays WHERE task_id = ? AND trigger_key = ?', taskId, trigger)?.at ?? null;
+}
+
 /**
  * In shadow mode, whether the developer still has to relay the current turn's
- * prompt. It is done once the developer says so (callboard shadow relayed), or
- * once the recipient has read the round that gave it the turn.
+ * prompt. It is done once the developer acknowledges that turn's trigger
+ * (callboard shadow relayed), or once the recipient has read the round that
+ * gave it the turn. The live turn is computed from the thread, so an
+ * acknowledgement of an earlier turn never covers a newer one.
  */
 export function relayDue(c: Ctx, t: TaskRow & { delivery: number }, p: Prediction, rounds: Round[]): boolean {
   if (t.delivery) return false;
   if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return false;
-  if (q.lastPrediction(c.db, t.id)?.relayed_at) return false;
+  if (relayedAt(c, t.id, p.trigger)) return false;
   if (p.round && p.trigger === `round:${p.round.n}`) {
     try {
       if (readPosition(t.repo, t.branch, p.target.agentName, rounds) >= p.round.n) return false;
@@ -186,7 +194,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({
           kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
           text: `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
-          action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id}`,
+          action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id} ${p.trigger}`,
         });
       }
       if (p.next === 'waiting-on-yao' && p.why !== 'question') {
@@ -237,10 +245,10 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
     }
     if ((p.next !== 'author' && p.next !== 'reviewer') || !p.target) continue;
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
-    const relayedAt = q.lastPrediction(c.db, t.id)?.relayed_at ?? null;
+    const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
-    const since = relayedAt ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
+    const since = relayed ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
     const who = `${part.agent_name} (${part.role}, ${part.harness}, profile ${part.profile})`;
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.

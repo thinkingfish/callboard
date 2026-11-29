@@ -70,7 +70,7 @@ Views
                                         once the step after each one has happened;
                                         --next prints one card and the commands that answer it
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
-  shadow relayed <task>                 you pasted it; clears the [relay] item in attention
+  shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]
 
 Loop
@@ -652,17 +652,23 @@ function main(argv: string[]): void {
         say('-----');
         say(w.text);
         say('-----');
-        say(`After pasting: callboard shadow relayed ${t.id}`);
+        say(`After pasting: callboard shadow relayed ${t.id} ${w.trigger}`);
         return;
       }
       if (sub === 'relayed') {
+        // The acknowledgement names the turn's trigger, printed by shadow
+        // prompt, and is checked against the live turn from the thread.
         const t = q.task(db, x ?? '');
-        if (!t) die('usage: shadow relayed <task>');
-        const last = q.lastPrediction(db, t.id);
-        if (!last || (last.next !== 'author' && last.next !== 'reviewer')) die(`${t.id} has no agent turn to relay right now`);
-        run(db, 'UPDATE predictions SET relayed_at = ? WHERE id = ?', now(), last.id);
-        logEvent(db, 'relayed', `P${last.id} relayed by the developer to ${last.agent}`, { task: t.id });
-        say(`P${last.id}: relay to ${last.agent} recorded`);
+        const named = rest[2];
+        if (!t || !named) die('usage: shadow relayed <task> <trigger>, as printed by callboard shadow prompt');
+        const w = wouldSend(c, t);
+        if (!w) die(`${t.id} has no agent turn to relay right now; nothing recorded`);
+        if (named !== w.trigger) {
+          die(`the turn has moved on: you named ${named}, but the live turn is ${w.trigger} (${w.to.agent_name}, ${w.to.role}); nothing recorded. Run callboard shadow prompt ${t.id} for the current prompt.`);
+        }
+        run(db, 'INSERT OR IGNORE INTO relays (task_id, trigger_key, at) VALUES (?, ?, ?)', t.id, w.trigger, now());
+        logEvent(db, 'relayed', `relay of ${w.trigger} to ${w.to.agent_name} acknowledged by the developer`, { task: t.id, participant: w.to.id });
+        say(`relay of ${w.trigger} to ${w.to.agent_name} (${w.to.role}) recorded`);
         return;
       }
       if (sub === 'report') {
