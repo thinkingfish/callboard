@@ -8,6 +8,7 @@ import { type ParticipantRow, type TaskRow, type LaunchRow, all, one, q, run } f
 import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { briefing } from './core/prompts.ts';
+import { renderPrefs } from './core/prefs.ts';
 import { partCtx, taskCtx } from './engine.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
@@ -401,9 +402,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }
   const sessionId = p.harness === 'codex' ? null : randomUUID();
+  const tctx = taskCtx(db, task);
   // Record intent before asking the adapter, so a restart can reconcile.
   const launchId = tx(db, () => {
-    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, requested_at) VALUES (?, 'requested', '', ?, ?)", p.id, sessionId, now());
+    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, requested_at) VALUES (?, 'requested', '', ?, ?, ?)",
+      p.id, sessionId, renderPrefs(tctx.prefs), now());
     const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
     run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
     run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
@@ -414,7 +417,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const cmd = buildLaunch({
     launchId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
     worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
-    briefing: briefing(taskCtx(db, task), partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(),
+    briefing: briefing(tctx, partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(),
   });
   let tag: string;
   try {

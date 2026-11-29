@@ -9,7 +9,7 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, prefsReceived, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
@@ -17,6 +17,8 @@ import {
 } from './launch.ts';
 import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
+import { PREF_KEYS, layerLabel, renderPrefs } from './core/prefs.ts';
+import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
@@ -93,6 +95,15 @@ Decisions
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
+
+Preferences (the developer's settings; agents never set them)
+  pref set [--client C | --initiative I | --repo PATH] <key> <value>
+                                        set a key on one layer (global without a flag). The most
+                                        specific layer wins: global, client, initiative, repository
+  pref unset [--client C | --initiative I | --repo PATH] <key>
+  pref show [--client C | --initiative I | --repo PATH | --for <task>]
+                                        each key's value in effect there and the layer it came from
+                                        keys: ${PREF_KEYS.map((k) => k.key).join(', ')}
 
 Views
   status [--all] [--client C]           every initiative and participant
@@ -557,6 +568,97 @@ function main(argv: string[]): void {
       say(`template ${name} saved (${shapeOf(t)}): ${describeTemplate(getTemplate(db, name))}`);
       return;
     }
+    case 'pref': {
+      const [sub, ...more] = rest;
+      if (sub !== 'set' && sub !== 'unset' && sub !== 'show') die('usage: pref set|unset|show (see callboard help)');
+      const a = args(more, { client: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' } });
+      const v = a.values;
+      const layers = (['client', 'initiative', 'repo'] as const).filter((k) => v[k] !== undefined);
+      if (layers.length + (v.for !== undefined ? 1 : 0) > 1) die('name one of --client, --initiative, --repo, or --for');
+      if (v.client !== undefined && !q.client(db, v.client)) die(`no client ${v.client}`);
+      const ini = v.initiative !== undefined ? q.initiative(db, v.initiative) : undefined;
+      if (v.initiative !== undefined && !ini) die(`no initiative ${v.initiative}`);
+      let repo: string | undefined;
+      if (v.repo !== undefined) {
+        try {
+          repo = repoRoot(resolve(expandHome(v.repo)));
+        } catch {
+          die(`${v.repo} is not a git repository`);
+        }
+      }
+      const scope: PrefScope = v.client !== undefined ? { layer: 'client', scope: v.client }
+        : ini ? { layer: 'initiative', scope: ini.id }
+        : repo !== undefined ? { layer: 'repo', scope: repo }
+        : { layer: 'global', scope: '' };
+      const where = layerLabel(scope.layer, scope.scope);
+      if (sub === 'set' || sub === 'unset') {
+        // A Callboard-launched session carries its identity; refuse it here so an agent cannot rewrite its own conventions.
+        if (process.env['CALLBOARD_PARTICIPANT']) die('preferences are the developer\'s settings; a session Callboard launched cannot change them');
+        if (v.for !== undefined) die('--for goes with pref show');
+        const [key, ...words] = a.positionals;
+        if (!key) die(`usage: pref ${sub} [--client C | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
+        try {
+          if (sub === 'set') {
+            if (!words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
+            const value = setPref(db, scope, key, words.join(' '));
+            say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
+          } else {
+            if (words.length) die('pref unset takes a key and no value');
+            if (!unsetPref(db, scope, key)) {
+              say(`${key} was not set on ${where}; nothing changed`);
+              return;
+            }
+            say(`${key} unset on ${where}`);
+          }
+        } catch (e) {
+          die((e as Error).message);
+        }
+        say('New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
+        return;
+      }
+      if (a.positionals.length) die('usage: pref show [--client C | --initiative I | --repo PATH | --for <task>]');
+      let chain: PrefChain = {};
+      let header = 'Global preferences';
+      let task: ReturnType<typeof q.task>;
+      if (v.for !== undefined) {
+        task = q.task(db, v.for);
+        if (!task) die(`no task ${v.for}`);
+        chain = chainForTask(db, task);
+        header = `Preferences in effect for ${task.id} (client ${chain.client}, initiative ${chain.initiative}, repo ${chain.repo})`;
+      } else if (scope.layer === 'client') {
+        chain = { client: scope.scope };
+        header = `Preferences in effect for client ${scope.scope}`;
+      } else if (ini) {
+        chain = { client: ini.client, initiative: ini.id };
+        header = `Preferences in effect for initiative ${ini.id} (client ${ini.client})`;
+      } else if (repo !== undefined) {
+        chain = { repo };
+        header = `Preferences set globally or on repo ${repo}; a task also gets its client's and initiative's (see --for)`;
+      }
+      const eff = prefsFor(db, chain);
+      say(`${header}:`);
+      const width = Math.max(...eff.map((e) => e.key.length));
+      for (const e of eff) {
+        const [first, ...cont] = (e.value ?? '-').split('\n');
+        say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
+        for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
+      }
+      say('New sessions get these in their briefing. A change reaches a session already running only through its next handoff prompt.');
+      if (task) {
+        const section = renderPrefs(eff);
+        for (const p of q.participantsOf(db, task.id)) {
+          if (p.status === 'planned' || p.status === 'ended') continue;
+          if (p.status === 'external') {
+            say(`  ${p.agent_name} (${p.role}) was started outside Callboard; callboard shadow prompt appends these to the prompt you relay.`);
+            continue;
+          }
+          say(prefsReceived(db, p) === section
+            ? `  ${p.agent_name} (${p.role}) has these.`
+            : `  ${p.agent_name} (${p.role}) has ${prefsReceived(db, p) === null ? 'none from Callboard' : 'older ones'}; its next handoff prompt carries these.`);
+        }
+      }
+      return;
+    }
     case 'config': {
       const [sub, key, value] = rest;
       if (sub === 'set' && key === 'launch-timeout' && value && Number(value) > 0) {
@@ -908,7 +1010,7 @@ function main(argv: string[]): void {
         say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
         if (h.hold_reason) say(`note: ${h.hold_reason}`);
         say('----- exact prompt text -----');
-        say(h.prompt);
+        say(handoffText(h));
         say('-----------------------------');
         return;
       }

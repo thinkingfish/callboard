@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { predict, predictionKey, type Assigned } from '../src/core/predict.ts';
 import { briefing } from '../src/core/prompts.ts';
+import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb } from '../src/db.ts';
 import { getTemplate, listTemplates, saveTemplate, shapeOf } from '../src/launch.ts';
 import { all } from '../src/store.ts';
@@ -56,7 +57,7 @@ test('templates declare their roles: pair and solo are built in; a template neve
 
 test('the worker briefing names the signals and the guardrails, and no review', () => {
   const text = briefing(
-    { taskId: 'ops.2', title: 'Refresh skills-mcp', initiative: 'Ops', goal: '', branch: 'chore/refresh', base: 'origin/main', brief: 'Build from origin/main and install.' },
+    { taskId: 'ops.2', title: 'Refresh skills-mcp', initiative: 'Ops', goal: '', branch: 'chore/refresh', base: 'origin/main', brief: 'Build from origin/main and install.', prefs: resolvePrefs([]) },
     { role: 'worker', agentName: 'claude-worker', worktree: '/r/.callboard-worktrees/chore-refresh-worker', context: [] },
   );
   assert.match(text, /^You are the worker on Callboard task ops\.2 \("Refresh skills-mcp"\)/);

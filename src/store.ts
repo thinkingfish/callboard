@@ -92,6 +92,7 @@ export interface LaunchRow {
   adapter_ref: string;
   harness_session: string | null;
   cause: string | null;
+  prefs: string | null;
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
@@ -111,6 +112,7 @@ export interface HandoffRow {
   prompt: string;
   status: string;
   hold_reason: string | null;
+  prefs: string | null;
   created_at: string;
   sending_at: string | null;
   sent_at: string | null;

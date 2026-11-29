@@ -319,7 +319,8 @@ no bridge, and no thread.
   report, so the worker works again until its next `done`.
 - **Guardrails.** The briefing tells the worker never to open a pull
   request or push to a branch someone else is using; to `ask` before
-  anything that leaves the machine (a push, a publish, a message); to work
+  anything that leaves the machine (a push, a publish, a message; a push
+  needs no `ask` when `push.policy` is `allowed`); to work
   only in its own worktree and leave your other checkouts and their
   uncommitted changes alone; and not to stop or kill processes the task
   did not start, such as running skills-mcp servers: it installs the new
@@ -329,6 +330,65 @@ no bridge, and no thread.
   worker. It does not block `git push` in the session, because a push you
   approve through `ask` is allowed and Callboard cannot tell which push an
   answer approved.
+
+## Developer preferences (decided with Yao)
+
+Conventions such as "write PR bodies with `pr-guide`" or "end commits with
+this attribution line" used to be typed into each brief. A brief that left
+one out got a task that ignored it, and changing a convention meant editing
+every queued brief. You now set them once with `callboard pref`, and every
+briefing carries the values in effect for its task.
+
+- **Layers.** A preference is set on one layer: global (no flag),
+  `--client C`, `--initiative I`, or `--repo PATH`. For a task, the most
+  specific layer wins: global, then the task's client, then its
+  initiative, then its repository. `pref unset` removes the value from
+  that layer only, so the next less specific layer applies again. A
+  repository preference applies to every task in that repository,
+  whichever client the task belongs to.
+- **Keys.** The keys are listed once, in `PREF_KEYS` in
+  `src/core/prefs.ts`. Unknown keys are refused, so adding one is a
+  reviewed change. `skills.<work>` names the skill for one kind of work:
+  `pr-body`, `prose`, `journal`, `review`, or `diagram`. `commit.trailer`
+  holds the lines to end every commit message with. `pr.footer` holds one
+  line to end every PR body with. `push.policy` is `ask` (the default) or
+  `allowed`. `notes` is free text of at most 1000 characters, for short
+  conventions; task-specific instructions still go in the brief. Values
+  may not contain control characters or tabs, because briefings are typed
+  into a terminal.
+- **Briefings.** The author, reviewer, and worker briefings each carry a
+  "Developer preferences" section with the values in effect for the task.
+  The section always states the push policy, so it is never empty. With
+  `push.policy allowed`, the worker's guardrail stops listing a push among
+  the things that need `callboard ask`.
+- **Changes after launch.** A session gets preferences in its briefing and
+  never again unless they change. Callboard records the section each
+  launch's briefing carried (`launches.prefs`). When it sends a handoff,
+  it compares the current section with the last one the session received,
+  from its briefing or from a later handoff. If they differ, it appends
+  the current section to the prompt and records it on the handoff
+  (`handoffs.prefs`). So a preference set after a session started reaches
+  it only through its next handoff prompt, once. A session launched before
+  preferences existed counts as having received none. `pref show --for
+  <task>` says which of the task's sessions already have the current
+  values. `handoff show` prints the prompt with the appended section, as
+  sent. `shadow prompt` appends it the same way for a manual relay.
+- **Push policy is advice.** Callboard enforces `push.policy` only through
+  the briefing. It does not block `git push` in a session, as for solo
+  workers.
+- **Who sets them.** Only the developer. `pref set` and `pref unset` are
+  refused in a session Callboard launched (it carries
+  `CALLBOARD_PARTICIPANT`). No agent signal reads or writes preferences.
+  The refusal does not cover a session Callboard did not launch, because
+  nothing marks one.
+- **Client isolation.** A task's briefings and handoffs get only its own
+  client's and initiative's layers. `pref show --client C` shows global and
+  C's values; `pref show` with no flag shows global values only. Each
+  change is logged as a `pref-set` or `pref-unset` event with no task, so no
+  task's `log` shows it.
+- **Console.** The web console (`callboard.12`) is not merged yet. Its
+  preferences pane is left for it; `prefsFor` in `src/prefs.ts` returns
+  the effective values and their layers for any scope.
 
 ## Pauses, caps, and signatures
 
@@ -593,6 +653,8 @@ SQLite holds:
   pushed through notify-command
 - each closed task's outcome, reason, and time, and whether Callboard
   created each participant's worktree
+- the developer's preferences by layer, the preferences section each
+  launch's briefing carried, and the section appended to each handoff
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. They
