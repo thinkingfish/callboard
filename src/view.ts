@@ -8,6 +8,7 @@ import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { leftoverSessions } from './close.ts';
 import { exchangeRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
@@ -64,6 +65,17 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
     const scope = scopeOf(c.db, ini.id);
     if (scope.length) out.push(`  Scope     ${scope.join(', ')} (derived tasks start without asking)`);
     for (const t of q.tasksOf(c.db, ini.id)) {
+      if (t.closed_at) {
+        // Hidden unless --all, where it shows how it ended.
+        if (!opts.all) continue;
+        out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch})`);
+        out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}`);
+        for (const part of q.participantsOf(c.db, t.id)) {
+          const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
+          out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
+        }
+        continue;
+      }
       let snap;
       try {
         snap = taskSnapshot(c, t);
@@ -174,7 +186,7 @@ function doneItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, r
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
-    "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
+    "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
     for (const d of all<DerivationRow>(c.db, "SELECT * FROM derivations WHERE source_task = ? AND status = 'proposed'", t.id)) {
@@ -268,13 +280,26 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       items.push({ key: `round-changed:E${e.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
     }
   }
+  // A closed task is hidden, except for a session its close left running, in any initiative.
+  for (const { task: t, p: part, launch: l, exited } of leftoverSessions(c)) {
+    const ini = q.initiative(c.db, t.initiative_id)!;
+    if (client && ini.client !== client) continue;
+    const why = one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
+    items.push({
+      key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at,
+      text: exited
+        ? `${t.id} is closed; ${part.role} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) has since exited, and its tmux session and worktree wait for close to finish.`
+        : `${t.id} is closed, but ${part.role} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) is still running (${why}).`,
+      action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
+    });
+  }
   for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
     items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
   // the rest, and finished tasks last: they are news, not blockers. Oldest
   // first within a kind.
-  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' ? 2 : k.startsWith('handoff') ? 3 : k === 'done' ? 5 : 4);
+  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : k === 'done' ? 5 : 4);
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
@@ -292,7 +317,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
   const limitMs = idleAfterMinutes(c.db) * 60_000;
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { ini_name: string; client: string; delivery: number }>(c.db,
-    "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
+    "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
     let p: Prediction;

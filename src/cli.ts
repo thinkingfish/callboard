@@ -8,7 +8,8 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, ingestSpool, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { CLOSE_GRACE_SETTING, closeGrace, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { ackedAt, attentionText, statusText } from './view.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -22,7 +23,10 @@ Setup
   client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
   client list
   initiative add <id> --client C --name N [--goal G] [--repo PATH]
-  initiative archive|reopen <id>
+  initiative archive <id> [--close-tasks] [--force]
+                                        archive; refused while it has open tasks, unless
+                                        --close-tasks closes each one first (as callboard close)
+  initiative reopen <id>
   initiative progress <id> "<text>"
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
@@ -34,6 +38,7 @@ Setup
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
                                         as its last argument; '' turns it off
   config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
+  config set close-grace <seconds>      how long close waits for a session to exit after /exit (default 15)
   config show
 
 Sessions
@@ -61,6 +66,11 @@ Decisions
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>                            you have seen that the task converged; clears its [done] item
+  close <task> [--force]                a converged task is done: ack it, /exit the sessions Callboard
+                                        launched, remove its worktrees that lose nothing
+  close <task> --abandon --reason TEXT [--force]
+                                        the same for a task that has not converged
+  reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
@@ -113,7 +123,8 @@ function ctx(db: DB): Ctx {
   return { db, adapter: new TmuxAdapter(), out: (l) => process.stdout.write(`${l}\n`) };
 }
 
-function withLock<T>(fn: () => T): T {
+/** Takes the tick lock, or reports the live process that holds it. */
+function acquireLock(): { release: () => void } | { heldBy: number } {
   const lock = join(callboardHome(), 'tick.lock');
   for (let i = 0; i < 2; i++) {
     try {
@@ -130,17 +141,52 @@ function withLock<T>(fn: () => T): T {
       } catch {
         alive = false;
       }
-      if (alive && pid !== process.pid) die(`another callboard process (pid ${pid}) is reconciling`);
+      if (alive && pid !== process.pid) return { heldBy: pid };
       rmSync(lock, { force: true });
     }
   }
   const release = () => rmSync(lock, { force: true });
   process.once('exit', release);
+  return { release };
+}
+
+function withLock<T>(fn: () => T): T {
+  const lock = acquireLock();
+  if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
   try {
     return fn();
   } finally {
-    release();
+    lock.release();
   }
+}
+
+/**
+ * Brings hook events and session states up to date before close judges the
+ * sessions. A running watcher holds the lock and does this every few seconds
+ * itself, so close goes on without it.
+ */
+function freshenSessions(c: Ctx): void {
+  const lock = acquireLock();
+  if ('heldBy' in lock) return;
+  try {
+    ingestSpool(c);
+    reconcileLaunches(c);
+    refreshParticipants(c);
+  } finally {
+    lock.release();
+  }
+}
+
+/** Runs one close and prints what it did; false when it was refused. */
+function runClose(c: Ctx, taskId: string, o: CloseOpts, say: (s: string) => void): boolean {
+  const t = q.task(c.db, taskId)!;
+  const r = closeTask(c, t, o);
+  if (r.refused.length) {
+    for (const x of r.refused) say(`refused: ${x}`);
+    return false;
+  }
+  for (const l of r.lines) say(l);
+  return true;
 }
 
 function hookCommand(argv: string[]): void {
@@ -292,9 +338,33 @@ function main(argv: string[]): void {
         say(`scope for derived tasks: ${sc.length ? sc.join(', ') : 'only the initiative repos'} (change with: callboard initiative scope ${id} add|rm ...)`);
         return;
       }
-      if (sub === 'archive' || sub === 'reopen') {
-        run(db, 'UPDATE initiatives SET lifecycle = ? WHERE id = ?', sub === 'archive' ? 'archived' : 'active', id);
-        say(`initiative ${id} ${sub === 'archive' ? 'archived' : 'reopened'}`);
+      if (sub === 'archive') {
+        if (!q.initiative(db, id)) die(`no initiative ${id}`);
+        const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
+        const open = q.tasksOf(db, id).filter((t) => !t.closed_at);
+        if (open.length && !a.values['close-tasks']) {
+          say(`refused: initiative ${id} has ${open.length} open task(s):`);
+          for (const t of open) say(`  ${t.id}  ${t.title || t.branch}: ${describePrediction(taskSnapshot(c, t).prediction)}`);
+          die(`close them with callboard close <task> [--abandon --reason TEXT], or pass --close-tasks`);
+        }
+        if (open.length) {
+          freshenSessions(c);
+          // The same refusals as callboard close, all checked before any task closes.
+          const refused = open.flatMap((t) => closeRefusals(c, t, { force: a.values.force }));
+          if (refused.length) {
+            for (const x of refused) say(`refused: ${x}`);
+            die(`initiative ${id} not archived; no task was closed`);
+          }
+          for (const t of open) runClose(c, t.id, { force: a.values.force }, say);
+        }
+        run(db, "UPDATE initiatives SET lifecycle = 'archived' WHERE id = ?", id);
+        logEvent(db, 'archive', `initiative ${id} archived${open.length ? ` after closing ${open.map((t) => t.id).join(', ')}` : ''}`);
+        say(`initiative ${id} archived`);
+        return;
+      }
+      if (sub === 'reopen') {
+        run(db, "UPDATE initiatives SET lifecycle = 'active' WHERE id = ?", id);
+        say(`initiative ${id} reopened`);
         return;
       }
       if (sub === 'progress') {
@@ -388,6 +458,11 @@ function main(argv: string[]): void {
         say(`a notify-command run is killed after ${value}s`);
         return;
       }
+      if (sub === 'set' && key === 'close-grace' && value && Number(value) > 0) {
+        setSetting(db, CLOSE_GRACE_SETTING, String(Number(value)));
+        say(`close waits up to ${value}s for a session to exit after /exit`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-template' && value) {
         getTemplate(db, value);
         setSetting(db, 'derive_template', value);
@@ -399,10 +474,11 @@ function main(argv: string[]): void {
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
+        say(`close-grace ${closeGrace(db)}s`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | notify-command '<command>' | notify-timeout <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -526,6 +602,22 @@ function main(argv: string[]): void {
       run(db, 'INSERT INTO acks (task_id, round, commit_sha, at) VALUES (?, ?, ?, ?)', t.id, p.round.n, p.round.commit, now());
       logEvent(db, 'ack', `developer acknowledged convergence at round ${p.round.n} (${p.round.commit.slice(0, 10)})`, { task: t.id });
       say(`${t.id}: convergence at round ${p.round.n} acknowledged; a new submission that converges again is listed again`);
+      return;
+    }
+    case 'close': {
+      const t = q.task(db, rest[0] ?? '');
+      if (!t) die(`usage: close <task> [--abandon --reason TEXT] [--force]; no task ${rest[0] ?? ''}`);
+      const a = args(rest.slice(1), { abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' } });
+      if (a.values.reason !== undefined && !a.values.abandon) die('--reason goes with --abandon');
+      freshenSessions(c);
+      if (!runClose(c, t.id, { abandon: a.values.abandon, reason: a.values.reason, force: a.values.force }, say)) die(`${t.id} not closed; nothing was changed`);
+      return;
+    }
+    case 'reopen': {
+      const t = q.task(db, rest[0] ?? '');
+      if (!t) die(`usage: reopen <task>; no task ${rest[0] ?? ''}`);
+      if (!t.closed_at) die(`${t.id} is not closed`);
+      for (const l of reopenTask(db, t)) say(l);
       return;
     }
     case 'handoff': {

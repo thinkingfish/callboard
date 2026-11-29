@@ -335,6 +335,79 @@ example `done` or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
 
 `callboard config show` prints the command and timeout.
 
+## Closing a task
+
+`callboard close <task>` says a converged task is done.
+`callboard close <task> --abandon --reason "<text>"` does the same for one
+that has not converged. The close records the outcome (converged or
+abandoned), the reason, and the time. Closing a converged task also
+acknowledges it, as `ack` would. Then it shuts down what Callboard started
+for the task, in three steps.
+
+1. **Check first.** Callboard types `/exit` only into a session it would
+   deliver to: idle per hooks, an empty input box, no dialog, and no
+   typed-prompt hold. If any launched session fails a check, the whole
+   close is refused before anything changes, and the refusal names the
+   session and the reason. `--force` skips the check. A session that
+   fails it is then killed without `/exit`, because a keystroke could
+   answer a dialog, such as the one Codex shows about a running task.
+   The check runs again just before each `/exit`, since a session can
+   change in between.
+2. **End each launched session.** Callboard pastes `/exit` and presses
+   Enter through the same bracketed-paste path delivery uses. Claude Code
+   2.1.332 and Codex 0.172.0 both exit on it. It then waits up to
+   `close-grace` seconds (default 15; `callboard config set close-grace
+   <s>`) for either a `SessionEnd` hook event or the tmux pane reporting
+   it is dead (`remain-on-exit` keeps the pane), and then kills the tmux
+   session. A session that does not exit in time is killed only with
+   `--force`. Otherwise it is left running and listed in `attention` as
+   `[close-left]` until it ends. Run `close` again to finish: on a closed
+   task it skips the outcome and ends what is still running. Each
+   participant's result, the exit path and the seconds it took, is a
+   `session-ended` or `session-left` event, and its launch is marked
+   `ended`.
+3. **Remove worktrees that lose nothing.** For each participant whose
+   session ended, Callboard runs `git worktree remove` (never `rm -rf`),
+   only when all of these hold:
+   - Callboard created the worktree. Launches record that. A launch from
+     before Callboard kept track counts only when the worktree sits at
+     the exact path Callboard plans, `.callboard-worktrees/<branch>-<role>`.
+   - It is under `<repo>/.callboard-worktrees/` and is not the main
+     checkout.
+   - It is clean: no uncommitted or untracked changes. Ignored files go
+     with it, as they do with `git worktree remove`.
+   - Its checked-out commit is in the task branch's upstream (pushed) or
+     merged into the task's base. A reviewer's detached HEAD is judged by
+     its own commit, which is what removal would lose. A squash merge does
+     not count, so such a worktree is kept.
+
+   Otherwise the worktree stays, and the output says why. The branch is
+   never deleted.
+
+A participant recorded with `callboard assign` is never touched. The close
+names it as yours to close, and its worktree is left alone.
+
+A closed task stops ticking. It gets no predictions or handoffs; its
+pending handoffs are cancelled; and a `submit`, `ask`, or `derive` for it
+is rejected as a signal. A prompt a closed task's session reports
+does not set a typed-prompt hold, so `/exit` never looks like
+your typing. `status` and `attention` hide the task. `status --all` shows
+its outcome, and `attention` still shows a session the close left
+running. `callboard reopen <task>` makes the task active again and plans
+its ended participants again. `callboard start` then launches fresh
+sessions and recreates a removed worktree. `start` and `retry` refuse a
+closed task.
+
+`callboard initiative archive <id>` refuses while the initiative has open
+tasks, and lists them. `--close-tasks` closes each first, with the same
+refusals as `close`, checked for every task before any task closes. It has
+no `--abandon`, so an unconverged task must be closed by itself first.
+
+Claude launches now carry a `SessionEnd` hook. Codex 0.172.0 also has
+one, but Codex runs a hook only after you trust it, either in a startup
+dialog or with `--dangerously-bypass-hook-trust`. Callboard does neither,
+so for Codex the dead pane is the exit signal.
+
 ## Stored data
 
 SQLite holds:
@@ -346,6 +419,8 @@ SQLite holds:
 - questions, predictions and your marks, and timestamped events
 - acknowledged convergences (task and round), and the keys of attention
   items already pushed through notify-command
+- each closed task's outcome, reason, and time, and whether Callboard
+  created each participant's worktree
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. They

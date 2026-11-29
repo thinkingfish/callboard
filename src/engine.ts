@@ -91,6 +91,8 @@ function isPromptEvent(harness: string, event: string): boolean {
 function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
+  // callboard close types /exit itself, and nothing is delivered to a closed task.
+  if (q.task(c.db, p.task_id)?.closed_at) return;
   // A hold belongs to the session that was typed into, not an older launch of the role.
   if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
   // Another thread of the same harness, such as Codex's title generation.
@@ -140,9 +142,15 @@ function resolveParticipant(c: Ctx, task: TaskRow, d: Record<string, unknown>): 
   return null;
 }
 
+/** A closed task takes no signals: nothing would act on them until it reopens. */
+function refuseClosed(task: TaskRow, what: string): void {
+  if (task.closed_at) throw new Error(`${what} for ${task.id}, which is closed (${task.outcome}); callboard reopen ${task.id} first`);
+}
+
 function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`submit names unknown task "${d['task']}"`);
+  refuseClosed(task, 'submit');
   const by = resolveParticipant(c, task, d);
   if (by && (by.task_id !== task.id || by.role !== 'author')) {
     throw new Error(`submit for ${task.id} came from ${by.id}, which is not that task's author`);
@@ -196,6 +204,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
 function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`derive names unknown task "${d['task']}"`);
+  refuseClosed(task, 'derive');
   const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d);
   c.out(`D${dv.id} ${dv.status}${dv.reason ? `: ${dv.reason}` : ` as ${dv.task_id}`}`);
 }
@@ -203,6 +212,7 @@ function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`question names unknown task "${d['task']}"`);
+  refuseClosed(task, 'question');
   const text = String(d['text'] ?? '').trim();
   if (!text) throw new Error('question text is empty');
   const by = resolveParticipant(c, task, d);
@@ -368,6 +378,7 @@ const CLAUDE_STATE: Record<string, string> = {
   PostToolUse: 'working',
   PermissionRequest: 'permission',
   Stop: 'idle',
+  SessionEnd: 'exited',
   delivered: 'working',
 };
 
@@ -737,6 +748,7 @@ export function tick(c: Ctx): void {
   refreshParticipants(c);
   for (const ini of all<{ id: string; delivery: number }>(c.db, "SELECT id, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")) {
     for (const task of q.tasksOf(c.db, ini.id)) {
+      if (task.closed_at) continue; // callboard close: no predictions, handoffs, or derive proposals.
       try {
         processTask(c, task, ini.delivery === 1);
       } catch (e) {

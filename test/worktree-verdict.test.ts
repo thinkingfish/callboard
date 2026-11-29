@@ -1,0 +1,71 @@
+// Which worktrees callboard close may remove: only ones Callboard created
+// under <repo>/.callboard-worktrees/, clean, whose commit is pushed or merged.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { worktreeVerdict } from '../src/close.ts';
+import type { ParticipantRow, TaskRow } from '../src/store.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'cb-wt-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const repo = join(dir, 'repo');
+const remote = join(dir, 'remote.git');
+const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+mkdirSync(repo);
+git(repo, 'init', '-q', '-b', 'main');
+git(repo, 'config', 'user.email', 't@example.invalid');
+git(repo, 'config', 'user.name', 'T');
+git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+git(dir, 'init', '-q', '--bare', remote);
+git(repo, 'remote', 'add', 'origin', remote);
+
+const wt = (name: string) => join(repo, '.callboard-worktrees', name);
+const task = (branch: string): TaskRow => ({
+  id: 't.1', initiative_id: 't', repo, branch, base: 'main', title: '', origin: '', brief: '', cap: null, derived_from: null,
+  created_at: '', closed_at: null, outcome: null, close_reason: null,
+});
+const participant = (worktree: string, role: 'author' | 'reviewer', created: number | null): ParticipantRow => ({
+  id: `t.1.${role}`, task_id: 't.1', role, harness: 'fake', model: '', permission_mode: '', worktree, agent_name: `fake-${role}`, profile: '',
+  context_json: '[]', status: 'ended', adapter: 'tmux', adapter_ref: null, adapter_tag: null, harness_session: null, verified: 0, state: 'exited',
+  state_at: null, last_seen_at: null, typed_at: null, typed_hook: null, released_at: null, worktree_created: created,
+});
+
+test('a clean worktree whose commit is pushed is removable; an unpushed one is kept', () => {
+  git(repo, 'worktree', 'add', '-q', '-b', 'feat/a', wt('feat-a-author'), 'main');
+  git(wt('feat-a-author'), 'commit', '-q', '--allow-empty', '-m', 'work');
+  const p = participant(wt('feat-a-author'), 'author', 1);
+  assert.match(worktreeVerdict(task('feat/a'), p).why, /^[0-9a-f]{10} is not pushed \(feat\/a has no upstream\) and not merged into main$/);
+  git(wt('feat-a-author'), 'push', '-q', '-u', 'origin', 'feat/a');
+  assert.deepEqual(worktreeVerdict(task('feat/a'), p), { remove: true, why: `clean; ${git(repo, 'rev-parse', 'feat/a').slice(0, 10)} is pushed (origin/feat/a contains it)` });
+  // A later local commit is not in the upstream.
+  git(wt('feat-a-author'), 'commit', '-q', '--allow-empty', '-m', 'more');
+  assert.match(worktreeVerdict(task('feat/a'), p).why, /is not pushed \(origin\/feat\/a does not contain it\)/);
+});
+
+test('a detached reviewer worktree is judged by its own commit; dirt keeps it', () => {
+  git(repo, 'worktree', 'add', '-q', '--detach', wt('feat-a-reviewer'), 'origin/feat/a');
+  const p = participant(wt('feat-a-reviewer'), 'reviewer', 1);
+  assert.equal(worktreeVerdict(task('feat/a'), p).remove, true);
+  writeFileSync(join(wt('feat-a-reviewer'), 'untracked.txt'), 'x');
+  assert.deepEqual(worktreeVerdict(task('feat/a'), p), { remove: false, why: `1 uncommitted or untracked path (git -C ${wt('feat-a-reviewer')} status)` });
+});
+
+test('only worktrees Callboard created under .callboard-worktrees/ are candidates', () => {
+  git(repo, 'worktree', 'add', '-q', '-b', 'feat/b', wt('feat-b-author'), 'main');
+  // Merged into main (same commit), clean, but who made it decides.
+  assert.equal(worktreeVerdict(task('feat/b'), participant(wt('feat-b-author'), 'author', 1)).remove, true);
+  assert.deepEqual(worktreeVerdict(task('feat/b'), participant(wt('feat-b-author'), 'author', 0)), { remove: false, why: 'it existed before Callboard launched the session' });
+  // Not recorded (launched before Callboard kept track): only its own conventional path counts.
+  assert.equal(worktreeVerdict(task('feat/b'), participant(wt('feat-b-author'), 'author', null)).remove, true);
+  git(repo, 'worktree', 'add', '-q', '--detach', wt('hand-made'), 'main');
+  assert.deepEqual(worktreeVerdict(task('feat/b'), participant(wt('hand-made'), 'reviewer', null)), { remove: false, why: 'not recorded as created by Callboard' });
+  // Outside .callboard-worktrees/, and the main checkout.
+  const outside = join(dir, 'elsewhere');
+  git(repo, 'worktree', 'add', '-q', '--detach', outside, 'main');
+  assert.match(worktreeVerdict(task('feat/b'), participant(outside, 'reviewer', 1)).why, /^not under .*\.callboard-worktrees\/$/);
+  assert.match(worktreeVerdict(task('feat/b'), participant(repo, 'author', 1)).why, /^not under /);
+  assert.deepEqual(worktreeVerdict(task('feat/b'), participant(wt('gone'), 'author', 1)), { remove: false, why: 'already gone' });
+});

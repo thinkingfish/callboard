@@ -32,8 +32,13 @@ stays in shadow mode.
   `callboard config set notify-command '<command>'` pushes each new item
   once, across watcher restarts, without pushing the backlog.
   `callboard handoff show` prints the exact prompt sent.
+- **Close.** `callboard close <task>` (or `--abandon --reason` for an
+  unconverged task) records the outcome, has each session Callboard
+  launched exit through `/exit`, and removes the worktrees it created when
+  they are clean and pushed or merged. External sessions are left alone.
+  A closed task stops ticking until `callboard reopen`.
 
-`npm run check` passes: typecheck plus 56 tests. The 26 end-to-end tests
+`npm run check` passes: typecheck plus 62 tests. The 29 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.
@@ -140,6 +145,32 @@ The review found a real defect (a typed prompt hidden in a Codex
 notification that also carried a launch nonce), fixed in round 2. The
 branch is merged into `m1-core`.
 
+**Closing, observed live on November 29.** With your approval I closed
+`callboard.3` and `callboard.2`, both converged, using this branch's code
+against the live state. Times run from the paste of `/exit`, so they
+include the 0.4 s pause before Enter that delivery also uses.
+
+| Task | Session | Harness | Exit path | Time to exit | Worktree |
+| --- | --- | --- | --- | --- | --- |
+| callboard.3 | author L2 | Claude Code 2.1.332 | pane dead, exit status 0 | 1.1 s | removed: clean, `4f773f1` merged into `m1-core` |
+| callboard.3 | reviewer L3 | Codex 0.172.0 | pane dead, exit status 0 | 1.1 s | removed: clean, `4f773f1` merged into `m1-core` |
+| callboard.2 | reviewer L1 | Codex 0.172.0 | pane dead, exit status 0 | 0.9 s | removed: clean, `fb4c578` in `origin/yao/review-verdict` |
+
+- `callboard.2`'s author is external. The close named it as yours to
+  close and left its session and the worktree
+  `skills-mcp/.callboard-worktrees/yao-review-verdict-author` alone.
+- No session reported a hook event for `/exit`: Claude raises no
+  `UserPromptSubmit` for it, and Codex no notify. So the watcher still
+  running the old code set no typed-prompt hold.
+- None of the three exited through `SessionEnd`. L2 was launched before
+  Claude launches carried that hook, and Codex runs hooks only once
+  trusted (see design-m1.md). In a separate throwaway Claude 2.1.332
+  session I checked that a pasted `/exit` fires a `SessionEnd` hook given
+  through `--settings`, then exits 0 about a second later.
+- The branches `typed-prompt-hold` and `yao/review-verdict` remain.
+- The grace timeout, `--force`, and every refusal ran only with the fake
+  harness.
+
 ## Choices to know about
 
 See [design-m1.md](design-m1.md). The ones that bear on your limits:
@@ -190,4 +221,10 @@ callboard assign agrippa.1 --role reviewer --agent <reviewer name> --harness cod
 - `~/.local/share/callboard/`: Callboard's state. It holds the `iop` and
   `agrippa` client bindings and the shadow initiative for this repo.
 - tmux session `callboard-watch` runs `callboard watch` for the shadow
-  test.
+  test. It still runs the code from before `close`, so it does not yet
+  skip closed tasks. They are converged, so it has nothing to send them.
+  Restart it after this branch merges.
+- The live database gained the close columns the first time this branch's
+  code opened it. `callboard.2` and `callboard.3` are closed, their three
+  launched sessions ended, and their three worktrees removed, as listed
+  above.
