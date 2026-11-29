@@ -38,6 +38,7 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   }
   assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 3);
   const status = e.cb('status');
+  assert.match(status, /demo\.1 {2}Task of demo {2}\(repo, branch feat\/demo, template fakepair, bridge v3\)/);
   assert.match(status, /review converged at round 3/);
   assert.match(status, /Goal of demo/);
   // The finished task is news until acknowledged.

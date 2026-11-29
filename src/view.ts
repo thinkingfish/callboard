@@ -8,7 +8,7 @@ import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
-import { leftoverSessions } from './close.ts';
+import { closeInProgress, leftoverSessions } from './close.ts';
 import { exchangeRounds, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
@@ -85,8 +85,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (t.closed_at) {
         // Hidden unless --all, where it shows how it ended.
         if (!opts.all) continue;
-        out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch})`);
-        out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}`);
+        out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         for (const part of q.participantsOf(c.db, t.id)) {
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
           out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
@@ -103,7 +103,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", t.id);
       const questions = q.openQuestions(c.db, t.id);
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
-      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${snap.solo ? ', solo' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}${from})`);
+      // A template without a reviewer reads no bridge, so none is shown.
+      const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
+      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
       out.push(`    Stage   ${stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.parts.length === 0) out.push('    (no participants assigned)');

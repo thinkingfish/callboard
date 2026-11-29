@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS tasks (
   closed_at     TEXT,
   outcome       TEXT,               -- converged | finished | abandoned
   close_reason  TEXT,
+  -- The latest close's shutdown of the task's sessions. A start with no
+  -- finish after it is a close still ending sessions, or one whose process
+  -- died; close_progress_at, written before each session it ends, tells
+  -- the two apart.
+  close_started_at  TEXT,
+  close_progress_at TEXT,
+  close_finished_at TEXT,
+  template      TEXT,               -- the template the task was last planned from
   UNIQUE (repo, branch)
 );
 
@@ -313,7 +321,8 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
-  for (const col of ['closed_at', 'outcome', 'close_reason']) addColumn(db, 'tasks', col, 'TEXT');
+  for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
+  backfillTemplates(db);
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
@@ -323,6 +332,20 @@ export function openDb(path: string): DB {
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
   return db;
+}
+
+/**
+ * Tasks planned before the template was stored: the name comes from the
+ * latest plan event, which has always named it. A task never planned (its
+ * sessions assigned, or none yet) keeps none.
+ */
+function backfillTemplates(db: DB): void {
+  const todo = db.prepare(`SELECT t.id, (SELECT detail FROM events e WHERE e.task_id = t.id AND e.kind = 'plan' ORDER BY e.id DESC LIMIT 1) AS detail
+    FROM tasks t WHERE t.template IS NULL`).all() as { id: string; detail: string | null }[];
+  for (const r of todo) {
+    const name = r.detail ? / from template (\S+) \(/.exec(r.detail)?.[1] : undefined;
+    if (name) db.prepare('UPDATE tasks SET template = ? WHERE id = ? AND template IS NULL').run(name, r.id);
+  }
 }
 
 /**

@@ -14,6 +14,8 @@
 //                       also stops recording prompts in the transcript
 //   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
 //                       does not exit, for the close-grace timeout)
+//   <role>.exit-delay   milliseconds to wait after /exit before exiting (a
+//                       harness that takes a while to shut down)
 // /exit or /quit, as callboard close types it, emits SessionEnd and exits 0,
 // as Claude Code does; like a real slash command it is not a prompt, so it
 // emits no UserPromptSubmit.
@@ -148,9 +150,16 @@ function onExit(cmd: string): void {
     draw('❯ ');
     return;
   }
-  hook('SessionEnd', { reason: 'prompt_input_exit' });
-  process.stdout.write('\nbye\n');
-  process.exit(0);
+  const bye = () => {
+    hook('SessionEnd', { reason: 'prompt_input_exit' });
+    process.stdout.write('\nbye\n');
+    process.exit(0);
+  };
+  const delay = existsSync(roleFile('exit-delay')) ? Number(readFileSync(roleFile('exit-delay'), 'utf8')) : 0;
+  if (!(delay > 0)) return bye();
+  log.push(`(${cmd}: shutting down)`);
+  draw('');
+  setTimeout(bye, delay);
 }
 
 async function onPrompt(prompt: string): Promise<void> {

@@ -287,8 +287,13 @@ no bridge, and no thread.
   branch checked out. Anything else, such as another task's worktree
   (`chore/x` and `chore-x` map to the same path), a checkout on another
   branch, a checkout you made there even on the task branch, or a plain
-  directory, blocks the launch and says what is there. There is no task column or flag: a planned worker
-  is what makes a task solo. Re-planning with a template of the other
+  directory, blocks the launch and says what is there. No task column or flag
+  sets the shape: a planned worker is what makes a task solo. The task
+  records the name of the template it was last planned from, for
+  `status`, which shows it on the task line, for example `(callboard,
+  branch solo-template, template pair, bridge v3)`, and leaves out the
+  bridge for a template without a reviewer. A task planned before the
+  name was stored gets it from its latest `plan` event. Re-planning with a template of the other
   shape replaces the planned roles while no session has started, and is
   refused once any has (an external session counts). Derived tasks are
   planned from `derive-template`, which may be `solo`.
@@ -482,7 +487,8 @@ for the task, in three steps.
    it is dead (`remain-on-exit` keeps the pane), and then kills the tmux
    session. A session that does not exit in time is killed only with
    `--force`. Otherwise it is left running and listed in `attention` as
-   `[close-left]` until it ends. Run `close` again to finish: on a closed
+   `[close-left]` once the close finishes, until the session ends. Run
+   `close` again to finish: on a closed
    task it skips the outcome and ends what is still running. Each
    participant's result, the exit path and the seconds it took, is a
    `session-ended` or `session-left` event, and its launch is marked
@@ -507,6 +513,25 @@ for the task, in three steps.
 
 A participant recorded with `callboard assign` is never touched. The close
 names it as yours to close, and its worktree is left alone.
+
+`[close-left]` means a close finished and left a session running, never
+that a close is still ending one. A close records the task as closed first,
+so the watcher stops ticking it at once, and ending sessions takes seconds
+after that. So each close also records when it starts ending sessions, when
+it begins each session (its progress), and when it finishes or fails. While
+a close has started and not finished, `attention` lists nothing left over
+for the task, and `status --all` says its sessions are being ended. A close
+whose process died leaves a start with no finish; it counts as in progress
+only until `close-grace` plus 30 seconds after its last progress, since no
+step it records progress before waits longer than that. After that, the
+sessions it did not end are `[close-left]`. `close --all` and `initiative
+archive --close-tasks` close each task the same way.
+
+Recording the task as closed only after its sessions ended would also keep
+the alarm away, but the watcher would keep ticking the task while `/exit`
+is typed: it would predict, and with delivery on could type a handoff into
+a session that is exiting. A crash midway would leave an open task with
+some sessions ended, and nothing stored would say a close had begun.
 
 A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or

@@ -269,6 +269,24 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   const refused = closeRefusals(c, task, o);
   if (refused.length) return { refused, lines: [], leftRunning: [] };
   const lines: string[] = [];
+  // Until it finishes, the sessions this close is ending are not left over.
+  const started = now();
+  run(c.db, 'UPDATE tasks SET close_started_at = ?, close_progress_at = ?, close_finished_at = NULL WHERE id = ?', started, started, task.id);
+  let failure: Error | null = null;
+  try {
+    return shutDown(c, task, o, lines);
+  } catch (e) {
+    failure = e as Error;
+    throw e;
+  } finally {
+    // Only this close's own start: another close of the task may have begun since.
+    run(c.db, 'UPDATE tasks SET close_finished_at = ? WHERE id = ? AND close_started_at = ?', now(), task.id, started);
+    if (failure) logEvent(c.db, 'close-failed', `the close stopped before it finished: ${failure.message.split('\n')[0]}`, { task: task.id });
+  }
+}
+
+/** The close after its refusal check: records it, ends the sessions, and removes worktrees. */
+function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseResult {
   if (!task.closed_at) {
     let pred: Prediction | null = null;
     try {
@@ -309,11 +327,13 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
       endedIds.add(l.p.id);
       continue;
     }
+    run(c.db, 'UPDATE tasks SET close_progress_at = ? WHERE id = ?', now(), task.id);
     const r = endSession(c, l, o, grace);
     lines.push(r.line);
     if (r.ended) endedIds.add(r.participant);
     else leftRunning.push(r.participant);
   }
+  run(c.db, 'UPDATE tasks SET close_progress_at = ? WHERE id = ?', now(), task.id);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
     if (!endedIds.has(p.id)) {
@@ -414,10 +434,33 @@ export function reopenTask(db: DB, task: TaskRow): string[] {
   ];
 }
 
-/** Sessions of closed tasks that a close left running, for attention. */
+/**
+ * How long a close may go without recording progress before it is presumed
+ * dead. Each step it records progress before is one session's shutdown, which
+ * waits at most close-grace, plus 2s after SessionEnd; the margin covers that,
+ * the kill, and the worktree checks.
+ */
+export const CLOSE_STALL_MARGIN_S = 30;
+
+/**
+ * Whether a close of this task is still ending its sessions: it started and
+ * has not finished, and it recorded progress within close-grace plus the
+ * margin. A close whose process died is presumed dead after that, so the
+ * sessions it did not end are reported as left over.
+ */
+export function closeInProgress(db: DB, task: TaskRow): boolean {
+  if (!task.close_started_at) return false;
+  if (task.close_finished_at && task.close_finished_at >= task.close_started_at) return false;
+  const last = Date.parse(task.close_progress_at ?? task.close_started_at);
+  return Date.now() - last <= (closeGrace(db) + CLOSE_STALL_MARGIN_S) * 1000;
+}
+
+/** Sessions of closed tasks that a finished close left running, for attention. */
 export function leftoverSessions(c: Ctx): { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] {
   const out: { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] = [];
   for (const task of all<TaskRow>(c.db, 'SELECT * FROM tasks WHERE closed_at IS NOT NULL ORDER BY closed_at')) {
+    // A close still ending sessions has left nothing over yet.
+    if (closeInProgress(c.db, task)) continue;
     for (const l of launchedParticipants(c.db, task)) {
       if (l.p.status === 'ended') continue;
       const s = sessionState(c, l);
