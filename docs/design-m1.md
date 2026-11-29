@@ -48,9 +48,10 @@ Where it stands:
 the branch tip when a round is signed, not the commit the reviewer checked
 out. If the author commits or submits during a review, a `converged` round
 can name a commit nobody reviewed. Callboard takes the earliest commit
-handed to the reviewer since the previous round: the first submission made
-after that round, or else that round's own commit. The reviewer saw at
-least that commit. If the recorded commit differs, the round does not count
+that could have been handed to the reviewer since its own previous round:
+that round's tip if it asked for a catch-up, each author round after it
+(unless it was an accepted convergence), and each submission. The reviewer
+saw at least that commit. If the recorded commit differs, the round does not count
 as convergence, and the reviewer is asked to review the diff from that
 commit to the tip. These catch-up rounds count toward the round cap, and
 only an accepted convergence resets it. Recording the checked-out commit in

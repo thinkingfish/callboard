@@ -194,3 +194,4 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a turn with no new round for longer than idle-after is listed under idle turns` | — | — |
 | `in shadow mode, attention lists each due relay until it is relayed or the round is read` | shadow | rollout test |
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |
+| `a submission during a re-review does not hide the author round that started it` | — | limits |

@@ -343,3 +343,30 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
   assert.match(e.cbRaw({}, 'shadow', 'relayed', task).out, /no agent turn to relay|relay to/);
 });
+
+test('a submission during a re-review does not hide the author round that started it', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'v1');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
+  e.git('commit', '-q', '--allow-empty', '-m', 'A');
+  const a = e.git('rev-parse', 'HEAD').toString().trim();
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed at A');
+  e.cb('tick');
+  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git checkout --detach ${a}`));
+  e.git('commit', '-q', '--allow-empty', '-m', 'B');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  const last = rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions ORDER BY id DESC LIMIT 1')[0]!;
+  assert.equal(last.next, 'reviewer', last.reason);
+  assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}`));
+});

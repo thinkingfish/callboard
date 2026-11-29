@@ -152,3 +152,14 @@ test('catch-up rounds count toward the cap until a convergence is accepted', () 
   const settled = [...rounds.slice(0, 4), round(5, 'reviewer', { verdict: 'converged', commit: 't4' })];
   assert.equal(predict({ ...base, rounds: settled, submission: sub, submissions: [sub] }).next, 'converged');
 });
+
+test('an author round hands its commit to the reviewer before any later submission', () => {
+  // Findings; author replies at A (the re-review prompt names A); B is submitted while the reviewer works.
+  const rounds = [round(1, 'reviewer', { verdict: 'findings', commit: 'R' }), round(2, 'author', { commit: 'A', repliesTo: 1 }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  const sub = { id: 1, revision: 'B', commit: 'B', roundsBefore: 2 };
+  const p = predict({ ...base, rounds, submission: sub, submissions: [sub] });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  // After an accepted convergence, an author round hands nothing; the submission does.
+  const after = [round(1, 'reviewer', { verdict: 'converged', commit: 'R' }), round(2, 'author', { commit: 'A' }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  assert.equal(predict({ ...base, rounds: after, submission: sub, submissions: [sub] }).next, 'converged');
+});

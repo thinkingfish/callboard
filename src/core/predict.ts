@@ -77,17 +77,29 @@ export function signatureProblem(r: Round, author: Assigned | null, reviewer: As
 }
 
 /**
- * The commit a reviewer round covers at least: the earliest commit handed to
- * the reviewer since the previous round. That is the first submission made
- * after that round, or else the previous round's own commit. The reviewer may
- * have checked out a later one, so a catch-up from this commit to the
- * recorded tip covers every commit nobody reviewed. The bridge records the
- * branch tip when a round is signed, which is why the two can differ.
+ * The commit a reviewer round covers at least: the earliest commit that could
+ * have been handed to the reviewer since its own previous round. Candidates
+ * are that round's tip if it asked for a catch-up, each author round after it
+ * (unless it was an accepted convergence, after which only a submission
+ * reopens review), and each submission. The bridge records the branch tip
+ * when a round is signed, so a catch-up from this commit to the recorded tip
+ * covers every commit nobody reviewed, whichever candidate was reviewed.
  */
 function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
   const i = rounds.indexOf(last);
-  const first = submissions.find((s) => s.roundsBefore === i);
-  if (first) return first.commit;
+  let j = i - 1;
+  while (j >= 0 && rounds[j]!.role !== 'reviewer') j--;
+  const prev = j >= 0 ? rounds[j]! : null;
+  const prevAccepted = prev ? acceptedConvergence(rounds, submissions, prev) : false;
+  // Each candidate with its place in the history: a round at index k sits at
+  // k; a submission made when m rounds existed sits just before index m.
+  const cands: { at: number; commit: string }[] = [];
+  if (prev && prev.verdict === 'converged' && !prevAccepted) cands.push({ at: j, commit: prev.commit });
+  if (prev && !prevAccepted) {
+    for (let k = j + 1; k < i; k++) if (rounds[k]!.role === 'author') cands.push({ at: k, commit: rounds[k]!.commit });
+  }
+  for (const s of submissions) if (s.roundsBefore > j && s.roundsBefore <= i) cands.push({ at: s.roundsBefore - 0.5, commit: s.commit });
+  if (cands.length) return cands.reduce((a, b) => (b.at < a.at ? b : a)).commit;
   return i > 0 ? rounds[i - 1]!.commit : null;
 }
 

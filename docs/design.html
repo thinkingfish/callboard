@@ -322,7 +322,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       </table>
     </div>
     <h3>Which commit a verdict covers</h3>
-    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits or submits during a review, a converged round can name a commit nobody reviewed. Callboard takes the earliest commit handed to the reviewer since the previous round: the first submission made after that round, or else that round's own commit. The reviewer saw at least that much. When the recorded commit differs, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;handed&gt; &lt;tip&gt;</code>. Catch-up rounds count toward the round cap.</p>
+    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits or submits during a review, a converged round can name a commit nobody reviewed. Callboard takes the earliest commit that could have been handed to the reviewer since its own previous round: that round's tip if it asked for a catch-up, each author round after it, and each submission. The reviewer saw at least that much. When the recorded commit differs, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;handed&gt; &lt;tip&gt;</code>. Catch-up rounds count toward the round cap.</p>
     <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
   </div>
 </section>
