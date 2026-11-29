@@ -222,6 +222,7 @@ CREATE TABLE IF NOT EXISTS acks (
   round      INTEGER NOT NULL,
   commit_sha TEXT NOT NULL,
   at         TEXT NOT NULL,
+  via        TEXT,                -- ack | close; NULL before Callboard recorded it
   PRIMARY KEY (task_id, round)
 );
 
@@ -298,6 +299,7 @@ export function openDb(path: string): DB {
   for (const col of ['closed_at', 'outcome', 'close_reason']) addColumn(db, 'tasks', col, 'TEXT');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
+  addColumn(db, 'acks', 'via', 'TEXT');
   return db;
 }
 
