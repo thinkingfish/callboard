@@ -1,6 +1,7 @@
 // callboard — command-line interface.
+import { execFileSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { closeSync, openSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
@@ -66,6 +67,7 @@ Sessions
 
 Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
+                                        REV is resolved in the current checkout (HEAD is your worktree's HEAD)
   ask --task T "<question>" [--as NAME]
   done --task T --note-file F [--as NAME]
                                         a solo task's worker is finished; F is its report (at most 64 KiB)
@@ -306,6 +308,22 @@ function reportLines(rows: PredictionRow[]): string[] {
   return out;
 }
 
+/** A revision resolved in the checkout at cwd: the full commit, and the repository's shared git directory. */
+function resolveRevision(cwd: string, revision: string): { commit: string; commonDir: string } {
+  const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  let commonDir: string;
+  try {
+    commonDir = realpathSync(git(['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  } catch {
+    die(`${cwd} is not inside a git repository; run callboard submit from your checkout of the task's repository`);
+  }
+  try {
+    return { commit: git(['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]), commonDir };
+  } catch {
+    die(`revision "${revision}" does not resolve to a commit in ${cwd}`);
+  }
+}
+
 function main(argv: string[]): void {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
@@ -319,11 +337,15 @@ function main(argv: string[]): void {
   if (cmd === 'submit') {
     const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
+    // HEAD, @, HEAD~1, and the like mean what they mean in the sender's
+    // checkout, so the revision is resolved here, not where Callboard runs.
+    const at = resolveRevision(process.cwd(), a.values.revision);
     const name = writeSpool('submit', {
-      task: a.values.task, revision: a.values.revision, inputs: a.values.input ?? [], note: a.values.note ?? '',
+      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '',
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
-    process.stdout.write(`submission queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
+    process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
     return;
   }
   if (cmd === 'ask') {

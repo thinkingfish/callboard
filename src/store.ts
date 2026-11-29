@@ -136,6 +136,7 @@ export interface SubmissionRow {
   rounds_before: number;
   by_participant: string | null;
   created_at: string;
+  warning: string | null;
 }
 
 export interface ReportRow {

@@ -302,6 +302,16 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         action: `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
+    // A submission that is not on the task's branch is accepted (it may be on
+    // purpose) and listed while it is the one under review.
+    const sub = q.latestSubmission(c.db, t.id);
+    if (sub?.warning) {
+      items.push({
+        key: `submission-warning:S${sub.id}`, kind: 'submission-warning', initiative: t.ini_name, task: t.id, at: sub.created_at,
+        text: `S${sub.id} (${sub.revision}, commit ${sub.commit_sha.slice(0, 10)}): ${sub.warning}.`,
+        action: `check that this is the commit to review; the item clears when ${t.id}'s author submits again`,
+      });
+    }
     for (const part of q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
       const who = `${part.role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;

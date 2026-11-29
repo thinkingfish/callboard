@@ -2,7 +2,7 @@
 // and interrupted deliveries, read every task's thread, predict whose turn it
 // is, and (only for initiatives with delivery on) deliver handoffs.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { readSpool, removeSpool } from './spool.ts';
@@ -166,12 +166,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     throw new Error(`submit for ${task.id} came from ${by.id}, which is not that task's author`);
   }
   const revision = String(d['revision'] ?? '');
-  let commit: string;
-  try {
-    commit = execFileSync('git', ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`], { cwd: task.repo, encoding: 'utf8' }).trim();
-  } catch {
-    throw new Error(`revision "${revision}" does not resolve in ${task.repo}`);
-  }
+  const { commit, warning } = checkSubmittedCommit(task, d);
   const inputs = (d['inputs'] as string[] | undefined) ?? [];
   const base = typeof d['cwd'] === 'string' ? (d['cwd'] as string) : task.repo;
   // An input inside the author's checkout is pinned to the submitted commit,
@@ -204,11 +199,64 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const rounds = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
   const r = run(
     c.db,
-    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(),
+    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(), warning,
   );
-  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)`, { task: task.id, participant: by?.id });
-  c.out(`submission S${r.lastId} recorded for ${task.id}`);
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  c.out(`submission S${r.lastId} recorded for ${task.id}${warning ? ` (${warning})` : ''}`);
+}
+
+function gitOut(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The commit a submission names, as its sender resolved it in its own
+ * checkout. Refuses a sender outside the task's repository and a commit that
+ * holds none of the branch's changes; returns a warning for a commit that is
+ * not on the task's branch, which a submission may name on purpose.
+ */
+function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { commit: string; warning: string | null } {
+  const revision = String(d['revision'] ?? '');
+  const commit = typeof d['commit'] === 'string' ? d['commit'] : '';
+  const from = typeof d['git_common_dir'] === 'string' ? d['git_common_dir'] : '';
+  if (!/^[0-9a-f]{40,64}$/.test(commit) || !from) {
+    throw new Error(`submit for ${task.id} names "${revision}" without the commit it resolved to (sent by an older callboard?); submit it again`);
+  }
+  const mine = gitOut(task.repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  let same = false;
+  try {
+    same = !!mine && realpathSync(mine) === realpathSync(from);
+  } catch {
+    same = false;
+  }
+  if (!same) {
+    throw new Error(`submit for ${task.id} came from ${String(d['cwd'] ?? 'an unknown directory')}, which is not a checkout of ${task.repo}; run it from your worktree of that repository`);
+  }
+  if (gitOut(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) === null) {
+    throw new Error(`submit for ${task.id}: commit ${commit.slice(0, 10)} ("${revision}") is not in ${task.repo}`);
+  }
+  const short = (sha: string) => sha.slice(0, 7);
+  const ancestor = (a: string, b: string) => gitOut(task.repo, ['merge-base', '--is-ancestor', a, b]) !== null;
+  const tip = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}^{commit}`]);
+  const base = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `${task.base}^{commit}`]);
+  if (base && ancestor(commit, base)) {
+    // A commit already in the base holds none of the branch's changes, unless
+    // the branch has none of its own: it is merged, or nothing is committed yet.
+    if (tip && !ancestor(tip, base)) {
+      const fork = gitOut(task.repo, ['merge-base', base, tip]);
+      const what = commit === fork ? `is the base of ${task.branch}` : `is on ${task.base} and holds none of ${task.branch}'s changes`;
+      throw new Error(`submit for ${task.id}: ${short(commit)}${commit.startsWith(revision) ? '' : ` ("${revision}")`} ${what}; did you mean the branch tip ${short(tip)}?`);
+    }
+  }
+  if (!tip) return { commit, warning: `${short(commit)} was submitted, but branch ${task.branch} does not exist in ${task.repo}` };
+  if (base && ancestor(commit, base)) return { commit, warning: `${short(commit)} is already on ${task.base}; ${task.branch} has no commits beyond ${task.base}` };
+  if (!ancestor(commit, tip)) return { commit, warning: `${short(commit)} is not on ${task.branch} (tip ${short(tip)})` };
+  return { commit, warning: null };
 }
 
 function ingestDerive(c: Ctx, d: Record<string, unknown>): void {

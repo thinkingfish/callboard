@@ -155,7 +155,8 @@ CREATE TABLE IF NOT EXISTS submissions (
   note           TEXT NOT NULL DEFAULT '',
   rounds_before  INTEGER NOT NULL,   -- thread length when submitted
   by_participant TEXT,
-  created_at     TEXT NOT NULL
+  created_at     TEXT NOT NULL,
+  warning        TEXT               -- accepted, but not on the task's branch: shown in attention
 );
 
 -- Rounds as Callboard observed them, with a content hash so an edited round
@@ -316,6 +317,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
+  addColumn(db, 'submissions', 'warning', 'TEXT');
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

@@ -18,6 +18,7 @@ export interface Env {
   cb: (...args: string[]) => string;
   cbRaw: (env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
   cbIn: (input: string | undefined, env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
+  cbAt: (cwd: string, ...args: string[]) => { status: number | null; out: string };
   profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[]; worker?: unknown[] }) => string;
   git: (...args: string[]) => string;
   tickUntil: (pred: () => boolean, ms?: number) => void;
@@ -47,10 +48,14 @@ export function setup(): Env {
   // own identity; the sessions under test must not inherit it.
   for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
   const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
-  const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync(BIN, args, { env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
+  // Run from the primary checkout, as the developer would, unless told
+  // otherwise; a signal resolves its revision in the directory it is run from.
+  const run = (cwd: string, input: string | undefined, extra: Record<string, string>, args: string[]) => {
+    const r = spawnSync(BIN, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
     return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
+  const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => run(repo, input, extra, args);
+  const cbAt = (cwd: string, ...args: string[]) => run(cwd, undefined, {}, args);
   const cb = (...args: string[]) => {
     const r = cbRaw({}, ...args);
     if (r.status !== 0) throw new Error(`callboard ${args.join(' ')} exited ${r.status}: ${r.out}`);
@@ -62,7 +67,7 @@ export function setup(): Env {
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
   return {
-    dir, home, repo, tag, cb, cbRaw, cbIn, git, sessions,
+    dir, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions,
     profile(name, scripts = {}) {
       const p = join(dir, `profile-${name}`);
       mkdirSync(p, { recursive: true });
