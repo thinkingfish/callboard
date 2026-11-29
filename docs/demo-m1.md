@@ -192,4 +192,5 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a question names its own task: an asker from another task is rejected` | — | limits |
 | `a submission after an author round reaches the reviewer with the submitted commit` | — | — |
 | `a turn with no new round for longer than idle-after is listed under idle turns` | — | — |
+| `in shadow mode, attention lists each due relay until it is relayed or the round is read` | shadow | rollout test |
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |

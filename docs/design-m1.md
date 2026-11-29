@@ -221,6 +221,16 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
 - **After convergence.** An author round that follows a converged review
   is held. A new `callboard submit` reopens the review.
 
+## Relays in shadow mode
+
+With delivery off, relaying each prompt is your job, so `callboard
+attention` lists every agent turn whose prompt is due as a `[relay]` item
+with the command to run. It clears when you run `callboard shadow relayed
+<task>` after pasting, or by itself once the recipient reads the round
+that gave it the turn. A first review has no such round, so it clears only
+on `shadow relayed`. With delivery on, Callboard's own handoffs replace
+these items.
+
 ## Idle turns
 
 `callboard attention` ends with a separate list of turns that have gone
@@ -228,7 +238,9 @@ quiet: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
 Callboard cannot see an external session, so for those it reports only
-how long the turn has been open. An author working on a first revision
+how long the turn has been open, counted from your relay in shadow mode.
+A turn still waiting for your relay is listed as a relay, not as idle.
+An author working on a first revision
 is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you.
 

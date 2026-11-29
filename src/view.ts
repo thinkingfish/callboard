@@ -9,7 +9,7 @@ import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
-import type { Round } from './core/thread.ts';
+import { type Round, readPosition } from './core/thread.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -104,10 +104,29 @@ export interface AttentionItem {
   at: string | null;
 }
 
+/**
+ * In shadow mode, whether the developer still has to relay the current turn's
+ * prompt. It is done once the developer says so (callboard shadow relayed), or
+ * once the recipient has read the round that gave it the turn.
+ */
+export function relayDue(c: Ctx, t: TaskRow & { delivery: number }, p: Prediction, rounds: Round[]): boolean {
+  if (t.delivery) return false;
+  if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return false;
+  if (q.lastPrediction(c.db, t.id)?.relayed_at) return false;
+  if (p.round && p.trigger === `round:${p.round.n}`) {
+    try {
+      if (readPosition(t.repo, t.branch, p.target.agentName, rounds) >= p.round.n) return false;
+    } catch {
+      /* no bridge evidence: still due */
+    }
+  }
+  return true;
+}
+
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
-  const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string }>(c.db,
-    "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
+  const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
+    "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
     for (const d of all<DerivationRow>(c.db, "SELECT * FROM derivations WHERE source_task = ? AND status = 'proposed'", t.id)) {
@@ -160,6 +179,16 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     try {
       const snap = taskSnapshot(c, t);
       const p = snap.prediction;
+      if ((p.next === 'author' || p.next === 'reviewer') && p.target && relayDue(c, t, p, snap.rounds)) {
+        const part = q.participant(c.db, p.target.participantId);
+        const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
+        const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
+        items.push({
+          kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
+          text: `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
+          action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id}`,
+        });
+      }
       if (p.next === 'waiting-on-yao' && p.why !== 'question') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
           p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
@@ -177,8 +206,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
     items.push({ kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
-  // Predictable order: decisions, then launch problems, then the rest; oldest first within a kind.
-  const rank = (k: string) => (k === 'decision' ? 0 : k.startsWith('launch') || k === 'profile' ? 1 : k.startsWith('handoff') ? 2 : 3);
+  // Predictable order: decisions, relays, launch problems, then the rest; oldest first within a kind.
+  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' ? 2 : k.startsWith('handoff') ? 3 : 4);
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
@@ -200,15 +229,18 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
     let p: Prediction;
+    let rounds: Round[];
     try {
-      p = taskSnapshot(c, t).prediction;
+      ({ prediction: p, rounds } = taskSnapshot(c, t));
     } catch {
       continue;
     }
     if ((p.next !== 'author' && p.next !== 'reviewer') || !p.target) continue;
+    if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
+    const relayedAt = q.lastPrediction(c.db, t.id)?.relayed_at ?? null;
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
-    const since = one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
+    const since = relayedAt ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
     const who = `${part.agent_name} (${part.role}, ${part.harness}, profile ${part.profile})`;
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
@@ -218,9 +250,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       items.push({
         kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
         text: `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
-        action: t.delivery
-          ? `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`
-          : `if you have not relayed it yet: callboard shadow prompt ${t.id}; otherwise look: ${c.adapter.attachCommand(part.adapter_ref)}`,
+        action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
     } else if (p.trigger && since) {
       // An external session: Callboard cannot see it, only how long the turn has been open.
@@ -228,7 +258,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       items.push({
         kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
-        action: t.delivery ? `check the session yourself` : `if you have not relayed it yet: callboard shadow prompt ${t.id}; otherwise check the session`,
+        action: 'check the session yourself',
       });
     }
   }

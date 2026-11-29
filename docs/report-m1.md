@@ -23,11 +23,12 @@ report is not final.
   box. It holds for questions, missing verdicts, mismatched signatures,
   and the five-round cap, and it stops at a `--verdict converged` round.
 - **Views.** `callboard status` covers every initiative and participant,
-  and `callboard attention` gathers what needs you, followed by turns that
-  have been idle longer than `idle-after` minutes.
+  and `callboard attention` gathers what needs you, including each prompt
+  due for your relay in shadow mode, followed by turns that have been idle
+  longer than `idle-after` minutes.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 41 tests. The 19 end-to-end tests
+`npm run check` passes: typecheck plus 42 tests. The 20 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

@@ -70,6 +70,7 @@ Views
                                         once the step after each one has happened;
                                         --next prints one card and the commands that answer it
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
+  shadow relayed <task>                 you pasted it; clears the [relay] item in attention
   shadow report [task] [--client C]
 
 Loop
@@ -651,13 +652,24 @@ function main(argv: string[]): void {
         say('-----');
         say(w.text);
         say('-----');
+        say(`After pasting: callboard shadow relayed ${t.id}`);
+        return;
+      }
+      if (sub === 'relayed') {
+        const t = q.task(db, x ?? '');
+        if (!t) die('usage: shadow relayed <task>');
+        const last = q.lastPrediction(db, t.id);
+        if (!last || (last.next !== 'author' && last.next !== 'reviewer')) die(`${t.id} has no agent turn to relay right now`);
+        run(db, 'UPDATE predictions SET relayed_at = ? WHERE id = ?', now(), last.id);
+        logEvent(db, 'relayed', `P${last.id} relayed by the developer to ${last.agent}`, { task: t.id });
+        say(`P${last.id}: relay to ${last.agent} recorded`);
         return;
       }
       if (sub === 'report') {
         reportLines(scoped()).forEach((l) => say(l));
         return;
       }
-      die('usage: shadow list|mark|review|prompt|report');
+      die('usage: shadow list|mark|review|prompt|relayed|report');
     }
     case 'tick':
       withLock(() => tick(c));

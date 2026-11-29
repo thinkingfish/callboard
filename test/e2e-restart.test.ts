@@ -273,10 +273,13 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   assert.doesNotMatch(e.cb('attention'), /Idle turns/);
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');
+  // Until it is relayed, the turn is a relay for you, not an idle agent.
+  assert.doesNotMatch(e.cb('attention'), /Idle turns/);
+  e.cb('shadow', 'relayed', task);
   const idle = e.cb('attention');
   assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 0\.001 min/);
   assert.match(idle, /codex-reviewer \(reviewer, fake, profile .*\)'s turn has been open since .* external session/);
-  assert.match(idle, /callboard shadow prompt demo\.1/);
+  assert.match(idle, /check the session yourself/);
   // A new round ends the turn; the default threshold keeps a fresh turn off the list.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
   e.cb('tick');
@@ -306,4 +309,37 @@ test('a converged round stamped with a newer submission than the one first hande
   assert.equal(last.next, 'reviewer');
   assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}, but the branch was at`));
   assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git diff ${a} `));
+});
+
+test('in shadow mode, attention lists each due relay until it is relayed or the round is read', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  e.cb('tick');
+  assert.match(e.cb('attention'), /^Nothing needs your attention\./, 'the author working unprompted is not a relay');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  const due = e.cb('attention');
+  assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[\s\S]*codex-reviewer \(reviewer, fake, profile .*\)'s turn: author submitted HEAD for review\. Delivery is off/);
+  assert.match(due, /callboard shadow prompt demo\.1, paste it into codex-reviewer's session, then: callboard shadow relayed demo\.1/);
+  assert.match(e.cb('shadow', 'prompt', task), /After pasting: callboard shadow relayed demo\.1/);
+  assert.match(e.cb('shadow', 'relayed', task), /relay to codex-reviewer recorded/);
+  assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
+  // A findings round: the relay clears once the author reads it.
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
+  e.cb('tick');
+  assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author .*'s turn: reviewer round 1 has findings[\s\S]*clears by itself once claude-author reads round 1/);
+  e.git('review-feedback', '--as', 'claude-author');
+  assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
+  // Delivery on: Callboard's own handoffs replace the relay item.
+  e.cb('delivery', 'on', 'demo');
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
+  assert.match(e.cbRaw({}, 'shadow', 'relayed', task).out, /no agent turn to relay|relay to/);
 });

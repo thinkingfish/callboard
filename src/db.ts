@@ -252,6 +252,7 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
+  addColumn(db, 'predictions', 'relayed_at', 'TEXT');
   return db;
 }
 
