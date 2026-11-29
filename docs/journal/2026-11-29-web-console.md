@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [12]
 ---
 
 # A local web console with vim-style panes, attention, and repositories
@@ -176,6 +177,7 @@ a question, and the typed-prompt hold; `node --check` on the page's
 script; agreement with `status` and `attention` through shared code; and
 `npm run check` passing (99 of 99 on `145f0a3`) with no new dependency.
 The brief editor (item 5 of the brief) is deferred, as listed below.
+Opened as #12 (`console-web` into `main`).
 
 ## Derived Documents
 
