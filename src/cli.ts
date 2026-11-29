@@ -65,7 +65,8 @@ Views
   log <task> [-n N]                     history for a task
   shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
   shadow review [task] [--client C] [--all] [--next]
-                                        judge unmarked predictions one at a time, [y/n/s/q];
+                                        judge unmarked predictions one at a time, [y/n/s/q],
+                                        once the step after each one has happened;
                                         --next prints one card and the commands that answer it
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow report [task] [--client C]
@@ -603,19 +604,30 @@ function main(argv: string[]): void {
       }
       if (sub === 'review') {
         const flags = args(rest.slice(1), { client: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } }).values;
-        const preds = scoped(true);
+        // A prediction is judged by what happened next, so a task's current
+        // prediction waits until a later one replaces it. Converged is final.
+        const candidates = scoped(true);
+        const decided = (p: PredictionRow) => p.next === 'converged' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
+        const preds = candidates.filter(decided);
+        const pending = candidates.filter((p) => !decided(p));
+        const pendingNote = pending.length
+          ? `Not asked yet, because the predicted step has not happened: ${pending.map((p) => `P${p.id} (${p.task_id})`).join(', ')}.`
+          : '';
         if (!preds.length) {
-          say(flags.all ? 'No predictions to review.' : 'No unmarked predictions. Use --all to revisit marked ones.');
+          say(flags.all || pending.length ? 'Nothing to review yet.' : 'No unmarked predictions. Use --all to revisit marked ones.');
+          if (pendingNote) say(pendingNote);
           return;
         }
         if (flags.next) {
           say(reviewCard(db, preds[0]!, `1 of ${preds.length}`));
           say(`\n${answerHelp(preds[0]!.id)}`);
           if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
+          if (pendingNote) say(pendingNote);
           return;
         }
         const r = reviewLoop(db, preds, { read: stdinLines(), write: (t) => process.stdout.write(t) });
         say(`\nMarked ${r.right + r.wrong} (${r.right} right, ${r.wrong} wrong), skipped ${r.skipped}${r.stopped ? ', stopped early' : ''}.`);
+        if (pendingNote) say(pendingNote);
         const tasks = [...new Set(preds.map((p) => p.task_id))];
         reportLines(all<PredictionRow>(db, `SELECT * FROM predictions WHERE task_id IN (${tasks.map(() => '?').join(', ')}) ORDER BY task_id, id`, ...tasks)).forEach((l) => say(l));
         return;

@@ -183,6 +183,10 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.match(e.cb('shadow', 'list'), /other\.1/);
   assert.doesNotMatch(e.cb('shadow', 'list', '--client', 'acme'), /other\.1|bolt/);
   assert.match(e.cb('shadow', 'list', 'demo.1'), /demo\.1/);
+  // other.1's only prediction is current: nothing has happened yet to judge it by.
+  const pend = e.cb('shadow', 'review', '--client', 'bolt');
+  assert.match(pend, /Nothing to review yet\.\nNot asked yet, because the predicted step has not happened: P\d+ \(other\.1\)/);
+  assert.doesNotMatch(pend, /Was that who/);
   assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
   assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
 });

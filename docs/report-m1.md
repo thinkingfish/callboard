@@ -10,7 +10,8 @@ report is not final.
   it" changes. `callboard shadow review` walks you through the unmarked
   predictions one at a time and asks `[y/n/s/q]` for each; in an agent
   session, `callboard shadow review --next` prints one prediction and the
-  `callboard shadow mark` commands that answer it.
+  `callboard shadow mark` commands that answer it. A prediction is asked
+  about only once the step after it has happened.
   `callboard shadow prompt` prints the text Callboard would send, for your
   manual relay.
 - **Launch.** `callboard plan` previews a pair and starts nothing.
