@@ -552,15 +552,20 @@ export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
 
 /**
  * The Developer preferences section a session last received from Callboard:
- * in its briefing, or appended to a later handoff. Null when it received none
- * (an external session, or one launched before preferences existed).
+ * in its briefing, or appended to a later handoff sent to that same launch.
+ * Null when it received none (an external session, or one launched before
+ * preferences existed). A handoff counts for the launch it was sent to, not
+ * by timestamp: a send recovered after a crash is stamped sent at recovery,
+ * which can be after a relaunch. Among one launch's handoffs the last send
+ * attempt wins; a resend restamps sending_at.
  */
 export function prefsReceived(db: DB, p: ParticipantRow): string | null {
   const launch = q.latestLaunch(db, p.id);
-  const h = one<{ prefs: string; sent_at: string }>(db,
-    "SELECT prefs, sent_at FROM handoffs WHERE to_participant = ? AND status = 'sent' AND prefs IS NOT NULL ORDER BY sent_at DESC, id DESC LIMIT 1", p.id);
-  if (h && (!launch || h.sent_at >= launch.requested_at)) return h.prefs;
-  return launch?.prefs ?? null;
+  if (!launch) return null;
+  const h = one<{ prefs: string }>(db,
+    "SELECT prefs FROM handoffs WHERE to_participant = ? AND launch_id = ? AND status = 'sent' AND prefs IS NOT NULL ORDER BY sending_at DESC, id DESC LIMIT 1",
+    p.id, launch.id);
+  return h ? h.prefs : launch.prefs;
 }
 
 /** The section to append to a prompt for this session now, or null when it already has the current one. */
@@ -818,8 +823,10 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
       continue;
     }
     // A preference set since the session last heard from Callboard reaches it here, and only here.
+    // deliverable() checked that the latest launch is the confirmed one we type into.
     const prefs = prefsDue(c.db, task, target);
-    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ? WHERE id = ?", now(), prefs, h.id);
+    const into = q.latestLaunch(c.db, target.id)!;
+    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", now(), prefs, into.id, h.id);
     const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
     const sentAt = now();
     crashPoint('after-send', target.role);

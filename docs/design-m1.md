@@ -367,7 +367,10 @@ briefing carries the values in effect for its task.
   it compares the current section with the last one the session received,
   from its briefing or from a later handoff. If they differ, it appends
   the current section to the prompt and records it on the handoff
-  (`handoffs.prefs`). So a preference set after a session started reaches
+  (`handoffs.prefs`), with the launch it was sent to (`handoffs.launch_id`).
+  Only handoffs sent to the latest launch count. Timestamps cannot decide
+  this: a send confirmed after a crash is stamped at recovery, which can
+  be after a relaunch. So a preference set after a session started reaches
   it only through its next handoff prompt, once. A session launched before
   preferences existed counts as having received none. `pref show --for
   <task>` says which of the task's sessions already have the current

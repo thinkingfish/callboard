@@ -6,6 +6,7 @@ import { PREF_KEYS, prefKey, renderPrefs, resolvePrefs, type PrefRow } from '../
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb, now } from '../src/db.ts';
 import { prefsFor, prefsForTask, setPref, unsetPref } from '../src/prefs.ts';
+import { prefsReceived } from '../src/engine.ts';
 import { all, q, run } from '../src/store.ts';
 
 test('the keys are one list; unknown keys and bad values are refused with the reason', () => {
@@ -137,4 +138,34 @@ test('every briefing carries the Developer preferences in effect, and the worker
   assert.match(w, /Anything else that leaves this machine \(a publish, a message\) needs callboard ask/);
   assert.doesNotMatch(w, /\(a push, a publish, a message\)/);
   assert.match(briefing(ctx([]), part('worker')), /Anything that leaves this machine \(a push, a publish, a message\) needs callboard ask/);
+});
+
+test('receipt follows the launch a handoff was sent to, not when its send was confirmed', () => {
+  const db = twoClients();
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('acme-ini.1.reviewer', 'acme-ini.1', 'reviewer', 'fake', '/w', 'fake-reviewer', 'running')");
+  const p = q.participant(db, 'acme-ini.1.reviewer')!;
+  const launch = (id: number, prefs: string | null, at: string) =>
+    run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, prefs, requested_at) VALUES (?, ?, 'confirmed', ?, ?, ?)", id, p.id, `ref-L${id}`, prefs, at);
+  const handoff = (id: number, launchId: number, prefs: string, sendingAt: string, sentAt: string) =>
+    run(db, `INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, prefs, launch_id, created_at, sending_at, sent_at)
+             VALUES (?, 'acme-ini.1', ?, 're-review', ?, 'b', 0, 'p', 'sent', ?, ?, ?, ?, ?)`, id, `t${id}`, p.id, prefs, launchId, sendingAt, sendingAt, sentAt);
+
+  // Launch 1 got ASK and a handoff carrying ASK2. Callboard stopped mid-send;
+  // launch 2 started with ALLOWED; recovery then confirmed the old send later.
+  launch(1, 'ASK', '2026-11-29T00:00:00Z');
+  handoff(1, 1, 'ASK2', '2026-11-29T00:01:00Z', '2026-11-29T00:03:00Z');
+  assert.equal(prefsReceived(db, p), 'ASK2');
+  launch(2, 'ALLOWED', '2026-11-29T00:02:00Z');
+  assert.equal(prefsReceived(db, p), 'ALLOWED', 'the replacement session has what its briefing carried');
+
+  // Within one launch the latest send attempt wins: H3 was resent after H2 went out.
+  handoff(2, 2, 'B', '2026-11-29T00:05:00Z', '2026-11-29T00:05:01Z');
+  handoff(3, 2, 'C', '2026-11-29T00:06:00Z', '2026-11-29T00:06:01Z');
+  assert.equal(prefsReceived(db, p), 'C');
+  run(db, "UPDATE handoffs SET sending_at = '2026-11-29T00:04:00Z' WHERE id = 3");
+  assert.equal(prefsReceived(db, p), 'B');
+
+  // A session with no launch from Callboard has received none.
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('acme-ini.1.author', 'acme-ini.1', 'author', 'fake', '/w', 'ext', 'external')");
+  assert.equal(prefsReceived(db, q.participant(db, 'acme-ini.1.author')!), null);
 });

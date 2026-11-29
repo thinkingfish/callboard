@@ -113,6 +113,7 @@ export interface HandoffRow {
   status: string;
   hold_reason: string | null;
   prefs: string | null;
+  launch_id: number | null;
   created_at: string;
   sending_at: string | null;
   sent_at: string | null;

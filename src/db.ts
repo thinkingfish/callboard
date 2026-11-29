@@ -199,6 +199,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   status         TEXT NOT NULL,     -- pending | sending | sent | uncertain | cancelled
   hold_reason    TEXT,
   prefs          TEXT,              -- preferences appended when sent (the recipient had others, or none)
+  launch_id      INTEGER,           -- the launch whose session it was sent to
   created_at     TEXT NOT NULL,
   sending_at     TEXT,
   sent_at        TEXT,
@@ -343,6 +344,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
+  addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

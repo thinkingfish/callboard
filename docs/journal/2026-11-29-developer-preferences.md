@@ -54,8 +54,23 @@ it the values and their layers.
   and not again. `handoff show`, `shadow prompt`, and `pref show --for`
   show the same. `pref set` is refused from a Callboard-launched session.
   Another client's note appears in no prompt, `pref show`, or `log`.
-- **Check.** `npm run check` passed with 91 tests on the submitted
-  revision (measured by the author, 2026-11-29), five of them new.
+- **Review findings:**
+  1. **P2, round 1, at c83c106. A recovered send was credited to the
+     wrong session.** `prefsReceived` decided by `sent_at` whether a
+     handoff belonged to the latest launch. `reconcileSending` sets
+     `sent_at` when it confirms a send interrupted by a crash, which can be
+     after a relaunch. Then the old session's preferences were reported
+     for the replacement session, and a later change back to them would
+     not have been sent. The reviewer reproduced the database state.
+     Fixed in the next revision: a handoff records the launch it was sent
+     to (`handoffs.launch_id`), and only the latest launch's handoffs
+     count, ordered by their last send attempt. The regression test
+     `receipt follows the launch a handoff was sent to` fails on the
+     c83c106 logic (`ASK2` reported instead of `ALLOWED`) and passes with
+     the fix.
+- **Check.** `npm run check` passed with 91 tests at c83c106 (measured
+  by the author and the reviewer) and 92 with the round 1 fix (measured
+  by the author), 2026-11-29.
 
 ## Design and Implementation
 
@@ -70,7 +85,8 @@ The choices that were not dictated by the brief:
   last one the session received. The comparison happens at send time, not
   when the handoff is created, so a change made while a handoff waits
   still rides it. The stored prompt stays the base text, so a resend
-  recomputes the appendix instead of doubling it. A session launched
+  recomputes the appendix instead of doubling it. Receipt is tied to the
+  launch a handoff was sent to, not to timestamps (see the review finding). A session launched
   before this change has `launches.prefs` NULL and gets the section with
   its next handoff.
 - **The section is never empty.** `push.policy` defaults to `ask`, and
