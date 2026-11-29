@@ -1,0 +1,22 @@
+{
+  "name": "callboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Coordinate local coding-agent sessions across initiatives",
+  "type": "module",
+  "bin": {
+    "callboard": "bin/callboard"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test 'test/**/*.test.ts'",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

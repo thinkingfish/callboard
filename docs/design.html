@@ -1,0 +1,519 @@
+<title>Callboard Design</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with diagrams breaking out to a wider measure; a stage cue-light palette: blue ink for Callboard's own actions, amber for holds that wait on the developer, green for go. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --fg: #1a2130;
+  --muted: #5a6373;
+  --line: #c7cdd8;
+  --accent: #2350c0;
+  --accent-bg: #e7edfb;
+  --hold: #a35f00;
+  --hold-bg: #fdf1dc;
+  --go: #1d7348;
+  --code-bg: #eceff4;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10141b; --surface: #171d27; --fg: #e3e7ee; --muted: #98a1b0; --line: #343d4b;
+    --accent: #85a6ff; --accent-bg: #1a2442; --hold: #f0a845; --hold-bg: #2d2311; --go: #5cc490; --code-bg: #1e2530;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10141b; --surface: #171d27; --fg: #e3e7ee; --muted: #98a1b0; --line: #343d4b;
+  --accent: #85a6ff; --accent-bg: #1a2442; --hold: #f0a845; --hold-bg: #2d2311; --go: #5cc490; --code-bg: #1e2530;
+  color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 17px;
+  line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+.page { max-width: 1000px; margin: 0 auto; }
+.col { max-width: 68ch; }
+header.top { padding-block: 3.5rem 2rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.75rem; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.15; }
+h1 { font-size: clamp(2rem, 5vw, 2.9rem); font-weight: 600; margin: 0 0 1rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.65rem; font-weight: 600; margin: 3.25rem 0 0.75rem; }
+h3 { font-size: 1.2rem; font-weight: 600; margin: 2rem 0 0.5rem; }
+.lede { font-size: 1.15rem; color: var(--fg); margin: 0; }
+p, ul, ol { margin: 0 0 1rem; }
+ul, ol { padding-left: 1.3rem; }
+li + li { margin-top: 0.35rem; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+code { font-family: var(--font-mono); font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.32em; border-radius: 3px; overflow-wrap: anywhere; }
+pre { font-family: var(--font-mono); font-size: 0.85rem; background: var(--code-bg); padding: 0.9rem 1rem; border-radius: 4px; overflow-x: auto; line-height: 1.5; margin: 0 0 1rem; }
+pre code { background: none; padding: 0; font-size: inherit; }
+
+nav.toc { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; font-size: 0.92rem; margin-top: 1.5rem; }
+nav.toc a { color: var(--muted); text-decoration: none; }
+nav.toc a:hover { color: var(--accent); text-decoration: underline; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin: 1.75rem 0 0; }
+.fact { border-top: 2px solid var(--fg); padding-top: 0.6rem; min-width: 0; }
+.fact b { display: block; font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; margin-bottom: 0.2rem; }
+.fact span { color: var(--muted); font-size: 0.93rem; }
+.fact.hold { border-top-color: var(--hold); }
+.fact.go { border-top-color: var(--accent); }
+
+figure { margin: 1.75rem 0 2rem; }
+.diagram { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 1rem; }
+.diagram svg { display: block; width: 100%; min-width: 640px; height: auto; color: var(--fg); font-family: var(--font-body); }
+figcaption { font-size: 0.92rem; color: var(--muted); margin-top: 0.6rem; max-width: 80ch; }
+
+svg .box { fill: var(--surface); stroke: var(--fg); stroke-width: 1.2; }
+svg .group { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+svg .sub { fill: var(--code-bg); stroke: var(--line); stroke-width: 1; }
+svg .box-accent { fill: var(--accent-bg); stroke: var(--accent); stroke-width: 1.5; }
+svg .box-hold { fill: var(--hold-bg); stroke: var(--hold); stroke-width: 1.5; }
+svg .t { fill: var(--fg); font-size: 13px; }
+svg .tb { fill: var(--fg); font-size: 14px; font-weight: 600; font-family: var(--font-display); }
+svg .tm { fill: var(--muted); font-size: 12px; }
+svg .mono { fill: var(--fg); font-family: var(--font-mono); font-size: 11.5px; }
+svg .ta { fill: var(--accent); font-size: 12.5px; font-weight: 500; }
+svg .th { fill: var(--hold); font-size: 12.5px; font-weight: 500; }
+svg .tl { fill: var(--fg); font-size: 12px; }
+svg .edge { stroke: var(--fg); stroke-width: 1.4; fill: none; }
+svg .edge-accent { stroke: var(--accent); stroke-width: 2; fill: none; }
+svg .edge-hold { stroke: var(--hold); stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; }
+svg .head { fill: var(--fg); }
+svg .head-accent { fill: var(--accent); }
+svg .head-hold { fill: var(--hold); }
+
+.table-wrap { overflow-x: auto; margin: 0 0 1.25rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.75rem 0.55rem 0; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; border-bottom: 2px solid var(--fg); }
+td:first-child { white-space: nowrap; }
+
+.callout { border-left: 3px solid var(--hold); background: var(--hold-bg); padding: 0.8rem 1rem; margin: 1.25rem 0; border-radius: 0 4px 4px 0; }
+.callout p:last-child { margin-bottom: 0; }
+
+.checks { list-style: none; padding: 0; counter-reset: c; display: grid; gap: 0.6rem; }
+.checks li { counter-increment: c; display: grid; grid-template-columns: 2rem 1fr; gap: 0.5rem; margin: 0; }
+.checks li::before { content: counter(c); font-family: var(--font-mono); font-weight: 500; color: var(--accent); border: 1.5px solid var(--accent); border-radius: 50%; width: 1.6rem; height: 1.6rem; display: grid; place-items: center; font-size: 0.85rem; }
+.checks li > div { min-width: 0; }
+
+footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
+
+@media (max-width: 560px) {
+  body { font-size: 16px; }
+  header.top { padding-block: 2.25rem 1.5rem; }
+  td:first-child { white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<div class="page">
+<header class="top">
+  <p class="eyebrow">Callboard · milestone 1 design</p>
+  <h1>How Callboard relays a review exchange</h1>
+  <div class="col">
+    <p class="lede">Two coding agents review each other's work through a thread stored in git. Callboard watches that thread, works out whose turn it is, and either records its prediction for you to check or types the next prompt into the right agent's session. You still choose the roles, the accounts, and every decision.</p>
+  </div>
+  <div class="facts">
+    <div class="fact"><b>Reads, never infers</b><span>Turns come from round headers and explicit signals, never from an agent's prose.</span></div>
+    <div class="fact go"><b>Types only when sure</b><span>Delivery is off per initiative until you turn it on, and then needs five checks to pass.</span></div>
+    <div class="fact hold"><b>Holds when unsure</b><span>Questions, missing verdicts, wrong signatures, and the round cap wait for you.</span></div>
+  </div>
+  <nav class="toc" aria-label="Sections">
+    <a href="#exchange">The exchange</a>
+    <a href="#parts">Parts</a>
+    <a href="#turns">Whose turn</a>
+    <a href="#delivery">Shadow and delivery</a>
+    <a href="#accounts">Accounts</a>
+    <a href="#restarts">Restarts</a>
+    <a href="#sessions">Sessions and tasks</a>
+    <a href="#stored">Stored data</a>
+    <a href="#limits">Outside M1</a>
+  </nav>
+</header>
+
+<section id="exchange" class="col">
+  <h2>The exchange Callboard relays</h2>
+  <p>The review-exchange skill pairs an <b>author</b> agent with a <b>reviewer</b> agent on one branch. Each writes numbered rounds with <code>git review-note</code> into <code>.git/review-feedback/threads/&lt;branch&gt;/</code>. The reviewer lists findings, the author answers each one, and the exchange ends when a reviewer round has no findings and no open questions.</p>
+  <p>Without Callboard, the developer reads every round and pastes a prompt into the other agent's terminal. Callboard removes that relay. A <b>task</b> is one branch and its thread; an <b>initiative</b> groups tasks for one <b>client</b>, whose accounts every session in it must use.</p>
+  <p>Callboard depends on bridge format 3, which adds one header field: a reviewer passes <code>--verdict converged</code> or <code>--verdict findings</code>, and the bridge writes <code>verdict:</code> into the round header. Format 3 merged upstream in iopsystems/skills-mcp#96.</p>
+</section>
+
+<section id="parts">
+  <div class="col">
+    <h2>Parts and how they talk</h2>
+    <p>Agents talk to Callboard in two ways, and neither touches its database. They sign rounds in the thread, and they run <code>callboard</code> signal commands that drop a JSON file into a spool directory. One reconciliation pass, <code>callboard tick</code>, reads both and decides what happens next.</p>
+  </div>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 960 496" role="img" aria-label="Agent sessions sign rounds into the review thread and write signals into the spool. callboard tick reads the thread with --peek, validates spool signals, records state in SQLite, takes commands from you, and pastes the next prompt into a session's tmux pane only when delivery is on.">
+        <defs>
+          <marker id="p-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="p-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
+        </defs>
+
+        <rect class="group" x="20" y="96" width="220" height="340" rx="8"/>
+        <text class="tm" x="130" y="120" text-anchor="middle">agent sessions in tmux</text>
+        <rect class="box" x="36" y="136" width="188" height="110" rx="5"/>
+        <text class="tb" x="52" y="162">Author</text>
+        <text class="t" x="52" y="184">Claude Code</text>
+        <text class="mono" x="52" y="205">~/.claude</text>
+        <text class="tm" x="52" y="226">worktree on the branch</text>
+        <rect class="box" x="36" y="286" width="188" height="110" rx="5"/>
+        <text class="tb" x="52" y="312">Reviewer</text>
+        <text class="t" x="52" y="334">Codex</text>
+        <text class="mono" x="52" y="355">~/.codex</text>
+        <text class="tm" x="52" y="376">detached worktree</text>
+
+        <rect class="box" x="400" y="136" width="210" height="110" rx="5"/>
+        <text class="tb" x="416" y="162">Review thread</text>
+        <text class="mono" x="416" y="184">.git/review-feedback/</text>
+        <text class="tm" x="416" y="206">rounds with agent, role,</text>
+        <text class="tm" x="416" y="224">verdict, commit, hash</text>
+
+        <rect class="box" x="400" y="286" width="210" height="110" rx="5"/>
+        <text class="tb" x="416" y="312">Spool</text>
+        <text class="mono" x="416" y="334">$CALLBOARD_HOME/spool</text>
+        <text class="tm" x="416" y="356">one JSON file per signal</text>
+        <text class="tm" x="416" y="374">or hook event</text>
+
+        <rect class="box" x="730" y="20" width="210" height="56" rx="5"/>
+        <text class="tb" x="746" y="44">You</text>
+        <text class="tm" x="746" y="64">the callboard CLI</text>
+
+        <rect class="box-accent" x="730" y="136" width="210" height="260" rx="5"/>
+        <text class="tb" x="746" y="162">callboard tick</text>
+        <text class="tm" x="746" y="182">callboard watch runs it every</text>
+        <text class="tm" x="746" y="198">few seconds, under a lock</text>
+        <text class="tl" x="746" y="224">1  ingest signals</text>
+        <text class="tl" x="746" y="243">2  reconcile launches</text>
+        <text class="tl" x="746" y="262">3  predict each task's turn</text>
+        <text class="tl" x="746" y="281">4  hold, or deliver</text>
+        <rect class="sub" x="746" y="300" width="178" height="80" rx="4"/>
+        <text class="tb" x="760" y="324">SQLite</text>
+        <text class="mono" x="760" y="344">callboard.db</text>
+        <text class="tm" x="760" y="364">state, predictions, events</text>
+
+        <line class="edge" x1="240" y1="191" x2="398" y2="191" marker-end="url(#p-arrow)"/>
+        <text class="tl" x="319" y="181" text-anchor="middle">sign rounds</text>
+        <text class="mono" x="319" y="210" text-anchor="middle">git review-note</text>
+
+        <line class="edge" x1="240" y1="341" x2="398" y2="341" marker-end="url(#p-arrow)"/>
+        <text class="tl" x="319" y="331" text-anchor="middle">signals, hooks</text>
+        <text class="mono" x="319" y="360" text-anchor="middle">submit · ask · derive</text>
+
+        <line class="edge" x1="610" y1="191" x2="728" y2="191" marker-end="url(#p-arrow)"/>
+        <text class="tl" x="669" y="181" text-anchor="middle">reads</text>
+        <text class="mono" x="669" y="210" text-anchor="middle">--peek</text>
+
+        <line class="edge" x1="610" y1="341" x2="728" y2="341" marker-end="url(#p-arrow)"/>
+        <text class="tl" x="669" y="331" text-anchor="middle">validates</text>
+
+        <line class="edge" x1="835" y1="76" x2="835" y2="134" marker-end="url(#p-arrow)" marker-start="url(#p-arrow)"/>
+        <text class="tl" x="825" y="100" text-anchor="end">status, attention,</text>
+        <text class="tl" x="825" y="116" text-anchor="end">answer, delivery on</text>
+
+        <path class="edge-accent" d="M835,396 V466 H130 V438" marker-end="url(#p-arrow-a)"/>
+        <text class="ta" x="482" y="486" text-anchor="middle">pastes the next prompt into the session's tmux pane, only with delivery on</text>
+      </svg>
+    </div>
+    <figcaption>The only arrow from Callboard back to an agent is the blue one, and it exists only for initiatives with delivery on. Everything else Callboard learns by reading.</figcaption>
+  </figure>
+  <div class="col">
+    <ul>
+      <li><b>The thread is read with <code>--peek</code>.</b> Each agent's read position belongs to that agent. Callboard reading a round must not mark it read for anyone.</li>
+      <li><b>Signals go through the spool</b> so a sandboxed Codex can send them with write access to one directory (<code>--add-dir</code>). The next tick validates each one: the task exists, the revision resolves, the inputs exist, and the sender is a participant in that task. A signal that fails shows in <code>callboard attention</code>.</li>
+      <li><b>Hooks</b> in Claude Code and Codex's notify report idle, working, and prompt events. They store event names, session IDs, transcript paths, and Callboard's own nonces, and no prompt text.</li>
+      <li><b>The adapter</b> is tmux. Workflow state refers to sessions only by adapter reference, so a different runtime could replace it. Paseo was evaluated and deferred: it needs its SDK for idempotent sends and loses in-flight turns when its daemon restarts.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="turns">
+  <div class="col">
+    <h2>Whose turn it is</h2>
+    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out.</p>
+  </div>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 960 384" role="img" aria-label="The author works until callboard submit makes it the reviewer's turn. A findings verdict gives the turn to the author, whose round or new submission returns it to the reviewer. A converged verdict ends the exchange, unless the branch moved during the review, which asks for a catch-up review. Any hold sends the task to waiting on you.">
+        <defs>
+          <marker id="t-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="t-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
+          <marker id="t-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
+        </defs>
+
+        <rect class="box" x="20" y="60" width="190" height="64" rx="32"/>
+        <text class="tb" x="115" y="88" text-anchor="middle">Author working</text>
+        <text class="tm" x="115" y="107" text-anchor="middle">no submission yet</text>
+
+        <rect class="box" x="330" y="60" width="190" height="64" rx="32"/>
+        <text class="tb" x="425" y="88" text-anchor="middle">Reviewer's turn</text>
+        <text class="tm" x="425" y="107" text-anchor="middle">first review or re-review</text>
+
+        <rect class="box-accent" x="740" y="60" width="190" height="64" rx="32"/>
+        <text class="tb" x="835" y="88" text-anchor="middle">Converged</text>
+        <text class="tm" x="835" y="107" text-anchor="middle">Callboard stops</text>
+
+        <rect class="box" x="330" y="250" width="190" height="64" rx="32"/>
+        <text class="tb" x="425" y="278" text-anchor="middle">Author's turn</text>
+        <text class="tm" x="425" y="297" text-anchor="middle">answer every finding</text>
+
+        <rect class="box-hold" x="660" y="190" width="280" height="180" rx="6"/>
+        <text class="tb" x="678" y="216">Waiting on you</text>
+        <text class="tl" x="678" y="240">open question (callboard ask)</text>
+        <text class="tl" x="678" y="261">reviewer round without a verdict</text>
+        <text class="tl" x="678" y="282">round signed by the wrong agent</text>
+        <text class="tl" x="678" y="303">5 reviewer rounds, no convergence</text>
+        <text class="tl" x="678" y="324">role with nobody assigned</text>
+        <text class="tl" x="678" y="345">author round after convergence</text>
+
+        <line class="edge" x1="210" y1="92" x2="328" y2="92" marker-end="url(#t-arrow)"/>
+        <text class="mono" x="269" y="82" text-anchor="middle">callboard submit</text>
+
+        <line class="edge" x1="520" y1="92" x2="738" y2="92" marker-end="url(#t-arrow)"/>
+        <text class="tl" x="629" y="82" text-anchor="middle">verdict converged</text>
+
+        <line class="edge" x1="395" y1="124" x2="395" y2="248" marker-end="url(#t-arrow)"/>
+        <text class="tl" x="385" y="182" text-anchor="end">verdict findings</text>
+
+        <line class="edge" x1="455" y1="250" x2="455" y2="126" marker-end="url(#t-arrow)"/>
+        <text class="tl" x="465" y="182">author round,</text>
+        <text class="tl" x="465" y="198">or a new submit</text>
+
+        <path class="edge-accent" d="M395,60 C395,12 455,12 455,58" marker-end="url(#t-arrow-a)"/>
+        <text class="ta" x="468" y="24">catch-up: converged on a commit</text>
+        <text class="ta" x="468" y="41">the branch had already moved past</text>
+
+        <line class="edge-hold" x1="520" y1="282" x2="658" y2="282" marker-end="url(#t-arrow-h)"/>
+        <text class="th" x="589" y="272" text-anchor="middle">any hold</text>
+        <line class="edge-hold" x1="510" y1="116" x2="658" y2="210" marker-end="url(#t-arrow-h)"/>
+      </svg>
+    </div>
+    <figcaption>Holds are checked first on every pass, so an open question stops a task whatever turn it is on. After convergence, only a new <code>callboard submit</code> reopens review.</figcaption>
+  </figure>
+  <div class="col">
+    <h3>What releases each hold</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Hold</th><th>You release it with</th></tr></thead>
+        <tbody>
+          <tr><td>Open question</td><td><code>callboard answer Q&lt;n&gt; "…"</code> delivers your answer to the asker. <code>callboard answered Q&lt;n&gt;</code> records that you replied in its terminal.</td></tr>
+          <tr><td>No verdict</td><td><code>callboard verdict &lt;task&gt; &lt;round&gt; converged|findings</code>. Callboard never reads the round's prose to guess.</td></tr>
+          <tr><td>Signature mismatch</td><td>The round's <code>agent</code> or <code>role</code> does not match the assignment, including a name that belongs to the other role. Fix the assignment or the round.</td></tr>
+          <tr><td>Round cap</td><td><code>callboard cap &lt;task&gt; &lt;n&gt;</code>. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
+          <tr><td>Missing role</td><td><code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere.</td></tr>
+          <tr><td>After convergence</td><td>A new <code>callboard submit</code> from the author.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>Which commit a verdict covers</h3>
+    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits or submits during a review, a converged round can name a commit nobody reviewed. Callboard takes the earliest commit that could have been handed to the reviewer since its own previous round: that round's tip if it asked for a catch-up, each author round after it, and each submission. The reviewer saw at least that much. When the recorded commit differs, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;handed&gt; &lt;tip&gt;</code>. Catch-up rounds count toward the round cap.</p>
+    <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
+  </div>
+</section>
+
+<section id="delivery">
+  <div class="col">
+    <h2>Shadow mode and delivery</h2>
+    <p>Every initiative starts in shadow mode. Callboard predicts, records the prediction, and sends nothing. You relay by hand and judge each prediction. Delivery replaces exactly one step: the paste.</p>
+  </div>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 960 250" role="img" aria-label="In shadow mode, a signed round leads to a recorded prediction, and you paste the prompt from callboard shadow prompt into the session. With delivery on, the same prediction becomes a handoff, five checks must pass, and Callboard pastes the prompt itself.">
+        <defs>
+          <marker id="d-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="d-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
+          <marker id="d-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
+        </defs>
+        <text class="tb" x="20" y="48">Shadow</text>
+        <text class="tm" x="20" y="66">the default</text>
+        <text class="tb" x="20" y="168">Delivery</text>
+        <text class="tm" x="20" y="186">per initiative</text>
+
+        <rect class="box" x="120" y="30" width="170" height="56" rx="5"/>
+        <text class="t" x="205" y="55" text-anchor="middle">round signed or</text>
+        <text class="t" x="205" y="72" text-anchor="middle">signal ingested</text>
+        <rect class="box" x="330" y="30" width="170" height="56" rx="5"/>
+        <text class="t" x="415" y="55" text-anchor="middle">prediction</text>
+        <text class="t" x="415" y="72" text-anchor="middle">recorded</text>
+        <rect class="box-hold" x="540" y="30" width="170" height="56" rx="5"/>
+        <text class="t" x="625" y="55" text-anchor="middle">you copy</text>
+        <text class="mono" x="625" y="72" text-anchor="middle">shadow prompt</text>
+        <rect class="box" x="770" y="30" width="170" height="56" rx="5"/>
+        <text class="t" x="855" y="63" text-anchor="middle">agent session</text>
+
+        <line class="edge" x1="290" y1="58" x2="328" y2="58" marker-end="url(#d-arrow)"/>
+        <line class="edge" x1="500" y1="58" x2="538" y2="58" marker-end="url(#d-arrow)"/>
+        <line class="edge-hold" x1="710" y1="58" x2="768" y2="58" marker-end="url(#d-arrow-h)"/>
+        <text class="th" x="739" y="48" text-anchor="middle">you paste</text>
+
+        <rect class="box" x="120" y="150" width="170" height="56" rx="5"/>
+        <text class="t" x="205" y="175" text-anchor="middle">round signed or</text>
+        <text class="t" x="205" y="192" text-anchor="middle">signal ingested</text>
+        <rect class="box" x="330" y="150" width="170" height="56" rx="5"/>
+        <text class="t" x="415" y="175" text-anchor="middle">prediction and</text>
+        <text class="t" x="415" y="192" text-anchor="middle">handoff recorded</text>
+        <rect class="box-accent" x="540" y="150" width="170" height="56" rx="5"/>
+        <text class="t" x="625" y="175" text-anchor="middle">five checks</text>
+        <text class="t" x="625" y="192" text-anchor="middle">pass</text>
+        <rect class="box" x="770" y="150" width="170" height="56" rx="5"/>
+        <text class="t" x="855" y="183" text-anchor="middle">agent session</text>
+
+        <line class="edge" x1="290" y1="178" x2="328" y2="178" marker-end="url(#d-arrow)"/>
+        <line class="edge" x1="500" y1="178" x2="538" y2="178" marker-end="url(#d-arrow)"/>
+        <line class="edge-accent" x1="710" y1="178" x2="768" y2="178" marker-end="url(#d-arrow-a)"/>
+        <text class="ta" x="739" y="168" text-anchor="middle">tmux paste</text>
+        <text class="tm" x="625" y="232" text-anchor="middle">any check fails: the handoff waits, and attention says why</text>
+      </svg>
+    </div>
+    <figcaption>The first two steps are identical, which is what makes shadow mode a test of delivery: a prediction you mark right is the handoff Callboard would have sent.</figcaption>
+  </figure>
+  <div class="col">
+    <h3>The five checks before Callboard types</h3>
+    <ol class="checks">
+      <li><div><b>Callboard launched the session</b> and confirmed its startup from the harness's own records: a session ID, and a transcript or rollout under the bound profile. Sessions recorded with <code>callboard assign</code> are never typed into.</div></li>
+      <li><div><b>The tmux session is the same one.</b> It still carries that launch's <code>@callboard_launch</code> stamp and creation time.</div></li>
+      <li><div><b>Nobody has typed into it.</b> Every prompt Callboard sends carries a nonce. A prompt the session reports without one means you typed into it, so Callboard holds delivery there until you run <code>callboard release &lt;participant&gt;</code>, rather than paste into the middle of your conversation once the agent goes idle.</div></li>
+      <li><div><b>Hooks say the session is idle.</b></div></li>
+      <li><div><b>The screen agrees.</b> No busy marker, no dialog, an empty input box, and no change for 0.8 s.</div></li>
+    </ol>
+    <p>The prompt goes in as a bracketed paste, so a newline cannot submit it early, and it never contains keystrokes that could answer a dialog. Every prompt carries a nonce that the harness echoes back through its hook, which is how Callboard later proves the prompt arrived.</p>
+    <h3>A session you typed into</h3>
+    <p>The empty input box only proves you are not typing right now. If you ask an agent something and it answers, it goes idle with an empty box, and the other four checks pass. So Callboard looks at every prompt a launched session reports: Claude's <code>UserPromptSubmit</code>, or each input message in Codex's notify at the end of a turn, since one turn can mix a Callboard prompt with a typed one. A prompt without a Callboard nonce (<code>[callboard launch L&lt;n&gt;]</code>, <code>[callboard handoff H&lt;n&gt;]</code>, or <code>[callboard shadow relay]</code> on a prompt you relayed by hand) puts a hold on that participant. Callboard keeps the time and the hook event, never the prompt text.</p>
+    <ul>
+      <li>A handoff waiting for that participant stays pending, neither cancelled nor resent, and says why.</li>
+      <li><code>callboard attention</code> shows a <code>[typed]</code> item with the <code>tmux attach</code> command and the release command, and <code>callboard status</code> shows the hold on the participant's line. In shadow mode nothing is held back, so only status shows it.</li>
+      <li><code>callboard release &lt;participant&gt;</code> clears it. A prompt typed before the release never holds, and a relaunched session starts without a hold.</li>
+    </ul>
+    <p>Codex reports a prompt only when the turn ends, the same moment the session turns idle. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
+    <h3>Judging predictions</h3>
+    <p><code>callboard shadow review</code> shows each prediction whose next step has happened, with what came after it, and asks <code>[y/n/s/q]</code>. A prediction is wrong if it names the wrong role, the wrong account, or an agent when the exchange was waiting on you. The shadow test passes after two complete exchanges, one with a decision pause, with none of those three errors.</p>
+  </div>
+</section>
+
+<section id="accounts" class="col">
+  <h2>Accounts and profiles</h2>
+  <p>A client binds each harness to one profile directory. An initiative names its client, and every session Callboard starts for that initiative uses those bindings.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Client</th><th>Claude Code</th><th>Codex</th></tr></thead>
+      <tbody>
+        <tr><td>Company (default)</td><td><code>CLAUDE_CONFIG_DIR</code> unset (<code>~/.claude</code>)</td><td><code>CODEX_HOME=~/.codex</code></td></tr>
+        <tr><td>A customer</td><td><code>CLAUDE_CONFIG_DIR=~/.claude-&lt;customer&gt;</code></td><td><code>CODEX_HOME=~/.codex-&lt;customer&gt;</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><b>No fallback.</b> If a bound directory is missing, that role is blocked and <code>attention</code> shows a <code>[profile]</code> item. Callboard never tries another profile.</li>
+    <li><b>Scrubbed environment.</b> Every launch removes inherited <code>CLAUDE_CONFIG_DIR</code>, <code>CODEX_HOME</code>, and Claude Code session variables before it sets the bound profile.</li>
+    <li><b>Claude's default profile</b> is selected by leaving <code>CLAUDE_CONFIG_DIR</code> unset. Setting it to <code>~/.claude</code> makes Claude Code read a different <code>.claude.json</code> and start as a fresh install.</li>
+    <li><b>Codex trust.</b> Each Codex launch carries a per-launch trust override for the repo root, shown in the plan preview and never saved to <code>config.toml</code>. Claude has no equivalent flag, so a never-trusted repo stops at Claude's trust dialog for you to answer.</li>
+  </ul>
+  <p><code>callboard plan</code> previews each role's harness, model, worktree, agent name, profile, and exact command, and starts nothing.</p>
+</section>
+
+<section id="restarts">
+  <div class="col">
+    <h2>Restarts</h2>
+    <p>Callboard writes its intent before it acts and records the result after, for both launches and deliveries. When it finds an intent with no result, it looks for evidence instead of repeating the action.</p>
+  </div>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 960 262" role="img" aria-label="A handoff starts pending. When the five checks pass it becomes sending, then sent after the paste. If Callboard finds a handoff still sending after a restart, evidence makes it sent; no evidence makes it uncertain until you resolve it. A pending handoff the thread has moved past is cancelled.">
+        <defs>
+          <marker id="r-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="r-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
+        </defs>
+        <rect class="box" x="20" y="40" width="150" height="52" rx="26"/>
+        <text class="mono" x="95" y="70" text-anchor="middle">pending</text>
+        <rect class="box" x="290" y="40" width="150" height="52" rx="26"/>
+        <text class="mono" x="365" y="70" text-anchor="middle">sending</text>
+        <rect class="box-accent" x="620" y="40" width="150" height="52" rx="26"/>
+        <text class="mono" x="695" y="70" text-anchor="middle">sent</text>
+        <rect class="box" x="20" y="180" width="150" height="52" rx="26"/>
+        <text class="mono" x="95" y="210" text-anchor="middle">cancelled</text>
+        <rect class="box-hold" x="620" y="180" width="150" height="52" rx="26"/>
+        <text class="mono" x="695" y="210" text-anchor="middle">uncertain</text>
+
+        <line class="edge" x1="170" y1="66" x2="288" y2="66" marker-end="url(#r-arrow)"/>
+        <text class="tl" x="229" y="56" text-anchor="middle">checks pass</text>
+
+        <line class="edge" x1="440" y1="66" x2="618" y2="66" marker-end="url(#r-arrow)"/>
+        <text class="tl" x="529" y="48" text-anchor="middle">paste done, or after a</text>
+        <text class="tl" x="529" y="86" text-anchor="middle">restart, evidence found</text>
+
+        <path class="edge-hold" d="M365,92 V206 H618" marker-end="url(#r-arrow-h)"/>
+        <text class="th" x="490" y="196" text-anchor="middle">restart, no evidence</text>
+
+        <line class="edge" x1="95" y1="92" x2="95" y2="178" marker-end="url(#r-arrow)"/>
+        <text class="tl" x="105" y="132">thread moved on</text>
+        <text class="tl" x="105" y="148">(superseded)</text>
+
+        <line class="edge-hold" x1="770" y1="206" x2="820" y2="206" marker-end="url(#r-arrow-h)"/>
+        <text class="mono" x="828" y="196">handoff resolve</text>
+        <text class="tl" x="828" y="214">--delivered: sent</text>
+        <text class="tl" x="828" y="232">--resend: pending</text>
+      </svg>
+    </div>
+    <figcaption>Evidence, strongest first: the recipient signed a newer round, its read position passed the round, its hook echoed the prompt's nonce, or the nonce is in its transcript or rollout. A handoff is never resent without your say.</figcaption>
+  </figure>
+  <div class="col">
+    <p>Launches work the same way. A launch is recorded before tmux is asked to start it. After a crash, Callboard matches the planned tmux session name and its <code>@callboard_launch</code> stamp. Any other evidence marks the launch ambiguous and holds the role. Callboard never relaunches on its own; <code>callboard retry</code> refuses while a launch is live or unresolved.</p>
+  </div>
+</section>
+
+<section id="sessions" class="col">
+  <h2>Sessions and tasks</h2>
+  <p>A session Callboard launches serves exactly one task and one role. People reuse sessions for other work, so one session must not carry prompts for two tasks or two clients. Several tasks may name the same external session in shadow mode; Callboard treats them as separate participants and never delivers to them.</p>
+  <p>Work sometimes has to continue in another repo, for example an upstream crate or a shared skill. The session does not move there, because its worktree and harness permissions were fixed at launch. The author hands the work off instead:</p>
+  <pre><code>callboard derive --task &lt;task&gt; --repo &lt;path&gt; --branch &lt;name&gt; --note-file &lt;file&gt; [--input &lt;path&gt;]...</code></pre>
+  <p>The note and the named files, copied at that moment and at most 64 KiB, are the new task's whole brief. Nothing else from the old session carries over. Callboard starts the derived task with new sessions only if three conditions hold:</p>
+  <ul>
+    <li>the repo is in the initiative's scope: a list of owners such as <code>github.com/iopsystems</code>, plus individual repos;</li>
+    <li>delivery is on for the initiative;</li>
+    <li>the source task has started fewer than <code>derive-limit</code> derived tasks (default 2).</li>
+  </ul>
+  <p>Otherwise the handoff waits in <code>attention</code>. <code>callboard derive accept D&lt;n&gt; --add-scope owner</code> starts it and lets the next one from that owner start by itself.</p>
+</section>
+
+<section id="stored" class="col">
+  <h2>What Callboard stores</h2>
+  <p>One SQLite database under <code>~/.local/share/callboard/</code> holds:</p>
+  <ul>
+    <li>assignments, launch intents and outcomes, and submissions;</li>
+    <li>each round's number, agent, role, verdict, commit, and sha256 hash;</li>
+    <li>handoffs, with trigger, round, commit, the exact prompt sent, and the sent, read, and acted-on times;</li>
+    <li>questions, predictions and your marks, derived-task proposals, and timestamped events.</li>
+  </ul>
+  <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>
+</section>
+
+<section id="limits" class="col">
+  <h2>Outside milestone 1</h2>
+  <ul>
+    <li>Enrolling sessions started elsewhere. <code>callboard assign</code> records them for shadow predictions only.</li>
+    <li>A terminal UI. <code>status</code> and <code>attention</code> are the views.</li>
+    <li>PR tracking, artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects.</li>
+    <li>A bridge field for the checked-out commit. Callboard infers the reviewed commit instead, as described under <a href="#turns">Whose turn</a>.</li>
+  </ul>
+</section>
+
+<footer>
+  <p>Source of truth: <code>docs/design-m1.md</code>, <code>docs/report-m1.md</code>, and <code>AGENTS.md</code> on branch <code>m1-core</code>. This page reflects branch <code>m1-core</code> as of November 29, 2026.</p>
+</footer>
+</div>

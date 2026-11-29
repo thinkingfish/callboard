@@ -1,0 +1,182 @@
+// Typed row access over the SQLite store.
+import type { DB } from './db.ts';
+
+export interface ClientRow {
+  name: string;
+  claude_profile: string | null;
+  codex_profile: string | null;
+  fake_profile: string | null;
+}
+
+export interface InitiativeRow {
+  id: string;
+  name: string;
+  client: string;
+  goal: string;
+  progress: string;
+  progress_at: string | null;
+  lifecycle: string;
+  delivery: number;
+  created_at: string;
+}
+
+export interface TaskRow {
+  id: string;
+  initiative_id: string;
+  repo: string;
+  branch: string;
+  base: string;
+  title: string;
+  origin: string;
+  brief: string;
+  cap: number | null;
+  derived_from: string | null;
+  created_at: string;
+}
+
+export interface DerivationRow {
+  id: number;
+  at: string;
+  source_task: string;
+  by_participant: string | null;
+  repo: string;
+  remote: string | null;
+  branch: string;
+  base: string;
+  title: string;
+  note: string;
+  inputs_json: string;
+  status: 'proposed' | 'started' | 'rejected';
+  reason: string | null;
+  task_id: string | null;
+  resolved_at: string | null;
+}
+
+export interface ParticipantRow {
+  id: string;
+  task_id: string;
+  role: 'author' | 'reviewer';
+  harness: 'claude' | 'codex' | 'fake';
+  model: string;
+  permission_mode: string;
+  worktree: string;
+  agent_name: string;
+  profile: string;
+  context_json: string;
+  status: string;
+  adapter: string;
+  adapter_ref: string | null;
+  adapter_tag: string | null;
+  harness_session: string | null;
+  verified: number;
+  state: string;
+  state_at: string | null;
+  last_seen_at: string | null;
+  typed_at: string | null;
+  typed_hook: string | null;
+  released_at: string | null;
+}
+
+export interface LaunchRow {
+  id: number;
+  participant_id: string;
+  status: string;
+  adapter_ref: string;
+  harness_session: string | null;
+  cause: string | null;
+  requested_at: string;
+  started_at: string | null;
+  resolved_at: string | null;
+}
+
+export interface HandoffRow {
+  id: number;
+  task_id: string;
+  trigger_key: string;
+  kind: string;
+  to_participant: string;
+  branch: string;
+  round: number | null;
+  base_round: number;
+  commit_sha: string | null;
+  round_hash: string | null;
+  prompt: string;
+  status: string;
+  hold_reason: string | null;
+  created_at: string;
+  sending_at: string | null;
+  sent_at: string | null;
+  read_at: string | null;
+  acted_at: string | null;
+}
+
+export interface QuestionRow {
+  id: number;
+  task_id: string;
+  raised_by: string | null;
+  text: string;
+  status: string;
+  answer: string | null;
+  answered_via: string | null;
+  created_at: string;
+  answered_at: string | null;
+}
+
+export interface SubmissionRow {
+  id: number;
+  task_id: string;
+  revision: string;
+  commit_sha: string;
+  inputs_json: string;
+  note: string;
+  rounds_before: number;
+  by_participant: string | null;
+  created_at: string;
+}
+
+export interface PredictionRow {
+  id: number;
+  task_id: string;
+  at: string;
+  rounds: number;
+  next: string;
+  agent: string | null;
+  profile: string | null;
+  reason: string;
+  key: string;
+  mark: string | null;
+  mark_reason: string | null;
+  mark_note: string | null;
+  marked_at: string | null;
+}
+
+export function all<T>(db: DB, sql: string, ...params: (string | number | null)[]): T[] {
+  return db.prepare(sql).all(...params) as unknown as T[];
+}
+
+export function one<T>(db: DB, sql: string, ...params: (string | number | null)[]): T | undefined {
+  return db.prepare(sql).get(...params) as unknown as T | undefined;
+}
+
+export function run(db: DB, sql: string, ...params: (string | number | null)[]): { changes: number; lastId: number } {
+  const r = db.prepare(sql).run(...params);
+  return { changes: Number(r.changes), lastId: Number(r.lastInsertRowid) };
+}
+
+export const q = {
+  initiative: (db: DB, id: string) => one<InitiativeRow>(db, 'SELECT * FROM initiatives WHERE id = ?', id),
+  task: (db: DB, id: string) => one<TaskRow>(db, 'SELECT * FROM tasks WHERE id = ?', id),
+  participant: (db: DB, id: string) => one<ParticipantRow>(db, 'SELECT * FROM participants WHERE id = ?', id),
+  participantsOf: (db: DB, taskId: string) =>
+    all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? ORDER BY CASE role WHEN 'author' THEN 0 ELSE 1 END", taskId),
+  tasksOf: (db: DB, initiativeId: string) => all<TaskRow>(db, 'SELECT * FROM tasks WHERE initiative_id = ? ORDER BY created_at, id', initiativeId),
+  latestLaunch: (db: DB, participantId: string) =>
+    one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id DESC LIMIT 1', participantId),
+  client: (db: DB, name: string) => one<ClientRow>(db, 'SELECT * FROM clients WHERE name = ?', name),
+  openQuestions: (db: DB, taskId: string) =>
+    all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", taskId),
+  latestSubmission: (db: DB, taskId: string) =>
+    one<SubmissionRow>(db, 'SELECT * FROM submissions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
+  lastPrediction: (db: DB, taskId: string) =>
+    one<PredictionRow>(db, 'SELECT * FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
+};

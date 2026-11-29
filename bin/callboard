@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Callboard CLI entry point. Runs the TypeScript sources directly with Node's
+# type stripping (Node >= 22.18), so there is no build step.
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)
+exec node --disable-warning=ExperimentalWarning "$here/../src/cli.ts" "$@"

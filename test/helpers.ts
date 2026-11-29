@@ -1,0 +1,137 @@
+// Shared setup for end-to-end tests: an isolated Callboard home, a git repo
+// with the bridge, fake-harness profiles, and a CLI runner.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const ROOT = resolve(import.meta.dirname, '..');
+const BIN = join(ROOT, 'bin', 'callboard');
+
+export interface Env {
+  dir: string;
+  home: string;
+  repo: string;
+  tag: string;
+  cb: (...args: string[]) => string;
+  cbRaw: (env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
+  cbIn: (input: string | undefined, env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
+  profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[] }) => string;
+  git: (...args: string[]) => string;
+  tickUntil: (pred: () => boolean, ms?: number) => void;
+  sessions: () => string[];
+  cleanup: () => void;
+}
+
+export function sleep(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function setup(): Env {
+  const dir = mkdtempSync(join(tmpdir(), 'cb-e2e-'));
+  const home = join(dir, 'home');
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  writeFileSync(join(repo, 'spec.md'), 'milestone spec\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
+  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: home };
+  // A session Callboard launched (an author running these tests) exports its
+  // own identity; the sessions under test must not inherit it.
+  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
+  const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
+  const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => {
+    const r = spawnSync(BIN, args, { env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
+    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  };
+  const cb = (...args: string[]) => {
+    const r = cbRaw({}, ...args);
+    if (r.status !== 0) throw new Error(`callboard ${args.join(' ')} exited ${r.status}: ${r.out}`);
+    return r.out;
+  };
+  const tag = `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
+  const sessions = () => {
+    const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' });
+    return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
+  };
+  return {
+    dir, home, repo, tag, cb, cbRaw, cbIn, git, sessions,
+    profile(name, scripts = {}) {
+      const p = join(dir, `profile-${name}`);
+      mkdirSync(p, { recursive: true });
+      if (scripts.author) writeFileSync(join(p, 'author.script.json'), JSON.stringify(scripts.author));
+      if (scripts.reviewer) writeFileSync(join(p, 'reviewer.script.json'), JSON.stringify(scripts.reviewer));
+      return p;
+    },
+    tickUntil(pred, ms = 30000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        cb('tick');
+        if (pred()) return;
+        if (Date.now() > end) throw new Error(`condition not met within ${ms}ms\n${cb('status')}\n${cb('attention')}`);
+        sleep(500);
+      }
+    },
+    cleanup() {
+      for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
+    },
+  };
+}
+
+/** Standard scripts: author drafts and submits, fixes findings; reviewer finds, then converges. */
+export const AUTHOR_STD = [
+  { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'draft' } }, { submit: { inputs: ['spec.md'], note: 'first draft' } }] },
+  { match: 'with verdict findings', do: [{ commit: { file: 'draft.md', text: 'draft v2\n', message: 'fix finding 1' } }, { note: { role: 'author', body: '1. fixed\n2. disputed: the spec allows it' } }] },
+];
+export const REVIEWER_STD = [
+  { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'findings', body: 'Findings\n1. draft.md:1 wrong\n2. draft.md:1 also wrong' } }] },
+  { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
+];
+
+export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string }): string {
+  const id = opts.id ?? 'demo';
+  const client = opts.client ?? 'acme';
+  e.cb('client', 'set', client, '--fake', opts.profileDir);
+  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo);
+  e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
+  e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
+  return `${id}.1`;
+}
+
+export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[] {
+  const db = new DatabaseSync(join(e.home, 'callboard.db'), { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as unknown as T[];
+  } finally {
+    db.close();
+  }
+}
+
+/** The visible text of a tmux session, without colours. */
+export function screen(ref: string): string {
+  return spawnSync('tmux', ['capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '';
+}
+
+export function waitForScreen(ref: string, pred: (s: string) => boolean, ms = 20000): string {
+  const end = Date.now() + ms;
+  for (;;) {
+    const s = screen(ref);
+    if (pred(s)) return s;
+    if (Date.now() > end) throw new Error(`screen of ${ref} did not match within ${ms}ms:\n${s}`);
+    sleep(200);
+  }
+}
+
+/** The developer typing a prompt into a session: keystrokes, not a paste. */
+export function typeInto(ref: string, text: string): void {
+  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, '-l', text]);
+  sleep(200);
+  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, 'Enter']);
+}

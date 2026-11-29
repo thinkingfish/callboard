@@ -1,0 +1,249 @@
+// Decides whose turn it is on one task from the thread, the role assignment,
+// and the explicit signals Callboard holds. Pure: no I/O.
+import type { Round } from './thread.ts';
+
+export const REVIEWER_ROUND_CAP = 5;
+
+export interface Assigned {
+  participantId: string;
+  agentName: string;
+  profile: string;
+  harness: string;
+}
+
+export interface SubmissionRef {
+  id: number;
+  revision: string;
+  commit: string;
+  roundsBefore: number;
+}
+
+export interface PredictInput {
+  rounds: Round[];
+  author: Assigned | null;
+  reviewer: Assigned | null;
+  /** Latest explicit author submission, if any. */
+  submission: SubmissionRef | null;
+  /** Every submission for the task, oldest first; defaults to the latest alone. */
+  submissions?: SubmissionRef[];
+  /** Open human questions on this task. */
+  openQuestions: { id: number; text: string }[];
+  cap?: number;
+}
+
+export type HoldWhy =
+  | 'question'
+  | 'no-verdict'
+  | 'signature-mismatch'
+  | 'round-cap'
+  | 'missing-role'
+  | 'after-convergence';
+
+interface TurnFields {
+  /** Event that makes it this participant's turn; null while the author works unprompted. */
+  trigger: string | null;
+  /** For catch-up: the commit the reviewer was handed, which the converged round covers. */
+  reviewed?: string;
+  /** catch-up: a converged round signed after the branch moved past the commit under review. */
+  kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | null;
+  target: Assigned | null;
+  round: Round | null;
+  submission: SubmissionRef | null;
+  reason: string;
+}
+
+export type Turn = (TurnFields & { next: 'author' }) | (TurnFields & { next: 'reviewer' });
+
+export type Prediction =
+  | Turn
+  | { next: 'converged'; round: Round; reason: string }
+  | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string };
+
+function hold(why: HoldWhy, round: Round | null, reason: string): Prediction {
+  return { next: 'waiting-on-yao', why, round, reason };
+}
+
+/** Checks a round's signature against the assignment for its claimed role. */
+export function signatureProblem(r: Round, author: Assigned | null, reviewer: Assigned | null): string | null {
+  if (r.role !== 'author' && r.role !== 'reviewer') return `round ${r.n} has unknown role "${r.role}"`;
+  const expected = r.role === 'author' ? author : reviewer;
+  if (!expected) return `round ${r.n} is signed as ${r.role} but no ${r.role} is assigned`;
+  if (r.agent !== expected.agentName) {
+    const other = r.role === 'author' ? reviewer : author;
+    const swapped = other && other.agentName === r.agent ? ` (${r.agent} is assigned as ${r.role === 'author' ? 'reviewer' : 'author'})` : '';
+    return `round ${r.n} is signed by ${r.agent} as ${r.role}, but the assigned ${r.role} is ${expected.agentName}${swapped}`;
+  }
+  return null;
+}
+
+/**
+ * The commit a reviewer round covers at least: the earliest commit that could
+ * have been handed to the reviewer since its own previous round. Candidates
+ * are that round's tip if it asked for a catch-up, each author round after it
+ * (unless it was an accepted convergence, after which only a submission
+ * reopens review), and each submission. The bridge records the branch tip
+ * when a round is signed, so a catch-up from this commit to the recorded tip
+ * covers every commit nobody reviewed, whichever candidate was reviewed.
+ */
+function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
+  const i = rounds.indexOf(last);
+  let j = i - 1;
+  while (j >= 0 && rounds[j]!.role !== 'reviewer') j--;
+  const prev = j >= 0 ? rounds[j]! : null;
+  const prevAccepted = prev ? acceptedConvergence(rounds, submissions, prev) : false;
+  // Each candidate with its place in the history: a round at index k sits at
+  // k; a submission made when m rounds existed sits just before index m.
+  const cands: { at: number; commit: string }[] = [];
+  if (prev && prev.verdict === 'converged' && !prevAccepted) cands.push({ at: j, commit: prev.commit });
+  if (prev && !prevAccepted) {
+    for (let k = j + 1; k < i; k++) if (rounds[k]!.role === 'author') cands.push({ at: k, commit: rounds[k]!.commit });
+  }
+  for (const s of submissions) if (s.roundsBefore > j && s.roundsBefore <= i) cands.push({ at: s.roundsBefore - 0.5, commit: s.commit });
+  if (cands.length) return cands.reduce((a, b) => (b.at < a.at ? b : a)).commit;
+  return i > 0 ? rounds[i - 1]!.commit : null;
+}
+
+/** A converged verdict counts only if no commit after the handed one went unreviewed. */
+function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: Round): boolean {
+  if (r.role !== 'reviewer' || r.verdict !== 'converged') return false;
+  const handed = handedCommit(rounds, submissions, r);
+  return handed === null || handed === r.commit;
+}
+
+/** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
+function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]): number {
+  let n = 0;
+  for (const r of rounds) {
+    if (r.role !== 'reviewer') continue;
+    n = acceptedConvergence(rounds, submissions, r) ? 0 : n + 1;
+  }
+  return n;
+}
+
+const short = (sha: string) => sha.slice(0, 10);
+
+export function predict(input: PredictInput): Prediction {
+  const { rounds, author, reviewer, submission } = input;
+  const cap = input.cap ?? REVIEWER_ROUND_CAP;
+  const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
+  // The cap holds every reviewer turn until the developer raises it, whatever
+  // the author does after the capped round.
+  const submissions = input.submissions ?? (submission ? [submission] : []);
+  const unconverged = unconvergedReviewerRounds(rounds, submissions);
+  const capped = unconverged >= cap
+    ? hold('round-cap', last, `${unconverged} reviewer rounds without convergence (cap ${cap})`)
+    : null;
+
+  if (input.openQuestions.length > 0) {
+    const q = input.openQuestions[0]!;
+    return hold('question', last, `question Q${q.id} is open: ${q.text}`);
+  }
+
+  // A submission newer than every round is the latest event.
+  const submissionIsLatest = submission !== null && submission.roundsBefore >= rounds.length;
+
+  if (!last || (submissionIsLatest && last.role !== 'author')) {
+    if (!submission || !submissionIsLatest) {
+      if (!author) return hold('missing-role', last, 'no author is assigned to write and submit the first revision');
+      return {
+        next: 'author',
+        trigger: null,
+        kind: null,
+        target: author,
+        round: null,
+        submission: null,
+        reason: 'no submission yet; the author is working',
+      };
+    }
+    // A new explicit submission after a reviewer round (even a converged one)
+    // asks for review of that revision.
+    if (!reviewer) return hold('missing-role', last, `revision ${submission.revision} is submitted but no reviewer is assigned`);
+    if (capped) return capped;
+    const first = !rounds.some((r) => r.role === 'reviewer');
+    return {
+      next: 'reviewer',
+      trigger: `submission:${submission.id}`,
+      kind: first ? 'first-review' : 're-review',
+      target: reviewer,
+      round: null,
+      submission,
+      reason: `author submitted ${submission.revision} for review`,
+    };
+  }
+
+  const problem = signatureProblem(last, author, reviewer);
+  if (problem) return hold('signature-mismatch', last, problem);
+
+  if (last.role === 'reviewer') {
+    if (last.verdict === null) {
+      return hold('no-verdict', last, `reviewer round ${last.n} has no verdict field; Callboard cannot tell whether it is empty`);
+    }
+    if (last.verdict === 'converged') {
+      const handed = handedCommit(rounds, submissions, last);
+      if (handed && handed !== last.commit) {
+        if (!reviewer) return hold('missing-role', last, `reviewer round ${last.n} needs a follow-up review but no reviewer is assigned`);
+        if (capped) return capped;
+        return {
+          next: 'reviewer',
+          trigger: `round:${last.n}:catch-up`,
+          kind: 'catch-up',
+          target: reviewer,
+          round: last,
+          submission: null,
+          reviewed: handed,
+          reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(last.commit)} when it was signed; the newer commits need review`,
+        };
+      }
+      return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };
+    }
+    if (capped) return capped;
+    if (!author) return hold('missing-role', last, `reviewer round ${last.n} needs an author but none is assigned`);
+    return {
+      next: 'author',
+      trigger: `round:${last.n}`,
+      kind: 'findings',
+      target: author,
+      round: last,
+      submission: null,
+      reason: `reviewer round ${last.n} has findings`,
+    };
+  }
+
+  // Last round is the author's.
+  const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
+  if (convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore) && !submissionIsLatest) {
+    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
+  }
+  if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
+  if (capped) return capped;
+  const first = !rounds.some((r) => r.role === 'reviewer');
+  // A submission of a different commit after the author's round is a newer
+  // event with its own trigger. The same commit stays with the round.
+  if (submission && submissionIsLatest && submission.commit !== last.commit) {
+    return {
+      next: 'reviewer',
+      trigger: `submission:${submission.id}`,
+      kind: first ? 'first-review' : 're-review',
+      target: reviewer,
+      round: last,
+      submission,
+      reason: `author submitted ${submission.revision} for review after round ${last.n}`,
+    };
+  }
+  return {
+    next: 'reviewer',
+    trigger: `round:${last.n}`,
+    kind: first ? 'first-review' : 're-review',
+    target: reviewer,
+    round: last,
+    submission: submissionIsLatest ? submission : null,
+    reason: `author round ${last.n} answers the review`,
+  };
+}
+
+/** Short stable key: a prediction is re-recorded only when this changes. */
+export function predictionKey(p: Prediction): string {
+  if (p.next === 'author' || p.next === 'reviewer') return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
+  if (p.next === 'converged') return `converged|${p.round.n}`;
+  return `yao|${p.why}|${p.round?.n ?? 0}`;
+}

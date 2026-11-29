@@ -1,0 +1,192 @@
+// A scripted stand-in for a harness TUI, used by the end-to-end tests. It runs
+// in a tmux pane, accepts bracketed-paste prompts, emits Claude-shaped hook
+// events through `callboard hook fake`, keeps a transcript under its profile,
+// and performs scripted actions (sign rounds, commit, submit, ask).
+//
+// Environment:
+//   FAKE_PROFILE   profile directory (required; must exist)
+// Per-role behaviour lives in the profile directory, so the launch command is
+// the same shape as a real harness's (<role> is read from the briefing):
+//   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
+//   <role>.fail         if present, print its text and exit 1 (launch rejected)
+//   <role>.drop         comma-separated hook events never to emit; "transcript"
+//                       also stops recording prompts in the transcript
+// A prompt arrives either as a bracketed paste (how Callboard delivers) or as
+// keystrokes ending in Enter (how the developer types; see typeInto in
+// test/helpers.ts). Both emit UserPromptSubmit with the prompt, so a typed
+// prompt reaches Callboard as one without a nonce.
+import { spawnSync, execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+const a = parseArgs({ options: { launch: { type: 'string' }, 'session-id': { type: 'string' } }, allowPositionals: true });
+const launch = a.values.launch ?? '';
+const sessionId = a.values['session-id'] ?? `fake-${process.pid}`;
+const initial = a.positionals.join(' ');
+const bin = resolve(import.meta.dirname, '..', 'bin', 'callboard');
+
+const profile = process.env['FAKE_PROFILE'];
+if (!profile || !existsSync(profile)) {
+  process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
+  process.exit(1);
+}
+const role = /You are the (author|reviewer)/.exec(initial)?.[1] ?? 'unknown';
+const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
+if (existsSync(roleFile('fail'))) {
+  process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
+  process.exit(1);
+}
+const drop = new Set((existsSync(roleFile('drop')) ? readFileSync(roleFile('drop'), 'utf8') : '').trim().split(',').filter(Boolean));
+const transcript = join(profile, 'projects', process.cwd().replaceAll('/', '-'), `${sessionId}.jsonl`);
+mkdirSync(join(transcript, '..'), { recursive: true });
+
+interface Rule {
+  match: string;
+  do: Action[];
+  used?: boolean;
+}
+type Action =
+  | { note: { role: 'author' | 'reviewer'; verdict?: string; body: string; repliesTo?: number } }
+  | { commit: { file: string; text: string; message: string } }
+  | { submit: { inputs: string[]; note?: string } }
+  | { ask: string }
+  | { checkout: string }
+  | { sleep: number }
+  | { permission: true }
+  | { say: string };
+
+const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
+let agentName = '';
+let taskId = process.env['CALLBOARD_TASK'] ?? '';
+let branch = '';
+
+function hook(event: string, extra: Record<string, unknown> = {}): void {
+  if (drop.has(event)) return;
+  spawnSync(bin, ['hook', 'fake', '--launch', launch], {
+    input: JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra }),
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+}
+
+function draw(status: string): void {
+  process.stdout.write(`\x1b[?2004h\x1b[2J\x1b[H fake-agent (${agentName || 'unnamed'}) session ${sessionId}\n`);
+  for (const l of log.slice(-30)) process.stdout.write(`${l}\n`);
+  process.stdout.write(`\n${status}\n`);
+}
+
+const log: string[] = [];
+let busy = false;
+let waitingPermission: (() => void) | null = null;
+
+function sh(cmd: string, args: string[]): string {
+  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function sub(s: string, round: number | null): string {
+  return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId);
+}
+
+async function act(rule: Rule, prompt: string): Promise<void> {
+  const replyRound = Number(/round (\d+)/.exec(prompt)?.[1] ?? 0) || null;
+  for (const x of rule.do) {
+    if ('note' in x) {
+      const args = ['review-note', '--as', agentName, '--role', x.note.role, '--branch', branch, '-m', sub(x.note.body, replyRound)];
+      if (x.note.verdict) args.push('--verdict', x.note.verdict);
+      if (x.note.role === 'author') args.push('--replies-to', String(x.note.repliesTo ?? replyRound ?? 1));
+      log.push(`$ git review-note ... → ${sh('git', args)}`);
+    } else if ('commit' in x) {
+      writeFileSync(x.commit.file, x.commit.text);
+      sh('git', ['add', x.commit.file]);
+      sh('git', ['commit', '-qm', x.commit.message]);
+      log.push(`$ git commit → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+    } else if ('submit' in x) {
+      const head = sh('git', ['rev-parse', 'HEAD']);
+      const args = ['submit', '--task', taskId, '--revision', head, ...x.submit.inputs.flatMap((i) => ['--input', i])];
+      if (x.submit.note) args.push('--note', x.submit.note);
+      log.push(`$ callboard submit → ${sh(bin, args)}`);
+    } else if ('ask' in x) {
+      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
+    } else if ('checkout' in x) {
+      sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
+    } else if ('sleep' in x) {
+      await new Promise((r) => setTimeout(r, x.sleep));
+    } else if ('permission' in x) {
+      hook('PermissionRequest');
+      hook('Notification', { notification_type: 'permission_prompt' });
+      draw(' Do you want to proceed?\n ❯ 1. Yes\n   2. No');
+      await new Promise<void>((r) => (waitingPermission = r));
+    } else if ('say' in x) {
+      log.push(`● ${x.say}`);
+    }
+  }
+}
+
+async function onPrompt(prompt: string): Promise<void> {
+  busy = true;
+  if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
+  hook('UserPromptSubmit', { prompt });
+  log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
+  agentName ||= /review-exchange name is ([\w.-]+)\./.exec(prompt)?.[1] ?? '';
+  branch ||= /Branch: (\S+) \(base/.exec(prompt)?.[1] ?? '';
+  taskId ||= /Callboard task (\S+) /.exec(prompt)?.[1] ?? '';
+  draw('✻ Working… (esc to interrupt)');
+  const rule = rules.find((r) => !r.used && new RegExp(r.match).test(prompt));
+  try {
+    if (rule) {
+      rule.used = true;
+      await act(rule, prompt);
+    } else {
+      log.push('● ready');
+    }
+  } catch (e) {
+    log.push(`! ${(e as Error).message.split('\n')[0]}`);
+  }
+  await new Promise((r) => setTimeout(r, 200));
+  busy = false;
+  hook('Stop');
+  draw('❯ ');
+}
+
+let input = '';
+let inPaste = false;
+process.stdin.setRawMode?.(true);
+process.stdin.setEncoding('utf8');
+// Ask the terminal for bracketed paste, as real harness TUIs do; tmux only
+// wraps pasted text in markers when the application enabled them.
+process.stdout.write('\x1b[?2004h');
+let carry = '';
+process.stdin.on('data', (chunk: string) => {
+  let s = carry + chunk;
+  carry = '';
+  // Keep a partial escape sequence for the next chunk.
+  const esc = s.lastIndexOf('\x1b');
+  if (esc >= 0 && s.length - esc < 6 && !/^\x1b\[20[01]~/.test(s.slice(esc))) {
+    carry = s.slice(esc);
+    s = s.slice(0, esc);
+  }
+  while (s.length) {
+    if (s.startsWith('\x1b[200~')) { inPaste = true; s = s.slice(6); continue; }
+    if (s.startsWith('\x1b[201~')) { inPaste = false; s = s.slice(6); continue; }
+    const ch = s[0]!;
+    s = s.slice(1);
+    if (ch === '\x03') process.exit(0);
+    if (waitingPermission && !inPaste) {
+      if (ch === '1') { const r = waitingPermission; waitingPermission = null; r(); }
+      continue;
+    }
+    if ((ch === '\r' || ch === '\n') && !inPaste) {
+      const p = input;
+      input = '';
+      if (p.trim() && !busy) void onPrompt(p);
+      else if (p.trim()) log.push(`(typed while busy, ignored: ${p.slice(0, 40)})`);
+      continue;
+    }
+    input += ch === '\r' ? '\n' : ch;
+  }
+});
+
+writeFileSync(transcript, '');
+hook('SessionStart');
+draw('❯ ');
+if (initial) void onPrompt(initial);

@@ -1,0 +1,165 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { predict, type Assigned } from '../src/core/predict.ts';
+import type { Round } from '../src/core/thread.ts';
+
+const author: Assigned = { participantId: 't.author', agentName: 'claude-author', profile: '/p/claude', harness: 'claude' };
+const reviewer: Assigned = { participantId: 't.reviewer', agentName: 'codex-reviewer', profile: '/p/codex', harness: 'codex' };
+
+function round(n: number, role: 'author' | 'reviewer', extra: Partial<Round> = {}): Round {
+  return {
+    n,
+    agent: role === 'author' ? 'claude-author' : 'codex-reviewer',
+    role,
+    verdict: null,
+    branch: 'b',
+    base: 'main',
+    commit: `c${n}`,
+    mergeBase: 'm',
+    repliesTo: null,
+    written: '',
+    body: '',
+    hash: `h${n}`,
+    ...extra,
+  };
+}
+
+const base = { author, reviewer, submission: null, openQuestions: [] };
+
+test('author works until an explicit submission', () => {
+  const p = predict({ ...base, rounds: [] });
+  assert.equal(p.next, 'author');
+  assert.equal(p.next === 'author' && p.trigger, null);
+});
+
+test('with no author assigned, nobody can start: waiting on the developer', () => {
+  const p = predict({ ...base, author: null, rounds: [] });
+  assert.equal(p.next, 'waiting-on-yao');
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role');
+});
+
+test('submission makes it the reviewer turn with a first review', () => {
+  const p = predict({ ...base, rounds: [], submission: { id: 1, revision: 'abc', commit: 'abc', roundsBefore: 0 } });
+  assert.equal(p.next, 'reviewer');
+  assert.ok(p.next === 'reviewer' && p.kind === 'first-review' && p.trigger === 'submission:1');
+  assert.ok(p.next === 'reviewer' && p.target?.profile === '/p/codex');
+});
+
+test('reviewer findings go to the author; author reply goes back to the reviewer', () => {
+  const r1 = round(1, 'reviewer', { verdict: 'findings' });
+  const p1 = predict({ ...base, rounds: [r1] });
+  assert.ok(p1.next === 'author' && p1.trigger === 'round:1' && p1.kind === 'findings');
+  const p2 = predict({ ...base, rounds: [r1, round(2, 'author', { repliesTo: 1 })] });
+  assert.ok(p2.next === 'reviewer' && p2.trigger === 'round:2' && p2.kind === 're-review');
+});
+
+test('converged verdict ends the exchange', () => {
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged' })] });
+  assert.equal(p.next, 'converged');
+});
+
+test('reviewer round without a verdict holds for Yao', () => {
+  const p = predict({ ...base, rounds: [round(1, 'reviewer')] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'no-verdict');
+});
+
+test('open question pauses the task', () => {
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings' })], openQuestions: [{ id: 3, text: 'per request or per operation?' }] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'question');
+});
+
+test('signature mismatch holds and names the problem', () => {
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings', agent: 'claude-author' })] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'signature-mismatch');
+  assert.match(p.reason, /assigned as author/);
+});
+
+test('fifth reviewer round with findings hits the cap', () => {
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 9; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
+  const p = predict({ ...base, rounds });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'round-cap');
+  const four = predict({ ...base, rounds: rounds.slice(0, 7) });
+  assert.equal(four.next, 'author');
+});
+
+test('author round after convergence holds unless resubmitted', () => {
+  const rounds = [round(1, 'reviewer', { verdict: 'converged' }), round(2, 'author')];
+  const p = predict({ ...base, rounds });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'after-convergence');
+  const p2 = predict({ ...base, rounds, submission: { id: 2, revision: 'r', commit: 'r', roundsBefore: 2 } });
+  assert.ok(p2.next === 'reviewer' && p2.trigger === 'submission:2' && p2.submission?.id === 2);
+});
+
+test('the cap holds reviewer turns after the capped round, whatever the author does', () => {
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 9; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
+  const submitted = predict({ ...base, rounds, submission: { id: 7, revision: 'r', commit: 'r', roundsBefore: 9 } });
+  assert.ok(submitted.next === 'waiting-on-yao' && submitted.why === 'round-cap', JSON.stringify(submitted));
+  const replied = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })] });
+  assert.ok(replied.next === 'waiting-on-yao' && replied.why === 'round-cap', JSON.stringify(replied));
+  const raised = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })], cap: 6 });
+  assert.equal(raised.next, 'reviewer');
+  // Convergence starts the count again.
+  const after = [round(1, 'reviewer', { verdict: 'converged' }), ...rounds.map((r) => ({ ...r, n: r.n + 1, commit: `c${r.n + 1}` })).slice(0, 7)];
+  assert.equal(predict({ ...base, rounds: after }).next, 'author');
+});
+
+test('a submission of a new commit after an author round gets its own trigger; the same commit stays with the round', () => {
+  const rounds = [round(1, 'author', { commit: 'A' })];
+  const newer = predict({ ...base, rounds, submission: { id: 4, revision: 'B', commit: 'B', roundsBefore: 1 } });
+  assert.ok(newer.next === 'reviewer' && newer.trigger === 'submission:4' && newer.kind === 'first-review' && newer.submission?.commit === 'B');
+  const same = predict({ ...base, rounds, submission: { id: 4, revision: 'A', commit: 'A', roundsBefore: 1 } });
+  assert.ok(same.next === 'reviewer' && same.trigger === 'round:1' && same.submission?.id === 4);
+});
+
+test('a converged round signed after the branch moved asks the reviewer to catch up', () => {
+  const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const moved = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });
+  assert.ok(moved.next === 'reviewer' && moved.kind === 'catch-up' && moved.trigger === 'round:1:catch-up' && moved.reviewed === 'A', JSON.stringify(moved));
+  assert.equal(predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })], submission: sub }).next, 'converged');
+  // After the catch-up round at the same tip, the exchange converges.
+  const caught = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' }), round(2, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });
+  assert.equal(caught.next, 'converged');
+  // An author round then a converged review of a later tip also needs catching up.
+  const later = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings', commit: 'A' }), round(2, 'author', { commit: 'B' }), round(3, 'reviewer', { verdict: 'converged', commit: 'C' })] });
+  assert.ok(later.next === 'reviewer' && later.kind === 'catch-up' && later.reviewed === 'B');
+});
+
+test('missing reviewer assignment holds', () => {
+  const p = predict({ ...base, reviewer: null, rounds: [], submission: { id: 1, revision: 'r', commit: 'r', roundsBefore: 0 } });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role');
+});
+
+test('a newer submission during a review does not hide the commits after the first one handed', () => {
+  // A is submitted and handed; B is submitted while the reviewer works; the round is stamped B.
+  const subs = [{ id: 1, revision: 'A', commit: 'A', roundsBefore: 0 }, { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 }];
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: subs[1]!, submissions: subs });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  // The catch-up round signed at B is accepted.
+  const done = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' }), round(2, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: subs[1]!, submissions: subs });
+  assert.equal(done.next, 'converged');
+});
+
+test('catch-up rounds count toward the cap until a convergence is accepted', () => {
+  const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 6; i++) rounds.push(round(i, 'reviewer', { verdict: 'converged', commit: `t${i}` }));
+  const p = predict({ ...base, rounds, submission: sub, submissions: [sub] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'round-cap', JSON.stringify(p));
+  assert.equal(predict({ ...base, rounds: rounds.slice(0, 4), submission: sub, submissions: [sub] }).next, 'reviewer');
+  // An accepted convergence resets the count: a converged round at an unchanged tip.
+  const settled = [...rounds.slice(0, 4), round(5, 'reviewer', { verdict: 'converged', commit: 't4' })];
+  assert.equal(predict({ ...base, rounds: settled, submission: sub, submissions: [sub] }).next, 'converged');
+});
+
+test('an author round hands its commit to the reviewer before any later submission', () => {
+  // Findings; author replies at A (the re-review prompt names A); B is submitted while the reviewer works.
+  const rounds = [round(1, 'reviewer', { verdict: 'findings', commit: 'R' }), round(2, 'author', { commit: 'A', repliesTo: 1 }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  const sub = { id: 1, revision: 'B', commit: 'B', roundsBefore: 2 };
+  const p = predict({ ...base, rounds, submission: sub, submissions: [sub] });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  // After an accepted convergence, an author round hands nothing; the submission does.
+  const after = [round(1, 'reviewer', { verdict: 'converged', commit: 'R' }), round(2, 'author', { commit: 'A' }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  assert.equal(predict({ ...base, rounds: after, submission: sub, submissions: [sub] }).next, 'converged');
+});

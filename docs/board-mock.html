@@ -1,0 +1,330 @@
+<title>Callboard Board</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap">
+<style>
+/* Layout: a full-height terminal board in the manner of vim windows: tabline, side-by-side panes, statusline, command line. Deliberately one dark terminal look. */
+:root {
+  --bg: #0f1216;
+  --pane: #151a20;
+  --fg: #d5dae1;
+  --dim: #7d8794;
+  --line: #2a313b;
+  --focus: #8fb4ff;
+  --go: #7fd08a;
+  --hold: #f0b45a;
+  --bad: #f07a6b;
+  --sel: #1f2a3a;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 12px;
+  box-sizing: border-box;
+}
+.app { height: 100%; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.mocknote { color: var(--dim); font-size: 12px; }
+.mocknote b { color: var(--hold); font-weight: 600; }
+
+.tabline { display: flex; flex-wrap: wrap; gap: 0; border-bottom: 1px solid var(--line); }
+.tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
+.tab[aria-selected="true"] { background: var(--sel); color: var(--fg); font-weight: 600; }
+.tab:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; }
+.crumbs b { color: var(--fg); font-weight: 600; }
+
+.panes { flex: 1; display: flex; gap: 0; min-height: 0; border: 1px solid var(--line); }
+.pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--pane); border-right: 1px solid var(--line); cursor: pointer; }
+.pane:last-child { border-right: 0; }
+.pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
+.pane.only { flex: 1 1 100%; }
+.pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.pane.focus .pane-title { background: var(--sel); }
+.pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); }
+.pane-body { padding: 8px 10px; overflow: auto; flex: 1; min-height: 0; }
+.pane-body pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+.row { display: flex; gap: 8px; }
+.row + .row { margin-top: 2px; }
+.k { color: var(--dim); min-width: 7.5ch; flex: none; }
+.v { min-width: 0; overflow-wrap: anywhere; }
+.go { color: var(--go); }
+.hold { color: var(--hold); }
+.bad { color: var(--bad); }
+.dim { color: var(--dim); }
+.fx { color: var(--focus); }
+.sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
+.chip { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 2px; font-size: 11px; line-height: 1.5; }
+.ex { color: var(--hold); font-size: 11px; }
+.screen { background: #0b0e12; border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
+
+.status { display: flex; flex-wrap: wrap; gap: 0; background: var(--sel); }
+.status span { padding: 2px 10px; white-space: nowrap; }
+.status .mode { background: var(--focus); color: var(--bg); font-weight: 700; }
+.status .fill { flex: 1; }
+.cmd { min-height: 1.45em; color: var(--fg); white-space: pre-wrap; }
+.cmd .dim { color: var(--dim); }
+
+.keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.keys button { font: inherit; font-size: 12px; background: var(--pane); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+.keys button:hover { border-color: var(--focus); }
+.keys button:focus-visible { outline: 1px solid var(--focus); }
+.keys kbd { font: inherit; color: var(--focus); font-weight: 700; }
+
+.help { position: absolute; inset: 15% 10% auto 10%; max-width: 640px; margin: 0 auto; background: var(--pane); border: 1px solid var(--focus); padding: 12px 16px; z-index: 5; }
+.help h2 { margin: 0 0 8px; font-size: 13px; }
+.help table { border-collapse: collapse; width: 100%; }
+.help td { padding: 2px 8px 2px 0; vertical-align: top; }
+.help td:first-child { color: var(--focus); white-space: nowrap; width: 9ch; }
+
+@media (max-width: 700px) {
+  .panes { flex-direction: column; overflow: auto; }
+  .pane { border-right: 0; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+  .pane-body { max-height: 40vh; }
+  .crumbs { margin-left: 0; width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="app" id="app">
+  <div class="mocknote">Mock of <b>callboard board</b>, for reacting to the layout. Real names come from this session; anything marked <b>example</b> is invented. Click this page, then use the keys. Nothing here runs a command.</div>
+  <div class="tabline" role="tablist" aria-label="Mode">
+    <button class="tab" role="tab" id="tab-streams" data-mode="streams">1 workstreams</button>
+    <button class="tab" role="tab" id="tab-issues" data-mode="issues">2 issues</button>
+    <span class="crumbs" id="crumbs"></span>
+  </div>
+  <div class="panes" id="panes"></div>
+  <div class="status" id="status"></div>
+  <div class="cmd" id="cmd" aria-live="polite"></div>
+  <div class="keys" aria-label="Keys">
+    <button data-key="h"><kbd>h</kbd> left</button>
+    <button data-key="l"><kbd>l</kbd> right</button>
+    <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
+    <button data-key="-"><kbd>-</kbd> zoom out</button>
+    <button data-key="o"><kbd>o</kbd> only</button>
+    <button data-key="Tab"><kbd>⇥</kbd> mode</button>
+    <button data-key="a"><kbd>a</kbd> act</button>
+    <button data-key=":"><kbd>:</kbd> command</button>
+    <button data-key="?"><kbd>?</kbd> keys</button>
+  </div>
+  <div class="help" id="help" hidden>
+    <h2>Keys</h2>
+    <table>
+      <tr><td>h l ← →</td><td>Move between panes (also 1–9 to jump).</td></tr>
+      <tr><td>⏎</td><td>Zoom in: workstream → its tasks → a task's author, reviewer, and thread.</td></tr>
+      <tr><td>- ⌫</td><td>Zoom out one level.</td></tr>
+      <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
+      <tr><td>⇥</td><td>Switch between workstreams and issues.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: attach to a session, answer a question, release a hold.</td></tr>
+      <tr><td>:</td><td>Command mode. Esc returns to normal mode, Tab completes.</td></tr>
+      <tr><td>:attention</td><td>Everything that needs you, across workstreams (also :issues).</td></tr>
+      <tr><td>:streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td>:e NAME</td><td>Open a workstream or task, for example :e callboard.3 or :e callboard.</td></tr>
+      <tr><td>:only</td><td>Show only the focused pane.</td></tr>
+      <tr><td>:answer, :release, :verdict, :cap</td><td>Callboard commands, run for the focused task.</td></tr>
+      <tr><td>?</td><td>This help. Esc closes it.</td></tr>
+    </table>
+  </div>
+</div>
+
+<script>
+const D = {
+  streams: [
+    { id: 'callboard', name: 'Callboard M1', client: 'iop', delivery: true, tasks: ['callboard.3', 'callboard.2', 'callboard.1'] },
+    { id: 'cache-bench', name: 'cache-bench', client: 'iop', delivery: false, example: true, tasks: ['cache-bench.2', 'cache-bench.1'] },
+  ],
+  tasks: {
+    'callboard.3': { title: 'Hold delivery to a session the developer typed into', branch: 'typed-prompt-hold', stage: 'first review', state: 'live', next: ['reviewer', 'codex-reviewer is reviewing 4626aa1 (H1)'],
+      author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: 'cb44dd-callboard-3-author-L2', state: 'idle', note: 'waiting for the reviewer',
+        screen: '● Submitted 4626aa1 for review:\n  callboard submit --task callboard.3 --revision 4626aa1\n  --input docs/design-m1.md\n\n✻ Waiting. Callboard hands the review\n  back when codex-reviewer signs.\n\n❯ ' },
+      reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cb44dd-callboard-3-reviewer-L3', state: 'working', note: 'working on H1, sent 07:17:24',
+        screen: '[callboard handoff H1]\nReview request for task callboard.3:\nbranch typed-prompt-hold at commit 4626aa1…\n\n• I’ll inspect the change and review-exchange\n  instructions, run the checks, and submit\n  one reviewer round.\n• Calling skills.review-exchange\n• Reviewing approval request (12s • esc to interrupt)' },
+      thread: [['S3', 'submitted 4626aa1, 1 input', 'dim'], ['H1', 'first review → codex-reviewer, sent 07:17:24 (2.5 s after S3)', 'go'], ['—', 'no rounds yet', 'dim']] },
+    'callboard.2': { title: 'Upstream bridge format 3 (skills-mcp#96)', branch: 'yao/review-verdict', stage: 'converged', state: 'done', next: ['done', 'converged at round 1 on fb4c578'],
+      author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
+      reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cb44dd-callboard-2-reviewer-L1', state: 'idle', note: 'idle', screen: '› Ask Codex to do anything' },
+      thread: [['Q1', 'format 3 minimum? answered when #96 merged', 'hold'], ['S2', 'submitted fb4c578', 'dim'], ['r1', 'codex-reviewer · converged', 'go']] },
+    'callboard.1': { title: 'M1 core: shadow prediction, launches, handoffs', branch: 'm1-core', stage: 'converged', state: 'done', next: ['done', 'converged at round 9 on 87e8ba3'],
+      author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
+      reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
+      thread: [['r1', 'codex-reviewer · findings (5)', 'hold'], ['r2', 'claude-author · all fixed', 'dim'], ['r3', 'codex-reviewer · findings (2)', 'hold'], ['r4', 'claude-author', 'dim'], ['r5', 'codex-reviewer · findings (1)', 'hold'], ['r6', 'claude-author', 'dim'], ['r7', 'codex-reviewer · findings (1)', 'hold'], ['r8', 'claude-author', 'dim'], ['r9', 'codex-reviewer · converged', 'go']] },
+    'cache-bench.2': { title: 'Per-request latency histogram', branch: 'latency-hist', stage: 'implementation', state: 'yao', example: true, next: ['you', 'Q4 is open: per request or per operation?'],
+      author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: 'cbxxxx-cache-bench-2-author-L7', state: 'idle', note: 'asked Q4, waiting', screen: '● callboard ask --task cache-bench.2\n  "Per request or per operation?"\n\n✻ Waiting for the developer.\n\n❯ ' },
+      reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cbxxxx-cache-bench-2-reviewer-L8', state: 'idle', note: 'waiting for a submission', screen: '› Ask Codex to do anything' },
+      thread: [['Q4', 'per request or per operation? open 12m', 'hold']] },
+    'cache-bench.1': { title: 'Warm-up phase before measuring', branch: 'warmup', stage: 'agent review: 3 rounds', state: 'idle', example: true, next: ['author', 'claude-author idle 42m on round 3 findings'],
+      author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: 'cbxxxx-cache-bench-1-author-L5', state: 'idle', note: 'idle 42m on its turn', screen: '● Fixed finding 1; finding 2 needs a\n  decision on the warm-up length.\n\n❯ ' },
+      reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cbxxxx-cache-bench-1-reviewer-L6', state: 'idle', note: 'waiting for the author', screen: '› Ask Codex to do anything' },
+      thread: [['r1', 'codex-reviewer · findings (3)', 'hold'], ['r2', 'claude-author', 'dim'], ['r3', 'codex-reviewer · findings (2)', 'hold']] },
+  },
+  issues: [
+    { kind: 'decision', task: 'cache-bench.2', example: true, text: 'Q4 from claude-author: Per request or per operation?', act: ':answer Q4 <answer>', run: 'callboard answer Q4 "<answer>"' },
+    { kind: 'idle', task: 'cache-bench.1', example: true, text: 'claude-author has been idle on its turn for 42m with no new round.', act: 'a: attach', run: "tmux attach -t '=cbxxxx-cache-bench-1-author-L5'" },
+    { kind: 'permission', task: 'callboard.3', example: true, text: 'codex-reviewer is showing an approval dialog. Callboard will not answer it.', act: 'a: attach', run: "tmux attach -t '=cb44dd-callboard-3-reviewer-L3'" },
+  ],
+};
+
+const S = { mode: 'streams', level: 0, stream: 0, task: null, focus: 0, only: false, msg: '', cmd: null };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const stateClass = (s) => ({ live: 'go', done: 'dim', yao: 'hold', idle: 'hold', working: 'go', external: 'dim' })[s] || '';
+const nextClass = (who) => (who === 'you' ? 'hold' : who === 'done' ? 'dim' : 'fx');
+
+function panesNow() {
+  if (S.mode === 'issues') {
+    return D.issues.map((i) => ({
+      title: `[${i.kind}] ${i.task}`, tag: i.example ? 'example' : '', cls: i.kind === 'decision' || i.kind === 'permission' ? 'hold' : 'dim',
+      body: `<div class="v">${esc(i.text)}</div><hr class="sep"><div class="row"><span class="k">act</span><span class="v fx">${esc(i.act)}</span></div><div class="row"><span class="k">runs</span><span class="v dim">${esc(i.run)}</span></div><hr class="sep"><div class="dim">⏎ opens ${esc(i.task)}</div>`,
+      act: i.run, enter: () => openTask(i.task),
+    }));
+  }
+  if (S.level === 0) {
+    return D.streams.map((s, idx) => ({
+      title: s.id, tag: (s.example ? 'example · ' : '') + `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
+      body: `<div class="dim">${esc(s.name)}</div><hr class="sep">` + s.tasks.map((t) => {
+        const x = D.tasks[t];
+        return `<div class="row"><span class="k ${stateClass(x.state)}">${x.state === 'live' ? '●' : x.state === 'done' ? '✓' : '◆'} ${esc(t.split('.').pop())}</span><span class="v"><span class="${nextClass(x.next[0])}">${esc(x.next[1])}</span></span></div>`;
+      }).join(''),
+      act: `callboard status --client ${s.client}`, enter: () => { S.stream = idx; S.level = 1; S.focus = 0; },
+    }));
+  }
+  if (S.level === 1) {
+    const s = D.streams[S.stream];
+    return s.tasks.map((t) => {
+      const x = D.tasks[t];
+      return {
+        title: t, tag: (x.example ? 'example · ' : '') + x.branch,
+        body: `<div class="dim">${esc(x.title)}</div><hr class="sep">` +
+          `<div class="row"><span class="k">stage</span><span class="v">${esc(x.stage)}</span></div>` +
+          `<div class="row"><span class="k">next</span><span class="v ${nextClass(x.next[0])}">${esc(x.next[1])}</span></div>` +
+          `<div class="row"><span class="k">author</span><span class="v">${esc(x.author.name)} <span class="${stateClass(x.author.state)}">${esc(x.author.state)}</span></span></div>` +
+          `<div class="row"><span class="k">review</span><span class="v">${esc(x.reviewer.name)} <span class="${stateClass(x.reviewer.state)}">${esc(x.reviewer.state)}</span></span></div><hr class="sep">` +
+          x.thread.map(([a, b, c]) => `<div class="row"><span class="k ${c}">${esc(a)}</span><span class="v">${esc(b)}</span></div>`).join(''),
+        act: `callboard log ${t}`, enter: () => openTask(t),
+      };
+    });
+  }
+  const t = S.task; const x = D.tasks[t];
+  const sess = (role, p) => ({
+    title: `${role} · ${p.name}`, tag: `${p.harness} · ${p.profile}`,
+    body: `<div class="row"><span class="k">state</span><span class="v ${stateClass(p.state)}">${esc(p.note)}</span></div>` +
+      `<div class="row"><span class="k">tmux</span><span class="v dim">${esc(p.tmux || 'not launched by Callboard')}</span></div>` +
+      (p.screen ? `<div class="screen"><pre>${esc(p.screen)}</pre></div><div class="dim" style="margin-top:6px">read-only mirror · a attaches</div>` : ''),
+    act: p.tmux ? `tmux attach -t '=${p.tmux}'` : 'external session: switch to it yourself',
+  });
+  return [
+    sess('author', x.author), sess('reviewer', x.reviewer),
+    { title: `thread · ${x.branch}`, tag: x.stage, body: `<div class="row"><span class="k">next</span><span class="v ${nextClass(x.next[0])}">${esc(x.next[1])}</span></div><hr class="sep">` + x.thread.map(([a, b, c]) => `<div class="row"><span class="k ${c}">${esc(a)}</span><span class="v">${esc(b)}</span></div>`).join(''), act: `git review-feedback --as callboard-observer --branch ${x.branch} --all --peek` },
+  ];
+}
+
+function openTask(t) {
+  S.mode = 'streams'; S.task = t; S.level = 2; S.focus = 0;
+  S.stream = Math.max(0, D.streams.findIndex((s) => s.tasks.includes(t)));
+}
+
+function render() {
+  const ps = panesNow();
+  S.focus = Math.min(S.focus, ps.length - 1);
+  $('panes').innerHTML = ps.map((p, i) => {
+    if (S.only && i !== S.focus) return '';
+    return `<section class="pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}" data-i="${i}" aria-label="${esc(p.title)}"><div class="pane-title"><span class="dim">${i + 1}</span><span class="name">${esc(p.title)}</span><span class="tag">${esc(p.tag || '')}</span></div><div class="pane-body">${p.body}</div></section>`;
+  }).join('');
+  for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
+  const s = D.streams[S.stream];
+  $('crumbs').innerHTML = S.mode === 'issues' ? 'issues across all workstreams' :
+    S.level === 0 ? '<b>all workstreams</b>' : S.level === 1 ? `all ▸ <b>${esc(s.id)}</b>` : `all ▸ ${esc(s.id)} ▸ <b>${esc(S.task)}</b>`;
+  const lvl = S.mode === 'issues' ? 'ISSUES' : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const vimMode = S.cmd !== null ? 'COMMAND' : 'NORMAL';
+  $('status').innerHTML = `<span class="mode">${vimMode}</span><span class="fx">${lvl}</span><span>${esc(ps[S.focus]?.title || '')}</span><span class="fill"></span><span class="hold">◆ 1 decision</span><span class="dim">● 1 live</span><span>pane ${S.focus + 1}/${ps.length}${S.only ? ' (only)' : ''}</span>`;
+  $('cmd').innerHTML = S.cmd !== null ? esc(':' + S.cmd) + '▏' : S.msg ? esc(S.msg) : '<span class="dim">try :attention, :e callboard.3, :streams · ? for keys</span>';
+}
+
+const COMMANDS = ['attention', 'issues', 'streams', 'ws', 'e', 'only', 'answer', 'release', 'verdict', 'cap', 'help', 'q'];
+const NAMES = () => [...D.streams.map((x) => x.id), ...Object.keys(D.tasks)];
+
+function complete(c) {
+  const [head, ...rest] = c.split(' ');
+  if (!rest.length) { const m = COMMANDS.filter((x) => x.startsWith(head)); return m.length === 1 ? m[0] + ' ' : c; }
+  if (head === 'e') { const m = NAMES().filter((x) => x.startsWith(rest.join(' '))); return m.length === 1 ? `e ${m[0]}` : c; }
+  return c;
+}
+
+function focusedTask() {
+  if (S.mode === 'streams' && S.level === 2) return S.task;
+  if (S.mode === 'streams' && S.level === 1) return D.streams[S.stream].tasks[S.focus];
+  if (S.mode === 'issues') return D.issues[S.focus]?.task;
+  return null;
+}
+
+function runCommand(c) {
+  const [cmd, ...args] = c.trim().split(/\s+/);
+  const arg = args.join(' ');
+  S.msg = '';
+  if (!cmd) return;
+  if (cmd === 'attention' || cmd === 'issues') { S.mode = 'issues'; S.focus = 0; S.only = false; S.msg = `${D.issues.length} items need you`; }
+  else if (cmd === 'streams' || cmd === 'ws') { S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; }
+  else if (cmd === 'e' || cmd === 'edit') {
+    const si = D.streams.findIndex((x) => x.id === arg);
+    if (si >= 0) { S.mode = 'streams'; S.stream = si; S.level = 1; S.focus = 0; S.only = false; }
+    else if (D.tasks[arg]) { openTask(arg); S.only = false; }
+    else S.msg = `E94: no workstream or task named "${arg}" (Tab completes)`;
+  }
+  else if (cmd === 'only' || cmd === 'on') S.only = true;
+  else if (cmd === 'help' || cmd === 'h') $('help').hidden = false;
+  else if (cmd === 'q' || cmd === 'quit') S.msg = 'would close the board; Callboard and its sessions keep running';
+  else if (['answer', 'release', 'verdict', 'cap'].includes(cmd)) {
+    const t = focusedTask();
+    S.msg = `would run: callboard ${cmd} ${arg || (t ? t : '<target>')}`;
+  }
+  else S.msg = `E492: not a board command: ${cmd}`;
+}
+
+function key(k) {
+  const ps = panesNow();
+  if (S.cmd !== null) return;
+  if (k === '?') { $('help').hidden = !$('help').hidden; return; }
+  if (k === 'Escape') { $('help').hidden = true; S.msg = ''; }
+  else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
+  else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
+  else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);
+  else if (k === 'Enter') { const f = ps[S.focus]; if (f?.enter) { f.enter(); S.only = false; S.msg = ''; } else S.msg = 'deepest level: a attaches to the session'; }
+  else if (k === '-' || k === 'Backspace') { if (S.mode === 'issues') S.msg = 'issues has one level'; else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; S.msg = ''; } }
+  else if (k === 'o') S.only = !S.only;
+  else if (k === 'Tab') { S.mode = S.mode === 'streams' ? 'issues' : 'streams'; S.focus = 0; S.only = false; S.msg = ''; }
+  else if (k === 'a') S.msg = `would run: ${ps[S.focus]?.act || 'nothing'}`;
+  else if (k === ':') { S.cmd = ''; }
+  else return;
+  render();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (S.cmd !== null) {
+    e.preventDefault();
+    if (e.key === 'Escape') S.cmd = null;
+    else if (e.key === 'Enter') { const c = S.cmd; S.cmd = null; runCommand(c); }
+    else if (e.key === 'Tab') S.cmd = complete(S.cmd);
+    else if (e.key === 'Backspace') S.cmd = S.cmd.slice(0, -1);
+    else if (e.key.length === 1) S.cmd += e.key;
+    render();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', 'ArrowLeft', 'ArrowRight'].includes(e.key) || /^[hloa1-9]$/.test(e.key)) e.preventDefault();
+  key(e.key);
+});
+$('panes').addEventListener('click', (e) => { const p = e.target.closest('.pane'); if (p) { S.focus = Number(p.dataset.i); render(); } });
+$('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane')) key('Enter'); });
+for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { if (t.dataset.mode !== S.mode) key('Tab'); });
+render();
+</script>
