@@ -96,7 +96,7 @@ export function mark(db: DB, id: number, verdict: 'right' | 'wrong', reason: str
   run(db, 'UPDATE predictions SET mark = ?, mark_reason = ?, mark_note = ?, marked_at = ? WHERE id = ?', verdict, reason, note, now(), id);
 }
 
-function answerHelp(id: number): string {
+export function answerHelp(id: number): string {
   return [
     'Answer with:',
     `  callboard shadow mark P${id} right`,

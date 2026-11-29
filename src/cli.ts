@@ -11,7 +11,7 @@ import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.t
 import { deliverable, eventState, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { attentionText, statusText } from './view.ts';
-import { WRONG_REASONS, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
+import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -608,12 +608,13 @@ function main(argv: string[]): void {
           say(flags.all ? 'No predictions to review.' : 'No unmarked predictions. Use --all to revisit marked ones.');
           return;
         }
-        const read = flags.next ? () => null : stdinLines();
-        const r = reviewLoop(db, flags.next ? preds.slice(0, 1) : preds, { read, write: (t) => process.stdout.write(t) });
         if (flags.next) {
+          say(reviewCard(db, preds[0]!, `1 of ${preds.length}`));
+          say(`\n${answerHelp(preds[0]!.id)}`);
           if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
           return;
         }
+        const r = reviewLoop(db, preds, { read: stdinLines(), write: (t) => process.stdout.write(t) });
         say(`\nMarked ${r.right + r.wrong} (${r.right} right, ${r.wrong} wrong), skipped ${r.skipped}${r.stopped ? ', stopped early' : ''}.`);
         const tasks = [...new Set(preds.map((p) => p.task_id))];
         reportLines(all<PredictionRow>(db, `SELECT * FROM predictions WHERE task_id IN (${tasks.map(() => '?').join(', ')}) ORDER BY task_id, id`, ...tasks)).forEach((l) => say(l));
