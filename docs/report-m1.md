@@ -35,8 +35,8 @@ pause.
 
 | Exchange | Repo | Branch | Status |
 | --- | --- | --- | --- |
-| 1 | callboard (company profiles) | `m1-core` | Submitted at `e4bb96c`; P2 predicts `codex-reviewer` under `~/.codex`. Waiting for your relay to Codex. |
-| 2 | callboard | to follow | Planned to include a real decision pause. |
+| 1 | callboard (company profiles) | `m1-core` | Submitted at `e4bb96c`; Codex wrote round 1 with findings. P3 predicts `claude-author`. |
+| 2 | skills-mcp (company profiles) | `yao/review-verdict` (#96) | Decision pause Q1 raised, then settled when you merged #96. Submitted `fb4c578` for a post-merge review; P7 predicts `codex-reviewer` under `~/.codex`. Findings go to a follow-up PR. |
 | Agrippa | agrippa-core (Agrippa profiles) | — | Not registered: I need the branch and agent names from you (see below). |
 
 `callboard shadow report --client iop` prints the current tally for this
@@ -111,10 +111,15 @@ See [design-m1.md](design-m1.md). The ones that bear on your limits:
 
 ## Decisions for you
 
-Settled: the format 3 bridge is proposed upstream as
-iopsystems/skills-mcp#96, and Agrippa's clone is upgraded to format 3.
-Until #96 merges, ask reviewers for `--verdict` in the prompts you relay
-to Agrippa.
+Settled:
+
+- The format 3 bridge merged upstream as iopsystems/skills-mcp#96, with
+  format 3 as the minimum (Q1 of exchange 2). Agrippa's clone is on
+  format 3. The installed `skills-mcp` binaries predate the merge, so until
+  you rebuild them, ask reviewers for `--verdict` in the prompts you relay
+  to Agrippa.
+- The `callboard` initiative's scope is github.com/thinkingfish,
+  github.com/iopsystems, and github.com/pelikan-io.
 
 Open: **Agrippa registration.** Give me the Agrippa branch and the `--as`
 names its agents use, or run the commands below yourself. I have not read

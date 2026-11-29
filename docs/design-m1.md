@@ -31,15 +31,18 @@ converged|findings`; it never reads the prose.
 
 Where it stands:
 
-- **Upstream.** You approved proposing it upstream:
-  iopsystems/skills-mcp#96 changes the skill's installer to format 3 and
-  tells reviewers to pass `--verdict` on every round. Until it merges,
-  agents that load the skill do not learn `--verdict` from it, and
-  re-running the old installer drops a clone back to format 2.
-  Callboard's prompts and `AGENTS.md` still tell agents to pass it.
-- **Agrippa.** Upgraded to format 3 at your request. Until #96 merges,
-  the prompts you relay there need to ask reviewers for `--verdict`, or
-  each reviewer round predicts "waiting on Yao: no verdict".
+- **Upstream.** Merged as iopsystems/skills-mcp#96 (26e7806): the
+  skill's installer writes format 3, and the skill tells reviewers to pass
+  `--verdict` on every round and treats a bridge below format 3 as
+  outdated. `bridge/install.sh` matches that installer byte for byte.
+  skills-mcp compiles skills into its binary, so agents learn `--verdict`
+  from the skill only after the installed `skills-mcp` is rebuilt from
+  main. Callboard's prompts and `AGENTS.md` tell agents to pass it either
+  way.
+- **Agrippa.** Upgraded to format 3 at your request. Until `skills-mcp` is
+  rebuilt, the prompts you relay there need to ask reviewers for
+  `--verdict`, or each reviewer round predicts "waiting on Yao: no
+  verdict".
 
 ## Signals from agents
 

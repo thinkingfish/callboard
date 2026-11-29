@@ -3,9 +3,9 @@
 #
 # Format 3 is format 2 from the review-exchange skill
 # (iopsystems/skills-mcp, skills/repository/review-exchange) plus one
-# optional reviewer flag, approved for Callboard M1 and proposed upstream in
-# iopsystems/skills-mcp#96. Below this comment, this file matches that PR's
-# installer byte for byte; once it merges, the skill's installer replaces it.
+# optional reviewer flag, approved for Callboard M1 and merged upstream in
+# iopsystems/skills-mcp#96. Below this comment, this file matches the skill's
+# installer at skills-mcp 26e7806 byte for byte.
 #
 #   git review-note --role reviewer --verdict converged|findings ...
 #
