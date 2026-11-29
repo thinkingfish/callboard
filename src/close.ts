@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { readSpool } from './spool.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
-import { deliverable, taskSnapshot, type Ctx } from './engine.ts';
+import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
-import { ackedAt } from './view.ts';
+import { ackedAt, endingOf, endingText } from './view.ts';
 import { composerDraft } from './adapters/tmux.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
@@ -68,11 +68,12 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
       // Without a readable thread, only an abandon can close the task.
       if (!o.abandon) out.push(`${task.id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
     }
+    const end = p ? endingOf(c.db, p) : null;
     if (o.abandon) {
       if (!o.reason?.trim()) out.push(`${task.id}: --abandon needs --reason "<text>"`);
-      if (p?.next === 'converged') out.push(`${task.id} converged at round ${p.round.n}; close it without --abandon`);
-    } else if (p && p.next !== 'converged') {
-      out.push(`${task.id} has not converged; to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
+      if (end) out.push(`${task.id} ${endingText(end)}; close it without --abandon`);
+    } else if (p && !end) {
+      out.push(`${task.id} has not ${isSolo(c.db, task.id) ? 'finished' : 'converged'}; to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
     }
   }
   if (o.force) return out;
@@ -275,18 +276,24 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
     } catch {
       pred = null; // Only an abandon gets here without a readable thread.
     }
-    const outcome = o.abandon ? 'abandoned' : 'converged';
+    const end = pred ? endingOf(c.db, pred) : null;
+    const outcome = o.abandon ? 'abandoned' : end?.kind === 'finished' ? 'finished' : 'converged';
     tx(c.db, () => {
       run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
-      // Closing a converged task acknowledges it.
-      if (pred?.next === 'converged' && !ackedAt(c.db, task.id, pred.round.n)) {
-        run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, pred.round.n, pred.round.commit, now());
-        logEvent(c.db, 'ack', `acknowledged by callboard close at round ${pred.round.n} (${pred.round.commit.slice(0, 10)})`, { task: task.id });
+      // Closing a converged or finished task acknowledges it.
+      if (end?.kind === 'converged' && !ackedAt(c.db, task.id, end.round.n)) {
+        run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, end.round.n, end.round.commit, now());
+        logEvent(c.db, 'ack', `acknowledged by callboard close at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: task.id });
+      }
+      if (end?.kind === 'finished' && !end.report.acked_at) {
+        run(c.db, "UPDATE reports SET acked_at = ?, acked_via = 'close' WHERE id = ?", now(), end.report.id);
+        logEvent(c.db, 'ack', `report R${end.report.id} acknowledged by callboard close`, { task: task.id });
       }
       const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'task closed' WHERE task_id = ? AND status IN ('pending', 'uncertain')", task.id).changes;
       logEvent(c.db, 'close', `closed as ${outcome}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}${cancelled ? `; ${cancelled} pending handoff(s) cancelled` : ''}`, { task: task.id });
     });
-    lines.push(`${task.id} closed as ${outcome}${pred?.next === 'converged' ? ` (round ${pred.round.n} acknowledged)` : ''}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}`);
+    const acked = end?.kind === 'converged' ? ` (round ${end.round.n} acknowledged)` : end?.kind === 'finished' ? ` (report R${end.report.id} acknowledged)` : '';
+    lines.push(`${task.id} closed as ${outcome}${acked}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}`);
   } else {
     lines.push(`${task.id} was closed as ${task.outcome} at ${task.closed_at}; finishing its shutdown`);
   }
@@ -384,12 +391,17 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   return lines;
 }
 
-/** Makes a closed task active again. Sessions start fresh with callboard start. */
+/**
+ * Makes a closed task active again. Sessions start fresh with callboard
+ * start. A solo task's report is superseded, so its worker works again until
+ * it signals done anew.
+ */
 export function reopenTask(db: DB, task: TaskRow): string[] {
   if (!task.closed_at) throw new Error(`${task.id} is not closed`);
   const planned: string[] = [];
   tx(db, () => {
     run(db, 'UPDATE tasks SET closed_at = NULL, outcome = NULL, close_reason = NULL WHERE id = ?', task.id);
+    run(db, 'UPDATE reports SET superseded_at = ? WHERE task_id = ? AND superseded_at IS NULL', now(), task.id);
     for (const p of all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND status = 'ended'", task.id)) {
       run(db, "UPDATE participants SET status = 'planned', state = 'unknown' WHERE id = ?", p.id);
       planned.push(p.id);

@@ -1,0 +1,191 @@
+// Solo tasks with the fake harness: one worker, no review, no bridge. It
+// signals done with a report, or asks the developer first, and is closed.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
+
+const envs: Env[] = [];
+after(() => envs.forEach((e) => e.cleanup()));
+
+interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
+const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
+const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
+const lastNext = (e: Env, task: string) => rows<{ next: string }>(e, 'SELECT next FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0]?.next;
+
+const REPORT = 'Rebuilt skills-mcp from origin/main and installed it.\n\nVerified: the installed binary prints the new version.\nNot done: running servers were left alone; sessions pick it up when they restart.\n';
+
+/** A git repo with no review bridge. */
+function plainRepo(e: Env): string {
+  const repo = join(e.dir, 'plain');
+  mkdirSync(repo);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  writeFileSync(join(repo, 'README.md'), 'skills\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  return repo;
+}
+
+/** An initiative with a solo task in a repo without the bridge. */
+function soloTask(e: Env, prof: string, notify?: string): { task: string; repo: string } {
+  const repo = plainRepo(e);
+  e.cb('client', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'ops', '--client', 'acme', '--name', 'Ops', '--repo', repo);
+  if (notify) e.cb('config', 'set', 'notify-command', notify);
+  const added = e.cb('task', 'add', 'ops', '--repo', repo, '--branch', 'chore/refresh', '--title', 'Refresh skills', '--brief', 'Build from main and install.');
+  assert.match(added, /review bridge not installed, so plan it with a solo template, or install the bridge for a template with a reviewer/);
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  return { task: 'ops.1', repo };
+}
+
+test('template list shows pair and solo with their roles; template set takes one shape', () => {
+  const e = setup();
+  envs.push(e);
+  const list = e.cb('template', 'list');
+  assert.match(list, /^pair\s+pair\s+author claude, reviewer codex\s+\(built in\)$/m);
+  assert.match(list, /^solo\s+solo\s+worker claude\s+\(built in\)$/m);
+  assert.match(e.cb('template', 'set', 'fakesolo', '--worker', 'fake', '--worker-model', 'small'), /template fakesolo saved \(solo\): worker fake \(model small\)/);
+  assert.match(e.cb('template', 'list'), /^fakesolo\s+solo\s+worker fake \(model small\)$/m);
+  const mixed = e.cbRaw({}, 'template', 'set', 'x', '--worker', 'fake', '--author', 'fake');
+  assert.equal(mixed.status, 2);
+  assert.match(mixed.out, /either a worker or an author and a reviewer/);
+  assert.match(e.cbRaw({}, 'template', 'set', 'solo', '--author', 'fake', '--reviewer', 'fake').out, /solo is built in as a solo template/);
+});
+
+test('a solo task needs no bridge: the worker signals done, the developer reads the report, and close ends it', () => {
+  const e = setup();
+  envs.push(e);
+  const log = join(e.dir, 'notified.log');
+  const notify = join(e.dir, 'notify.sh');
+  writeFileSync(notify, `#!/bin/sh\nprintf '%s\\t%s\\n' "$CALLBOARD_NOTIFY_KIND" "$CALLBOARD_NOTIFY_TEXT" >> '${log}'\n`, { mode: 0o755 });
+  const prof = e.profile('acme', { worker: [{ match: 'You are the worker', do: [{ say: 'built and installed' }, { done: REPORT }] }] });
+  const { task, repo } = soloTask(e, prof, notify);
+  const plan = e.cb('plan', task, '--template', 'fakesolo');
+  assert.match(plan, /WORKER {2}ops\.1\.worker {2}\[planned\]/);
+  assert.match(plan, /worktree {9}.*\/plain\/\.callboard-worktrees\/chore-refresh-worker/);
+  assert.doesNotMatch(plan, /AUTHOR|REVIEWER|warning:/);
+  e.cb('delivery', 'on', 'ops');
+  e.cb('start', task);
+
+  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  assert.deepEqual(rows<{ next: string }>(e, 'SELECT next FROM predictions WHERE task_id = ? ORDER BY id', task).map((r) => r.next), ['worker', 'finished']);
+  assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 0, 'no review prompt is ever sent');
+  assert.ok(!existsSync(join(repo, '.git', 'review-feedback')), 'no review thread');
+
+  const status = e.cb('status');
+  assert.match(status, /ops\.1 {2}Refresh skills {2}\(plain, branch chore\/refresh, solo\)/);
+  assert.match(status, /Stage {3}solo: finished, report R1/);
+  assert.match(status, /worker {3}fake-worker .*\n {13}finished: signalled done with report R1 \(callboard report show ops\.1\)/);
+
+  const att = e.cb('attention');
+  assert.match(att, /\[finished\] Ops · ops\.1/);
+  assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\. Verified: the installed binary/);
+  assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
+  e.cb('tick');
+  const end = Date.now() + 10000;
+  while (!(existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8'))) && Date.now() < end) execFileSync('sleep', ['0.1']);
+  assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
+
+  const shown = e.cb('report', 'show', task);
+  assert.match(shown, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d; not acknowledged yet\n-----\n/);
+  assert.ok(shown.includes(REPORT.trimEnd()), 'the full report');
+
+  // A finished task cannot be abandoned; close ends it and acknowledges the report.
+  assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 finished \(report R1\); close it without --abandon/);
+  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  const worktree = part(e, `${task}.worker`).worktree;
+  const out = e.cb('close', task);
+  assert.match(out, /ops\.1 closed as finished \(report R1 acknowledged\)/);
+  assert.match(out, /ops\.1\.worker \(fake-worker, fake, [^)]*\): \/exit typed; SessionEnd hook/);
+  assert.match(out, new RegExp(`worktree ${worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
+  assert.equal(e.sessions().length, 0);
+  assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM tasks WHERE id = ?', task)[0]!.outcome, 'finished');
+  assert.match(e.cb('report', 'show', task), /acknowledged at \d\d:\d\d by callboard close/);
+  assert.match(e.cb('attention'), /Nothing needs your attention/);
+});
+
+test('a solo worker asks, gets the answer, then finishes; ack clears the item', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {
+    worker: [
+      { match: 'You are the worker', do: [{ ask: 'Install into ~/.local/bin over the running binary?' }] },
+      { match: 'answered your question', do: [{ done: 'Installed into ~/.local/bin as you said.\n' }] },
+    ],
+  });
+  const { task } = soloTask(e, prof);
+  e.cb('plan', task, '--template', 'fakesolo');
+  e.cb('delivery', 'on', 'ops');
+  e.cb('start', task);
+
+  e.tickUntil(() => lastNext(e, task) === 'waiting-on-yao', 30000);
+  const att = e.cb('attention');
+  assert.match(att, /\[decision\] Ops · ops\.1/);
+  assert.match(att, /Q1 from fake-worker \(worker, fake, .*\), blocking task ops\.1 "Refresh skills": Install into ~\/\.local\/bin over the running binary\?/);
+  assert.match(e.cb('status'), /worker {3}fake-worker .*\n {13}waiting on Yao: Q1/);
+  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  e.cb('answer', 'Q1', 'Yes; leave the running servers alone.');
+
+  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  assert.deepEqual(rows<{ kind: string; status: string }>(e, 'SELECT kind, status FROM handoffs').map((h) => `${h.kind} ${h.status}`), ['answer sent']);
+  assert.match(e.cb('attention'), /\[finished\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" finished: fake-worker signalled done after 1 question to you\. Report R1: Installed into ~\/\.local\/bin as you said\./);
+  assert.match(e.cb('ack', task), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
+  assert.match(e.cb('ack', task), /report R1 was already acknowledged at \d\d:\d\d by callboard ack/);
+  assert.match(e.cb('attention'), /Nothing needs your attention/);
+  assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
+});
+
+test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme');
+  const pair = basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'chore/x', '--title', 'Chore');
+  const solo = 'demo.2';
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+
+  // Planned as a pair first: re-planning as solo replaces the planned author and reviewer.
+  e.cb('plan', solo, '--template', 'fakepair');
+  const replanned = e.cb('plan', solo, '--template', 'fakesolo');
+  assert.match(replanned, /WORKER {2}demo\.2\.worker/);
+  assert.deepEqual(rows<{ role: string }>(e, 'SELECT role FROM participants WHERE task_id = ?', solo).map((r) => r.role), ['worker']);
+  assert.match(e.cbRaw({}, 'plan', solo, '--template', 'fakesolo', '--role', 'author').out, /template fakesolo has no author; its roles: worker/);
+  assert.match(e.cbRaw({}, 'plan', solo, '--template', 'fakesolo', '--swap').out, /--swap exchanges the author and the reviewer/);
+  assert.match(e.cbRaw({}, 'assign', solo, '--role', 'author', '--agent', 'x', '--harness', 'fake', '--profile', prof).out, /demo\.2 is a solo task/);
+  e.cb('plan', pair, '--template', 'fakepair');
+
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'did it\n');
+  e.cb('done', '--task', solo, '--note-file', report, '--as', 'fake-author'); // demo.1's author
+  e.cb('done', '--task', solo, '--note-file', report); // no sender
+  e.cb('done', '--task', pair, '--note-file', report, '--as', 'fake-author'); // not a solo task
+  e.cb('submit', '--task', solo, '--revision', 'HEAD', '--as', 'fake-worker');
+  writeFileSync(report, '  \n');
+  const empty = e.cbRaw({}, 'done', '--task', solo, '--note-file', report);
+  assert.equal(empty.status, 2);
+  assert.match(empty.out, /the report is empty/);
+  writeFileSync(report, 'x'.repeat(64 * 1024 + 1));
+  assert.match(e.cbRaw({}, 'done', '--task', solo, '--note-file', report).out, /the report is 65537 bytes; the limit is 65536/);
+  e.cb('tick');
+  const reasons = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
+  assert.deepEqual(reasons, [
+    'done for demo.2 came from demo.1.author, which is not that task\'s worker',
+    'done for demo.2 must come from that task\'s worker (pass --as <name>)',
+    'done for demo.1 came from demo.1.author, which is not that task\'s worker',
+    'submit for demo.2, which is a solo task: nobody reviews it; its worker signals callboard done',
+  ]);
+  assert.equal(rows(e, 'SELECT 1 FROM reports').length, 0);
+
+  // Once a session has started, the task keeps its shape.
+  e.cb('start', solo);
+  e.tickUntil(() => part(e, `${solo}.worker`).status === 'running', 30000);
+  const refused = e.cbRaw({}, 'plan', solo, '--template', 'fakepair');
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /demo\.2 already has demo\.2\.worker \(running\), which a pair template has no role for; a task keeps its shape once a session has started/);
+  assert.match(e.cbRaw({}, 'close', solo).out, /refused: demo\.2 has not finished; to close it anyway: callboard close demo\.2 --abandon/);
+});

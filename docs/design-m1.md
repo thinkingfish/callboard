@@ -60,7 +60,7 @@ change.
 
 ## Signals from agents
 
-Both signals are CLI commands an agent runs from its shell:
+Signals are CLI commands an agent runs from its shell:
 
 - `callboard submit --task T --revision REV --input PATH…` names the
   revision and the inputs. An input inside the repo is pinned to the
@@ -71,13 +71,17 @@ Both signals are CLI commands an agent runs from its shell:
   the named task. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
+- `callboard done --task T --note-file F` is a solo task's worker
+  reporting that its chore is done (see Solo tasks).
 
-Neither command opens the database. Each writes a JSON file into
+No signal opens the database. Each writes a JSON file into
 `$CALLBOARD_HOME/spool`, so a sandboxed Codex can send it with
 `--add-dir` on that one directory. The next `tick` validates the signal:
 the task must exist, the revision must resolve, the inputs must exist,
-and a submission must come from the task's author. A signal that fails
-validation appears in `callboard attention`.
+a submission must come from the task's author, and a `done` must come
+from the task's worker with a report of 1 byte to 64 KiB. A solo task
+takes no `submit`. A signal that fails validation appears in
+`callboard attention`.
 
 ## When Callboard types into a session
 
@@ -201,11 +205,16 @@ predictions.
   tasks or two clients. Several tasks may name the same external session
   in shadow mode; Callboard treats them as separate participants and never
   delivers to them.
-- **Templates.** The default template `pair` is Claude author and Codex
-  reviewer. `callboard plan --swap` reverses the roles, and
-  `callboard template set` saves another template.
-- **Tasks.** A task is one branch and its thread. Task IDs are
-  `<initiative>.<n>`.
+- **Templates.** A template declares its roles, and a task's shape
+  follows from the template it is planned with. `pair` (built in) is a
+  Claude author and a Codex reviewer; `callboard plan --swap` reverses
+  them. `solo` (built in) is one Claude worker. `callboard template set
+  <name> --author H --reviewer H` saves a pair template, and
+  `--worker H` a solo one; a template never mixes the two, and the
+  built-in names keep their shape. `callboard template list` shows every
+  template with its roles and harnesses.
+- **Tasks.** A task is one branch and, when it is reviewed, its thread.
+  Task IDs are `<initiative>.<n>`.
 
 ## Derived tasks (decided with Yao)
 
@@ -237,6 +246,58 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   `callboard derive accept D<n>` starts it, and `--add-scope owner|repo`
   also adds the target's owner or repo to the scope so the next one starts
   by itself. `callboard derive reject D<n>` declines it.
+
+## Solo tasks (decided with Yao)
+
+Some work has nothing to review: it either worked or did not, and you
+want a short report. Refreshing skills-mcp is the example: build the
+server from `origin/main` and install it, so agents get the current
+skills. A solo task runs such a chore in one session, with no reviewer,
+no bridge, and no thread.
+
+- **Planning.** `callboard plan <task> --template solo` plans one role,
+  `worker` (agent name `<harness>-worker`), with `--worker-model`,
+  `--worker-permission`, `--worker-harness`, and `--worker-context` as for
+  the other roles. A worker always gets a worktree of its own at
+  `<repo>/.callboard-worktrees/<branch>-worker`, on the task branch; it
+  never reuses a checkout that already has the branch, so launching is
+  blocked if one does. There is no task column or flag: a planned worker
+  is what makes a task solo. Re-planning with a template of the other
+  shape replaces the planned roles while no session has started, and is
+  refused once any has (an external session counts). Derived tasks are
+  planned from `derive-template`, which may be `solo`.
+- **Unchanged.** Profiles, launch confirmation, the delivery checks, the
+  typed-prompt hold, idle turns, and `close` work as for any task. A solo
+  task needs no bridge in its repo; `task add` says the bridge is needed
+  only for a template with a reviewer, and `plan` warns when a plan with
+  a reviewer meets a repo without one.
+- **Turns.** The worker is working until it signals. `callboard ask`
+  pauses the task as for any task, and the answer is delivered the same
+  way. `callboard done --task T --note-file <report>` finishes it. The
+  report states what the worker did, what it verified and how, what it
+  did not do, and anything you should check. Callboard validates it like
+  other signals: the task exists and is open, the sender is that task's
+  worker, and the report is not empty and at most 64 KiB. The prediction
+  is `worker` (working), `waiting-on-yao` while a question is open (even
+  after `done`), or `finished` after `done`. A task with no worker would
+  be the `missing-role` hold.
+- **Showing it.** `attention` lists a `[finished]` item that summarizes
+  the report; `callboard report show <task>` prints all of it. `ack`
+  acknowledges the report, and `close` ends the task with outcome
+  `finished` and acknowledges the report too. `reopen` supersedes the
+  report, so the worker works again until its next `done`.
+- **Guardrails.** The briefing tells the worker never to open a pull
+  request or push to a branch someone else is using; to `ask` before
+  anything that leaves the machine (a push, a publish, a message); to work
+  only in its own worktree and leave your other checkouts and their
+  uncommitted changes alone; and not to stop or kill processes the task
+  did not start, such as running skills-mcp servers: it installs the new
+  binary and reports that sessions pick it up when they restart.
+  Callboard enforces what it controls: the worker's own worktree, no
+  `submit` or review prompts for a solo task, and `done` only from the
+  worker. It does not block `git push` in the session, because a push you
+  approve through `ask` is allowed and Callboard cannot tell which push an
+  answer approved.
 
 ## Pauses, caps, and signatures
 
@@ -296,33 +357,42 @@ An author working on a first revision
 is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you.
 
-## Finished tasks and pushes
+## Converged and finished tasks, and pushes
 
 With delivery on, an exchange can run from submission to convergence
-without you, so `callboard attention` also lists news:
+without you, so `callboard attention` also lists news. Converged is not
+done: you still read the work, acknowledge it, open a PR, merge, and
+close the task, so the item says what happened, not that the task is
+over. (It was `[done]` before; pushed `done:` keys were carried over to
+`converged:` keys, so nothing is pushed twice.)
 
-- **`[done]`.** One item for each task whose current prediction is
+- **`[converged]`.** One item for each task whose current prediction is
   converged and that you have not acknowledged. It names the reviewer
   that converged, the round and commit, how many reviewer rounds the
   exchange took, and your input to it: questions, verdicts you set, and
   relays you acknowledged. The exchange is the rounds since the
   convergence the task last reopened from, and your input is counted over
   the same span. With delivery off and no recorded input, the item says
-  you relayed its prompts. `[done]` items come after everything that needs
-  a decision.
-- **`callboard ack <task>`** acknowledges the converged round, not the
-  task. A new `callboard submit` that reopens the task and converges again
-  gives a new round and a new `[done]` item. `ack` refuses for a task that
-  has not converged.
+  you relayed its prompts. `[converged]` items come after everything that
+  needs a decision.
+- **`[finished]`.** One item for each solo task whose worker signalled
+  `done` with a report you have not acknowledged. It names the worker,
+  how many questions it asked you, and the start of the report;
+  `callboard report show <task>` prints the rest. It sorts with
+  `[converged]`.
+- **`callboard ack <task>`** acknowledges the converged round or the
+  finished report, not the task. A new `callboard submit` that reopens
+  the task and converges again gives a new round and a new `[converged]`
+  item. `ack` refuses for a task that has neither converged nor finished.
 - **Several at once.** `callboard ack <task>...` handles each task on its
-  own: one that is unknown or has not converged gets its own error line,
-  the rest are acknowledged, and the exit status is non-zero if any
-  failed. `callboard ack --all` acknowledges every task with a `[done]`
-  item: open, in an active initiative, converged, and not yet
-  acknowledged. `--client <name>` and `--initiative <id>` narrow it.
+  own: one that is unknown or has not converged or finished gets its own
+  error line, the rest are acknowledged, and the exit status is non-zero
+  if any failed. `callboard ack --all` acknowledges every task with a
+  `[converged]` or `[finished]` item: open, in an active initiative,
+  converged or finished, and not yet acknowledged. `--client <name>` and `--initiative <id>` narrow it.
   Either form prints one line per task, then a total such as
   "acknowledged 4 tasks". With nothing to acknowledge, `ack --all` says so
-  and exits 0. When `attention` lists two or more `[done]` items, their
+  and exits 0. When `attention` lists two or more such items, their
   action also offers `callboard ack --all` (with `--client` when the view
   is filtered). Agents never run `ack` or `close`, and no prompt mentions
   them.
@@ -332,13 +402,13 @@ attention item, idle turns included, so you need not poll. After each
 pass, `tick` and `watch` run the command once for every item never
 notified before. It runs under `sh -c`, with a one-line summary as its
 last argument and in `CALLBOARD_NOTIFY_TEXT`, and the item's kind (for
-example `done` or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
+example `converged`, `finished`, or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
 
     callboard config set notify-command 'notify-send Callboard'
 
 - **One push per item.** Each item has a key that stays the same across
   passes, for example `decision:Q4`, `relay:<task>:round:6`, or
-  `done:<task>:<round>`. The pass records the key before it starts the
+  `converged:<task>:<round>`, or `finished:<task>:R<report>`. The pass records the key before it starts the
   command, so a restarted watcher never pushes an item twice. A crash
   between the two loses that push rather than repeating it.
 - **No backlog.** Setting the command records every item listed at that
@@ -361,10 +431,11 @@ example `done` or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
 
 ## Closing a task
 
-`callboard close <task>` says a converged task is done.
-`callboard close <task> --abandon --reason "<text>"` does the same for one
-that has not converged. The close records the outcome (converged or
-abandoned), the reason, and the time. Closing a converged task also
+`callboard close <task>` ends a converged or finished task; it is the
+step that ends a task. `callboard close <task> --abandon --reason
+"<text>"` does the same for one that has neither converged nor finished.
+The close records the outcome (converged, finished, or abandoned), the
+reason, and the time. Closing a converged or finished task also
 acknowledges it, as `ack` would. Then it shuts down what Callboard started
 for the task, in three steps.
 
@@ -412,8 +483,8 @@ A participant recorded with `callboard assign` is never touched. The close
 names it as yours to close, and its worktree is left alone.
 
 A closed task stops ticking. It gets no predictions or handoffs; its
-pending handoffs are cancelled; and a `submit`, `ask`, or `derive` for it
-is rejected as a signal. A prompt a closed task's session reports
+pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
+`done` for it is rejected as a signal. A prompt a closed task's session reports
 does not set a typed-prompt hold, so `/exit` never looks like
 your typing. `status` and `attention` hide the task. `status --all` shows
 its outcome, and `attention` still shows a session the close left
@@ -430,10 +501,10 @@ tasks; 1 failed (demo.1)". `--abandon` stays per task: it takes exactly
 one named task.
 
 `callboard close --all` closes every open task in an active initiative
-whose prediction is converged, narrowed by `--client <name>` or
-`--initiative <id>`. It never includes a task that has not converged, and
-it refuses `--abandon`. It is never silent. It first lists what it would
-close: each task with its converged round; each session it would end
+whose prediction is converged or finished, narrowed by `--client <name>`
+or `--initiative <id>`. It never includes any other task, and it refuses
+`--abandon`. It is never silent. It first lists what it would close: each
+task with its converged round or its report; each session it would end
 and how, judged by the same readiness check as the close (with `/exit`
 and what happens if it does not exit within `close-grace`; killed at
 once under `--force`, with the reason; or not ready, so that task's close
@@ -466,8 +537,9 @@ SQLite holds:
 - handoffs: trigger, round, commit, round hash, exact prompt, and the
   sent, read, and acted-on times
 - questions, predictions and your marks, and timestamped events
-- acknowledged convergences (task and round), and the keys of attention
-  items already pushed through notify-command
+- acknowledged convergences (task and round), solo workers' reports and
+  whether you acknowledged them, and the keys of attention items already
+  pushed through notify-command
 - each closed task's outcome, reason, and time, and whether Callboard
   created each participant's worktree
 

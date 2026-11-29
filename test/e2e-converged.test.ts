@@ -1,4 +1,4 @@
-// Finished tasks in attention ([done] and callboard ack) and pushes through
+// Converged tasks in attention ([converged] and callboard ack) and pushes through
 // notify-command, with the fake harness and a notify command that appends to a
 // file in the test directory.
 import { test, after } from 'node:test';
@@ -89,7 +89,7 @@ test('notify-command pushes each new item once across restarts, never the backlo
   assert.match(e.cb('config', 'show'), /notify-command \(off\)/);
 });
 
-test('a converged task shows [done] until acked, and again after it reopens and converges', () => {
+test('a converged task shows [converged] until acked, and again after it reopens and converges', () => {
   const e = setup();
   envs.push(e);
   const prof = e.profile('acme', {
@@ -108,14 +108,15 @@ test('a converged task shows [done] until acked, and again after it reopens and 
 
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
   const att = e.cb('attention');
-  assert.match(att, /\[done\] Initiative demo · demo\.1/);
+  assert.match(att, /\[converged\] Initiative demo · demo\.1/);
+  assert.doesNotMatch(att, /\[done\]/);
   assert.match(att, /fake-reviewer converged at round 3 \(commit [0-9a-f]{10}\) after 2 reviewer rounds; no input from you\./);
   assert.match(att, /→ callboard ack demo\.1/);
-  assert.match(e.cb('attention', '--client', 'acme'), /\[done\]/);
+  assert.match(e.cb('attention', '--client', 'acme'), /\[converged\]/);
   assert.match(e.cb('attention', '--client', 'other'), /Nothing needs your attention/);
   e.cb('tick');
-  waitFor(() => n.lines().some((l) => l.kind === 'done'), 'done push');
-  assert.match(n.lines().find((l) => l.kind === 'done')!.text, /^\[done\] demo\.1: Task demo\.1 "Task of demo" is done: fake-reviewer converged at round 3/);
+  waitFor(() => n.lines().some((l) => l.kind === 'converged'), 'converged push');
+  assert.match(n.lines().find((l) => l.kind === 'converged')!.text, /^\[converged\] demo\.1: Task demo\.1 "Task of demo" converged: fake-reviewer converged at round 3/);
 
   assert.match(e.cb('ack', task), /convergence at round 3 acknowledged/);
   assert.match(e.cb('ack', task), /already acknowledged/);
@@ -126,9 +127,9 @@ test('a converged task shows [done] until acked, and again after it reopens and 
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged' AND rounds = 4").length > 0, 60000);
   assert.match(e.cb('attention'), /fake-reviewer converged at round 4 \(commit [0-9a-f]{10}\) after 1 reviewer round; no input from you\./);
   for (let i = 0; i < 3; i++) e.cb('tick');
-  waitFor(() => n.lines().filter((l) => l.kind === 'done').length === 2, 'second done push');
+  waitFor(() => n.lines().filter((l) => l.kind === 'converged').length === 2, 'second converged push');
   sleep(1500);
-  assert.equal(n.lines().filter((l) => l.kind === 'done').length, 2, 'one push per convergence');
+  assert.equal(n.lines().filter((l) => l.kind === 'converged').length, 2, 'one push per convergence');
   e.cb('ack', task);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
@@ -140,7 +141,7 @@ test('the notify timeout also stops processes the command left running after its
   const pidFile = join(e.dir, 'bg.pid');
   const runner = (command: string, timeout: string) => {
     const t0 = Date.now();
-    const r = e.cbRaw({ CALLBOARD_NOTIFY_COMMAND: command, CALLBOARD_NOTIFY_TEXT: '[done] x', CALLBOARD_NOTIFY_KIND: 'done', CALLBOARD_NOTIFY_KEY: 'done:x:1', CALLBOARD_NOTIFY_TIMEOUT: timeout }, 'notify-run');
+    const r = e.cbRaw({ CALLBOARD_NOTIFY_COMMAND: command, CALLBOARD_NOTIFY_TEXT: '[converged] x', CALLBOARD_NOTIFY_KIND: 'converged', CALLBOARD_NOTIFY_KEY: 'converged:x:1', CALLBOARD_NOTIFY_TIMEOUT: timeout }, 'notify-run');
     return { ...r, ms: Date.now() - t0 };
   };
   const alive = (pid: number) => {
@@ -158,7 +159,7 @@ test('the notify timeout also stops processes the command left running after its
   assert.ok(r.ms >= 500, `runner waited for the leftover child (${r.ms}ms)`);
   const pid = Number(readFileSync(pidFile, 'utf8'));
   assert.ok(!alive(pid), `background child ${pid} was killed`);
-  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE 'done:x:1: notify-command timed out after 0.5s%'").length, 1);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE 'converged:x:1: notify-command timed out after 0.5s%'").length, 1);
 
   // A background child that finishes within the timeout is waited for and is not a failure.
   const ok = runner('sleep 0.4 & :', '5');

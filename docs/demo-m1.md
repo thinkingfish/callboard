@@ -196,6 +196,10 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a relay acknowledgement covers only the turn it names, even between watcher passes` | shadow | rollout test |
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |
 | `a submission during a re-review does not hide the author round that started it` | — | limits |
-| `a converged task shows [done] until acked, and again after it reopens and converges` | 5 | — |
+| `a converged task shows [converged] until acked, and again after it reopens and converges` | 5 | — |
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
 | `the notify timeout also stops processes the command left running after its shell exited` | — | — |
+| `template list shows pair and solo with their roles; template set takes one shape` | — | — |
+| `a solo task needs no bridge: the worker signals done, the developer reads the report, and close ends it` | — | — |
+| `a solo worker asks, gets the answer, then finishes; ack clears the item` | — | — |
+| `done is refused unless the task's worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts` | — | — |

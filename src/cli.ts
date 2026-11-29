@@ -5,13 +5,17 @@ import { join, resolve } from 'node:path';
 import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
+import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, ingestSpool, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
-import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
-import { ackOf, ackedAt, attentionText, clock, convergedTasks, plural, statusText, type TaskFilter } from './view.ts';
+import {
+  abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
+  type Role, type Template,
+} from './launch.ts';
+import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { REPORT_LIMIT } from './core/prompts.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
@@ -33,6 +37,10 @@ Setup
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
   task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F]
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
+                                        a pair template: an author and a reviewer exchange review rounds
+  template set <name> --worker H [--worker-model M] [--worker-permission P]
+                                        a solo template: one worker does a chore, with no review
+  template list                         every template with its roles (built in: pair, solo)
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
@@ -44,8 +52,10 @@ Setup
 Sessions
   plan <task> [--template T] [--swap] [--author-model M] [--reviewer-model M] [--author-permission P]
               [--reviewer-permission P] [--author-context PATH]... [--reviewer-context PATH]... [--author-worktree PATH]
-              [--role author|reviewer]
-                                        preview a launch plan (starts nothing); --role plans one role only
+              [--worker-model M] [--worker-permission P] [--worker-context PATH]... [--role author|reviewer|worker]
+                                        preview a launch plan (starts nothing); --role plans one role only.
+                                        The template sets the task's shape: --template solo plans one worker.
+                                        Once a session has started, the task keeps its shape
   plan show <task>
   start <task> [--role R]               launch every planned role (one explicit Start), or only role R
   retry <participant>                   relaunch one role whose launch failed
@@ -57,6 +67,8 @@ Sessions
 Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
   ask --task T "<question>" [--as NAME]
+  done --task T --note-file F [--as NAME]
+                                        a solo task's worker is finished; F is its report (at most 64 KiB)
   derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
                                         hand work off to a new task in another repo or branch
 
@@ -66,15 +78,15 @@ Decisions
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>... | ack --all [--client C] [--initiative I]
-                                        you have seen that the task converged; clears its [done] item.
-                                        --all: every converged task not yet acknowledged
-  close <task>... [--force]             a converged task is done: ack it, /exit the sessions Callboard
-                                        launched, remove its worktrees that lose nothing
+                                        you have seen that the task converged or finished; clears its
+                                        [converged] or [finished] item. --all: every such task not yet acknowledged
+  close <task>... [--force]             end a converged or finished task: ack it, /exit the sessions
+                                        Callboard launched, remove its worktrees that lose nothing
   close --all [--client C] [--initiative I] [--yes] [--force]
-                                        every converged open task: lists what it would close, then asks;
-                                        with no terminal it needs --yes
+                                        every converged or finished open task: lists what it would close,
+                                        then asks; with no terminal it needs --yes
   close <task> --abandon --reason TEXT [--force]
-                                        the same for one task that has not converged (never with --all)
+                                        the same for one task that has neither (never with --all)
   reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
@@ -85,6 +97,7 @@ Views
   attention [--client C]                what needs you, across initiatives
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
+  report show <task>                    the report a solo task's worker signalled done with
   shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
   shadow review [task] [--client C] [--all] [--next]
                                         judge unmarked predictions one at a time, [y/n/s/q],
@@ -112,9 +125,9 @@ function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: str
   }
 }
 
-function roleOpt(r: string | undefined): ('author' | 'reviewer')[] | undefined {
+function roleOpt(r: string | undefined): Role[] | undefined {
   if (r === undefined) return undefined;
-  if (r !== 'author' && r !== 'reviewer') die(`--role must be author or reviewer, not ${r}`);
+  if (r !== 'author' && r !== 'reviewer' && r !== 'worker') die(`--role must be author, reviewer, or worker, not ${r}`);
   return [r];
 }
 
@@ -284,9 +297,10 @@ function reportLines(rows: PredictionRow[]): string[] {
   for (const [task, ps] of byTask) {
     const right = ps.filter((p) => p.mark === 'right').length;
     const wrong = ps.filter((p) => p.mark === 'wrong');
-    const conv = ps.some((p) => p.next === 'converged');
+    const ended = ps.find((p) => p.next === 'converged' || p.next === 'finished');
+    const solo = ps.some((p) => p.next === 'worker' || p.next === 'finished');
     const pauses = ps.filter((p) => p.next === 'waiting-on-yao').length;
-    out.push(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${conv ? 'converged' : 'not converged'}`);
+    out.push(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${ended ? ended.next : solo ? 'not finished' : 'not converged'}`);
     for (const w of wrong) out.push(`  wrong P${w.id} (${w.mark_reason}): ${w.next} ${w.agent ?? ''} — ${w.reason}${w.mark_note ? ` — note: ${w.mark_note}` : ''}`);
   }
   return out;
@@ -318,6 +332,23 @@ function main(argv: string[]): void {
     if (!a.values.task || !text) die('ask needs --task and the question text');
     writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
     process.stdout.write(`question queued for the developer on ${a.values.task}. Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
+    return;
+  }
+
+  if (cmd === 'done') {
+    const a = args(rest, { task: { type: 'string' }, 'note-file': { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task || !a.values['note-file']) die('done needs --task and --note-file <report>');
+    let text: string;
+    try {
+      text = readFileSync(a.values['note-file'], 'utf8');
+    } catch (e) {
+      die(`cannot read the report: ${(e as Error).message}`);
+    }
+    if (!text.trim()) die('the report is empty: state what you did, what you verified and how, what you did not do, and what the developer should check');
+    const size = Buffer.byteLength(text);
+    if (size > REPORT_LIMIT) die(`the report is ${size} bytes; the limit is ${REPORT_LIMIT}. Shorten it.`);
+    const name = writeSpool('done', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
+    process.stdout.write(`report queued for ${a.values.task} (${name}); Callboard validates it on its next pass and shows the task as finished. Stop here: the developer reads the report and closes the task.\n`);
     return;
   }
 
@@ -466,18 +497,42 @@ function main(argv: string[]): void {
         run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
       });
       const v = bridgeVersion(repo);
-      say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'NOT installed'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+      // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
+      say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
       return;
     }
     case 'template': {
       const [sub, name] = rest;
-      if (sub !== 'set' || !name) die('usage: template set <name> --author H --reviewer H ...');
-      const a = args(rest.slice(2), { author: { type: 'string' }, reviewer: { type: 'string' }, 'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' }, 'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' } });
-      saveTemplate(db, name, {
-        author: { harness: (a.values.author ?? 'claude') as HarnessName, model: a.values['author-model'] ?? '', permission: a.values['author-permission'] ?? '' },
-        reviewer: { harness: (a.values.reviewer ?? 'codex') as HarnessName, model: a.values['reviewer-model'] ?? '', permission: a.values['reviewer-permission'] ?? '' },
+      if (sub === 'list') {
+        for (const t of listTemplates(db)) {
+          say(`${t.name.padEnd(12)} ${shapeOf(t.template).padEnd(5)} ${describeTemplate(t.template)}${t.builtin ? (t.saved ? '  (built in, saved over)' : '  (built in)') : ''}`);
+        }
+        return;
+      }
+      if (sub !== 'set' || !name) die('usage: template set <name> --author H --reviewer H ... | template set <name> --worker H ... | template list');
+      const a = args(rest.slice(2), {
+        author: { type: 'string' }, reviewer: { type: 'string' }, worker: { type: 'string' },
+        'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' }, 'worker-model': { type: 'string' },
+        'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' }, 'worker-permission': { type: 'string' },
       });
-      say(`template ${name} saved: ${JSON.stringify(getTemplate(db, name))}`);
+      const v = a.values;
+      const pairFlags = Object.keys(v).filter((k) => k.startsWith('author') || k.startsWith('reviewer'));
+      const soloFlags = Object.keys(v).filter((k) => k.startsWith('worker'));
+      if (pairFlags.length && soloFlags.length) die(`a template has either a worker or an author and a reviewer: --${soloFlags[0]} does not go with --${pairFlags[0]}`);
+      if (soloFlags.length && !v.worker) die('a solo template needs --worker <harness>');
+      for (const h of [v.author, v.reviewer, v.worker]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      const t: Template = soloFlags.length
+        ? { worker: { harness: v.worker as HarnessName, model: v['worker-model'] ?? '', permission: v['worker-permission'] ?? '' } }
+        : {
+          author: { harness: (v.author ?? 'claude') as HarnessName, model: v['author-model'] ?? '', permission: v['author-permission'] ?? '' },
+          reviewer: { harness: (v.reviewer ?? 'codex') as HarnessName, model: v['reviewer-model'] ?? '', permission: v['reviewer-permission'] ?? '' },
+        };
+      try {
+        saveTemplate(db, name, t);
+      } catch (e) {
+        die((e as Error).message);
+      }
+      say(`template ${name} saved (${shapeOf(t)}): ${describeTemplate(getTemplate(db, name))}`);
       return;
     }
     case 'config': {
@@ -544,23 +599,33 @@ function main(argv: string[]): void {
       if (!task) die('usage: plan <task> [...]');
       const a = args(rest.slice(1), {
         template: { type: 'string' }, swap: { type: 'boolean' },
-        'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' },
-        'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' },
-        'author-harness': { type: 'string' }, 'reviewer-harness': { type: 'string' },
-        'author-context': { type: 'string', multiple: true }, 'reviewer-context': { type: 'string', multiple: true },
+        'author-model': { type: 'string' }, 'reviewer-model': { type: 'string' }, 'worker-model': { type: 'string' },
+        'author-permission': { type: 'string' }, 'reviewer-permission': { type: 'string' }, 'worker-permission': { type: 'string' },
+        'author-harness': { type: 'string' }, 'reviewer-harness': { type: 'string' }, 'worker-harness': { type: 'string' },
+        'author-context': { type: 'string', multiple: true }, 'reviewer-context': { type: 'string', multiple: true }, 'worker-context': { type: 'string', multiple: true },
         'author-worktree': { type: 'string' }, role: { type: 'string' },
       });
-      for (const h of [a.values['author-harness'], a.values['reviewer-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
-      const parts = planTask(db, task, {
-        template: a.values.template, swap: a.values.swap,
-        models: { author: a.values['author-model'], reviewer: a.values['reviewer-model'] },
-        permissions: { author: a.values['author-permission'], reviewer: a.values['reviewer-permission'] },
-        harness: { author: a.values['author-harness'] as HarnessName | undefined, reviewer: a.values['reviewer-harness'] as HarnessName | undefined },
-        context: { author: a.values['author-context'], reviewer: a.values['reviewer-context'] },
-        authorWorktree: a.values['author-worktree'],
-        roles: roleOpt(a.values.role),
-      });
+      const v = a.values;
+      for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      let parts;
+      try {
+        parts = planTask(db, task, {
+          template: v.template, swap: v.swap,
+          models: { author: v['author-model'], reviewer: v['reviewer-model'], worker: v['worker-model'] },
+          permissions: { author: v['author-permission'], reviewer: v['reviewer-permission'], worker: v['worker-permission'] },
+          harness: { author: v['author-harness'] as HarnessName | undefined, reviewer: v['reviewer-harness'] as HarnessName | undefined, worker: v['worker-harness'] as HarnessName | undefined },
+          context: { author: v['author-context'], reviewer: v['reviewer-context'], worker: v['worker-context'] },
+          authorWorktree: v['author-worktree'],
+          roles: roleOpt(v.role),
+        });
+      } catch (e) {
+        die((e as Error).message);
+      }
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
+      const t = q.task(db, task)!;
+      if (parts.some((p) => p.role === 'reviewer') && !bridgeVersion(t.repo)) {
+        say(`warning: ${t.repo} has no review bridge, and this plan has a reviewer. Install it (bridge/install.sh), or plan the task with a solo template.\n`);
+      }
       for (const p of parts) say(previewParticipant(db, p).join('\n') + '\n');
       return;
     }
@@ -587,6 +652,7 @@ function main(argv: string[]): void {
       const t = q.task(db, task ?? '');
       if (!t || !a.values.role || !a.values.agent || !a.values.harness || !a.values.profile) die('usage: assign <task> --role R --agent NAME --harness H --profile DIR');
       if (a.values.role !== 'author' && a.values.role !== 'reviewer') die('role must be author or reviewer');
+      if (isSolo(db, t.id)) die(`${t.id} is a solo task: it has a worker, and no ${a.values.role}`);
       const id = `${t.id}.${a.values.role}`;
       const existing = q.participant(db, id);
       if (existing && existing.status !== 'external' && existing.status !== 'planned') die(`${id} is a Callboard-launched participant (${existing.status})`);
@@ -674,24 +740,30 @@ function main(argv: string[]): void {
       return;
     }
     case 'ack': {
-      // Acknowledges the converged round, not the task: a later convergence is news again.
+      // Acknowledges the converged round or the finished report, not the task: a later one is news again.
       const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' } });
       const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack --all [--client C] [--initiative I]');
       // The reminder that a later convergence is listed again goes with a single ack, not on every line.
       const several = a.values.all || ids.length > 1;
-      const ack = (id: string, round: { n: number; commit: string }) => {
-        run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, round.n, round.commit, now());
-        logEvent(db, 'ack', `developer acknowledged convergence at round ${round.n} (${round.commit.slice(0, 10)})`, { task: id });
-        say(`${id}: convergence at round ${round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
+      const ack = (id: string, end: Ending) => {
+        if (end.kind === 'converged') {
+          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, end.round.n, end.round.commit, now());
+          logEvent(db, 'ack', `developer acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
+          say(`${id}: convergence at round ${end.round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
+        } else {
+          run(db, "UPDATE reports SET acked_at = ?, acked_via = 'ack' WHERE id = ?", now(), end.report.id);
+          logEvent(db, 'ack', `developer acknowledged report R${end.report.id}`, { task: id });
+          say(`${id}: report R${end.report.id} acknowledged${several ? '' : `; the task stays open until: callboard close ${id}`}`);
+        }
       };
       if (a.values.all) {
         const { f, where } = filterOf(db, a.values);
-        const todo = convergedTasks(c, f).filter((x) => !ackedAt(db, x.task.id, x.round.n));
+        const todo = endedTasks(c, f).filter((x) => !endingAck(db, x.task.id, x.end));
         if (!todo.length) {
-          say(`nothing to acknowledge: no converged task${where} is waiting for an ack`);
+          say(`nothing to acknowledge: no converged or finished task${where} is waiting for an ack`);
           return;
         }
-        for (const x of todo) ack(x.task.id, x.round);
+        for (const x of todo) ack(x.task.id, x.end);
         say(`acknowledged ${plural(todo.length, 'task')}`);
         return;
       }
@@ -713,18 +785,19 @@ function main(argv: string[]): void {
           failed.push(id);
           continue;
         }
-        if (p.next !== 'converged') {
-          failLine(`${id} has not converged (${describePrediction(p)}); nothing to acknowledge`);
+        const end = endingOf(db, p);
+        if (!end) {
+          failLine(`${id} has not ${isSolo(db, id) ? 'finished' : 'converged'} (${describePrediction(p)}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
-        const was = ackOf(db, id, p.round.n);
+        const was = endingAck(db, id, end);
         if (was) {
-          say(`${id}: round ${p.round.n} was already acknowledged at ${clock(was.at)} ${ackVia(was.via)}`);
+          say(`${id}: ${end.kind === 'converged' ? `round ${end.round.n}` : `report R${end.report.id}`} was already acknowledged at ${clock(was.at)} ${ackVia(was.via)}`);
           already.push(id);
           continue;
         }
-        ack(id, p.round);
+        ack(id, end);
         acked++;
       }
       if (several) {
@@ -740,7 +813,7 @@ function main(argv: string[]): void {
       });
       const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
       if (a.values.reason !== undefined && !a.values.abandon) die('--reason goes with --abandon');
-      if (a.values.abandon && a.values.all) die('close --all closes only converged tasks; close an unconverged task by itself with --abandon --reason');
+      if (a.values.abandon && a.values.all) die('close --all closes only converged or finished tasks; close any other task by itself with --abandon --reason');
       if (a.values.abandon && ids.length > 1) die('--abandon closes one task at a time; name one task');
       if (a.values.yes && !a.values.all) die('--yes goes with --all');
       const o: CloseOpts = { abandon: a.values.abandon, reason: a.values.reason, force: a.values.force };
@@ -748,15 +821,15 @@ function main(argv: string[]): void {
       let targets = ids;
       if (a.values.all) {
         const { f, where } = filterOf(db, a.values);
-        const todo = convergedTasks(c, f);
+        const todo = endedTasks(c, f);
         if (!todo.length) {
-          say(`nothing to close: no open task${where} has converged`);
+          say(`nothing to close: no open task${where} has converged or finished`);
           return;
         }
         // Never silent: what it would close, then a confirmation.
         say(`close --all would close ${plural(todo.length, 'task')}${where}:`);
-        for (const { task: t, round } of todo) {
-          say(`  ${t.id}  ${t.title || t.branch}: converged at round ${round.n} (commit ${round.commit.slice(0, 10)})`);
+        for (const { task: t, end } of todo) {
+          say(`  ${t.id}  ${t.title || t.branch}: ${endingText(end)}`);
           for (const l of closePreview(c, t, o)) say(`    ${l}`);
           for (const r of closeRefusals(c, t, { force: o.force })) say(`    refused if closed now: ${r}`);
         }
@@ -856,6 +929,21 @@ function main(argv: string[]): void {
       say(attentionText(c, a.values.client));
       return;
     }
+    case 'report': {
+      const [sub, id] = rest;
+      if (sub !== 'show' || !id) die('usage: report show <task>');
+      const t = q.task(db, id);
+      if (!t) die(`no task ${id}`);
+      const r = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', id);
+      if (!r) die(`${id} has no report${isSolo(db, id) ? ': its worker has not signalled done' : '; only a solo task\'s worker reports with callboard done'}`);
+      const by = q.participant(db, r.by_participant);
+      const state = r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}` : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
+      say(`Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; ${state}`);
+      say('-----');
+      say(r.text.trimEnd());
+      say('-----');
+      return;
+    }
     case 'log': {
       const a = args(rest, { n: { type: 'string', short: 'n' } });
       const task = a.positionals[0];
@@ -932,7 +1020,7 @@ function main(argv: string[]): void {
         // A prediction is judged by what happened next, so a task's current
         // prediction waits until a later one replaces it. Converged is final.
         const candidates = scoped(true);
-        const decided = (p: PredictionRow) => p.next === 'converged' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
+        const decided = (p: PredictionRow) => p.next === 'converged' || p.next === 'finished' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
         const preds = candidates.filter(decided);
         const pending = candidates.filter((p) => !decided(p));
         const pendingNote = pending.length

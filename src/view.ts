@@ -1,15 +1,15 @@
 // The status overview and the attention list.
 import { type DB, getSetting } from './db.ts';
 import {
-  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow,
+  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q,
 } from './store.ts';
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { describePrediction, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { describePrediction, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { leftoverSessions } from './close.ts';
-import { exchangeRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { exchangeRounds, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
 export function ago(iso: string | null): string {
@@ -35,7 +35,8 @@ export function clock(iso: string): string {
   return sameDay ? hm : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
 }
 
-function stage(rounds: Round[], p: Prediction): string {
+function stage(rounds: Round[], p: Prediction, solo: boolean): string {
+  if (solo) return p.next === 'finished' ? `solo: finished, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
@@ -50,8 +51,10 @@ function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: Handof
   if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
   const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
-  if (p.next === 'converged') return 'done: review converged';
+  if (p.next === 'converged') return 'review converged';
+  if (p.next === 'finished') return `finished: signalled done with report R${p.report.id} (callboard report show ${part.task_id})`;
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
+  if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
@@ -100,12 +103,12 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", t.id);
       const questions = q.openQuestions(c.db, t.id);
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
-      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}${from})`);
-      out.push(`    Stage   ${stage(snap.rounds, snap.prediction)}`);
+      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${snap.solo ? ', solo' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}${from})`);
+      out.push(`    Stage   ${stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.parts.length === 0) out.push('    (no participants assigned)');
       else {
-        for (const role of ['author', 'reviewer'] as const) {
+        for (const role of snap.solo ? (['worker'] as const) : (['author', 'reviewer'] as const)) {
           if (!snap.parts.some((p) => p.role === role)) out.push(`    ${role.padEnd(8)} (none: callboard plan ${t.id} --role ${role}, or callboard assign)`);
         }
       }
@@ -151,7 +154,7 @@ export function relayedAt(c: Ctx, taskId: string, trigger: string | null): strin
  */
 export function relayDue(c: Ctx, t: TaskRow & { delivery: number }, p: Prediction, rounds: Round[]): boolean {
   if (t.delivery) return false;
-  if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return false;
+  if (!isTurn(p) || !p.trigger || !p.target) return false;
   if (relayedAt(c, t.id, p.trigger)) return false;
   if (p.round && p.trigger === `round:${p.round.n}`) {
     try {
@@ -181,16 +184,44 @@ export interface TaskFilter {
 }
 
 /**
- * Open tasks in active initiatives whose current prediction is converged,
- * with that prediction, narrowed as the views narrow. A task whose thread
- * cannot be read is left out. These are the tasks ack --all and close --all
- * consider; ack --all also leaves out those already acknowledged.
+ * How an open task has ended its agents' part: a reviewed task's review
+ * converged, or a solo task's worker signalled done. Either one is news for
+ * the developer until acknowledged (callboard ack, or close), and close ends
+ * the task.
  */
-export function convergedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; round: Round }[] {
+export type Ending = { kind: 'converged'; round: Round } | { kind: 'finished'; report: ReportRow };
+
+export function endingOf(db: DB, p: Prediction): Ending | null {
+  if (p.next === 'converged') return { kind: 'converged', round: p.round };
+  if (p.next === 'finished') {
+    const report = q.report(db, p.report.id);
+    return report ? { kind: 'finished', report } : null;
+  }
+  return null;
+}
+
+/** One line on how a task ended: "converged at round 3 (commit abc)" or "finished (report R1)". */
+export function endingText(e: Ending): string {
+  return e.kind === 'converged' ? `converged at round ${e.round.n} (commit ${e.round.commit.slice(0, 10)})` : `finished (report R${e.report.id})`;
+}
+
+/** When and how the developer acknowledged the ending, if they have. */
+export function endingAck(db: DB, taskId: string, e: Ending): { at: string; via: string | null } | null {
+  if (e.kind === 'converged') return ackOf(db, taskId, e.round.n);
+  return e.report.acked_at ? { at: e.report.acked_at, via: e.report.acked_via } : null;
+}
+
+/**
+ * Open tasks in active initiatives whose current prediction is converged or
+ * finished, with how they ended, narrowed as the views narrow. A task whose
+ * thread cannot be read is left out. These are the tasks ack --all and close
+ * --all consider; ack --all also leaves out those already acknowledged.
+ */
+export function endedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; end: Ending }[] {
   const tasks = all<TaskRow & { client: string }>(c.db,
     "SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL ORDER BY t.created_at, t.id")
     .filter((t) => (!f.client || t.client === f.client) && (!f.initiative || t.initiative_id === f.initiative));
-  const out: { task: TaskRow; round: Round }[] = [];
+  const out: { task: TaskRow; end: Ending }[] = [];
   for (const task of tasks) {
     let p: Prediction;
     try {
@@ -198,7 +229,8 @@ export function convergedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; round: R
     } catch {
       continue;
     }
-    if (p.next === 'converged') out.push({ task, round: p.round });
+    const end = endingOf(c.db, p);
+    if (end) out.push({ task, end });
   }
   return out;
 }
@@ -208,8 +240,10 @@ export function convergedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; round: R
  * who converged, where, how long the exchange took, and what the developer
  * put into it. The exchange is the rounds since the last convergence the task
  * reopened from, and the developer's input is counted over the same span.
+ * Converged is not done: the developer still reads it, opens a PR, merges,
+ * and closes the task.
  */
-function doneItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, round: Round, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
+function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, round: Round, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
   if (ackedAt(c.db, t.id, round.n)) return null;
   const exchange = exchangeRounds(rounds, submissions, round);
   const reviewerRounds = exchange.filter((r) => r.role === 'reviewer').length;
@@ -224,9 +258,22 @@ function doneItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, r
   const yours = input.length ? `your input: ${input.join(', ')}` : t.delivery ? 'no input from you' : 'no recorded input from you, though delivery is off, so you relayed its prompts';
   const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? null;
   return {
-    key: `done:${t.id}:${round.n}`, kind: 'done', initiative: t.ini_name, task: t.id, at: seen,
-    text: `Task ${t.id} "${t.title || t.branch}" is done: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.`,
+    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.`,
     action: `callboard ack ${t.id}`,
+  };
+}
+
+/** News that a solo task's worker signalled done, until the developer acknowledges that report. */
+function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportRow): AttentionItem | null {
+  if (report.acked_at) return null;
+  const by = q.participant(c.db, report.by_participant);
+  const questions = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM questions WHERE task_id = ? AND created_at <= ?', t.id, report.at)!.n;
+  const head = `Task ${t.id} "${t.title || t.branch}" finished: ${by?.agent_name ?? 'the worker'} signalled done${questions ? ` after ${plural(questions, 'question')} to you` : ''}. Report R${report.id}`;
+  return {
+    key: `finished:${t.id}:R${report.id}`, kind: 'finished', initiative: t.ini_name, task: t.id, at: report.at,
+    text: `${head}: ${reportSummary(report.text)}`,
+    action: `read it: callboard report show ${t.id}; then callboard ack ${t.id}, or callboard close ${t.id}`,
   };
 }
 
@@ -299,7 +346,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     try {
       const snap = taskSnapshot(c, t);
       const p = snap.prediction;
-      if ((p.next === 'author' || p.next === 'reviewer') && p.target && relayDue(c, t, p, snap.rounds)) {
+      if (isTurn(p) && p.target && relayDue(c, t, p, snap.rounds)) {
         const part = q.participant(c.db, p.target.participantId);
         const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
@@ -317,8 +364,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
       }
       if (p.next === 'converged') {
-        const done = doneItem(c, t, p.round, snap.rounds, snap.submissions);
-        if (done) items.push(done);
+        const item = convergedItem(c, t, p.round, snap.rounds, snap.submissions);
+        if (item) items.push(item);
+      }
+      if (p.next === 'finished') {
+        const report = q.report(c.db, p.report.id);
+        const item = report ? finishedItem(c, t, report) : null;
+        if (item) items.push(item);
       }
     } catch {
       /* status shows thread errors */
@@ -344,14 +396,15 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
-  // the rest, and finished tasks last: they are news, not blockers. Oldest
-  // first within a kind.
-  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : k === 'done' ? 5 : 4);
-  // Two or more finished tasks: one command acknowledges them all.
-  const done = items.filter((i) => i.kind === 'done');
-  if (done.length >= 2) {
+  // the rest, and converged and finished tasks last: they are news, not
+  // blockers. Oldest first within a kind.
+  const news = (k: string) => k === 'converged' || k === 'finished';
+  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  // Two or more such tasks: one command acknowledges them all.
+  const ended = items.filter((i) => news(i.kind));
+  if (ended.length >= 2) {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
-    for (const i of done) i.action = `${i.action}, or all ${done.length} at once: ${ackAll}`;
+    for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
@@ -380,7 +433,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
     } catch {
       continue;
     }
-    if ((p.next !== 'author' && p.next !== 'reviewer') || !p.target) continue;
+    if (!isTurn(p) || !p.target) continue;
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);

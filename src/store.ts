@@ -33,7 +33,7 @@ export interface TaskRow {
   derived_from: string | null;
   created_at: string;
   closed_at: string | null;
-  outcome: 'converged' | 'abandoned' | null;
+  outcome: 'converged' | 'finished' | 'abandoned' | null;
   close_reason: string | null;
 }
 
@@ -58,7 +58,7 @@ export interface DerivationRow {
 export interface ParticipantRow {
   id: string;
   task_id: string;
-  role: 'author' | 'reviewer';
+  role: 'author' | 'reviewer' | 'worker';
   harness: 'claude' | 'codex' | 'fake';
   model: string;
   permission_mode: string;
@@ -138,6 +138,17 @@ export interface SubmissionRow {
   created_at: string;
 }
 
+export interface ReportRow {
+  id: number;
+  task_id: string;
+  by_participant: string;
+  text: string;
+  at: string;
+  acked_at: string | null;
+  acked_via: string | null;
+  superseded_at: string | null;
+}
+
 export interface PredictionRow {
   id: number;
   task_id: string;
@@ -172,7 +183,7 @@ export const q = {
   task: (db: DB, id: string) => one<TaskRow>(db, 'SELECT * FROM tasks WHERE id = ?', id),
   participant: (db: DB, id: string) => one<ParticipantRow>(db, 'SELECT * FROM participants WHERE id = ?', id),
   participantsOf: (db: DB, taskId: string) =>
-    all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? ORDER BY CASE role WHEN 'author' THEN 0 ELSE 1 END", taskId),
+    all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? ORDER BY CASE role WHEN 'author' THEN 0 WHEN 'reviewer' THEN 1 ELSE 2 END", taskId),
   tasksOf: (db: DB, initiativeId: string) => all<TaskRow>(db, 'SELECT * FROM tasks WHERE initiative_id = ? ORDER BY created_at, id', initiativeId),
   latestLaunch: (db: DB, participantId: string) =>
     one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id DESC LIMIT 1', participantId),
@@ -181,6 +192,10 @@ export const q = {
     all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", taskId),
   latestSubmission: (db: DB, taskId: string) =>
     one<SubmissionRow>(db, 'SELECT * FROM submissions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
+  /** The worker's latest report that no reopen has superseded: a solo task is finished while there is one. */
+  currentReport: (db: DB, taskId: string) =>
+    one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? AND superseded_at IS NULL ORDER BY id DESC LIMIT 1', taskId),
+  report: (db: DB, id: number) => one<ReportRow>(db, 'SELECT * FROM reports WHERE id = ?', id),
   lastPrediction: (db: DB, taskId: string) =>
     one<PredictionRow>(db, 'SELECT * FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
 };

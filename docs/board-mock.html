@@ -156,11 +156,11 @@ const D = {
       reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cb44dd-callboard-3-reviewer-L3', state: 'working', note: 'working on H1, sent 07:17:24',
         screen: '[callboard handoff H1]\nReview request for task callboard.3:\nbranch typed-prompt-hold at commit 4626aa1…\n\n• I’ll inspect the change and review-exchange\n  instructions, run the checks, and submit\n  one reviewer round.\n• Calling skills.review-exchange\n• Reviewing approval request (12s • esc to interrupt)' },
       thread: [['S3', 'submitted 4626aa1, 1 input', 'dim'], ['H1', 'first review → codex-reviewer, sent 07:17:24 (2.5 s after S3)', 'go'], ['—', 'no rounds yet', 'dim']] },
-    'callboard.2': { title: 'Upstream bridge format 3 (skills-mcp#96)', branch: 'yao/review-verdict', stage: 'converged', state: 'done', next: ['done', 'converged at round 1 on fb4c578'],
+    'callboard.2': { title: 'Upstream bridge format 3 (skills-mcp#96)', branch: 'yao/review-verdict', stage: 'converged', state: 'converged', next: ['converged', 'converged at round 1 on fb4c578'],
       author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
       reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: 'cb44dd-callboard-2-reviewer-L1', state: 'idle', note: 'idle', screen: '› Ask Codex to do anything' },
       thread: [['Q1', 'format 3 minimum? answered when #96 merged', 'hold'], ['S2', 'submitted fb4c578', 'dim'], ['r1', 'codex-reviewer · converged', 'go']] },
-    'callboard.1': { title: 'M1 core: shadow prediction, launches, handoffs', branch: 'm1-core', stage: 'converged', state: 'done', next: ['done', 'converged at round 9 on 87e8ba3'],
+    'callboard.1': { title: 'M1 core: shadow prediction, launches, handoffs', branch: 'm1-core', stage: 'converged', state: 'converged', next: ['converged', 'converged at round 9 on 87e8ba3'],
       author: { name: 'claude-author', harness: 'claude', profile: '~/.claude', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
       reviewer: { name: 'codex-reviewer', harness: 'codex', profile: '~/.codex', tmux: null, state: 'external', note: 'external session (assign)', screen: '' },
       thread: [['r1', 'codex-reviewer · findings (5)', 'hold'], ['r2', 'claude-author · all fixed', 'dim'], ['r3', 'codex-reviewer · findings (2)', 'hold'], ['r4', 'claude-author', 'dim'], ['r5', 'codex-reviewer · findings (1)', 'hold'], ['r6', 'claude-author', 'dim'], ['r7', 'codex-reviewer · findings (1)', 'hold'], ['r8', 'claude-author', 'dim'], ['r9', 'codex-reviewer · converged', 'go']] },
@@ -183,8 +183,8 @@ const D = {
 const S = { mode: 'streams', level: 0, stream: 0, task: null, focus: 0, only: false, msg: '', cmd: null };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const stateClass = (s) => ({ live: 'go', done: 'dim', yao: 'hold', idle: 'hold', working: 'go', external: 'dim' })[s] || '';
-const nextClass = (who) => (who === 'you' ? 'hold' : who === 'done' ? 'dim' : 'fx');
+const stateClass = (s) => ({ live: 'go', converged: 'dim', finished: 'dim', yao: 'hold', idle: 'hold', working: 'go', external: 'dim' })[s] || '';
+const nextClass = (who) => (who === 'you' ? 'hold' : who === 'converged' || who === 'finished' ? 'dim' : 'fx');
 
 function panesNow() {
   if (S.mode === 'attention') {
@@ -199,7 +199,7 @@ function panesNow() {
       title: s.id, tag: (s.example ? 'example · ' : '') + `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
       body: `<div class="dim">${esc(s.name)}</div><hr class="sep">` + s.tasks.map((t) => {
         const x = D.tasks[t];
-        return `<div class="row"><span class="k ${stateClass(x.state)}">${x.state === 'live' ? '●' : x.state === 'done' ? '✓' : '◆'} ${esc(t.split('.').pop())}</span><span class="v"><span class="${nextClass(x.next[0])}">${esc(x.next[1])}</span></span></div>`;
+        return `<div class="row"><span class="k ${stateClass(x.state)}">${x.state === 'live' ? '●' : x.state === 'converged' || x.state === 'finished' ? '✓' : '◆'} ${esc(t.split('.').pop())}</span><span class="v"><span class="${nextClass(x.next[0])}">${esc(x.next[1])}</span></span></div>`;
       }).join(''),
       act: `callboard status --client ${s.client}`, enter: () => { S.stream = idx; S.level = 1; S.focus = 0; },
     }));

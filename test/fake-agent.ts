@@ -1,13 +1,14 @@
 // A scripted stand-in for a harness TUI, used by the end-to-end tests. It runs
 // in a tmux pane, accepts bracketed-paste prompts, emits Claude-shaped hook
 // events through `callboard hook fake`, keeps a transcript under its profile,
-// and performs scripted actions (sign rounds, commit, submit, ask).
+// and performs scripted actions (sign rounds, commit, submit, ask, done).
 //
 // Environment:
 //   FAKE_PROFILE   profile directory (required; must exist)
 // Per-role behaviour lives in the profile directory, so the launch command is
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
+//                       (<role> is author, reviewer, or a solo task's worker)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
@@ -36,7 +37,7 @@ if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
 }
-const role = /You are the (author|reviewer)/.exec(initial)?.[1] ?? 'unknown';
+const role = /You are the (author|reviewer|worker)/.exec(initial)?.[1] ?? 'unknown';
 const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
 if (existsSync(roleFile('fail'))) {
   process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
@@ -56,6 +57,7 @@ type Action =
   | { commit: { file: string; text: string; message: string } }
   | { submit: { inputs: string[]; note?: string } }
   | { ask: string }
+  | { done: string }
   | { checkout: string }
   | { sleep: number }
   | { permission: true }
@@ -112,6 +114,10 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`$ callboard submit → ${sh(bin, args)}`);
     } else if ('ask' in x) {
       log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
+    } else if ('done' in x) {
+      const file = join(profile!, `report-${process.pid}.md`);
+      writeFileSync(file, sub(x.done, replyRound));
+      log.push(`$ callboard done → ${sh(bin, ['done', '--task', taskId, '--note-file', file])}`);
     } else if ('checkout' in x) {
       sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
     } else if ('sleep' in x) {
@@ -144,7 +150,7 @@ async function onPrompt(prompt: string): Promise<void> {
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
   hook('UserPromptSubmit', { prompt });
   log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
-  agentName ||= /review-exchange name is ([\w.-]+)\./.exec(prompt)?.[1] ?? '';
+  agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(prompt)?.[1] ?? '';
   branch ||= /Branch: (\S+) \(base/.exec(prompt)?.[1] ?? '';
   taskId ||= /Callboard task (\S+) /.exec(prompt)?.[1] ?? '';
   draw('✻ Working… (esc to interrupt)');

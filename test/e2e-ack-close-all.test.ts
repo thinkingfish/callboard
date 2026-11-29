@@ -58,7 +58,7 @@ test('ack and close several tasks: an ineligible one gets its own error line and
 
   // close: the unconverged task is refused on its own; the others close.
   assert.match(e.cbRaw({}, 'close', 'demo.2', 'demo.3', '--abandon', '--reason', 'x').out, /--abandon closes one task at a time/);
-  assert.match(e.cbRaw({}, 'close', '--all', '--abandon', '--reason', 'x').out, /close --all closes only converged tasks/);
+  assert.match(e.cbRaw({}, 'close', '--all', '--abandon', '--reason', 'x').out, /close --all closes only converged or finished tasks/);
   assert.match(e.cbRaw({}, 'close', 'demo.2', '--client', 'acme').out, /--client and --initiative go with --all/);
   assert.match(e.cbRaw({}, 'close', 'demo.2', '--all').out, /name tasks or pass --all, not both/);
   const c = e.cbRaw({}, 'close', 'demo.2', 'demo.1', 'demo.3');
@@ -87,12 +87,12 @@ test('--all with --client and --initiative across two clients; attention suggest
   e.cb('tick');
 
   const att = e.cb('attention');
-  assert.equal((att.match(/\[done\]/g) ?? []).length, 3);
+  assert.equal((att.match(/\[converged\]/g) ?? []).length, 3);
   assert.match(att, /→ callboard ack demo\.2, or all 3 at once: callboard ack --all\n/);
   assert.match(e.cb('attention', '--client', 'acme'), /→ callboard ack demo\.3, or all 2 at once: callboard ack --all --client acme\n/);
   const beta = e.cb('attention', '--client', 'beta');
   assert.match(beta, /→ callboard ack other\.1\n/);
-  assert.doesNotMatch(beta, /--all/, 'one [done] item: no --all suggestion');
+  assert.doesNotMatch(beta, /--all/, 'one [converged] item: no --all suggestion');
 
   const acked = e.cb('ack', '--all', '--client', 'acme');
   assert.match(acked, /demo\.2: convergence at round 1 acknowledged/);
@@ -102,10 +102,10 @@ test('--all with --client and --initiative across two clients; attention suggest
   assert.deepEqual(rows<{ task_id: string }>(e, 'SELECT task_id FROM acks ORDER BY task_id').map((x) => x.task_id), ['demo.2', 'demo.3']);
   const none = e.cbRaw({}, 'ack', '--all', '--client', 'acme');
   assert.equal(none.status, 0);
-  assert.match(none.out, /nothing to acknowledge: no converged task in client acme is waiting for an ack/);
+  assert.match(none.out, /nothing to acknowledge: no converged or finished task in client acme is waiting for an ack/);
   assert.match(e.cbRaw({}, 'ack', '--all', '--initiative', 'nosuch').out, /no initiative nosuch/);
   assert.match(e.cb('ack', '--all', '--initiative', 'other'), /other\.1: convergence at round 1 acknowledged\nacknowledged 1 task\n$/);
-  assert.doesNotMatch(e.cb('attention'), /\[done\]/);
+  assert.doesNotMatch(e.cb('attention'), /\[converged\]/);
 
   // close --all --client beta closes only beta's converged task, never its unconverged one.
   const closed = e.cb('close', '--all', '--client', 'beta', '--yes');
@@ -113,7 +113,7 @@ test('--all with --client and --initiative across two clients; attention suggest
   assert.match(closed, /other\.1 closed as converged \(round 1 acknowledged\)\n/);
   assert.match(closed, /closed 1 task\n$/);
   assert.deepEqual(rows<{ id: string }>(e, 'SELECT id FROM tasks WHERE closed_at IS NOT NULL').map((x) => x.id), [o1]);
-  assert.match(e.cb('close', '--all', '--client', 'beta', '--yes'), /nothing to close: no open task in client beta has converged/);
+  assert.match(e.cb('close', '--all', '--client', 'beta', '--yes'), /nothing to close: no open task in client beta has converged or finished/);
 });
 
 const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);

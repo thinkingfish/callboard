@@ -68,6 +68,7 @@ export function stdinLines(): () => string | null {
 function predicted(p: PredictionRow): string {
   if (p.next === 'waiting-on-yao') return 'waiting on you';
   if (p.next === 'converged') return 'converged: nobody has a turn';
+  if (p.next === 'finished') return 'finished: the worker signalled done';
   return `${p.next} ${p.agent ?? '?'} under ${p.profile ?? '?'}`;
 }
 

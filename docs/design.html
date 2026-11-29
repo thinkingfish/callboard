@@ -246,7 +246,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 <section id="turns">
   <div class="col">
     <h2>Whose turn it is</h2>
-    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out.</p>
+    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out. A solo task (below) has its own three answers: the worker, finished, or waiting on you.</p>
   </div>
   <figure>
     <div class="diagram">
@@ -401,16 +401,17 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li><code>callboard release &lt;participant&gt;</code> clears it. A prompt typed before the release never holds, and a relaunched session starts without a hold.</li>
     </ul>
     <p>Codex reports a prompt only when the turn ends, the same moment the session turns idle. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
-    <h3>Finished tasks and pushes</h3>
-    <p>With delivery on, an exchange can converge without you. <code>callboard attention</code> lists that as news, after everything that needs a decision.</p>
+    <h3>Converged and finished tasks, and pushes</h3>
+    <p>With delivery on, an exchange can converge without you, and a solo task can finish. <code>callboard attention</code> lists that as news, after everything that needs a decision. Neither means the task is over: you still read it, acknowledge it, open a PR or check the chore, and close the task.</p>
     <ul>
-      <li>A <code>[done]</code> item for each converged task you have not acknowledged. It names the reviewer, the round and commit, how many reviewer rounds the exchange took, and your input: questions, verdicts, and relays.</li>
-      <li><code>callboard ack &lt;task&gt;</code> acknowledges the converged round. A task that reopens with a new <code>callboard submit</code> and converges again shows a new <code>[done]</code> item.</li>
+      <li>A <code>[converged]</code> item for each converged task you have not acknowledged. It names the reviewer, the round and commit, how many reviewer rounds the exchange took, and your input: questions, verdicts, and relays. (It was <code>[done]</code>; keys already pushed were carried over, so nothing is pushed twice.)</li>
+      <li>A <code>[finished]</code> item for each solo task whose worker signalled <code>done</code>, with the start of its report. <code>callboard report show &lt;task&gt;</code> prints the whole report.</li>
+      <li><code>callboard ack &lt;task&gt;</code> acknowledges the converged round or the report. A task that reopens with a new <code>callboard submit</code> and converges again shows a new <code>[converged]</code> item.</li>
       <li><code>callboard config set notify-command '&lt;command&gt;'</code> runs the command once for each new attention item, with a one-line summary as its last argument and in <code>CALLBOARD_NOTIFY_TEXT</code>, and the kind in <code>CALLBOARD_NOTIFY_KIND</code>. Items already listed when you set it are recorded as notified, not pushed. Pushed items are remembered across restarts.</li>
       <li>The command runs detached in its own process group. After <code>notify-timeout</code> seconds (default 30), that group is killed, including anything the command left running. A failure is logged as an event and never stops a pass. A <code>[decision]</code> summary leaves out the question's words.</li>
     </ul>
     <h3>Closing a task</h3>
-    <p><code>callboard close &lt;task&gt;</code> says a converged task is done. <code>--abandon --reason "&lt;text&gt;"</code> does the same for one that has not converged. Callboard records the outcome, the reason, and the time, acknowledges a converged task, and then shuts down what it started:</p>
+    <p><code>callboard close &lt;task&gt;</code> is the step that ends a converged or finished task. <code>--abandon --reason "&lt;text&gt;"</code> does the same for one that is neither. Callboard records the outcome (converged, finished, or abandoned), the reason, and the time, acknowledges the convergence or report, and then shuts down what it started:</p>
     <ul>
       <li><b>Sessions it launched.</b> Each one must pass the delivery checks above, or the whole close is refused and names the session. Callboard then pastes <code>/exit</code>, waits up to <code>close-grace</code> seconds (default 15) for a <code>SessionEnd</code> hook or a dead pane, and kills the tmux session. <code>--force</code> kills a session that fails the checks or does not exit in time. Without it, such a session is left running and listed as <code>[close-left]</code> in attention.</li>
       <li><b>Worktrees it created</b> under <code>.callboard-worktrees/</code>, removed with <code>git worktree remove</code> only when clean and the checked-out commit is pushed or merged into the task's base. Anything else is kept, with the reason. The branch is never deleted.</li>
@@ -505,6 +506,14 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>the source task has started fewer than <code>derive-limit</code> derived tasks (default 2).</li>
   </ul>
   <p>Otherwise the handoff waits in <code>attention</code>. <code>callboard derive accept D&lt;n&gt; --add-scope owner</code> starts it and lets the next one from that owner start by itself.</p>
+  <h3>Templates and solo tasks</h3>
+  <p>A task's shape comes from the template it is planned with. A template declares its roles: <code>pair</code> (built in) has an author and a reviewer, and <code>solo</code> (built in) has one worker. <code>callboard template set &lt;name&gt; --worker &lt;harness&gt;</code> saves another solo template, and <code>callboard template list</code> shows each template's roles and harnesses. Derived tasks are planned from <code>derive-template</code>, which may be <code>solo</code>.</p>
+  <p>A solo task is a chore with nothing to review, such as rebuilding skills-mcp from <code>origin/main</code> and installing it. <code>callboard plan &lt;task&gt; --template solo</code> plans the worker in its own worktree, <code>.callboard-worktrees/&lt;branch&gt;-worker</code>. It needs no review bridge and creates no thread. Planning, starting, profiles, launch confirmation, the delivery checks, the typed-prompt hold, idle turns, and <code>close</code> work as for any task. Once a session has started, the task keeps its shape: re-planning it with a pair template is refused.</p>
+  <ul>
+    <li>The worker is working until it runs <code>callboard ask</code> (the task waits on you, and your answer is delivered as for any question) or <code>callboard done --task &lt;task&gt; --note-file &lt;report&gt;</code>. The report says what it did, what it verified and how, what it did not do, and what you should check. Callboard accepts it only from that task's worker, and only if it is not empty and at most 64 KiB.</li>
+    <li>The briefing sets guardrails: never open a pull request or push to a branch someone else is using; ask before anything that leaves the machine (a push, a publish, a message); work only in its own worktree and leave your checkouts and their uncommitted changes alone; and never stop or kill processes the task did not start, such as running skills-mcp servers. A refresh installs the new binary and reports that sessions pick it up when they restart.</li>
+    <li>Callboard enforces what it controls: the worker's own worktree, no review prompts and no <code>submit</code> for a solo task, and <code>done</code> only from the worker. It does not block <code>git push</code>, since a push you approve through <code>ask</code> is allowed.</li>
+  </ul>
 </section>
 
 <section id="stored" class="col">
@@ -515,7 +524,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>each round's number, agent, role, verdict, commit, and sha256 hash;</li>
     <li>handoffs, with trigger, round, commit, the exact prompt sent, and the sent, read, and acted-on times;</li>
     <li>questions, predictions and your marks, derived-task proposals, and timestamped events;</li>
-    <li>acknowledged convergences, and which attention items were already pushed;</li>
+    <li>acknowledged convergences, solo workers' reports and their acknowledgement, and which attention items were already pushed;</li>
     <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree.</li>
   </ul>
   <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>

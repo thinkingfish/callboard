@@ -11,7 +11,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
-import { predict, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isTurn, predict, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
@@ -40,6 +40,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data);
+      else if (kind === 'done') ingestDone(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -147,10 +148,16 @@ function refuseClosed(task: TaskRow, what: string): void {
   if (task.closed_at) throw new Error(`${what} for ${task.id}, which is closed (${task.outcome}); callboard reopen ${task.id} first`);
 }
 
+/** A task planned from a solo template: it has a worker, no review, and no thread. */
+export function isSolo(db: DB, taskId: string): boolean {
+  return !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'worker'", taskId);
+}
+
 function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`submit names unknown task "${d['task']}"`);
   refuseClosed(task, 'submit');
+  if (isSolo(c.db, task.id)) throw new Error(`submit for ${task.id}, which is a solo task: nobody reviews it; its worker signals callboard done`);
   const by = resolveParticipant(c, task, d);
   if (by && (by.task_id !== task.id || by.role !== 'author')) {
     throw new Error(`submit for ${task.id} came from ${by.id}, which is not that task's author`);
@@ -207,6 +214,29 @@ function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
   refuseClosed(task, 'derive');
   const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d);
   c.out(`D${dv.id} ${dv.status}${dv.reason ? `: ${dv.reason}` : ` as ${dv.task_id}`}`);
+}
+
+/** A solo task's worker reports that the chore is done. */
+function ingestDone(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`done names unknown task "${d['task']}"`);
+  refuseClosed(task, 'done');
+  const by = resolveParticipant(c, task, d);
+  if (!by) throw new Error(`done for ${task.id} must come from that task's worker (pass --as <name>)`);
+  if (by.task_id !== task.id || by.role !== 'worker') throw new Error(`done for ${task.id} came from ${by.id}, which is not that task's worker`);
+  const text = String(d['text'] ?? '');
+  if (!text.trim()) throw new Error(`done for ${task.id} has an empty report`);
+  const size = Buffer.byteLength(text);
+  if (size > P.REPORT_LIMIT) throw new Error(`done for ${task.id} has a report of ${size} bytes; the limit is ${P.REPORT_LIMIT}`);
+  const r = run(c.db, 'INSERT INTO reports (task_id, by_participant, text, at) VALUES (?, ?, ?, ?)', task.id, by.id, text, String(d['at'] ?? now()));
+  logEvent(c.db, 'done', `R${r.lastId}: ${by.agent_name} signalled done (${size} bytes): ${reportSummary(text, 120)}`, { task: task.id, participant: by.id });
+  c.out(`report R${r.lastId} recorded for ${task.id}`);
+}
+
+/** A report's opening, on one line, for attention and the log. */
+export function reportSummary(text: string, max = 200): string {
+  const line = text.replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
@@ -485,14 +515,25 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
   }
 }
 
-export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[] } {
+export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean } {
+  const parts = q.participantsOf(c.db, task.id);
+  const solo = parts.some((p) => p.role === 'worker');
+  if (solo) {
+    // No review, so no bridge or thread is read.
+    const report = q.currentReport(c.db, task.id);
+    const prediction = predict({
+      solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at } : null,
+      rounds: [], author: null, reviewer: null, submission: null,
+      openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
+    });
+    return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo };
+  }
   const bridge = bridgeVersion(task.repo);
   const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
   for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
     const r = rounds.find((x) => x.n === o.n);
     if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
   }
-  const parts = q.participantsOf(c.db, task.id);
   const sub = q.latestSubmission(c.db, task.id);
   const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
     'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
@@ -506,25 +547,26 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
     cap: task.cap ?? undefined,
   });
-  return { rounds, prediction, bridge, parts, submissions };
+  return { rounds, prediction, bridge, parts, submissions, solo };
 }
 
 function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number): void {
   const key = predictionKey(p);
   const last = q.lastPrediction(c.db, task.id);
   if (last && last.key === key) return;
-  const target = p.next === 'author' || p.next === 'reviewer' ? p.target : null;
+  const target = isTurn(p) ? p.target : null;
   const r = run(c.db, 'INSERT INTO predictions (task_id, at, rounds, next, agent, profile, reason, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     task.id, now(), rounds, p.next, target?.agentName ?? null, target?.profile ?? null, p.reason, key);
   c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
 }
 
 export function describePrediction(p: Prediction): string {
-  if (p.next === 'author' || p.next === 'reviewer') {
+  if (isTurn(p)) {
     const who = p.target ? `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})` : p.next;
     return p.trigger ? `${who}'s turn: ${p.reason}` : `${who} is working: ${p.reason}`;
   }
   if (p.next === 'converged') return `nobody, the review has converged: ${p.reason}`;
+  if (p.next === 'finished') return `nobody, the solo task is finished: ${p.reason}`;
   return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
 }
 
@@ -554,7 +596,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
 
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
-  if (p.next !== 'author' && p.next !== 'reviewer') return;
+  if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   if (existing) {
@@ -681,7 +723,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
   const openQ = q.openQuestions(c.db, task.id);
   for (const h of pending) {
     // A pending review handoff that the thread has moved past is obsolete.
-    const current = p.next === 'author' || p.next === 'reviewer' ? p.trigger : null;
+    const current = isTurn(p) ? p.trigger : null;
     if (h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
@@ -765,7 +807,7 @@ export { signatureProblem };
 export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;
-  if ((p.next !== 'author' && p.next !== 'reviewer') || !p.trigger || !p.target) return null;
+  if (!isTurn(p) || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
   const text = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
   return { to, text, trigger: p.trigger };

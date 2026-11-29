@@ -15,8 +15,8 @@ stays in shadow mode.
   about only once the step after it has happened.
   `callboard shadow prompt` prints the text Callboard would send, for your
   manual relay.
-- **Launch.** `callboard plan` previews a pair and starts nothing.
-  `callboard start` launches both roles in tmux under the client's bound
+- **Launch.** `callboard plan` previews the roles of a template and
+  starts nothing. `callboard start` launches every planned role in tmux under the client's bound
   profiles. Startup is confirmed from each harness's own records, and
   `callboard retry` relaunches one failed role.
 - **Delivery.** Off until you turn it on per initiative. Callboard then
@@ -27,18 +27,30 @@ stays in shadow mode.
   and `callboard attention` gathers what needs you, including each prompt
   due for your relay in shadow mode, followed by turns that have been idle
   longer than `idle-after` minutes. A task that converged is listed last
-  as a `[done]` item, with who converged, the round count, and whether you
-  had any input, until you run `callboard ack <task>`.
+  as a `[converged]` item (it was `[done]`, which overstated it: you
+  still read, ack, open a PR, merge, and close), with who converged, the
+  round count, and whether you had any input, until you run
+  `callboard ack <task>`.
   `callboard config set notify-command '<command>'` pushes each new item
   once, across watcher restarts, without pushing the backlog.
   `callboard handoff show` prints the exact prompt sent.
-- **Close.** `callboard close <task>` (or `--abandon --reason` for an
-  unconverged task) records the outcome, has each session Callboard
+- **Solo tasks.** `callboard plan <task> --template solo` plans one
+  worker and no reviewer, for a chore with nothing to review, such as
+  rebuilding and installing skills-mcp. It needs no bridge and creates no
+  thread. The worker signals `callboard done --task <task> --note-file
+  <report>`, or `callboard ask` first; attention then lists a
+  `[finished]` item that summarizes the report, and `callboard report
+  show <task>` prints it. `callboard template list` shows each template's
+  roles. The briefing forbids pull requests, unapproved pushes and
+  publishing, editing your other checkouts, and stopping processes the
+  task did not start.
+- **Close.** `callboard close <task>` (or `--abandon --reason` for a
+  task that has neither converged nor finished) records the outcome, has each session Callboard
   launched exit through `/exit`, and removes the worktrees it created when
   they are clean and pushed or merged. External sessions are left alone.
   A closed task stops ticking until `callboard reopen`.
 
-`npm run check` passes: typecheck plus 64 tests. The 31 end-to-end tests
+`npm run check` passes: typecheck plus 78 tests. The 39 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

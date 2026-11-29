@@ -18,7 +18,17 @@ export interface SubmissionRef {
   roundsBefore: number;
 }
 
+/** A worker's report (callboard done) that a reopen has not superseded. */
+export interface ReportRef {
+  id: number;
+  at: string;
+}
+
 export interface PredictInput {
+  /** A solo task: one worker, no review. Its shape follows from its planned roles. */
+  solo?: boolean;
+  worker?: Assigned | null;
+  report?: ReportRef | null;
   rounds: Round[];
   author: Assigned | null;
   reviewer: Assigned | null;
@@ -52,12 +62,18 @@ interface TurnFields {
   reason: string;
 }
 
-export type Turn = (TurnFields & { next: 'author' }) | (TurnFields & { next: 'reviewer' });
+export type Turn = (TurnFields & { next: 'author' }) | (TurnFields & { next: 'reviewer' }) | (TurnFields & { next: 'worker' });
 
 export type Prediction =
   | Turn
   | { next: 'converged'; round: Round; reason: string }
+  | { next: 'finished'; report: ReportRef; reason: string }
   | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string };
+
+/** Some participant has the turn: an author, a reviewer, or a solo task's worker. */
+export function isTurn(p: Prediction): p is Turn {
+  return p.next === 'author' || p.next === 'reviewer' || p.next === 'worker';
+}
 
 function hold(why: HoldWhy, round: Round | null, reason: string): Prediction {
   return { next: 'waiting-on-yao', why, round, reason };
@@ -134,7 +150,30 @@ export function exchangeRounds(rounds: Round[], submissions: SubmissionRef[], la
 
 const short = (sha: string) => sha.slice(0, 10);
 
+/**
+ * A solo task: the worker is working until it signals done (finished) or asks
+ * the developer (held on the question). There is no review and no thread.
+ */
+function predictSolo(input: PredictInput): Prediction {
+  if (input.openQuestions.length > 0) {
+    const q = input.openQuestions[0]!;
+    return hold('question', null, `question Q${q.id} is open: ${q.text}`);
+  }
+  if (input.report) return { next: 'finished', report: input.report, reason: `the worker signalled done with report R${input.report.id}` };
+  if (!input.worker) return hold('missing-role', null, 'no worker is assigned to do the chore');
+  return {
+    next: 'worker',
+    trigger: null,
+    kind: null,
+    target: input.worker,
+    round: null,
+    submission: null,
+    reason: 'no report yet; the worker is working',
+  };
+}
+
 export function predict(input: PredictInput): Prediction {
+  if (input.solo) return predictSolo(input);
   const { rounds, author, reviewer, submission } = input;
   const cap = input.cap ?? REVIEWER_ROUND_CAP;
   const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
@@ -255,7 +294,8 @@ export function predict(input: PredictInput): Prediction {
 
 /** Short stable key: a prediction is re-recorded only when this changes. */
 export function predictionKey(p: Prediction): string {
-  if (p.next === 'author' || p.next === 'reviewer') return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
+  if (isTurn(p)) return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
   if (p.next === 'converged') return `converged|${p.round.n}`;
+  if (p.next === 'finished') return `finished|R${p.report.id}`;
   return `yao|${p.why}|${p.round?.n ?? 0}`;
 }

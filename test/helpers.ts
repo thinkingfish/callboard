@@ -18,7 +18,7 @@ export interface Env {
   cb: (...args: string[]) => string;
   cbRaw: (env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
   cbIn: (input: string | undefined, env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
-  profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[] }) => string;
+  profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[]; worker?: unknown[] }) => string;
   git: (...args: string[]) => string;
   tickUntil: (pred: () => boolean, ms?: number) => void;
   sessions: () => string[];
@@ -68,6 +68,7 @@ export function setup(): Env {
       mkdirSync(p, { recursive: true });
       if (scripts.author) writeFileSync(join(p, 'author.script.json'), JSON.stringify(scripts.author));
       if (scripts.reviewer) writeFileSync(join(p, 'reviewer.script.json'), JSON.stringify(scripts.reviewer));
+      if (scripts.worker) writeFileSync(join(p, 'worker.script.json'), JSON.stringify(scripts.worker));
       return p;
     },
     tickUntil(pred, ms = 30000) {
