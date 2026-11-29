@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { run, one, type ParticipantRow } from '../src/store.ts';
+import { all, run, one, type ParticipantRow } from '../src/store.ts';
 import { releaseHold, tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
@@ -89,6 +89,31 @@ test('a turn that ends with a typed prompt is held in the pass that would have d
   tick(c);
   assert.equal(sent.length, 0);
   assert.equal(handoff(c).status, 'pending');
+});
+
+test('a turn whose input mixes a Callboard prompt with a typed one is held', () => {
+  const { c, sent } = world();
+  tick(c);
+  notify(['[callboard launch L1]\nYou are the reviewer ...', 'Wait, explain the retry budget first.']);
+  tick(c);
+  assert.equal(sent.length, 0, 'the unmarked message holds even though the turn also carries a nonce');
+  assert.ok(hold(c).typed_at);
+});
+
+test('a turn whose inputs all carry Callboard nonces, or that has no input, does not hold', () => {
+  const { c, sent } = world();
+  tick(c);
+  notify([]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null, 'no input message, nothing typed');
+  notify(['[callboard launch L1]\nYou are the reviewer ...', '[callboard shadow relay]\nReview request ...']);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  assert.equal(sent.length, 1);
+  // The stored event keeps only its fields and nonces, never the prompt or a derived flag.
+  for (const r of all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'codex'")) {
+    assert.deepEqual(Object.keys(JSON.parse(r.payload)).sort(), ['nonces', 'notification_type', 'transcript_path']);
+  }
 });
 
 test('a prompt from another Codex thread does not hold', () => {

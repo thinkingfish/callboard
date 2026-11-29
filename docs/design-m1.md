@@ -101,11 +101,14 @@ check passes. Check 3 covers that. Every prompt Callboard sends carries a
 nonce, `[callboard launch L<n>]` or `[callboard handoff H<n>]`, and a
 prompt you relay from `callboard shadow prompt` carries
 `[callboard shadow relay]`. When a session Callboard launched reports a
-prompt with none of them (Claude's `UserPromptSubmit`, or Codex notify's
-`agent-turn-complete`, whose `input-messages` are the turn's prompts),
-someone typed into it. Callboard records a hold on that participant: the
-time and the hook event it came from, never the prompt text. While the hold
-stands:
+prompt with none of them, someone typed into it. For Claude the prompt is
+`UserPromptSubmit`'s `prompt`. For Codex it is each of
+`agent-turn-complete`'s `input-messages`, judged one by one, because one
+turn can carry a Callboard prompt and a typed one together; a turn with no
+input messages holds nothing. The hook passes on only the nonces and
+whether some prompt lacked one, and the stored hook event keeps only its
+listed fields. Callboard records a hold on that participant: the time and
+the hook event it came from, never the prompt text. While the hold stands:
 
 - Handoffs to that participant stay pending. They are neither cancelled
   nor resent, and their note names the time and the release command.

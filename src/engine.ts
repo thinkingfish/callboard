@@ -66,7 +66,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
     name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
     JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces }),
   );
-  if (r.changes && launch) noteTypedPrompt(c, name, at, launch, event, session, nonces);
+  // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
+  const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
+  if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
 }
 
 /**
@@ -79,14 +81,14 @@ function isPromptEvent(harness: string, event: string): boolean {
 }
 
 /**
- * Every prompt Callboard sends carries a nonce. A prompt without one means
+ * Every prompt Callboard sends carries a nonce. A hook event reporting a
+ * prompt without one (any one of a Codex turn's input messages) means
  * someone typed into the session, so hold delivery to it until the developer
  * releases it. This runs while the spool is ingested, before any delivery in
  * the same pass: Codex reports the prompt only when the turn ends, which is
  * also when the session turns idle.
  */
-function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, nonces: string[]): void {
-  if (nonces.length) return;
+function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
   // A hold belongs to the session that was typed into, not an older launch of the role.

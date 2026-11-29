@@ -149,15 +149,17 @@ function hookCommand(argv: string[]): void {
     } else {
       payload = JSON.parse(readFileSync(0, 'utf8') || '{}');
     }
-    let event: string, session: unknown, text = '';
+    let event: string, session: unknown;
+    let prompts: string[] = [];
     if (harness === 'codex') {
       event = String(payload['type'] ?? '');
       session = payload['thread-id'];
-      text = ((payload['input-messages'] as string[] | undefined) ?? []).join('\n');
+      const msgs = payload['input-messages'];
+      prompts = Array.isArray(msgs) ? msgs.map((m) => String(m)) : [];
     } else {
       event = String(payload['hook_event_name'] ?? '');
       session = payload['session_id'];
-      text = String(payload['prompt'] ?? '');
+      if (payload['prompt'] != null) prompts = [String(payload['prompt'])];
     }
     writeSpool('hook', {
       harness,
@@ -166,7 +168,10 @@ function hookCommand(argv: string[]): void {
       session_id: session ?? null,
       transcript_path: payload['transcript_path'] ?? null,
       notification_type: payload['notification_type'] ?? null,
-      nonces: extractNonces(text),
+      nonces: extractNonces(prompts.join('\n')),
+      // Judged per prompt: a Codex turn can carry a Callboard prompt and a
+      // typed one together. Only this flag leaves the hook, never the text.
+      typed: prompts.some((m) => m.trim() !== '' && extractNonces(m).length === 0),
     });
   } catch {
     /* ignore */
