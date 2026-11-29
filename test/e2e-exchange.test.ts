@@ -41,7 +41,7 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   assert.match(status, /review converged at round 3/);
   assert.match(status, /Goal of demo/);
   // The finished task is news until acknowledged.
-  assert.match(e.cb('attention'), /\[done\].*demo\.1[\s\S]*converged at round 3/);
+  assert.match(e.cb('attention'), /\[converged\].*demo\.1[\s\S]*converged at round 3/);
   e.cb('ack', task);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   // The exact prompt text is inspectable.

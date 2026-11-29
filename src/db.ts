@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at    TEXT NOT NULL,
   -- callboard close: a closed task stops ticking and is hidden from the views.
   closed_at     TEXT,
-  outcome       TEXT,               -- converged | abandoned
+  outcome       TEXT,               -- converged | finished | abandoned
   close_reason  TEXT,
   UNIQUE (repo, branch)
 );
@@ -95,14 +95,16 @@ CREATE TABLE IF NOT EXISTS verdict_overrides (
   PRIMARY KEY (task_id, n)
 );
 
--- One row per role assignment. status follows the launch lifecycle:
+-- One row per role assignment. A task planned from a pair template has an
+-- author and a reviewer; one planned from a solo template has a worker.
+-- status follows the launch lifecycle:
 -- planned -> launching -> running | failed | unconfirmed | ambiguous -> offline
 -- -> ended (callboard close ended its session; reopen plans it again).
 -- 'external' marks a session Callboard did not launch (shadow mode only).
 CREATE TABLE IF NOT EXISTS participants (
   id              TEXT PRIMARY KEY,
   task_id         TEXT NOT NULL REFERENCES tasks(id),
-  role            TEXT NOT NULL,                 -- author | reviewer
+  role            TEXT NOT NULL,                 -- author | reviewer | worker
   harness         TEXT NOT NULL,                 -- claude | codex | fake
   model           TEXT NOT NULL DEFAULT '',
   permission_mode TEXT NOT NULL DEFAULT '',
@@ -226,6 +228,20 @@ CREATE TABLE IF NOT EXISTS acks (
   PRIMARY KEY (task_id, round)
 );
 
+-- A solo task's worker signalled done (callboard done) with this report.
+-- The developer acknowledges it (ack, or close); a reopen supersedes it, so
+-- the task is worked on again until the next report.
+CREATE TABLE IF NOT EXISTS reports (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  by_participant TEXT NOT NULL REFERENCES participants(id),
+  text           TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  acked_at       TEXT,
+  acked_via      TEXT,             -- ack | close
+  superseded_at  TEXT
+);
+
 -- Attention items already pushed through notify-command, by item key, so a
 -- restarted watcher never pushes one twice. 'seeded' rows existed when the
 -- command was set and were deliberately not pushed.
@@ -242,7 +258,7 @@ CREATE TABLE IF NOT EXISTS predictions (
   task_id     TEXT NOT NULL REFERENCES tasks(id),
   at          TEXT NOT NULL,
   rounds      INTEGER NOT NULL,
-  next        TEXT NOT NULL,        -- author | reviewer | converged | waiting-on-yao
+  next        TEXT NOT NULL,        -- author | reviewer | worker | converged | finished | waiting-on-yao
   agent       TEXT,
   profile     TEXT,
   reason      TEXT NOT NULL,
@@ -275,7 +291,7 @@ CREATE TABLE IF NOT EXISTS hook_events (
   payload        TEXT NOT NULL
 );
 
--- Signals sent by agents (ask, submit) that failed validation.
+-- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   at         TEXT NOT NULL,
@@ -300,6 +316,10 @@ export function openDb(path: string): DB {
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
+  // The [done] attention kind is now [converged]: carry pushed keys over so
+  // nothing already pushed is pushed again under its new key.
+  db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
+  db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
   return db;
 }
 

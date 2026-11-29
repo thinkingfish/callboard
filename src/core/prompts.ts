@@ -12,7 +12,7 @@ export interface TaskCtx {
 }
 
 export interface PartCtx {
-  role: 'author' | 'reviewer';
+  role: 'author' | 'reviewer' | 'worker';
   agentName: string;
   worktree: string;
   context: string[];
@@ -27,7 +27,42 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
+/** Reports above this size are refused, by the done command and again when Callboard ingests the signal. */
+export const REPORT_LIMIT = 64 * 1024;
+
+/**
+ * A solo task's worker: the chore, how to signal done or ask, and the
+ * guardrails. Nobody reviews the work, so the report is what the developer
+ * reads.
+ */
+export function workerBriefing(t: TaskCtx, p: PartCtx): string {
+  return (
+    `You are the worker on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +
+    (t.goal ? `Initiative goal: ${t.goal}\n` : '') +
+    `Branch: ${t.branch} (base ${t.base}). Your worktree: ${p.worktree}\n` +
+    `Your Callboard name is ${p.agentName}. Pass --as ${p.agentName} to callboard done and callboard ask.\n` +
+    (p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '') +
+    `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
+    (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+    `\nWhen you are done, write a report to a file and run:\n` +
+    `  callboard done --task ${t.taskId} --note-file <file>\n` +
+    `The report states what you did, what you verified and how, what you did not do, and anything the developer should check. ` +
+    `It must not be empty, and it is limited to ${REPORT_LIMIT / 1024} KiB. After signalling done, stop: the developer reads the report and closes the task.\n` +
+    `If you need the developer's judgment or permission, run:\n` +
+    `  callboard ask --task ${t.taskId} "<your question>"\n` +
+    `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
+    `\nGuardrails:\n` +
+    `- Never open a pull request, and never push to a branch someone else is using.\n` +
+    `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n` +
+    `- Work in your own worktree, ${p.worktree}. The developer's other checkouts are theirs: do not edit them, and leave their uncommitted changes alone.\n` +
+    `- Do not stop or kill processes this task did not start. Processes already running, such as servers other sessions use, belong to those sessions: ` +
+    `install what the chore asks for, and say in the report when they pick it up (for example, when those sessions restart).\n` +
+    `- There is no review: do not run callboard submit or callboard derive.`
+  );
+}
+
 export function briefing(t: TaskCtx, p: PartCtx): string {
+  if (p.role === 'worker') return workerBriefing(t, p);
   const head =
     `You are the ${p.role} on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +
     (t.goal ? `Initiative goal: ${t.goal}\n` : '') +

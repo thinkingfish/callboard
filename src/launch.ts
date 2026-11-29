@@ -1,7 +1,7 @@
 // Launch plans, the explicit Start, and single-role retry.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type TaskRow, type LaunchRow, all, one, q, run } from './store.ts';
@@ -18,30 +18,82 @@ export interface RoleSpec {
   permission: string;
 }
 
+export type Role = 'author' | 'reviewer' | 'worker';
+
+/**
+ * A template declares its roles. A pair template has an author and a
+ * reviewer, who exchange review rounds; a solo template has one worker, who
+ * does a chore with no review. A task's shape follows from the roles it was
+ * planned with.
+ */
 export interface Template {
-  author: RoleSpec;
-  reviewer: RoleSpec;
+  author?: RoleSpec;
+  reviewer?: RoleSpec;
+  worker?: RoleSpec;
 }
 
-const DEFAULT_TEMPLATE: Template = {
-  author: { harness: 'claude', model: '', permission: '' },
-  reviewer: { harness: 'codex', model: '', permission: '' },
+export type Shape = 'pair' | 'solo';
+
+export const SHAPE_ROLES: Record<Shape, Role[]> = { pair: ['author', 'reviewer'], solo: ['worker'] };
+
+export const BUILTIN_TEMPLATES: Record<string, Template> = {
+  pair: {
+    author: { harness: 'claude', model: '', permission: '' },
+    reviewer: { harness: 'codex', model: '', permission: '' },
+  },
+  solo: {
+    worker: { harness: 'claude', model: '', permission: '' },
+  },
 };
+
+export function shapeOf(t: Template): Shape {
+  return t.worker ? 'solo' : 'pair';
+}
 
 export function getTemplate(db: DB, name: string): Template {
   const raw = getSetting(db, `template:${name}`, '');
   if (!raw) {
-    if (name === 'pair') return DEFAULT_TEMPLATE;
+    const builtin = BUILTIN_TEMPLATES[name];
+    if (builtin) return builtin;
     throw new Error(`no template named ${name}`);
   }
   return JSON.parse(raw) as Template;
 }
 
 export function saveTemplate(db: DB, name: string, t: Template): void {
-  for (const r of [t.author, t.reviewer]) {
-    if (!HARNESSES.includes(r.harness)) throw new Error(`unknown harness ${r.harness}`);
+  const shape = shapeOf(t);
+  const roles = SHAPE_ROLES[shape];
+  const extra = (Object.keys(t) as Role[]).filter((r) => t[r] && !roles.includes(r));
+  if (extra.length) throw new Error(`a template has either a worker, or an author and a reviewer; not ${(Object.keys(t) as Role[]).filter((r) => t[r]).join(' and ')}`);
+  for (const r of roles) {
+    const spec = t[r];
+    if (!spec) throw new Error(`a ${shape} template needs a ${r}`);
+    if (!HARNESSES.includes(spec.harness)) throw new Error(`unknown harness ${spec.harness}`);
+  }
+  const builtin = BUILTIN_TEMPLATES[name];
+  if (builtin && shapeOf(builtin) !== shape) {
+    throw new Error(`template ${name} is built in as a ${shapeOf(builtin)} template; give a ${shape} template another name`);
   }
   setSetting(db, `template:${name}`, JSON.stringify(t));
+}
+
+/** Every template: the built-in ones (as saved over, if they were) and the saved ones, by name. */
+export function listTemplates(db: DB): { name: string; template: Template; builtin: boolean; saved: boolean }[] {
+  const saved = new Map(all<{ key: string; value: string }>(db, "SELECT key, value FROM settings WHERE key LIKE 'template:%'")
+    .map((r) => [r.key.slice('template:'.length), JSON.parse(r.value) as Template] as const));
+  const names = [...new Set([...Object.keys(BUILTIN_TEMPLATES), ...[...saved.keys()].sort()])];
+  return names.map((name) => ({
+    name, template: saved.get(name) ?? BUILTIN_TEMPLATES[name]!, builtin: name in BUILTIN_TEMPLATES, saved: saved.has(name),
+  }));
+}
+
+/** One line per role: "author claude, reviewer codex (model m)". */
+export function describeTemplate(t: Template): string {
+  return SHAPE_ROLES[shapeOf(t)].map((r) => {
+    const s = t[r]!;
+    const extra = [s.model && `model ${s.model}`, s.permission && `permission ${s.permission}`].filter(Boolean);
+    return `${r} ${s.harness}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+  }).join(', ');
 }
 
 function git(cwd: string, args: string[]): string {
@@ -96,41 +148,59 @@ export function checkProfile(db: DB, p: ParticipantRow): ProfileCheck {
 export interface PlanOpts {
   template?: string;
   swap?: boolean;
-  models?: Partial<Record<'author' | 'reviewer', string>>;
-  permissions?: Partial<Record<'author' | 'reviewer', string>>;
-  harness?: Partial<Record<'author' | 'reviewer', HarnessName>>;
-  context?: Partial<Record<'author' | 'reviewer', string[]>>;
+  models?: Partial<Record<Role, string>>;
+  permissions?: Partial<Record<Role, string>>;
+  harness?: Partial<Record<Role, HarnessName>>;
+  context?: Partial<Record<Role, string[]>>;
   authorWorktree?: string;
   /** Plan only these roles; the others are left as they are, or absent. */
   roles?: Role[];
 }
-
-type Role = 'author' | 'reviewer';
 
 /** Creates or updates planned participants. Starts zero sessions. */
 export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   const ini = q.initiative(db, task.initiative_id)!;
-  const t = getTemplate(db, o.template ?? 'pair');
-  const roles: Record<'author' | 'reviewer', RoleSpec> = o.swap
-    ? { author: { ...t.reviewer }, reviewer: { ...t.author } }
-    : { author: { ...t.author }, reviewer: { ...t.reviewer } };
+  const name = o.template ?? 'pair';
+  const t = getTemplate(db, name);
+  const shape = shapeOf(t);
+  const shapeRoles = SHAPE_ROLES[shape];
+  if (o.swap && shape !== 'pair') throw new Error(`--swap exchanges the author and the reviewer; template ${name} has only a worker`);
+  for (const r of o.roles ?? []) {
+    if (!shapeRoles.includes(r)) throw new Error(`template ${name} has no ${r}; its roles: ${shapeRoles.join(', ')}`);
+  }
+  const roles: Partial<Record<Role, RoleSpec>> = o.swap
+    ? { author: { ...t.reviewer! }, reviewer: { ...t.author! } }
+    : Object.fromEntries(shapeRoles.map((r) => [r, { ...t[r]! }]));
+  // Participants of the other shape: replaced while none has a session (or a report), refused after.
+  const others = q.participantsOf(db, task.id).filter((p) => !shapeRoles.includes(p.role));
+  const started = others.filter((p) => p.status === 'external' || q.latestLaunch(db, p.id) || one(db, 'SELECT 1 FROM reports WHERE by_participant = ?', p.id));
+  if (started.length) {
+    throw new Error(`${task.id} already has ${started.map((p) => `${p.id} (${p.status})`).join(', ')}, which a ${shape} template has no role for; ` +
+      `a task keeps its shape once a session has started. Plan it with a ${shape === 'solo' ? 'pair' : 'solo'} template, or close it and add a new task`);
+  }
   const slug = task.branch.replaceAll('/', '-');
   const root = repoRoot(task.repo);
   tx(db, () => {
-    for (const role of o.roles ?? (['author', 'reviewer'] as const)) {
+    for (const p of others) {
+      run(db, 'DELETE FROM handoffs WHERE to_participant = ?', p.id);
+      run(db, 'DELETE FROM participants WHERE id = ?', p.id);
+      logEvent(db, 'unplan', `${p.id} removed: template ${name} is ${shape}`, { task: task.id });
+    }
+    for (const role of o.roles ?? shapeRoles) {
       const id = `${task.id}.${role}`;
       const existing = q.participant(db, id);
       // Keep a live, pending, or external participant as it is.
       if (existing && !['planned', 'failed'].includes(existing.status)) continue;
-      const spec = roles[role];
+      const spec = roles[role]!;
       if (o.harness?.[role]) spec.harness = o.harness[role]!;
       if (o.models?.[role] !== undefined) spec.model = o.models[role]!;
       if (o.permissions?.[role] !== undefined) spec.permission = o.permissions[role]!;
       const prof = resolveProfile(db, ini.client, spec.harness);
       let worktree = join(root, '.callboard-worktrees', `${slug}-${role}`);
       if (role === 'author') worktree = o.authorWorktree ? resolve(o.authorWorktree) : (worktreeForBranch(task.repo, task.branch) ?? worktree);
+      // A worker always works in a worktree of its own: never in a checkout that already has the branch.
       const context = JSON.stringify((o.context?.[role] ?? (existing ? (JSON.parse(existing.context_json) as string[]) : [])).map((p) => resolve(p)));
       const agent = `${spec.harness}-${role}`;
       if (existing) {
@@ -144,7 +214,7 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
       }
     }
     const only = o.roles ? ` for the ${o.roles.join(' and ')} only` : '';
-    logEvent(db, 'plan', `launch plan${only} ${o.swap ? 'with roles swapped ' : ''}from template ${o.template ?? 'pair'}`, { task: task.id });
+    logEvent(db, 'plan', `launch plan${only} ${o.swap ? 'with roles swapped ' : ''}from template ${name} (${shape})`, { task: task.id });
   });
   return q.participantsOf(db, task.id);
 }
@@ -205,11 +275,43 @@ function ensureExclude(root: string): void {
 }
 
 /**
+ * An existing path is a solo worker's own worktree only if an earlier launch
+ * of this worker created it (recorded on the participant) and it is still a
+ * worktree of the task's repo with the task branch checked out. Another
+ * task's checkout (two branches can map to the same path, such as chore/x
+ * and chore-x), a checkout the developer made there, even on the task
+ * branch, or anything else is refused, with what is there instead.
+ */
+function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
+  const path = p.worktree;
+  const real = realpathSync(path);
+  let listed: string | null = null;
+  let branch: string | null = null;
+  let path0: string | null = null;
+  for (const line of git(task.repo, ['worktree', 'list', '--porcelain']).split('\n')) {
+    if (line.startsWith('worktree ')) path0 = line.slice(9);
+    else if (path0 && existsSync(path0) && realpathSync(path0) === real) {
+      listed = path0;
+      if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
+      else if (line === 'detached') branch = null;
+    }
+  }
+  const refuse = (what: string) => {
+    throw new Error(`the path already exists and ${what}; a worker works only in a worktree of its own on ${task.branch}. Move it away, or finish the task that uses it, then start again`);
+  };
+  if (!listed) refuse(`is not a worktree of ${task.repo}`);
+  if (branch !== task.branch) refuse(branch ? `has branch ${branch} checked out, not ${task.branch}` : `has a detached HEAD, not branch ${task.branch}`);
+  if (p.worktree_created !== 1) refuse(`has ${task.branch} checked out, but Callboard did not create it for ${p.id}`);
+}
+
+/**
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
 function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
   if (existsSync(p.worktree)) {
+    // A worker works only in its own worktree: never in whatever else sits at its path.
+    if (p.role === 'worker') checkWorkerWorktree(task, p);
     // Present before this launch. A record from an earlier launch stands.
     run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
     return;
@@ -224,7 +326,7 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
       return false;
     }
   })();
-  if (p.role === 'author') {
+  if (p.role !== 'reviewer') {
     if (hasBranch) git(task.repo, ['worktree', 'add', p.worktree, task.branch]);
     else git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, task.base]);
   } else {

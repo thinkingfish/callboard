@@ -65,6 +65,8 @@ agent that authors a change does not review it.
   hand work that has to continue in another repo or branch to a new task.
   Do not move your session there. The note and the named files are all
   the new task's author receives.
+- `callboard done --task <task> --note-file <report>`: a solo task's
+  worker reports that its chore is done. Solo tasks have no review.
 - `callboard ask --task <task> "<question>"`: raise a question that needs
   the developer's judgment. Callboard never infers one from prose. A
   reviewer's open questions for the author belong in the review round, not
