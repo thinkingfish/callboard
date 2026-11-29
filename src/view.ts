@@ -1,10 +1,12 @@
 // The status overview and the attention list.
 import type { DB } from './db.ts';
 import {
-  type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow,
+  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow,
   all, one, q,
 } from './store.ts';
+import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
+import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
@@ -59,6 +61,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
     out.push(`■ ${ini.name} [${ini.id}]  client ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
     out.push(`  Goal      ${ini.goal || '(not set)'}`);
     if (ini.progress) out.push(`  Progress  ${ini.progress} (noted ${ago(ini.progress_at)})`);
+    const scope = scopeOf(c.db, ini.id);
+    if (scope.length) out.push(`  Scope     ${scope.join(', ')} (derived tasks start without asking)`);
     for (const t of q.tasksOf(c.db, ini.id)) {
       let snap;
       try {
@@ -69,7 +73,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       }
       const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", t.id);
       const questions = q.openQuestions(c.db, t.id);
-      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (branch ${t.branch}${snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'})`);
+      const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
+      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}${from})`);
       out.push(`    Stage   ${stage(snap.rounds, snap.prediction)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.parts.length === 0) out.push('    (no participants assigned)');
@@ -105,6 +110,15 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
+    for (const d of all<DerivationRow>(c.db, "SELECT * FROM derivations WHERE source_task = ? AND status = 'proposed'", t.id)) {
+      const by = d.by_participant ? q.participant(c.db, d.by_participant) : undefined;
+      const widen = d.remote ? `; to also let the next one start by itself, add --add-scope owner (${ownerOf(d.remote)}) or --add-scope repo (${d.remote})` : '';
+      items.push({
+        kind: 'derive', initiative: t.ini_name, task: t.id, at: d.at,
+        text: `D${d.id}: ${by?.agent_name ?? 'the author'} hands work off to branch ${d.branch} in ${d.remote ?? d.repo}. Waiting because ${d.reason}.`,
+        action: `callboard derive accept D${d.id}${widen}; or callboard derive reject D${d.id}`,
+      });
+    }
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;

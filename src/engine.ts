@@ -16,6 +16,7 @@ import * as P from './core/prompts.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
+import { proposeDerivation } from './derive.ts';
 
 export interface Ctx {
   db: DB;
@@ -38,6 +39,7 @@ export function ingestSpool(c: Ctx): void {
       if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
+      else if (kind === 'derive') ingestDerive(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -134,6 +136,13 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   );
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)`, { task: task.id, participant: by?.id });
   c.out(`submission S${r.lastId} recorded for ${task.id}`);
+}
+
+function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`derive names unknown task "${d['task']}"`);
+  const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d);
+  c.out(`D${dv.id} ${dv.status}${dv.reason ? `: ${dv.reason}` : ` as ${dv.task_id}`}`);
 }
 
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {

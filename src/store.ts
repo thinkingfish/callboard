@@ -30,7 +30,26 @@ export interface TaskRow {
   origin: string;
   brief: string;
   cap: number | null;
+  derived_from: string | null;
   created_at: string;
+}
+
+export interface DerivationRow {
+  id: number;
+  at: string;
+  source_task: string;
+  by_participant: string | null;
+  repo: string;
+  remote: string | null;
+  branch: string;
+  base: string;
+  title: string;
+  note: string;
+  inputs_json: string;
+  status: 'proposed' | 'started' | 'rejected';
+  reason: string | null;
+  task_id: string | null;
+  resolved_at: string | null;
 }
 
 export interface ParticipantRow {

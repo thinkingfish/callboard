@@ -48,8 +48,38 @@ CREATE TABLE IF NOT EXISTS tasks (
   origin        TEXT NOT NULL DEFAULT '',
   brief         TEXT NOT NULL DEFAULT '',
   cap           INTEGER,            -- reviewer-round cap override set by the developer
+  derived_from  TEXT,               -- the task whose author handed this work off
   created_at    TEXT NOT NULL,
   UNIQUE (repo, branch)
+);
+
+-- Where an initiative may start derived tasks without asking: a remote owner
+-- ("github.com/iopsystems") or one repo ("github.com/iopsystems/skills-mcp").
+CREATE TABLE IF NOT EXISTS scope (
+  initiative_id TEXT NOT NULL REFERENCES initiatives(id),
+  pattern       TEXT NOT NULL,
+  PRIMARY KEY (initiative_id, pattern)
+);
+
+-- An author's request to continue its task's work in another repo or branch,
+-- in a new task with new sessions. The note and inputs are copied at request
+-- time and are all the new author receives from the old session.
+CREATE TABLE IF NOT EXISTS derivations (
+  id             INTEGER PRIMARY KEY,
+  at             TEXT NOT NULL,
+  source_task    TEXT NOT NULL REFERENCES tasks(id),
+  by_participant TEXT,
+  repo           TEXT NOT NULL,
+  remote         TEXT,              -- normalized origin, e.g. github.com/owner/name
+  branch         TEXT NOT NULL,
+  base           TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  note           TEXT NOT NULL,
+  inputs_json    TEXT NOT NULL DEFAULT '[]',
+  status         TEXT NOT NULL,     -- proposed | started | rejected
+  reason         TEXT,              -- why a proposal waits for the developer
+  task_id        TEXT,
+  resolved_at    TEXT
 );
 
 -- The developer's verdict for a reviewer round that carries none.
@@ -221,7 +251,14 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
+  addColumn(db, 'tasks', 'derived_from', 'TEXT');
   return db;
+}
+
+/** Brings a database created by an earlier version up to the current schema. */
+function addColumn(db: DB, table: string, column: string, decl: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
 }
 
 export function now(): string {

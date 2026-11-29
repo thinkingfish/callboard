@@ -185,6 +185,7 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `no evidence after an interrupted send: shown as uncertain, not resent` | 4 | 17 (restart) |
 | `template on two clients, reversed, partial second launch reuses its author` | 1 | 22 |
 | `one role alone: an external author is never launched; the reviewer starts by itself` | 1 | — |
+| `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
 | `fifth reviewer round without convergence stops and asks` | — | limits |
 | `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out) | shadow | rollout test |

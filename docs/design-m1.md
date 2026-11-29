@@ -152,6 +152,37 @@ predictions.
 - **Tasks.** A task is one branch and its thread. Task IDs are
   `<initiative>.<n>`.
 
+## Derived tasks (decided with Yao)
+
+Work sometimes has to continue in another repo, for example an upstream
+crate, or a skills-mcp change that came out of Callboard work. A session
+does not move there: its worktree and its harness permissions were fixed
+at launch. The author hands the work off instead:
+
+```sh
+callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...
+```
+
+- **What carries over.** Only the note and the named files, copied when
+  the author runs `derive`, at most 64 KiB. They become the new task's
+  brief. Nothing else from the old session reaches the new one.
+- **Who may hand off.** Only the source task's author. One branch is one
+  task; a second handoff to the same branch is rejected.
+- **Scope.** Each initiative has a list of remote owners and repos:
+  `callboard initiative scope <id> add github.com/<owner>[/<repo>]`.
+  `initiative add` seeds it with the owner of each initiative repo, and
+  every repo already used by one of the initiative's tasks is in scope too.
+  The derived task joins the source task's initiative, so it keeps the
+  same client and profiles.
+- **When Callboard starts it.** In scope, with delivery on, and fewer than
+  `derive-limit` (default 2) derived tasks already started from that source
+  task: Callboard creates the task, plans it from `derive-template`
+  (default `pair`), and starts both roles.
+- **Otherwise it asks.** The proposal waits in `attention`.
+  `callboard derive accept D<n>` starts it, and `--add-scope owner|repo`
+  also adds the target's owner or repo to the scope so the next one starts
+  by itself. `callboard derive reject D<n>` declines it.
+
 ## Pauses, caps, and signatures
 
 - **Open questions.** An open question holds the task's pending handoffs.

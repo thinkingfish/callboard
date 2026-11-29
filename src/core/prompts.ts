@@ -43,6 +43,9 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
       `When review findings arrive, Callboard will prompt you here. Answer them with git review-note --role author --replies-to <round>.\n` +
+      `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
+      `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
+      `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
       SIGNALS(t)
     );
   }
@@ -132,5 +135,26 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
     `Continue the work that was waiting on this answer.`
+  );
+}
+
+export interface DerivedFrom {
+  taskId: string;
+  repo: string;
+  branch: string;
+  by: string;
+}
+
+/** The brief of a derived task: the handoff note and inputs, nothing else. */
+export function derivedBrief(src: DerivedFrom, note: string, inputs: { path: string; text: string }[]): string {
+  const files = inputs.length
+    ? `\nFiles the author named for you, copied when this task was created:\n` +
+      inputs.map((i) => `\n--- ${i.path} ---\n${i.text.endsWith('\n') ? i.text : `${i.text}\n`}`).join('')
+    : '';
+  return (
+    `This task continues work from Callboard task ${src.taskId} (${src.repo}, branch ${src.branch}). ` +
+    `Its author, ${src.by}, wrote this handoff note:\n\n${note.trim()}\n` +
+    files +
+    `\nNothing else from that session carries over. If the note leaves out something you need, ask the developer with callboard ask.`
   );
 }

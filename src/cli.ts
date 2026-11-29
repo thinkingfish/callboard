@@ -5,13 +5,14 @@ import { join, resolve } from 'node:path';
 import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { all, one, q, run, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
+import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, eventState, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { attentionText, statusText } from './view.ts';
 import { bridgeVersion } from './core/thread.ts';
+import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -21,10 +22,13 @@ Setup
   initiative add <id> --client C --name N [--goal G] [--repo PATH]
   initiative archive|reopen <id>
   initiative progress <id> "<text>"
+  initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
+                                        e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
   task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F]
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
-  config set launch-timeout <seconds> | config show
+  config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
+  config show
 
 Sessions
   plan <task> [--template T] [--swap] [--author-model M] [--reviewer-model M] [--author-permission P]
@@ -41,6 +45,8 @@ Sessions
 Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
   ask --task T "<question>" [--as NAME]
+  derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
+                                        hand work off to a new task in another repo or branch
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
@@ -49,6 +55,7 @@ Decisions
   cap <task> <n>                        raise the reviewer-round cap for a task
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
+  derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Views
   status [--all] [--client C]           every initiative and participant
@@ -186,6 +193,26 @@ function main(argv: string[]): void {
     return;
   }
 
+  if (cmd === 'derive' && !['list', 'accept', 'reject'].includes(rest[0] ?? '')) {
+    const a = args(rest, {
+      task: { type: 'string' }, repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' },
+      note: { type: 'string' }, 'note-file': { type: 'string' }, input: { type: 'string', multiple: true }, as: { type: 'string' },
+    });
+    if (!a.values.task || !a.values.repo || !a.values.branch) die('derive needs --task, --repo, and --branch');
+    const note = a.values['note-file'] ? readFileSync(a.values['note-file'], 'utf8') : (a.values.note ?? '');
+    if (!note.trim()) die('derive needs --note or --note-file: the note and inputs are all the new author receives');
+    // Inputs are copied now, so the new author reads what this author meant.
+    const inputs = (a.values.input ?? []).map((p) => ({ path: p, text: readFileSync(resolve(p), 'utf8') }));
+    const size = Buffer.byteLength(note) + inputs.reduce((n, i) => n + Buffer.byteLength(i.text), 0);
+    if (size > HANDOFF_LIMIT) die(`the note and inputs are ${size} bytes; the limit is ${HANDOFF_LIMIT}. Name fewer or smaller files.`);
+    writeSpool('derive', {
+      task: a.values.task, repo: resolve(expandHome(a.values.repo)), branch: a.values.branch, base: a.values.base ?? '', title: a.values.title ?? '',
+      note, inputs, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null,
+    });
+    process.stdout.write(`handoff to ${a.values.branch} in ${a.values.repo} queued for ${a.values.task}. Callboard starts it when the repo is in scope and asks the developer otherwise. Keep working on ${a.values.task}.\n`);
+    return;
+  }
+
   const db = openDb(dbPath());
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
@@ -217,9 +244,17 @@ function main(argv: string[]): void {
         if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
         tx(db, () => {
           run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', now());
-          for (const r of a.values.repo ?? []) run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, repoRoot(resolve(r)));
+          for (const r of a.values.repo ?? []) {
+            const root = repoRoot(resolve(r));
+            run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, root);
+            // The owner of an initiative repo is in scope: its other repos are the same organization.
+            const remote = remoteOf(root);
+            if (remote) addScope(db, id, ownerOf(remote));
+          }
         });
         say(`initiative ${id} added (shadow mode: Callboard predicts but does not deliver)`);
+        const sc = scopeOf(db, id);
+        say(`scope for derived tasks: ${sc.length ? sc.join(', ') : 'only the initiative repos'} (change with: callboard initiative scope ${id} add|rm ...)`);
         return;
       }
       if (sub === 'archive' || sub === 'reopen') {
@@ -232,7 +267,23 @@ function main(argv: string[]): void {
         say('progress noted');
         return;
       }
-      die('usage: initiative add|archive|reopen|progress');
+      if (sub === 'scope') {
+        if (!q.initiative(db, id)) die(`no initiative ${id}`);
+        const [op, raw] = rest.slice(2);
+        if (op === 'add' || op === 'rm') {
+          const pattern = normalizePattern(raw ?? '');
+          if (!pattern) die('scope entries look like github.com/<owner> or github.com/<owner>/<repo>');
+          if (op === 'add') addScope(db, id, pattern);
+          else {
+            run(db, 'DELETE FROM scope WHERE initiative_id = ? AND pattern = ?', id, pattern);
+            logEvent(db, 'scope', `${pattern} removed from the scope of ${id}`);
+          }
+        } else if (op) die('usage: initiative scope <id> [add|rm <owner-or-repo>]');
+        const repos = all<{ path: string }>(db, 'SELECT path FROM repos WHERE initiative_id = ? ORDER BY path', id).map((r) => r.path);
+        say(`scope of ${id}: ${[...scopeOf(db, id), ...repos].join(', ') || '(empty)'}`);
+        return;
+      }
+      die('usage: initiative add|archive|reopen|progress|scope');
     }
     case 'delivery': {
       const [mode, id] = rest;
@@ -278,12 +329,24 @@ function main(argv: string[]): void {
         say(`launch timeout ${value}s`);
         return;
       }
+      if (sub === 'set' && key === 'derive-limit' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
+        setSetting(db, 'derive_limit', value);
+        say(`each task may start ${value} derived task(s) without asking`);
+        return;
+      }
+      if (sub === 'set' && key === 'derive-template' && value) {
+        getTemplate(db, value);
+        setSetting(db, 'derive_template', value);
+        say(`derived tasks are planned from template ${value}`);
+        return;
+      }
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
+        say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die('usage: config set launch-timeout <seconds> | config show');
+      die('usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | config show');
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -455,6 +518,35 @@ function main(argv: string[]): void {
         'SELECT * FROM (SELECT * FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id', task, Number(a.values.n ?? 40));
       for (const r of rows) say(`${r.at}  ${r.kind.padEnd(20)} ${r.detail}`);
       return;
+    }
+    case 'derive': {
+      const [sub, x] = rest;
+      if (sub === 'list') {
+        const a = args(rest.slice(1), { client: { type: 'string' } });
+        const rows = all<DerivationRow & { client: string }>(db,
+          `SELECT d.*, i.client FROM derivations d JOIN tasks t ON t.id = d.source_task JOIN initiatives i ON i.id = t.initiative_id
+           ${a.values.client ? 'WHERE i.client = ?' : ''} ORDER BY d.id`, ...(a.values.client ? [a.values.client] : []));
+        for (const d of rows) say(`D${d.id} ${d.at} ${d.source_task} → ${d.branch} in ${d.remote ?? d.repo}: ${d.status}${d.task_id ? ` as ${d.task_id}` : ''}${d.reason ? ` (${d.reason})` : ''}`);
+        if (!rows.length) say('no derived tasks');
+        return;
+      }
+      const id = idNum(x, 'D');
+      if (sub === 'accept') {
+        const a = args(rest.slice(2), { 'add-scope': { type: 'string' } });
+        const widen = a.values['add-scope'];
+        if (widen !== undefined && widen !== 'owner' && widen !== 'repo') die('--add-scope takes owner or repo');
+        // No tick lock, as with start: a tick never touches a proposed derivation.
+        const dv = acceptDerivation(c, id, widen);
+        say(`D${id} started as ${dv.task_id}`);
+        return;
+      }
+      if (sub === 'reject') {
+        const a = args(rest.slice(2), { reason: { type: 'string' } });
+        rejectDerivation(db, id, a.values.reason ?? '');
+        say(`D${id} rejected`);
+        return;
+      }
+      die('usage: derive list | derive accept D<id> [--add-scope owner|repo] | derive reject D<id>');
     }
     case 'shadow': {
       const [sub] = rest;
