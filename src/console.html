@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Callboard Console</title>
+<link rel="icon" href="data:,">
+<style>
+/* A full-height terminal board in the manner of vim windows: tabline, side-by-side panes, statusline, command line.
+   Deliberately one dark terminal look, as in docs/board-mock.html. Everything is inline: the page loads nothing else. */
+:root {
+  --bg: #0f1216;
+  --pane: #151a20;
+  --fg: #d5dae1;
+  --dim: #7d8794;
+  --line: #2a313b;
+  --focus: #8fb4ff;
+  --go: #7fd08a;
+  --hold: #f0b45a;
+  --bad: #f07a6b;
+  --sel: #1f2a3a;
+  --well: #0b0e12;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 12px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+  box-sizing: border-box;
+}
+.app { height: 100%; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+
+.tabline { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
+.tab[aria-selected="true"] { background: var(--sel); color: var(--fg); font-weight: 600; }
+.tab:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; overflow-wrap: anywhere; }
+.crumbs b { color: var(--fg); font-weight: 600; }
+
+.panes { flex: 1; display: flex; min-height: 0; border: 1px solid var(--line); }
+.pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--pane); border-right: 1px solid var(--line); cursor: pointer; }
+.pane:last-child { border-right: 0; }
+.pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
+.pane.only { flex: 1 1 100%; }
+.pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.pane.focus .pane-title { background: var(--sel); }
+.pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.pane-body { padding: 8px 10px; overflow: auto; flex: 1; min-height: 0; cursor: auto; }
+.empty { color: var(--dim); padding: 12px; }
+pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+.row { display: flex; gap: 8px; }
+.row + .row { margin-top: 2px; }
+.k { color: var(--dim); min-width: 7.5ch; flex: none; }
+.v { min-width: 0; overflow-wrap: anywhere; }
+.go { color: var(--go); }
+.hold { color: var(--hold); }
+.bad { color: var(--bad); }
+.dim { color: var(--dim); }
+.fx { color: var(--focus); }
+.sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
+.h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
+.warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
+.clickable { cursor: pointer; }
+.clickable:hover .v { text-decoration: underline dotted; }
+.body { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 4px 0 6px; max-height: 24em; overflow: auto; }
+.say { display: flex; gap: 6px; margin-top: 8px; }
+.say input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 6px; }
+.say input:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
+.held { margin-top: 6px; color: var(--hold); }
+button.small { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
+.screen { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
+a { color: var(--focus); }
+
+.status { display: flex; flex-wrap: wrap; background: var(--sel); }
+.status span { padding: 2px 10px; white-space: nowrap; }
+.status .mode { background: var(--focus); color: var(--bg); font-weight: 700; }
+.status .mode.insert { background: var(--go); }
+.status .mode.command { background: var(--hold); }
+.status .fill { flex: 1; }
+.cmd { min-height: 1.45em; color: var(--fg); }
+.cmd input { width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); background: none; border: 0; padding: 0; outline: none; }
+.cmd pre { max-height: 30vh; overflow: auto; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 8px; margin-top: 4px; }
+
+.keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.keys button { font: inherit; font-size: 12px; background: var(--pane); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+.keys button:hover { border-color: var(--focus); }
+.keys button:focus-visible { outline: 1px solid var(--focus); }
+.keys kbd { font: inherit; color: var(--focus); font-weight: 700; }
+
+.help { position: absolute; inset: 8% 10% auto 10%; max-width: 720px; max-height: 80vh; overflow: auto; margin: 0 auto; background: var(--pane); border: 1px solid var(--focus); padding: 12px 16px; z-index: 5; }
+.help h2 { margin: 0 0 8px; font-size: 13px; }
+.help table { border-collapse: collapse; width: 100%; }
+.help td { padding: 2px 8px 2px 0; vertical-align: top; }
+.help td:first-child { color: var(--focus); white-space: nowrap; width: 12ch; }
+
+@media (max-width: 700px) {
+  .panes { flex-direction: column; overflow: auto; }
+  .pane { border-right: 0; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+  .pane-body { max-height: 50vh; }
+  .crumbs { margin-left: 0; width: 100%; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="tabline" role="tablist" aria-label="Mode">
+    <button class="tab" role="tab" data-mode="streams">workstreams</button>
+    <button class="tab" role="tab" data-mode="attention">attention</button>
+    <button class="tab" role="tab" data-mode="repos">repositories</button>
+    <span class="crumbs" id="crumbs"></span>
+  </div>
+  <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
+  <div class="status" id="status"></div>
+  <div class="cmd" id="cmd" aria-live="polite"></div>
+  <div class="keys" aria-label="Keys">
+    <button data-key="h"><kbd>h</kbd> left</button>
+    <button data-key="l"><kbd>l</kbd> right</button>
+    <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
+    <button data-key="-"><kbd>-</kbd> zoom out</button>
+    <button data-key="o"><kbd>o</kbd> only</button>
+    <button data-key="Tab"><kbd>Tab</kbd> mode</button>
+    <button data-key="a"><kbd>a</kbd> act</button>
+    <button data-key="i"><kbd>i</kbd> type</button>
+    <button data-key=":"><kbd>:</kbd> command</button>
+    <button data-key="?"><kbd>?</kbd> keys</button>
+  </div>
+  <div class="help" id="help" hidden>
+    <h2>Keys</h2>
+    <table>
+      <tr><td>h l ← →</td><td>Move between panes; 1–9 jumps to a pane.</td></tr>
+      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
+      <tr><td>- Backspace</td><td>Zoom out one level.</td></tr>
+      <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
+      <tr><td>Tab</td><td>Cycle workstreams → attention → repositories.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach.</td></tr>
+      <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, so Callboard holds its handoffs to that session until you release it.</td></tr>
+      <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
+      <tr><td>?</td><td>This help. Esc closes it.</td></tr>
+    </table>
+    <h2 style="margin-top:12px">Commands</h2>
+    <table>
+      <tr><td>:attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
+      <tr><td>:streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td>:repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
+      <tr><td>:only</td><td>Show only the focused pane.</td></tr>
+      <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer).</td></tr>
+      <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
+      <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
+      <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
+      <tr><td>:ack [TASK]</td><td>You have seen that the task converged or finished.</td></tr>
+      <tr><td>:release [PARTICIPANT]</td><td>You are done typing into a session; Callboard may deliver to it again.</td></tr>
+      <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
+      <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
+      <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, done) are not available here.</td></tr>
+    </table>
+  </div>
+</div>
+<script>
+'use strict';
+// The page renders the board view model (src/board.ts) that the server pushes
+// over Server-Sent Events. Every piece of agent, thread, or session text goes
+// into the page as a text node, never as markup.
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+const $ = (id) => document.getElementById(id);
+
+let B = null;
+const S = {
+  mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
+  msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
+};
+const screens = {};
+const drafts = {};
+const expanded = new Set();
+
+// ---------------------------------------------------------------- DOM helpers
+
+function h(tag, props) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'data') Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  const kids = Array.prototype.slice.call(arguments, 2).flat(Infinity);
+  for (const kid of kids) {
+    if (kid === null || kid === undefined || kid === false || kid === '') continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const row = (k, v, tone, kTone) => h('div', { class: 'row' }, h('span', { class: `k ${kTone || ''}` }, k), h('span', { class: `v ${tone || ''}` }, v));
+const sep = () => h('hr', { class: 'sep' });
+const heading = (t) => h('div', { class: 'h' }, t);
+
+// ---------------------------------------------------------------- lookups
+
+const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
+const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
+const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
+const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', planned: '○', unplanned: '○', error: '✗' };
+const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', planned: 'dim', unplanned: 'dim', error: 'bad' };
+const whoTone = (w) => (w === 'you' ? 'hold' : w === 'converged' || w === 'finished' || w === 'nobody' ? 'dim' : 'fx');
+const sessTone = (s) => (s.external ? 'dim' : s.typed ? 'hold' : s.status !== 'running' ? (s.status === 'failed' || s.status === 'offline' ? 'bad' : 'dim') : s.state === 'permission' ? 'hold' : s.state === 'working' ? 'go' : '');
+const sessState = (s) => (s.external ? 'external' : s.status === 'running' ? s.state : s.status);
+function clock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ---------------------------------------------------------------- panes
+
+function taskRows(t) {
+  return t.thread.slice(-6).map((r) => row(r.label, r.text, '', r.tone));
+}
+
+function taskPane(t) {
+  return {
+    key: `task:${t.id}`, title: t.id, tag: `${t.template} · ${t.branch}`,
+    body: () => [
+      h('div', { class: 'dim' }, t.title),
+      sep(),
+      row('stage', t.stage),
+      row('next', t.next, whoTone(t.who)),
+      row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
+      t.sessions.length ? t.sessions.map((s) => row(s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · typed into, held') : ''])) : row('roles', 'none planned', 'dim'),
+      t.thread.length ? [sep(), taskRows(t)] : [],
+    ],
+    enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
+    act: () => (t.state === 'converged' || t.state === 'finished' ? startCmd(`ack ${t.id}`) : show(`the thread: ${t.peek}`, t.peek)),
+  };
+}
+
+function sessionPane(t, s) {
+  const body = () => {
+    const out = [
+      row('state', sessState(s), sessTone(s)),
+      row('doing', s.waiting || '—'),
+      row('session', s.line, 'dim'),
+      row('tmux', s.attach || 'not launched by Callboard', 'dim'),
+    ];
+    if (s.typed) {
+      out.push(h('div', { class: 'held' }, `● delivery held: you typed into this session at ${clock(s.typed.at)} (${s.typed.event})`,
+        h('button', { type: 'button', class: 'small', onclick: (e) => { e.stopPropagation(); runAction('release', [s.id]); } }, 'release')));
+    }
+    if (s.external) {
+      out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, 'external session: Callboard did not launch it, so there is no mirror. Talk to it where it runs.'));
+      return out;
+    }
+    if (s.ref) out.push(h('div', { class: 'screen' }, h('pre', { data: { screen: s.id } }, screens[s.id] !== undefined ? screens[s.id] : s.canType ? 'reading the screen…' : `no live session (${s.status})`)));
+    if (s.canType) {
+      const input = h('input', {
+        id: `say-${s.id}`, data: { say: s.id }, autocomplete: 'off', spellcheck: 'false',
+        placeholder: `message ${s.agent} (i to type, Enter sends, Esc leaves)`,
+        oninput: (e) => { drafts[s.id] = e.target.value; },
+        onfocus: () => { S.insert = true; renderStatus(); },
+        onblur: () => { S.insert = false; renderStatus(); },
+      });
+      input.value = drafts[s.id] || '';
+      out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input); } }, input));
+      if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, 'Sending types it in as if you typed in tmux; Callboard then holds its handoffs to this session until you release it.'));
+    }
+    return out;
+  };
+  return {
+    key: `session:${s.id}`, title: `${s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${s.profile || 'no profile'}`,
+    body, session: s,
+    act: () => {
+      if (s.typed) return startCmd(`release ${s.id}`);
+      if (s.attach) return show(`open the real terminal: ${s.attach}`, s.attach);
+      return say('external session: switch to it yourself');
+    },
+  };
+}
+
+function threadPane(t) {
+  return {
+    key: `thread:${t.id}`, title: `thread · ${t.branch}`, tag: t.stage,
+    body: () => [
+      row('next', t.next, whoTone(t.who)),
+      row('stage', t.stage, 'dim'),
+      sep(),
+      t.thread.length ? t.thread.map((r) => {
+        const k = `${t.id}:${r.label}`;
+        const line = h('div', { class: `row${r.body ? ' clickable' : ''}`, onclick: r.body ? (e) => { e.stopPropagation(); if (expanded.has(k)) expanded.delete(k); else expanded.add(k); renderPanes(); } : null },
+          h('span', { class: `k ${r.tone}` }, r.label), h('span', { class: 'v' }, r.text, r.body ? h('span', { class: 'dim' }, expanded.has(k) ? ' ▾' : ' ▸') : ''));
+        return r.body && expanded.has(k) ? [line, h('div', { class: 'body' }, h('pre', null, r.body))] : line;
+      }) : h('div', { class: 'dim' }, t.error || 'nothing yet: no submission, round, or question'),
+      sep(),
+      h('div', { class: 'dim' }, t.peek),
+    ],
+    act: () => show(`the whole thread: ${t.peek}`, t.peek),
+  };
+}
+
+function streamPane(s) {
+  return {
+    key: `stream:${s.id}`, title: s.id, tag: `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
+    body: () => [
+      h('div', { class: 'dim' }, s.name),
+      s.goal ? row('goal', s.goal, 'dim') : '',
+      s.progress ? row('progress', s.progress, 'dim') : '',
+      sep(),
+      s.tasks.length ? s.tasks.map((id) => {
+        const t = task(id);
+        return t ? row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [h('span', { class: whoTone(t.who) }, t.next)], '', STATE_TONE[t.state]) : '';
+      }) : h('div', { class: 'dim' }, 'no open tasks'),
+    ],
+    enter: () => { S.stream = s.id; S.level = 1; S.focus = 0; },
+    act: () => startCmd(`delivery ${s.delivery ? 'off' : 'on'} ${s.id}`),
+  };
+}
+
+function attentionPane(i) {
+  return {
+    key: `att:${i.key}`, title: `[${i.idle ? 'idle' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}`,
+    tone: i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : '',
+    body: () => [
+      h('div', { class: 'v' }, i.text),
+      sep(),
+      i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
+      row('cli', i.action, 'dim'),
+      sep(),
+      task(i.task) ? h('div', { class: 'dim' }, `⏎ opens ${i.task}`) : '',
+    ],
+    enter: task(i.task) ? () => openTask(i.task, 'streams') : null,
+    act: () => (i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+  };
+}
+
+function repoPane(r) {
+  return {
+    key: `repo:${r.key}`, title: r.key, tag: `${r.remote || 'no remote'} · ${r.bridge ? `bridge v${r.bridge}` : 'no bridge'}`,
+    body: () => [
+      h('div', { class: 'dim' }, r.path),
+      row('in', r.initiatives.join(', ') || '—', 'dim'),
+      row('bridge', r.bridge ? `format ${r.bridge}` : 'not installed: only solo tasks run here', r.bridge >= 3 ? '' : 'hold'),
+      r.primary.warning ? h('div', { class: 'warn' }, `⚠ ${r.primary.warning}`, h('pre', { class: 'dim' }, r.primary.paths.join('\n') + (r.primary.dirty > r.primary.paths.length ? `\n… ${r.primary.dirty - r.primary.paths.length} more` : ''))) : '',
+      r.primary.error ? row('primary', r.primary.error, 'bad') : row('primary', `${r.primary.branch || 'detached'}${r.primary.dirty ? '' : ', clean'}`, 'dim'),
+      heading(`tasks (${r.tasks.length})`),
+      r.tasks.length ? r.tasks.map((t) => row(`${GLYPH[t.state] || '·'} ${t.id}`, [t.branch, h('span', { class: 'dim' }, ` · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state])) : h('div', { class: 'dim' }, 'no open tasks'),
+      heading(`worktrees under .callboard-worktrees (${r.worktrees.length})`),
+      r.worktrees.length ? r.worktrees.map((w) => row(w.kind === 'in-use' ? 'in use' : w.kind === 'left-over' ? 'left' : 'other', [w.name, h('span', { class: 'dim' }, ` · ${w.head}${w.created ? ` · ${w.created === 'callboard' ? 'made by Callboard' : w.created === 'before' ? 'existed before launch' : 'maker not recorded'}` : ''}`), h('div', { class: w.tone }, w.why)], '', w.tone)) : h('div', { class: 'dim' }, 'none'),
+      heading(`sessions (${r.sessions.length})`),
+      r.sessions.length ? r.sessions.map((s) => row(s.role, [`${s.participant} `, h('span', { class: s.closed ? 'hold' : 'go' }, `${s.status}/${s.state}${s.closed ? ', task closed' : ''}`), h('div', { class: 'dim' }, s.attach || '')])) : h('div', { class: 'dim' }, 'none running'),
+      heading('pull requests'),
+      h('div', { class: r.prs.status === 'error' ? 'bad' : 'dim' }, r.prs.note),
+      r.prs.prs.map((p) => row(`#${p.number}`, [
+        /^https:\/\//.test(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.title) : p.title,
+        h('span', { class: 'dim' }, ` · ${p.branch}${p.draft ? ' · draft' : ''}${p.task ? ` · ${p.task}` : ''}`),
+        h('span', { class: p.ci === 'passing' ? 'go' : p.ci === 'failing' ? 'bad' : p.ci === 'pending' ? 'hold' : 'dim' }, ` · CI ${p.ci}`),
+      ])),
+    ],
+    enter: () => { S.repo = r.key; S.level = 1; S.focus = 0; },
+    act: () => show(`the repository: ${r.path}`, r.path),
+  };
+}
+
+function panesNow() {
+  if (!B) return [];
+  if (S.mode === 'attention') return B.attention.map(attentionPane);
+  if (S.level === 2) {
+    const t = task(S.task);
+    if (!t) return [];
+    return [...t.sessions.map((s) => sessionPane(t, s)), threadPane(t)];
+  }
+  if (S.mode === 'repos') {
+    if (S.level === 0) return B.repos.map(repoPane);
+    const r = repo(S.repo);
+    return r ? B.tasks.filter((t) => t.repo === r.path).map(taskPane) : [];
+  }
+  if (S.level === 0) return B.streams.map(streamPane);
+  const s = stream(S.stream);
+  return s ? s.tasks.map(task).filter(Boolean).map(taskPane) : [];
+}
+
+function emptyText() {
+  if (!B) return 'connecting to Callboard…';
+  if (B.error) return B.error;
+  if (S.mode === 'attention') return 'Nothing needs your attention.';
+  if (S.level === 2) return `${S.task} is not open any more.`;
+  if (S.mode === 'repos') return S.level === 0 ? 'No repositories: add a task with callboard task add.' : 'No open tasks in this repository.';
+  return S.level === 0 ? `No active workstreams${B.client ? ` for client ${B.client}` : ''}.` : 'No open tasks in this workstream.';
+}
+
+function openTask(id, from) {
+  const t = task(id);
+  if (!t) return say(`no open task ${id}`, 'bad');
+  S.mode = from === 'repos' ? 'repos' : 'streams';
+  S.stream = t.initiative;
+  S.repo = t.repoKey;
+  S.task = id;
+  S.level = 2;
+  S.focus = 0;
+  S.only = false;
+}
+
+// ---------------------------------------------------------------- rendering
+
+function renderPanes() {
+  const ps = panesNow();
+  S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
+  const root = $('panes');
+  // Keep what the developer is doing across a re-render: scroll positions and the input in use.
+  const scroll = {};
+  for (const el of root.querySelectorAll('.pane')) scroll[el.dataset.key] = el.querySelector('.pane-body').scrollTop;
+  const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.say : null;
+  const sel = active ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  root.replaceChildren();
+  if (!ps.length) {
+    root.append(h('div', { class: 'empty' }, emptyText()));
+    return ps;
+  }
+  ps.forEach((p, i) => {
+    if (S.only && i !== S.focus) return;
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
+      h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name ${p.tone || ''}` }, p.title), h('span', { class: 'tag' }, p.tag || '')),
+      h('div', { class: 'pane-body' }, p.body()));
+    root.append(el);
+    if (scroll[p.key]) el.querySelector('.pane-body').scrollTop = scroll[p.key];
+  });
+  if (active) {
+    const input = document.querySelector(`input[data-say="${CSS.escape(active)}"]`);
+    if (input) {
+      input.focus();
+      if (sel) input.setSelectionRange(sel[0], sel[1]);
+    }
+  }
+  return ps;
+}
+
+function renderTabs() {
+  for (const t of document.querySelectorAll('.tab')) {
+    t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
+    const n = { streams: '1', attention: '2', repos: '3' }[t.dataset.mode];
+    const label = { streams: 'workstreams', attention: 'attention', repos: 'repositories' }[t.dataset.mode];
+    t.textContent = `${n} ${label}${t.dataset.mode === 'attention' && B && B.counts ? ` (${B.counts.attention + B.counts.idle})` : ''}`;
+  }
+  const c = $('crumbs');
+  c.replaceChildren();
+  const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
+    S.mode === 'repos' ? ['all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
+    ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
+  const parts = trail.filter(Boolean);
+  parts.forEach((p, i) => { if (i) c.append(' ▸ '); c.append(i === parts.length - 1 ? h('b', null, p) : p); });
+}
+
+function renderStatus() {
+  const ps = panesNow();
+  const mode = S.cmd !== null ? 'COMMAND' : S.insert ? 'INSERT' : 'NORMAL';
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const c = B && B.counts ? B.counts : null;
+  const bits = [
+    h('span', { class: `mode ${mode.toLowerCase()}` }, mode),
+    h('span', { class: 'fx' }, lvl),
+    h('span', null, ps[S.focus] ? ps[S.focus].title : ''),
+    h('span', { class: 'fill' }),
+  ];
+  if (c) {
+    if (c.decisions) bits.push(h('span', { class: 'hold' }, `◆ ${c.decisions} decision${c.decisions === 1 ? '' : 's'}`));
+    bits.push(h('span', { class: c.attention ? 'hold' : 'dim' }, `${c.attention} need${c.attention === 1 ? 's' : ''} you`));
+    if (c.idle) bits.push(h('span', { class: 'hold' }, `${c.idle} idle`));
+    if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} held (typed)`));
+    bits.push(h('span', { class: 'dim' }, `● ${c.live} live`));
+  }
+  if (B && B.client) bits.push(h('span', { class: 'dim' }, `client ${B.client}`));
+  bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, S.conn === 'live' ? '⇅ live' : `⇅ ${S.conn}`));
+  bits.push(h('span', null, `pane ${ps.length ? S.focus + 1 : 0}/${ps.length}${S.only ? ' (only)' : ''}`));
+  $('status').replaceChildren(...bits);
+}
+
+function renderCmd() {
+  const el = $('cmd');
+  if (S.cmd !== null) {
+    if (!el.querySelector('input')) {
+      const input = h('input', { id: 'cmdline', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'command line', onkeydown: cmdKey, onblur: () => { if (S.cmd !== null) { S.cmd = null; render(); } } });
+      el.replaceChildren(input);
+      input.value = `:${S.cmd}`;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+    return;
+  }
+  const kids = [];
+  if (S.confirm) kids.push(h('span', { class: 'hold' }, `${S.confirm.text} (y/n)`));
+  else if (S.msg) kids.push(h('span', { class: S.tone }, S.msg));
+  else kids.push(h('span', { class: 'dim' }, 'try :attention, :repos, :e <task> · ? for keys'));
+  if (S.out) kids.push(h('pre', null, S.out));
+  el.replaceChildren(...kids);
+}
+
+function render() {
+  renderTabs();
+  renderPanes();
+  renderStatus();
+  renderCmd();
+}
+
+// ---------------------------------------------------------------- messages and actions
+
+function say(msg, tone) {
+  S.msg = msg;
+  S.tone = tone || '';
+  S.out = null;
+}
+
+function show(msg, copy) {
+  say(msg, 'fx');
+  if (copy && navigator.clipboard) navigator.clipboard.writeText(copy).then(() => { S.msg = `${msg} (copied)`; renderCmd(); }, () => {});
+}
+
+function startCmd(text) {
+  S.cmd = text;
+  S.out = null;
+  S.msg = '';
+}
+
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Callboard-Token': TOKEN }, body: JSON.stringify(body) });
+  let j;
+  try {
+    j = await r.json();
+  } catch {
+    j = { ok: false, error: `HTTP ${r.status}` };
+  }
+  return j;
+}
+
+async function runAction(cmd, args) {
+  say(`running callboard ${cmd} ${args.join(' ')}…`, 'dim');
+  render();
+  try {
+    const r = await api('/api/action', { cmd, args });
+    if (r.error) say(`E: ${r.error}`, 'bad');
+    else {
+      const lines = (r.output || '').split('\n');
+      say(`${r.ok ? '' : 'failed: '}${r.command}${lines[0] ? ` → ${lines[0]}` : ''}`, r.ok ? 'go' : 'bad');
+      S.out = lines.length > 1 ? r.output : null;
+    }
+  } catch (e) {
+    say(`E: ${e.message}`, 'bad');
+  }
+  render();
+}
+
+async function sendTyped(s, input) {
+  const text = input.value;
+  if (!text.trim()) return;
+  say(`sending to ${s.agent}…`, 'dim');
+  renderCmd();
+  try {
+    const r = await api('/api/type', { participant: s.id, text });
+    if (r.ok) {
+      input.value = '';
+      drafts[s.id] = '';
+      say(r.detail, 'hold');
+      pollScreens();
+    } else say(`E: ${r.error || r.detail}`, 'bad');
+  } catch (e) {
+    say(`E: ${e.message}`, 'bad');
+  }
+  renderCmd();
+}
+
+// ---------------------------------------------------------------- commands
+
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'e', 'edit', 'only', 'help', 'q', 'quit',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'release', 'delivery', 'close'];
+
+function focusedPane() {
+  return panesNow()[S.focus] || null;
+}
+function focusedTask() {
+  if (S.level === 2) return S.task;
+  const p = focusedPane();
+  if (!p) return null;
+  if (p.key.startsWith('task:')) return p.key.slice(5);
+  if (p.key.startsWith('att:')) {
+    const i = B.attention[S.focus];
+    return i && task(i.task) ? i.task : null;
+  }
+  return null;
+}
+function focusedSession() {
+  const p = focusedPane();
+  return p && p.session ? p.session.id : null;
+}
+function focusedStream() {
+  if (S.mode === 'streams' && S.level === 0) {
+    const p = focusedPane();
+    return p ? p.key.slice(7) : null;
+  }
+  const t = task(focusedTask());
+  return t ? t.initiative : S.stream;
+}
+
+function names(head) {
+  if (!B) return [];
+  if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key)];
+  if (['ack', 'cap', 'verdict', 'close'].includes(head)) return B.tasks.map((t) => t.id);
+  if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
+  if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
+  return [];
+}
+
+function complete(c) {
+  const parts = c.split(' ');
+  if (parts.length === 1) {
+    const m = COMMANDS.filter((x) => x.startsWith(parts[0]));
+    if (m.length === 1) return `${m[0]} `;
+    if (m.length > 1) say(m.join('  '), 'dim');
+    return c;
+  }
+  const head = parts[0];
+  const last = parts[parts.length - 1];
+  const pool = head === 'delivery' && parts.length === 2 ? ['on', 'off'] : head === 'delivery' ? (B ? B.streams.map((s) => s.id) : []) : names(head);
+  const m = [...new Set(pool)].filter((x) => x.startsWith(last));
+  if (m.length === 1) return [...parts.slice(0, -1), m[0]].join(' ') + ' ';
+  if (m.length > 1) {
+    say(m.join('  '), 'dim');
+    let pre = m[0];
+    for (const x of m) while (!x.startsWith(pre)) pre = pre.slice(0, -1);
+    return [...parts.slice(0, -1), pre].join(' ');
+  }
+  return c;
+}
+
+const isTaskId = (x) => !!task(x);
+
+function runCommand(line) {
+  const c = line.replace(/^:/, '').trim();
+  const [cmd, ...args] = c.split(/\s+/);
+  const rest = c.slice(cmd.length).trim();
+  say('');
+  if (!cmd) return;
+  const need = (what) => say(`E471: name the ${what}, or focus one first`, 'bad');
+  switch (cmd) {
+    case 'attention': case 'att':
+      S.mode = 'attention'; S.focus = 0; S.only = false;
+      return say(`${B ? B.counts.attention : 0} item(s) need you, ${B ? B.counts.idle : 0} idle turn(s)`);
+    case 'streams': case 'ws':
+      S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; return;
+    case 'repos': case 'r':
+      S.mode = 'repos'; S.level = 0; S.focus = 0; S.only = false; return;
+    case 'e': case 'edit': {
+      if (!rest) return say('E32: no name: :e <workstream|task|repository>', 'bad');
+      if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
+      if (task(rest)) return openTask(rest, S.mode === 'repos' ? 'repos' : 'streams');
+      if (repo(rest)) { S.mode = 'repos'; S.repo = rest; S.level = 1; S.focus = 0; S.only = false; return; }
+      return say(`E94: no workstream, task, or repository named "${rest}" (Tab completes)`, 'bad');
+    }
+    case 'only': case 'on':
+      S.only = true; return;
+    case 'help': case 'h':
+      $('help').hidden = false; return;
+    case 'q': case 'quit': case 'qa':
+      return say('close the tab to leave: the console and Callboard keep running until you stop them');
+    case 'answer': {
+      if (!/^Q?\d+$/i.test(args[0] || '')) return say('E471: :answer Q<id> <answer>', 'bad');
+      const text = rest.slice(args[0].length).trim();
+      if (!text) return say('E471: :answer Q<id> <answer>: the answer text is missing', 'bad');
+      return runAction('answer', [args[0], text]);
+    }
+    case 'answered': {
+      if (!/^Q?\d+$/i.test(args[0] || '')) return say('E471: :answered Q<id> [note]', 'bad');
+      const note = rest.slice(args[0].length).trim();
+      return runAction('answered', note ? [args[0], note] : [args[0]]);
+    }
+    case 'verdict': {
+      const a = isTaskId(args[0]) ? args : [focusedTask(), ...args];
+      if (!a[0]) return need('task');
+      if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings', 'bad');
+      return runAction('verdict', a);
+    }
+    case 'cap': {
+      const a = isTaskId(args[0]) ? args : [focusedTask(), ...args];
+      if (!a[0]) return need('task');
+      if (a.length !== 2) return say('E471: :cap [task] <reviewer rounds>', 'bad');
+      return runAction('cap', a);
+    }
+    case 'ack': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return runAction('ack', [t]);
+    }
+    case 'release': {
+      const p = args[0] || focusedSession();
+      if (!p) return need('session');
+      return runAction('release', [p]);
+    }
+    case 'delivery': {
+      const mode = args[0];
+      if (mode !== 'on' && mode !== 'off') return say('E471: :delivery on|off [workstream]', 'bad');
+      const ini = args[1] || focusedStream();
+      if (!ini) return need('workstream');
+      S.confirm = { text: `Turn delivery ${mode.toUpperCase()} for ${ini}? ${mode === 'on' ? 'Callboard will type handoffs into its sessions.' : 'Callboard will only predict; you relay prompts.'}`, run: () => runAction('delivery', [mode, ini]) };
+      return;
+    }
+    case 'close': {
+      const t = isTaskId(args[0]) ? args[0] : focusedTask();
+      if (!t) return need('task');
+      const tail = (isTaskId(args[0]) ? rest.slice(args[0].length) : rest).trim();
+      const flags = [];
+      const m = /--reason=([\s\S]*)$/.exec(tail);
+      const before = m ? tail.slice(0, m.index) : tail;
+      for (const f of before.split(/\s+/).filter(Boolean)) {
+        if (f !== '--force' && f !== '--abandon') return say(`E475: close does not take ${f} here`, 'bad');
+        flags.push(f);
+      }
+      if (m) flags.push(`--reason=${m[1].trim()}`);
+      S.confirm = { text: `Close ${t}${flags.length ? ` (${flags.join(' ')})` : ''}? It ends the sessions Callboard launched and removes worktrees that lose nothing.`, run: () => runAction('close', [t, ...flags]) };
+      return;
+    }
+    default:
+      return say(`E492: Not a console command: ${cmd}`, 'bad');
+  }
+}
+
+function cmdKey(e) {
+  const input = e.target;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    S.cmd = null;
+    input.blur();
+    render();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const line = input.value;
+    S.cmd = null;
+    $('cmd').replaceChildren();
+    const r = runCommand(line);
+    render();
+    if (r && r.then) r.then(render);
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    input.value = `:${complete(input.value.replace(/^:/, ''))}`;
+    renderStatus();
+    const msg = $('cmd').querySelector('.hint');
+    if (msg) msg.remove();
+    if (S.msg) input.after(h('div', { class: 'hint dim' }, S.msg));
+    S.msg = '';
+  } else if (e.key === 'Backspace' && (input.value === ':' || input.value === '')) {
+    e.preventDefault();
+    S.cmd = null;
+    input.blur();
+    render();
+  }
+}
+
+// ---------------------------------------------------------------- keys
+
+function key(k) {
+  const ps = panesNow();
+  if (k === '?') { $('help').hidden = !$('help').hidden; return; }
+  if (k === 'Escape') { $('help').hidden = true; say(''); }
+  else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
+  else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
+  else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);
+  else if (k === 'Enter') {
+    const f = ps[S.focus];
+    if (f && f.enter) { f.enter(); S.only = false; say(''); }
+    else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
+  } else if (k === '-' || k === 'Backspace') {
+    if (S.mode === 'attention') say('attention has one level');
+    else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
+  } else if (k === 'o') S.only = !S.only;
+  else if (k === 'Tab') {
+    S.mode = { streams: 'attention', attention: 'repos', repos: 'streams' }[S.mode];
+    S.level = 0; S.focus = 0; S.only = false; say('');
+  } else if (k === 'a') {
+    const f = ps[S.focus];
+    if (f && f.act) f.act(); else say('nothing to act on here');
+  } else if (k === 'i') {
+    const input = document.querySelector('.pane.focus input[data-say]');
+    if (input) { input.focus(); return; }
+    say('nothing to type into here: zoom into a task (Enter) and focus a running session it launched', 'dim');
+  } else if (k === ':') { startCmd(''); }
+  else return;
+  render();
+}
+
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.say !== undefined) {
+    if (e.key === 'Escape') { e.preventDefault(); t.blur(); }
+    return;
+  }
+  if (t && t.id === 'cmdline') return;
+  if (S.confirm) {
+    e.preventDefault();
+    const c = S.confirm;
+    S.confirm = null;
+    if (e.key === 'y' || e.key === 'Y') c.run(); else { say('cancelled'); render(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key) || /^[hloai1-9]$/.test(e.key)) e.preventDefault();
+  key(e.key);
+});
+
+$('panes').addEventListener('click', (e) => {
+  if (e.target.closest('input, button, a, form')) return;
+  const p = e.target.closest('.pane');
+  if (p) { S.focus = Number(p.dataset.i); render(); }
+});
+$('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
+for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
+for (const t of document.querySelectorAll('.tab')) {
+  t.addEventListener('click', () => { S.mode = t.dataset.mode; S.level = 0; S.focus = 0; S.only = false; say(''); render(); });
+}
+
+// ---------------------------------------------------------------- live data
+
+function pollScreens() {
+  if (document.visibilityState !== 'visible' || S.level !== 2 || S.mode === 'attention') return;
+  const t = task(S.task);
+  if (!t) return;
+  for (const s of t.sessions) {
+    if (!s.canType) continue;
+    if (S.only && focusedSession() !== s.id) continue;
+    fetch(`/api/screen?participant=${encodeURIComponent(s.id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
+      .then((r) => r.json())
+      .then((j) => {
+        screens[s.id] = j.ok ? j.text : `(no mirror: ${j.error})`;
+        for (const pre of document.querySelectorAll('pre[data-screen]')) {
+          if (pre.dataset.screen !== s.id) continue;
+          const body = pre.closest('.pane-body');
+          const atEnd = body && body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+          pre.textContent = screens[s.id];
+          if (atEnd) body.scrollTop = body.scrollHeight;
+        }
+      })
+      .catch(() => {});
+  }
+}
+setInterval(pollScreens, 1500);
+document.addEventListener('visibilitychange', pollScreens);
+
+function connect() {
+  const es = new EventSource(`/events?token=${encodeURIComponent(TOKEN)}`);
+  es.addEventListener('open', () => { S.conn = 'live'; renderStatus(); });
+  es.addEventListener('error', () => { S.conn = 'reconnecting'; renderStatus(); });
+  es.addEventListener('board', (e) => {
+    const first = !B;
+    B = JSON.parse(e.data);
+    S.conn = 'live';
+    if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
+    renderTabs();
+    renderPanes();
+    renderStatus();
+    if (S.cmd === null) renderCmd();
+    if (first) pollScreens();
+  });
+}
+
+if (!TOKEN) say('this URL has no token: open the URL that callboard console printed', 'bad');
+render();
+if (TOKEN) connect();
+</script>
+</body>
+</html>

@@ -642,6 +642,108 @@ one, but Codex runs a hook only after you trust it, either in a startup
 dialog or with `--dangerously-bypass-hook-trust`. Callboard does neither,
 so for Codex the dead pane is the exit signal.
 
+## The web console (decided with Yao)
+
+`callboard console [--port N] [--client C]` serves a local web console on
+`127.0.0.1` and prints the URL to open. `callboard watch --console` serves
+the same console from the watcher. It is one self-contained page, with its
+CSS and script inline and nothing loaded from elsewhere, built with
+`node:http` and no new dependency. The interaction spec is
+`docs/board-mock.html`. The console takes its modes and keys from vim; it
+does not embed or need vim.
+
+**One view model.** `src/board.ts` turns Callboard's state into view data:
+workstreams (initiatives), tasks, sessions, each task's thread,
+attention, and repositories. It holds no HTML. The page renders it, and
+the planned tmux-pane fallback will render the same data as text. Every
+line that `status` or `attention` also prints comes from their code
+(`stage`, `waitingFor`, `sessionLine`, `attention`, `idleTurns`,
+`describePrediction`), so the console cannot disagree with them; a unit
+test checks that it does not.
+
+**Modes and levels.** Three modes, cycled with `Tab`:
+
+- *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
+  `Enter` again to a task's sessions (author and reviewer, or the worker)
+  and its thread, side by side.
+- *Attention*: one pane per item, idle turns included. `Enter` opens the
+  item's task.
+- *Repositories*: one pane per repository Callboard works in. Each shows
+  the open tasks in it across initiatives, with branch, state, and
+  template; the worktrees under `.callboard-worktrees/`, with the session each
+  belongs to, whether Callboard made it, and for one left over after a close, why it
+  is still there (close's own `worktreeVerdict`, judged now); the running
+  sessions; the bridge version; a warning when the developer's primary
+  checkout has uncommitted or untracked paths, which agents must not
+  touch; and the repository's open pull requests with one CI state each,
+  read with `gh pr list` when `gh` is installed and the remote is on
+  GitHub, and otherwise a line that says why there are none. The console
+  never writes to GitHub. `Enter` zooms to the repository's tasks, then to
+  sessions as in workstreams.
+
+The template a task shows is the one its last `plan` event names, or its
+shape (pair, solo) when no event names one.
+
+**Keys and commands.** Normal mode: `h`/`l`, arrows, or `1`–`9` move
+focus, `Enter` zooms in, `-` or Backspace zooms out, `o` shows only the
+focused pane, `a` runs the focused pane's action, `i` types into a
+session, `?` shows help. Command mode (`:`): `:attention` (`:att`),
+`:streams` (`:ws`), `:repos` (`:r`), `:e <workstream|task|repository>`
+with Tab completion, `:only`, `:help`, and the developer actions below.
+An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
+INSERT, or COMMAND, the level, the focused pane, and counts of decisions,
+items, idle turns, typed holds, and live sessions.
+
+**Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
+`:cap`, `:ack`, `:release`, `:delivery on|off`, and `:close` each run the
+`callboard` command of the same name as a child process, so they share
+its code, its checks, and its messages. `a` on an attention item puts the
+matching command on the command line, for example `:answer Q3 ` for a
+decision or `:release <participant>` for a typed hold; Enter runs it.
+`:delivery` and `:close` ask for `y` first. Agents' signals (`submit`,
+`ask`, `done`, `derive`) are not actions. A brief editor (change briefs
+and PR bodies, with Accept and Feedback) waits for the change-brief
+feature.
+
+**Session panes.** A pane for a session Callboard launched mirrors its
+tmux screen, captured with the adapter's `inspect`, refreshed every 1.5 s
+while the pane is visible, and only while the session is still the one
+Callboard launched (tag and launch ID). It shows the `tmux attach`
+command for the real terminal. An external session shows that it is
+external, with no mirror. `i` focuses an input box: Enter sends, Esc
+leaves. The text goes in through the adapter's bracketed paste, exactly
+as Callboard delivers a prompt. It carries no Callboard nonce, so the
+harness's prompt hook reports it as typed and the next pass engages the
+typed-prompt hold; the pane then shows the hold and a **release** button,
+which runs `callboard release`. The console refuses text that the hook
+would not judge typed (one carrying a Callboard nonce, or a harness's own
+notification), since it would not hold.
+
+**Live updates.** The page receives the board over Server-Sent Events. The
+console rebuilds it when SQLite's `data_version` shows another connection
+committed (a tick, a CLI command), after an action, and every 10 s for
+ages and idle turns, and pushes it only when it changed. Pull requests are
+fetched in the background and kept for 60 s.
+
+**Never the tick lock.** The console reads through its own database
+connection and writes nothing itself. It runs beside a watcher, or inside
+one, where the watcher holds the lock. A `:close` behaves exactly as
+`callboard close` typed in a terminal, including its brief look at hook
+events when no watcher holds the lock.
+
+**Security.** The server binds to `127.0.0.1` only. Each start makes a
+random token, printed in the URL, and every request must carry it,
+including the page and the event stream. The `Host` header must name the
+server, which stops a DNS-rebinding page. A state-changing request must be
+JSON and must not carry a foreign `Origin`: any page the developer visits
+can send requests to localhost, and the token and the Origin check are
+what stop it. The page sets a Content-Security-Policy that runs only its
+own script (by nonce) and connects only to itself. Agent, thread, and
+screen text goes into the page as text nodes, never as markup. With
+`--client`, the board, the screen mirror, and every action are limited to
+that client's initiatives, and a request for another client's task looks
+the same as one for a task that does not exist.
+
 ## Stored data
 
 SQLite holds:
@@ -670,5 +772,7 @@ store no prompt text and no environment values.
 - Enrolling sessions started elsewhere. `callboard assign` records an
   external session for shadow predictions, but it never makes that
   session deliverable.
-- A terminal UI. `status` and `attention` are the views.
+- A terminal board. `status`, `attention`, and the web console are the
+  views; a tmux-pane fallback for the console is a later task, rendering
+  the same view model (`src/board.ts`) as text.
 - A per-account filter beyond `status --client`.

@@ -35,7 +35,8 @@ export function clock(iso: string): string {
   return sameDay ? hm : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
 }
 
-function stage(rounds: Round[], p: Prediction, solo: boolean): string {
+/** The stage line of status: where a task's exchange stands. */
+export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
   if (solo) return p.next === 'finished' ? `solo: finished, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
@@ -44,7 +45,7 @@ function stage(rounds: Round[], p: Prediction, solo: boolean): string {
 }
 
 /** What one participant is doing or waiting for, in words. */
-function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
   const mine = pending.find((h) => h.to_participant === part.id);
   const asked = questions.find((x) => x.raised_by === part.id);
   if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
@@ -64,10 +65,24 @@ function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: Handof
     : 'waiting for the reviewer';
 }
 
-function launchLine(db: DB, part: ParticipantRow): string {
+/** " · L<id> <status> (<cause>)" for a participant's latest launch, or ''. */
+export function launchLine(db: DB, part: ParticipantRow): string {
   const l = q.latestLaunch(db, part.id);
   if (!l) return '';
   return ` · L${l.id} ${l.status}${l.cause ? ` (${l.cause})` : ''}`;
+}
+
+/** Handoffs of a task that are not settled yet: pending, being sent, or uncertain. */
+export function openHandoffs(db: DB, taskId: string): HandoffRow[] {
+  return all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", taskId);
+}
+
+/** What status says about an open task's session: who, where, how it was last seen, its launch, and any typed hold. */
+export function sessionLine(db: DB, part: ParticipantRow): string {
+  const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
+  const held = typedHold(db, part);
+  const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
+  return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(db, part)}${typed}`;
 }
 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
@@ -100,7 +115,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         out.push(`  ▸ ${t.id} ${t.title || t.branch}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
         continue;
       }
-      const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", t.id);
+      const pending = openHandoffs(c.db, t.id);
       const questions = q.openQuestions(c.db, t.id);
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
       // A template without a reviewer reads no bridge, so none is shown.
@@ -115,10 +130,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         }
       }
       for (const part of snap.parts) {
-        const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
-        const held = typedHold(c.db, part);
-        const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
-        out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(c.db, part)}${typed}`);
+        out.push(`    ${part.role.padEnd(8)} ${sessionLine(c.db, part)}`);
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);

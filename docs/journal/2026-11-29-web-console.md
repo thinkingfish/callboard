@@ -1,0 +1,157 @@
+---
+status: open
+opened: 2026-11-29
+updated: 2026-11-29
+---
+
+# A local web console with vim-style panes, attention, and repositories
+
+## Goal
+
+Let the developer watch and steer concurrent work in one place: workstreams
+(initiatives), their tasks, and each task's sessions and thread side by
+side, plus everything that needs the developer and a view by repository.
+`status` and `attention` print text that has to be re-run; the console is
+live. This is Callboard task `callboard.12`, decided with the developer on
+2026-11-29. The interaction spec is the clickable mock
+`docs/board-mock.html`; the developer added the repository tab the same
+day. A later task adds a tmux-pane fallback for when a web server is not an
+option, so the view model must not depend on HTML.
+
+## Decision Criteria
+
+From the task brief, written before the work (kept outside the
+repository; summarized here). The change ships when:
+
+- unit tests cover the view model, including a repository with tasks from
+  two initiatives and a worktree left over after a close;
+- end-to-end tests start the console against a fake-harness setup and
+  show the token and Origin rules, an update pushed over Server-Sent
+  Events after a tick, a developer action (answering a question), and
+  that typing into a session engages the typed-prompt hold;
+- the page's script passes `node --check`; no browser is required;
+- the views agree with `status` and `attention` by reusing their code;
+- `npm run check` passes, with no new dependency.
+
+## Scope
+
+In: `callboard console [--port N] [--client C]` and `callboard watch
+--console`; the view model `src/board.ts`; the page `src/console.html`
+and server `src/console.ts`; three modes (workstreams, attention,
+repositories) with zoom levels; normal and command modes; session
+mirrors and typing; developer actions `answer`, `answered`, `verdict`,
+`cap`, `ack`, `release`, `delivery on|off`, and `close`.
+
+Out: the brief and PR-body editor (item 5 of the brief) waits for the
+change-brief feature, which does not exist yet; there is no
+`callboard brief edit` to share code with. Agents' signals (`submit`,
+`ask`, `done`, `derive`) are not console actions, by the brief.
+
+## Evidence
+
+- `test/board.test.ts` (6 tests): the repository view of one repository
+  with tasks `one.1` and `two.1` from two initiatives of one client and
+  `hush.1` of another; worktrees in use, left over after `one.2` closed
+  (kept for one uncommitted path, then "close would remove it now" once
+  clean and merged), made by hand, and the other client's; the dirty
+  primary checkout; the `--client` filter leaving no trace of the other
+  client in the board's JSON; and agreement with `statusText` (stage,
+  next step, both session lines) and `attention` (the same item keys).
+- `test/e2e-console.test.ts` (4 tests, fake harness in tmux): 403 for a
+  missing or wrong token on the page, the event stream, and the board,
+  and for a foreign `Host` (DNS rebinding); 403 for a foreign `Origin`
+  and 415 for a non-JSON post, with the initiative's delivery unchanged;
+  the page's script extracted from the served page passes `node
+  --check` and contains no `innerHTML`; `--client` hides another client's
+  initiative and answers "no task hush.1 for client acme" exactly as for
+  a task that does not exist; a question appears in a pushed board only
+  after `callboard tick` ingests the `ask`; `:answer` runs `callboard
+  answer` and the decision leaves the next board; text typed through
+  `/api/type` reaches the fake reviewer, its `UserPromptSubmit` carries no
+  nonce, the next tick sets the typed hold, the board shows it with
+  `release <participant>`, and `release` clears it; `watch --console`
+  serves the board while the watcher holds the tick lock and ticks.
+- `npm run check` on this branch: 96 tests, 96 pass (measured,
+  2026-11-29). Two earlier full runs each had two timeouts in other e2e
+  tests (`e2e-exchange`, `e2e-typed`, `e2e-typed-internal`) while the
+  machine's load average was about 12; each passed alone, and two more
+  full runs passed. `main` passed twice in the same period. The same
+  load-timing flakes were seen on `callboard.7`.
+- Driven in headless Chrome over the DevTools protocol against a live
+  fake-harness exchange (not committed; a check by hand): mode cycling,
+  zooming, `:e` with Tab completion, `E492` for an unknown command,
+  `a` → `:answer Q1 ` → Enter, typing into the reviewer in INSERT mode
+  across live re-renders, the hold with its release button, `:delivery
+  off` behind its `y/n`, and HTML in a question and a round shown as
+  text.
+
+## Design and Implementation
+
+- **View model.** `src/board.ts` `buildBoard(ctx, { client, prs })`
+  returns streams, tasks (stage, next step, sessions, thread rows),
+  attention items with idle turns, repositories, and counts. It reuses
+  `stage`, `waitingFor`, `sessionLine`, `openHandoffs`, `attention`, and
+  `idleTurns` from `src/view.ts` (the first four newly exported or
+  extracted from `statusText`, which now calls them), `taskSnapshot` and
+  `describePrediction` from the engine, `worktreeVerdict` from
+  `src/close.ts`, and `remoteOf`, `scopeOf` from `src/derive.ts`. It
+  never writes. `consoleAct` maps an attention item to the console
+  command `a` puts on the command line, or to the shell command it needs.
+- **Template.** No column records a task's template; the board reads it
+  from the last `plan` event ("from template X (shape)") and falls back
+  to the shape. `callboard.11` is adding the template to `status`; when it
+  merges, the board should use whatever it stores.
+- **Actions run the CLI.** The server runs `bin/callboard <command>` as a
+  child process for each developer action, after checking its arguments
+  and that its target belongs to the console's client. This shares the
+  command's code, checks, and messages without moving them out of
+  `cli.ts`, keeps a long `close` from blocking the server, and means a
+  `die()` cannot end the console.
+- **Typing.** `/api/type` checks that the session is the one Callboard
+  launched (tag and launch ID), refuses text the hook would not judge
+  typed (`judgePrompts`), and calls the adapter's `deliver`, the same
+  bracketed paste and Enter Callboard uses.
+- **Live updates.** The board is rebuilt when `PRAGMA data_version` shows
+  a commit from another connection, after an action, and every 10 s, and
+  pushed over SSE only when it changed. `gh pr list` runs in the
+  background, cached 60 s per remote.
+- **watch.** `callboard watch` now waits between passes with `setTimeout`
+  instead of `Atomics.wait`, so `--console` can serve between passes.
+  It takes the lock the same way and releases it on exit.
+- **Security.** 127.0.0.1 only; a 24-byte random token per start, checked
+  with `timingSafeEqual` on every request; `Host` must be the server;
+  POST must be JSON with no foreign `Origin`; a CSP with a per-response
+  script nonce, `connect-src 'self'`, and `frame-ancestors 'none'`;
+  `Referrer-Policy: no-referrer`. The page builds every piece of data as
+  text nodes.
+
+## Outcome
+
+Implementation and tests are on branch `console-web`, submitted for
+review. The outcome remains open until review converges and the change
+merges.
+
+## Derived Documents
+
+- `docs/design-m1.md`: new section "The web console (decided with Yao)";
+  "Not in M1" now names the terminal board as later work.
+- `docs/design.html`: new section "The web console" with a static figure
+  in the console's dark terminal look; the same update to "Outside
+  milestone 1".
+- `docs/report-m1.md` is a pointer to the journal and is unchanged.
+
+## Deferred or Reopen Items
+
+- The brief and PR-body editor (a `<textarea>` with vim-style normal and
+  insert modes, Save as the developer's version, diff against the last
+  seen version, Accept and Feedback buttons and commands) lands with or
+  after the change-brief feature.
+- The tmux-pane fallback renders `buildBoard` as text (a later task).
+- A board is built in one synchronous pass that reads each task's thread
+  three times (status, attention, idle turns). With many tasks that may
+  be slow; caching snapshots within a build would fix it if measured.
+- Inside `watch --console`, a pass blocks the server while it runs.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.
