@@ -101,7 +101,23 @@ change-brief feature, which does not exist yet; there is no
   on `callboard.12` (author, reviewer) after one `l`: 685 of 1306 and 1062
   of 1495 before the fix, 1306 of 1306 and 1495 of 1495 after. A fourth
   test in `test/console-page.test.ts` models the narrowing panes; it fails
-  on the old page and passes on the fix.
+  on the old page and passes on the fix. That fix counted a pane whose
+  content fit as "at the end", so expanding a round in the thread pane
+  scrolled it from 0 to the new bottom (407) and out of view; now only a
+  pane that overflowed and was at the bottom stays at the end. A fifth
+  test fails on the first fix and passes on this one.
+- Yao also found that text could not be selected in a pane. The click
+  that ends a drag redrew every pane, which cleared the selection, and the
+  screen mirror replaced its text every 1.5 s even when unchanged, which
+  moved a held drag's anchor to the start of the pane. Now that click does
+  nothing, a click on the pane already focused redraws nothing, an
+  unchanged screen is left alone, and while a drag or a selection is in a
+  pane its screen updates and board redraws wait until the selection
+  clears. In headless Chromium a real mouse drag over one line of the
+  author's mirror keeps that one line after release, both after 100 ms
+  and after a 2 s hold across a poll. A sixth page test covers the click,
+  a board event held by a selection or a drag, and the redraw when it
+  clears.
 
 ## Design and Implementation
 

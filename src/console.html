@@ -293,7 +293,7 @@ function threadPane(t) {
       sep(),
       t.thread.length ? t.thread.map((r) => {
         const k = `${t.id}:${r.label}`;
-        const line = h('div', { class: `row${r.body ? ' clickable' : ''}`, onclick: r.body ? (e) => { e.stopPropagation(); if (expanded.has(k)) expanded.delete(k); else expanded.add(k); renderPanes(); } : null },
+        const line = h('div', { class: `row${r.body ? ' clickable' : ''}`, onclick: r.body ? (e) => { e.stopPropagation(); if (selecting()) return; if (expanded.has(k)) expanded.delete(k); else expanded.add(k); renderPanes(); } : null },
           h('span', { class: `k ${r.tone}` }, r.label), h('span', { class: 'v' }, r.text, r.body ? h('span', { class: 'dim' }, expanded.has(k) ? ' ▾' : ' ▸') : ''));
         return r.body && expanded.has(k) ? [line, h('div', { class: 'body' }, h('pre', null, r.body))] : line;
       }) : h('div', { class: 'dim' }, t.error || 'nothing yet: no submission, round, or question'),
@@ -409,15 +409,21 @@ function openTask(id, from) {
 // ---------------------------------------------------------------- rendering
 
 function renderPanes() {
+  // A full redraw draws every screen from the latest text, so nothing waits any more.
+  heldBoard = false;
+  heldScreens.clear();
   const ps = panesNow();
   S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
   const root = $('panes');
   // Keep what the developer is doing across a re-render: scroll positions and the input in use.
   // A pane scrolled to the end stays at the end, so a live screen keeps showing its newest line.
+  // One whose content fit without scrolling was not scrolled anywhere: it stays at the top, so
+  // a row expanded by a click stays in view.
   const scroll = {};
   for (const el of root.querySelectorAll('.pane')) {
     const b = el.querySelector('.pane-body');
-    scroll[el.dataset.key] = { top: b.scrollTop, end: b.scrollTop + b.clientHeight >= b.scrollHeight - 4 };
+    const end = b.scrollHeight > b.clientHeight && b.scrollTop + b.clientHeight >= b.scrollHeight - 4;
+    scroll[el.dataset.key] = { top: b.scrollTop, end };
   }
   const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.say : null;
   const sel = active ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
@@ -831,8 +837,12 @@ document.addEventListener('keydown', (e) => {
 
 $('panes').addEventListener('click', (e) => {
   if (e.target.closest('input, button, a, form')) return;
+  // A drag that selected text ends in a click; keep the selection rather than move focus.
+  if (selecting()) return;
   const p = e.target.closest('.pane');
-  if (p) { S.focus = Number(p.dataset.i); render(); }
+  if (!p || Number(p.dataset.i) === S.focus) return;
+  S.focus = Number(p.dataset.i);
+  render();
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
@@ -841,6 +851,54 @@ for (const t of document.querySelectorAll('.tab')) {
 }
 
 // ---------------------------------------------------------------- live data
+
+// Live updates replace a pane's text, which ends a selection in it or, mid-drag, moves the
+// selection's anchor to the start of the pane. So a pane where text is being selected (a drag
+// started in it) or stays selected keeps its text until the selection clears; the board redraw
+// and screen updates that arrived meanwhile run then.
+let dragFrom = null;
+let heldBoard = false;
+const heldScreens = new Set();
+
+/** True while text is selected: a click then ends a selection, not a choice. */
+function selecting() {
+  const sel = document.getSelection();
+  return !!sel && !sel.isCollapsed;
+}
+
+function holds(el) {
+  if (!el) return false;
+  if (dragFrom && el.contains(dragFrom)) return true;
+  const sel = document.getSelection();
+  return !!sel && !sel.isCollapsed && (el.contains(sel.anchorNode) || el.contains(sel.focusNode));
+}
+
+function releaseHeld() {
+  if (heldBoard) {
+    if (holds($('panes'))) return;
+    renderPanes();
+    return;
+  }
+  for (const id of [...heldScreens]) {
+    heldScreens.delete(id);
+    showScreen(id);
+  }
+}
+
+$('panes').addEventListener('mousedown', (e) => { if (e.button === 0) dragFrom = e.target.closest('.pane'); });
+document.addEventListener('mouseup', () => { dragFrom = null; releaseHeld(); });
+document.addEventListener('selectionchange', () => { if (heldBoard || heldScreens.size) releaseHeld(); });
+
+function showScreen(id) {
+  for (const pre of document.querySelectorAll('pre[data-screen]')) {
+    if (pre.dataset.screen !== id || pre.textContent === screens[id]) continue;
+    if (holds(pre.closest('.pane'))) { heldScreens.add(id); continue; }
+    const body = pre.closest('.pane-body');
+    const atEnd = body && body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
+    pre.textContent = screens[id];
+    if (atEnd) body.scrollTop = body.scrollHeight;
+  }
+}
 
 function pollScreens() {
   if (document.visibilityState !== 'visible' || S.level !== 2 || S.mode === 'attention') return;
@@ -853,13 +911,7 @@ function pollScreens() {
       .then((r) => r.json())
       .then((j) => {
         screens[s.id] = j.ok ? j.text : `(no mirror: ${j.error})`;
-        for (const pre of document.querySelectorAll('pre[data-screen]')) {
-          if (pre.dataset.screen !== s.id) continue;
-          const body = pre.closest('.pane-body');
-          const atEnd = body && body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
-          pre.textContent = screens[s.id];
-          if (atEnd) body.scrollTop = body.scrollHeight;
-        }
+        showScreen(s.id);
       })
       .catch(() => {});
   }
@@ -871,17 +923,20 @@ function connect() {
   const es = new EventSource(`/events?token=${encodeURIComponent(TOKEN)}`);
   es.addEventListener('open', () => { S.conn = 'live'; renderStatus(); });
   es.addEventListener('error', () => { S.conn = 'reconnecting'; renderStatus(); });
-  es.addEventListener('board', (e) => {
-    const first = !B;
-    B = JSON.parse(e.data);
-    S.conn = 'live';
-    if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
-    renderTabs();
-    renderPanes();
-    renderStatus();
-    if (S.cmd === null) renderCmd();
-    if (first) pollScreens();
-  });
+  es.addEventListener('board', (e) => applyBoard(JSON.parse(e.data)));
+}
+
+function applyBoard(board) {
+  const first = !B;
+  B = board;
+  S.conn = 'live';
+  if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
+  renderTabs();
+  if (holds($('panes'))) heldBoard = true;
+  else renderPanes();
+  renderStatus();
+  if (S.cmd === null) renderCmd();
+  if (first) pollScreens();
 }
 
 if (!TOKEN) say('this URL has no token: open the URL that callboard console printed', 'bad');
