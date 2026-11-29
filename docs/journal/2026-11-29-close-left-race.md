@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -66,6 +66,14 @@ in `planTask` (`src/launch.ts`), the task lines in `status`
   `test/e2e-exchange.test.ts` (`template fakepair, bridge v3`) and
   `test/e2e-solo.test.ts` (`template fakesolo`, no bridge).
 - `npm run check` passed with 90 tests (measured by the author).
+- **Review result.** Converged at round 1 on bae1fd7 with no findings or
+  open questions. The reviewer's full `npm run check` ran 90 tests with 89
+  passing: `a close leaves alone the tick lock a watcher took while it
+  waited` (`test/e2e-close.test.ts`) timed out waiting for the close to be
+  recorded, then passed when rerun alone; its cause is unconfirmed. The
+  reviewer noted that crash expiry is tested by editing stored timestamps,
+  not by killing a live close, and that real Claude and Codex exits were
+  not exercised.
 
 ## Design and Implementation
 
@@ -108,7 +116,9 @@ in `planTask` (`src/launch.ts`), the task lines in `status`
 
 ## Outcome
 
-Open: under review on branch `close-left-race`.
+Shipped on branch `close-left-race`: `[close-left]` waits for the close to
+finish, through `close`, `close --all`, and `initiative archive
+--close-tasks`, and `status` names each task's template.
 
 ## Derived Documents
 
@@ -120,6 +130,8 @@ Open: under review on branch `close-left-race`.
   sessions show as `[close-left]` only after `close-grace` plus 30 s from
   its last progress, not at once. Recording the closing process's pid
   would shorten that; it was not needed for the brief.
+- The tick-lock test's timeout in the reviewer's full run (see Evidence)
+  did not reproduce alone. Reopen if it recurs in a full run.
 
 ## Appendix: Skills Invoked
 
