@@ -303,10 +303,23 @@ export function openDb(path: string): DB {
   return db;
 }
 
-/** Brings a database created by an earlier version up to the current schema. */
-function addColumn(db: DB, table: string, column: string, decl: string): void {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+/**
+ * Brings a database created by an earlier version up to the current schema.
+ * Several processes can open the database at once (the watcher and a CLI
+ * command right after an upgrade), so the check and the ALTER run in one
+ * write transaction, and a column another process added first is accepted.
+ */
+export function addColumn(db: DB, table: string, column: string, decl: string): void {
+  const has = () => (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+  if (has()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!has()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    if (!/duplicate column name/i.test(String((e as Error).message))) throw e;
+  }
 }
 
 export function now(): string {
