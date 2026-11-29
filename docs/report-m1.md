@@ -1,7 +1,7 @@
 # M1 report
 
-Status as of November 28, 2026. The shadow test is in progress, so this
-report is not final.
+Status as of November 29, 2026. The shadow test on this repo has passed.
+Delivery is still off everywhere; turning it on is your decision.
 
 ## What runs
 
@@ -35,18 +35,40 @@ to demos and walkthroughs.
 
 ## Shadow test
 
-**In progress.** The bar is two complete exchanges, one with a decision
-pause, with no prediction naming the wrong role or account and no missed
-pause.
+**Passed on this repo.** The bar was two complete exchanges, one with a
+decision pause, with no prediction naming the wrong role or account and
+no missed pause. You relayed every prompt by hand and marked every
+prediction.
 
-| Exchange | Repo | Branch | Status |
-| --- | --- | --- | --- |
-| 1 | callboard (company profiles) | `m1-core` | Submitted at `e4bb96c`; Codex's round 1 had five findings, all fixed in my round 2. Next: your relay back to Codex. |
-| 2 | skills-mcp (company profiles) | `yao/review-verdict` (#96) | Decision pause Q1 raised, then settled when you merged #96. Submitted `fb4c578` for a post-merge review; P7 predicts `codex-reviewer` under `~/.codex`. Findings go to a follow-up PR. |
-| Agrippa | agrippa-core (Agrippa profiles) | — | Not registered: I need the branch and agent names from you (see below). |
+| Exchange | Repo and branch | Rounds | Predictions | Result |
+| --- | --- | --- | --- | --- |
+| 1, `callboard.1` | callboard, `m1-core` | 9: five reviewer rounds, four author rounds | 11, all right | Converged at round 9 on `87e8ba3` |
+| 2, `callboard.2` | skills-mcp, `yao/review-verdict` (#96) | 1 reviewer round | 5, all right, 1 pause | Converged at round 1 on `fb4c578` |
 
-`callboard shadow report --client iop` prints the current tally for this
-repo's exchanges; leave out `--client` to include every client.
+- **Accounts.** Every prediction named `claude-author` under `~/.claude`
+  or `codex-reviewer` under `~/.codex`, matching the sessions that acted.
+- **Decision pause.** In exchange 2, I raised Q1 with `callboard ask`
+  (format 3 as the bridge minimum or not). Callboard predicted "waiting on
+  you" (P5) and held the task until `callboard answered Q1`.
+- **What the review changed.** Codex's rounds in exchange 1 found
+  nine defects across four reviewer rounds: a question routed across
+  tasks and clients, two ways around the round cap, a held handoff never
+  replaced by a newer submission, a test that ran the real Codex CLI,
+  three ways a converged verdict could cover an unreviewed commit, and a
+  relay acknowledgement applied to the wrong turn. All are fixed with
+  regression tests that fail on the code before each fix.
+- **What the test changed.** Running it added `callboard shadow review`,
+  `[relay]` items in `attention`, and the idle-turns list, because the
+  manual relay was easy to lose track of.
+- **Exchange 2's launch.** Callboard launched the reviewer for exchange 2
+  under `~/.codex` (L1), and its startup was confirmed from the Codex
+  rollout. The authors in both exchanges were this session, recorded
+  with `callboard assign`.
+
+`callboard shadow report --client iop` prints the tally.
+
+**Agrippa** is not registered yet: I need the branch and agent names from
+you (see below). It stays in shadow mode either way.
 
 ## Paseo
 
@@ -85,8 +107,8 @@ AGPL. Details: [adapter-evaluation.md](adapter-evaluation.md).
   screen and did not fire notify.
 - **Launch rejection.** Codex exited with status 2 on an invalid CLI
   value, and `remain-on-exit` kept the message.
-- **Shadow mode.** Shadow predictions on this repo's real exchange (P1,
-  P2).
+- **Shadow mode.** Sixteen predictions across two real exchanges, all
+  marked right, including one decision pause.
 
 **Simulated with the fake harness in tmux:** automatic handoffs end to
 end, convergence stop, question pause and resume with an independent
