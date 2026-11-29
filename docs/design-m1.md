@@ -433,8 +433,11 @@ one named task.
 whose prediction is converged, narrowed by `--client <name>` or
 `--initiative <id>`. It never includes a task that has not converged, and
 it refuses `--abandon`. It is never silent. It first lists what it would
-close: each task with its converged round, each session it would end,
-each external session it leaves alone, each worktree with whether it
+close: each task with its converged round; each session it would end
+and how, judged by the same readiness check as the close (with `/exit`
+and what happens if it does not exit within `close-grace`; killed at
+once under `--force`, with the reason; or not ready, so that task's close
+would be refused); each external session it leaves alone; each worktree with whether it
 would be removed (and why) or kept, and any refusal that would apply
 now. On a terminal it then asks `[y/N]`, and anything but yes closes
 nothing. With no terminal on standard input it requires `--yes`, and
