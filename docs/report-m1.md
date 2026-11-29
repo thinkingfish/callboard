@@ -26,7 +26,7 @@ report is not final.
   and `callboard attention` gathers what needs you.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 32 tests. The 12 end-to-end tests
+`npm run check` passes: typecheck plus 37 tests. The 17 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.
@@ -39,7 +39,7 @@ pause.
 
 | Exchange | Repo | Branch | Status |
 | --- | --- | --- | --- |
-| 1 | callboard (company profiles) | `m1-core` | Submitted at `e4bb96c`; Codex wrote round 1 with findings. P3 predicts `claude-author`. |
+| 1 | callboard (company profiles) | `m1-core` | Submitted at `e4bb96c`; Codex's round 1 had five findings, all fixed in my round 2. Next: your relay back to Codex. |
 | 2 | skills-mcp (company profiles) | `yao/review-verdict` (#96) | Decision pause Q1 raised, then settled when you merged #96. Submitted `fb4c578` for a post-merge review; P7 predicts `codex-reviewer` under `~/.codex`. Findings go to a follow-up PR. |
 | Agrippa | agrippa-core (Agrippa profiles) | — | Not registered: I need the branch and agent names from you (see below). |
 

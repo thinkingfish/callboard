@@ -151,6 +151,9 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   const text = String(d['text'] ?? '').trim();
   if (!text) throw new Error('question text is empty');
   const by = resolveParticipant(c, task, d);
+  if (by && by.task_id !== task.id) {
+    throw new Error(`question for ${task.id} came from ${by.id}, which is not a participant in that task`);
+  }
   const r = run(
     c.db,
     "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES (?, ?, ?, 'open', ?)",
@@ -460,32 +463,47 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
   }
   const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
-  if (p.kind === 'first-review' && !p.round) {
-    const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission!.id)!;
+  if (p.kind === 'catch-up') {
+    return P.catchUpPrompt(t, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit });
+  }
+  if (p.kind === 'first-review' && p.submission) {
+    const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
     return P.firstReviewPrompt(t, pc, { id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note });
   }
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
-  const commit = p.round ? p.round.commit : p.submission!.commit;
+  // An explicit submission names the revision to review; it wins over the round's branch tip.
+  const commit = p.submission ? p.submission.commit : p.round!.commit;
   return P.reReviewPrompt(t, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
     author: p.round?.agent ?? 'the author', inputs,
   });
 }
 
+const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
+
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (p.next !== 'author' && p.next !== 'reviewer') return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
-  if (existing) return;
+  if (existing) {
+    // The submission it was held for has arrived: carry its commit and inputs.
+    if (existing.status === 'pending' && existing.hold_reason === NEEDS_SUBMISSION && p.submission) {
+      const target = q.participant(c.db, existing.to_participant)!;
+      run(c.db, 'UPDATE handoffs SET commit_sha = ?, hold_reason = NULL, prompt = ? WHERE id = ?',
+        p.submission.commit, composePrompt(c, task, p, target, existing.id, rounds), existing.id);
+      logEvent(c.db, 'handoff-updated', `H${existing.id} now carries submission S${p.submission.id}`, { task: task.id, participant: target.id });
+    }
+    return;
+  }
   const target = q.participant(c.db, p.target.participantId)!;
   let hold: string | null = null;
-  if (p.kind === 'first-review' && !p.submission) hold = 'the first review needs an explicit author submission (callboard submit)';
+  if (p.kind === 'first-review' && !p.submission) hold = NEEDS_SUBMISSION;
   tx(c.db, () => {
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, round_hash, prompt, status, hold_reason, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
       task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, rounds.length,
-      p.round?.commit ?? p.submission?.commit ?? null, p.round?.hash ?? null, hold, now());
+      p.submission?.commit ?? p.round?.commit ?? null, p.round?.hash ?? null, hold, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
   });
@@ -499,6 +517,7 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
     if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
     const target = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
     if (!target) continue; // External asker: the developer replies in that terminal.
+    if (target.task_id !== task.id) continue; // Never route an answer outside the asker's task and client.
     tx(c.db, () => {
       const r = run(c.db,
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)

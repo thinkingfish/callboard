@@ -189,3 +189,5 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
 | `fifth reviewer round without convergence stops and asks` | — | limits |
 | `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out; `shadow review` marks from piped answers and `--next` prints one card) | shadow | rollout test |
+| `a question names its own task: an asker from another task is rejected` | — | limits |
+| `a submission after an author round reaches the reviewer with the submitted commit` | — | — |

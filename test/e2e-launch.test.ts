@@ -42,11 +42,16 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   assert.match(p3, /client profile\s+BLOCKED: profile directory .*no-such-profile.* does not exist/);
   const att = e.cb('attention');
   assert.match(att, /\[profile\].*three\.1[\s\S]*No other profile will be used/);
-  const start = e.cb('start', 'three.1');
-  assert.match(start, /three\.1\.author: blocked: profile directory/);
-  assert.equal(e.sessions().filter((s) => s.includes('three')).length, 1, 'only the codex reviewer, which has a valid binding, starts');
-  const authorLaunches = rows(e, "SELECT 1 FROM launches WHERE participant_id = 'three.1.author'");
-  assert.equal(authorLaunches.length, 0);
+  // Starting it uses the fake harness for the reviewer, so no real agent CLI runs.
+  e.cb('client', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex, '--fake', e.profile('ghost-fake', {}));
+  e.cb('template', 'set', 'claude-fake', '--author', 'claude', '--reviewer', 'fake');
+  e.cb('task', 'add', 'three', '--repo', e.repo, '--branch', 'feat/three-b');
+  e.cb('plan', 'three.2', '--template', 'claude-fake');
+  const start = e.cb('start', 'three.2');
+  assert.match(start, /three\.2\.author: blocked: profile directory/);
+  assert.equal(e.sessions().filter((s) => s.includes('three')).length, 1, 'only the reviewer, which has a valid binding, starts');
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'three.2.author'").length, 0);
+  assert.deepEqual(rows<{ harness: string }>(e, "SELECT harness FROM participants WHERE task_id = 'three.2' AND role = 'reviewer'").map((r) => r.harness), ['fake']);
 });
 
 test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', () => {

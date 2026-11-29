@@ -190,3 +190,70 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
   assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
 });
+
+test('a question names its own task: an asker from another task is rejected', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('client', 'set', 'bolt', '--fake', prof);
+  e.cb('initiative', 'add', 'other', '--client', 'bolt', '--name', 'Other', '--repo', e.repo);
+  e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other');
+  e.cb('assign', 'other.1', '--role', 'author', '--agent', 'bolt-author', '--harness', 'fake', '--profile', prof);
+  const r = e.cbRaw({ CALLBOARD_PARTICIPANT: 'other.1.author' }, 'ask', '--task', task, 'Per request or per operation?');
+  assert.equal(r.status, 0, r.out);
+  e.cb('tick');
+  assert.equal(rows(e, 'SELECT 1 FROM questions').length, 0);
+  const rejected = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals').map((x) => x.reason);
+  assert.ok(rejected.some((x) => /question for demo\.1 came from other\.1\.author, which is not a participant in that task/.test(x)), rejected.join('\n'));
+});
+
+test('a submission after an author round reaches the reviewer with the submitted commit', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/same', '--title', 'Same commit');
+  for (const t of [task, 'demo.2']) {
+    e.cb('assign', t, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+    e.cb('assign', t, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  }
+  e.cb('delivery', 'on', 'demo');
+  const head = () => e.git('rev-parse', 'HEAD').toString().trim();
+  const handoffs = (t: string) => rows<{ id: number; trigger_key: string; status: string; hold_reason: string | null; commit_sha: string | null; prompt: string }>(
+    e, 'SELECT id, trigger_key, status, hold_reason, commit_sha, prompt FROM handoffs WHERE task_id = ? ORDER BY id', t);
+
+  // Author round at A without a submission: the review is held for one.
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'A');
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '-m', 'Ready at A.');
+  e.cb('tick');
+  assert.match(handoffs(task)[0]!.hold_reason ?? '', /needs an explicit author submission/);
+  // Then B is submitted: the held handoff is superseded by one for B.
+  e.git('commit', '-q', '--allow-empty', '-m', 'B');
+  const b = head();
+  e.cb('submit', '--task', task, '--revision', b, '--as', 'claude-author');
+  e.cb('tick');
+  const [old, fresh] = handoffs(task);
+  assert.equal(old!.status, 'cancelled');
+  assert.equal(fresh!.trigger_key, 'submission:1');
+  assert.equal(fresh!.commit_sha, b);
+  assert.doesNotMatch(fresh!.hold_reason ?? '', /submission/);
+  assert.match(fresh!.prompt, new RegExp(`git checkout --detach ${b}`));
+  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git checkout --detach ${b}`));
+
+  // Same commit submitted after the round: the held handoff is updated in place.
+  e.git('checkout', '-qb', 'feat/same');
+  e.git('commit', '-q', '--allow-empty', '-m', 'S');
+  const s = head();
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '-m', 'Ready at S.');
+  e.cb('tick');
+  assert.match(handoffs('demo.2')[0]!.hold_reason ?? '', /needs an explicit author submission/);
+  e.cb('submit', '--task', 'demo.2', '--revision', s, '--as', 'claude-author');
+  e.cb('tick');
+  const same = handoffs('demo.2');
+  assert.equal(same.length, 1);
+  assert.doesNotMatch(same[0]!.hold_reason ?? '', /submission/);
+  assert.equal(same[0]!.commit_sha, s);
+  assert.match(same[0]!.prompt, /Review request for task demo\.2/);
+});

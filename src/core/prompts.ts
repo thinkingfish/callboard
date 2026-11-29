@@ -110,6 +110,22 @@ export function reReviewPrompt(
   );
 }
 
+export function catchUpPrompt(
+  t: TaskCtx,
+  p: PartCtx,
+  a: { id: number; round: number; reviewed: string; tip: string },
+): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. ` +
+    `The commits in between have not been reviewed.\n` +
+    `\nSteps:\n` +
+    `1. In your worktree: git checkout --detach ${a.tip}\n` +
+    `2. Review what changed since the commit you reviewed: git log --oneline ${a.reviewed}..${a.tip} and git diff ${a.reviewed} ${a.tip}\n` +
+    `3. ${reviewerSteps(t, p)}`
+  );
+}
+
 export function findingsPrompt(
   t: TaskCtx,
   p: PartCtx,

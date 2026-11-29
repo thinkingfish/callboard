@@ -88,7 +88,42 @@ test('author round after convergence holds unless resubmitted', () => {
   const p = predict({ ...base, rounds });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'after-convergence');
   const p2 = predict({ ...base, rounds, submission: { id: 2, revision: 'r', commit: 'r', roundsBefore: 2 } });
-  assert.ok(p2.next === 'reviewer' && p2.trigger === 'round:2' && p2.submission?.id === 2);
+  assert.ok(p2.next === 'reviewer' && p2.trigger === 'submission:2' && p2.submission?.id === 2);
+});
+
+test('the cap holds reviewer turns after the capped round, whatever the author does', () => {
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 9; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
+  const submitted = predict({ ...base, rounds, submission: { id: 7, revision: 'r', commit: 'r', roundsBefore: 9 } });
+  assert.ok(submitted.next === 'waiting-on-yao' && submitted.why === 'round-cap', JSON.stringify(submitted));
+  const replied = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })] });
+  assert.ok(replied.next === 'waiting-on-yao' && replied.why === 'round-cap', JSON.stringify(replied));
+  const raised = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })], cap: 6 });
+  assert.equal(raised.next, 'reviewer');
+  // Convergence starts the count again.
+  const after = [round(1, 'reviewer', { verdict: 'converged' }), ...rounds.map((r) => ({ ...r, n: r.n + 1, commit: `c${r.n + 1}` })).slice(0, 7)];
+  assert.equal(predict({ ...base, rounds: after }).next, 'author');
+});
+
+test('a submission of a new commit after an author round gets its own trigger; the same commit stays with the round', () => {
+  const rounds = [round(1, 'author', { commit: 'A' })];
+  const newer = predict({ ...base, rounds, submission: { id: 4, revision: 'B', commit: 'B', roundsBefore: 1 } });
+  assert.ok(newer.next === 'reviewer' && newer.trigger === 'submission:4' && newer.kind === 'first-review' && newer.submission?.commit === 'B');
+  const same = predict({ ...base, rounds, submission: { id: 4, revision: 'A', commit: 'A', roundsBefore: 1 } });
+  assert.ok(same.next === 'reviewer' && same.trigger === 'round:1' && same.submission?.id === 4);
+});
+
+test('a converged round signed after the branch moved asks the reviewer to catch up', () => {
+  const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const moved = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });
+  assert.ok(moved.next === 'reviewer' && moved.kind === 'catch-up' && moved.trigger === 'round:1:catch-up' && moved.reviewed === 'A', JSON.stringify(moved));
+  assert.equal(predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })], submission: sub }).next, 'converged');
+  // After the catch-up round at the same tip, the exchange converges.
+  const caught = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' }), round(2, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });
+  assert.equal(caught.next, 'converged');
+  // An author round then a converged review of a later tip also needs catching up.
+  const later = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings', commit: 'A' }), round(2, 'author', { commit: 'B' }), round(3, 'reviewer', { verdict: 'converged', commit: 'C' })] });
+  assert.ok(later.next === 'reviewer' && later.kind === 'catch-up' && later.reviewed === 'B');
 });
 
 test('missing reviewer assignment holds', () => {

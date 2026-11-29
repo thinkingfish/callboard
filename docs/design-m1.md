@@ -44,6 +44,16 @@ Where it stands:
   `--verdict`, or each reviewer round predicts "waiting on Yao: no
   verdict".
 
+**Convergence on a moved branch.** With `--branch`, the bridge records
+the branch tip when a round is signed, not the commit the reviewer checked
+out. If the author commits during a review, a `converged` round names a
+commit nobody reviewed. Callboard compares the recorded commit with the one
+it handed the reviewer, either the submission just before the round or the
+previous round's commit. When the two differ, it does not count the round
+as convergence. Instead it asks the reviewer to review the commits in
+between. Recording the checked-out commit in the bridge would remove the
+guess; that would be another upstream change.
+
 ## Signals from agents
 
 Both signals are CLI commands an agent runs from its shell:
@@ -54,7 +64,9 @@ Both signals are CLI commands an agent runs from its shell:
   Callboard forwards exactly the named inputs and nothing else from the
   author's session.
 - `callboard ask --task T "question"` raises a question for you, scoped to
-  the named task.
+  the named task. A question from a participant of another task is
+  rejected, and an answer is only ever delivered to a participant of the
+  question's task.
 
 Neither command opens the database. Each writes a JSON file into
 `$CALLBOARD_HOME/spool`, so a sandboxed Codex can send it with
@@ -193,8 +205,12 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   delivered to the asker. `callboard answered` records that you replied
   in the terminal, and Callboard sends nothing.
 - **Round cap.** After five reviewer rounds without convergence,
-  Callboard stops and asks. `callboard cap <task> <n>` raises the limit
-  for that task.
+  Callboard stops and asks. The hold stays in force if the author replies
+  or submits again; only `callboard cap <task> <n>` raises the limit for
+  that task. The count starts over after a converged round.
+- **Submissions after an author round.** A submission of a new commit
+  replaces the pending review handoff with one for that commit. A
+  submission of the same commit completes the held handoff in place.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.
