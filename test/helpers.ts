@@ -17,6 +17,7 @@ export interface Env {
   tag: string;
   cb: (...args: string[]) => string;
   cbRaw: (env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
+  cbIn: (input: string | undefined, env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
   profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[] }) => string;
   git: (...args: string[]) => string;
   tickUntil: (pred: () => boolean, ms?: number) => void;
@@ -44,8 +45,9 @@ export function setup(): Env {
   const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: home };
   delete env['CALLBOARD_CRASH_AT'];
   delete env['CALLBOARD_CRASH_ROLE'];
-  const cbRaw = (extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync(BIN, args, { env: { ...env, ...extra }, encoding: 'utf8' });
+  const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
+  const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => {
+    const r = spawnSync(BIN, args, { env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
     return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
   const cb = (...args: string[]) => {
@@ -59,7 +61,7 @@ export function setup(): Env {
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
   return {
-    dir, home, repo, tag, cb, cbRaw, git, sessions,
+    dir, home, repo, tag, cb, cbRaw, cbIn, git, sessions,
     profile(name, scripts = {}) {
       const p = join(dir, `profile-${name}`);
       mkdirSync(p, { recursive: true });

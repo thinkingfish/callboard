@@ -11,7 +11,7 @@ import { describePrediction, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
 
-function ago(iso: string | null): string {
+export function ago(iso: string | null): string {
   if (!iso) return 'never';
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   if (s < 90) return `${s}s ago`;

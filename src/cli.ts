@@ -11,6 +11,7 @@ import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.t
 import { deliverable, eventState, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { attentionText, statusText } from './view.ts';
+import { WRONG_REASONS, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -63,6 +64,9 @@ Views
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
   shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
+  shadow review [task] [--client C] [--all] [--next]
+                                        judge unmarked predictions one at a time, [y/n/s/q];
+                                        --next prints one card and the commands that answer it
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow report [task] [--client C]
 
@@ -163,6 +167,22 @@ function hookCommand(argv: string[]): void {
   } catch {
     /* ignore */
   }
+}
+
+/** Per-task tally of shadow predictions and their marks. */
+function reportLines(rows: PredictionRow[]): string[] {
+  const out: string[] = [];
+  const byTask = new Map<string, PredictionRow[]>();
+  for (const p of rows) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p]);
+  for (const [task, ps] of byTask) {
+    const right = ps.filter((p) => p.mark === 'right').length;
+    const wrong = ps.filter((p) => p.mark === 'wrong');
+    const conv = ps.some((p) => p.next === 'converged');
+    const pauses = ps.filter((p) => p.next === 'waiting-on-yao').length;
+    out.push(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${conv ? 'converged' : 'not converged'}`);
+    for (const w of wrong) out.push(`  wrong P${w.id} (${w.mark_reason}): ${w.next} ${w.agent ?? ''} — ${w.reason}${w.mark_note ? ` — note: ${w.mark_note}` : ''}`);
+  }
+  return out;
 }
 
 function main(argv: string[]): void {
@@ -552,13 +572,14 @@ function main(argv: string[]): void {
       const [sub] = rest;
       // list and report take an optional task and --client, so one client's
       // predictions can be read without printing another's.
-      const scoped = (): PredictionRow[] => {
-        const a = args(rest.slice(1), { client: { type: 'string' } });
+      const scoped = (unmarkedOnly = false): PredictionRow[] => {
+        const a = args(rest.slice(1), { client: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } });
         const task = a.positionals[0];
         const where: string[] = [];
         const params: string[] = [];
         if (task) { where.push('p.task_id = ?'); params.push(task); }
         if (a.values.client) { where.push('i.client = ?'); params.push(a.values.client); }
+        if (unmarkedOnly && !a.values.all) where.push('p.mark IS NULL');
         return all<PredictionRow>(db, `SELECT p.* FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
           ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.task_id, p.id`, ...params);
       };
@@ -573,10 +594,29 @@ function main(argv: string[]): void {
         const verdict = rest[2];
         if (verdict !== 'right' && verdict !== 'wrong') die('usage: shadow mark P<id> right|wrong [--reason R] [--note TEXT]');
         const a = args(rest.slice(3), { reason: { type: 'string' }, note: { type: 'string' } });
-        const reasons = ['wrong-role', 'wrong-account', 'missed-pause', 'other'];
+        const reasons: readonly string[] = WRONG_REASONS;
         if (verdict === 'wrong' && (!a.values.reason || !reasons.includes(a.values.reason))) die(`a wrong mark needs --reason ${reasons.join('|')}`);
-        run(db, 'UPDATE predictions SET mark = ?, mark_reason = ?, mark_note = ?, marked_at = ? WHERE id = ?', verdict, a.values.reason ?? null, a.values.note ?? null, now(), id);
+        if (!one(db, 'SELECT 1 FROM predictions WHERE id = ?', id)) die(`no prediction P${id}`);
+        markPrediction(db, id, verdict, verdict === 'wrong' ? a.values.reason ?? null : null, a.values.note ?? null);
         say(`P${id} marked ${verdict}`);
+        return;
+      }
+      if (sub === 'review') {
+        const flags = args(rest.slice(1), { client: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } }).values;
+        const preds = scoped(true);
+        if (!preds.length) {
+          say(flags.all ? 'No predictions to review.' : 'No unmarked predictions. Use --all to revisit marked ones.');
+          return;
+        }
+        const read = flags.next ? () => null : stdinLines();
+        const r = reviewLoop(db, flags.next ? preds.slice(0, 1) : preds, { read, write: (t) => process.stdout.write(t) });
+        if (flags.next) {
+          if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
+          return;
+        }
+        say(`\nMarked ${r.right + r.wrong} (${r.right} right, ${r.wrong} wrong), skipped ${r.skipped}${r.stopped ? ', stopped early' : ''}.`);
+        const tasks = [...new Set(preds.map((p) => p.task_id))];
+        reportLines(all<PredictionRow>(db, `SELECT * FROM predictions WHERE task_id IN (${tasks.map(() => '?').join(', ')}) ORDER BY task_id, id`, ...tasks)).forEach((l) => say(l));
         return;
       }
       if (sub === 'prompt') {
@@ -594,20 +634,10 @@ function main(argv: string[]): void {
         return;
       }
       if (sub === 'report') {
-        const rows = scoped();
-        const byTask = new Map<string, PredictionRow[]>();
-        for (const p of rows) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p]);
-        for (const [task, ps] of byTask) {
-          const right = ps.filter((p) => p.mark === 'right').length;
-          const wrong = ps.filter((p) => p.mark === 'wrong');
-          const conv = ps.some((p) => p.next === 'converged');
-          const pauses = ps.filter((p) => p.next === 'waiting-on-yao').length;
-          say(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${conv ? 'converged' : 'not converged'}`);
-          for (const w of wrong) say(`  wrong P${w.id} (${w.mark_reason}): ${w.next} ${w.agent ?? ''} — ${w.reason}${w.mark_note ? ` — note: ${w.mark_note}` : ''}`);
-        }
+        reportLines(scoped()).forEach((l) => say(l));
         return;
       }
-      die('usage: shadow list|mark|report');
+      die('usage: shadow list|mark|review|prompt|report');
     }
     case 'tick':
       withLock(() => tick(c));

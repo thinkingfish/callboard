@@ -7,7 +7,10 @@ report is not final.
 
 - **Shadow prediction.** `callboard watch` reads every tracked thread with
   `--peek` and records a prediction whenever the answer to "whose turn is
-  it" changes. You mark each prediction with `callboard shadow mark`.
+  it" changes. `callboard shadow review` walks you through the unmarked
+  predictions one at a time and asks `[y/n/s/q]` for each; in an agent
+  session, `callboard shadow review --next` prints one prediction and the
+  `callboard shadow mark` commands that answer it.
   `callboard shadow prompt` prints the text Callboard would send, for your
   manual relay.
 - **Launch.** `callboard plan` previews a pair and starts nothing.
@@ -22,7 +25,7 @@ report is not final.
   and `callboard attention` gathers what needs you.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 29 tests. The 12 end-to-end tests
+`npm run check` passes: typecheck plus 32 tests. The 12 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

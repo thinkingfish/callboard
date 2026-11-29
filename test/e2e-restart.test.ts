@@ -145,7 +145,31 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
     'author:claude-author', 'reviewer:codex-reviewer', 'author:claude-author', 'waiting-on-yao:-', 'author:claude-author', 'reviewer:codex-reviewer', 'converged:-',
   ]);
   assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 0, 'shadow mode never creates handoffs');
-  for (const p of preds) e.cb('shadow', 'mark', `P${p.id}`, 'right');
+  // The review loop: one card at a time, saved as each answer comes in.
+  const next = e.cb('shadow', 'review', '--next');
+  assert.match(next, /P1  demo\.1 .*\n  recorded .*\n  predicted  author claude-author under .*\n  because .*\n  then       P2 after \d+s: reviewer codex-reviewer/);
+  assert.match(next, /callboard shadow mark P1 right\n.*callboard shadow mark P1 wrong --reason wrong-role\|wrong-account\|missed-pause\|other/);
+  assert.match(next, /6 more after this one/);
+  const first = e.cbIn('y\nyes\nn\n9\n2\nother profile\n\nq\n', {}, 'shadow', 'review');
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /Please answer 1, 2, 3, or 4/);
+  assert.match(first.out, /Marked 3 \(2 right, 1 wrong\), skipped 1, stopped early/);
+  const marks = () => rows<{ mark: string | null; mark_reason: string | null; mark_note: string | null }>(e, 'SELECT mark, mark_reason, mark_note FROM predictions ORDER BY id');
+  assert.deepEqual(marks().slice(0, 5).map((m) => ({ ...m })), [
+    { mark: 'right', mark_reason: null, mark_note: null },
+    { mark: 'right', mark_reason: null, mark_note: null },
+    { mark: 'wrong', mark_reason: 'wrong-account', mark_note: 'other profile' },
+    { mark: null, mark_reason: null, mark_note: null },
+    { mark: null, mark_reason: null, mark_note: null },
+  ]);
+  // Unmarked only by default; running out of input stops with the commands.
+  const second = e.cbIn('y\ny\n', {}, 'shadow', 'review', 'demo.1');
+  assert.match(second.out, /^\nP4 /);
+  assert.match(second.out, /No answer for P6; stopping\. Answer with:\n  callboard shadow mark P6 right/);
+  e.cbIn('y\ny\n', {}, 'shadow', 'review');
+  assert.match(e.cb('shadow', 'review'), /No unmarked predictions/);
+  // --all revisits marked ones.
+  assert.match(e.cbIn('s\ns\ny\nq\n', {}, 'shadow', 'review', '--all').out, /marked     wrong \(wrong-account\): other profile[\s\S]*P3 marked right/);
   const report = e.cb('shadow', 'report');
   assert.match(report, /demo\.1: 7 predictions, 7 right, 0 wrong, 0 unmarked; 1 pause prediction\(s\); converged/);
   assert.match(e.cbRaw({}, 'shadow', 'mark', 'P1', 'wrong').out, /needs --reason/);

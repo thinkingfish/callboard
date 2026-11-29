@@ -188,4 +188,4 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
 | `fifth reviewer round without convergence stops and asks` | — | limits |
-| `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out) | shadow | rollout test |
+| `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out; `shadow review` marks from piped answers and `--next` prints one card) | shadow | rollout test |
