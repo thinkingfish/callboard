@@ -11,7 +11,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
-import { predict, predictionKey, signatureProblem, type Assigned, type Prediction, type Turn } from './core/predict.ts';
+import { predict, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
@@ -474,7 +474,7 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
   }
 }
 
-export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[] } {
+export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[] } {
   const bridge = bridgeVersion(task.repo);
   const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
   for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
@@ -483,18 +483,19 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   }
   const parts = q.participantsOf(c.db, task.id);
   const sub = q.latestSubmission(c.db, task.id);
+  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
+    'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
+    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before }));
   const prediction = predict({
     rounds,
     author: assigned(parts.find((p) => p.role === 'author')),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
-    submissions: all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
-      'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
-      .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before })),
+    submissions,
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
     cap: task.cap ?? undefined,
   });
-  return { rounds, prediction, bridge, parts };
+  return { rounds, prediction, bridge, parts, submissions };
 }
 
 function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number): void {

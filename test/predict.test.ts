@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { predict, type Assigned } from '../src/core/predict.ts';
+import { exchangeRounds, predict, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 
 const author: Assigned = { participantId: 't.author', agentName: 'claude-author', profile: '/p/claude', harness: 'claude' };
@@ -162,4 +162,21 @@ test('an author round hands its commit to the reviewer before any later submissi
   // After an accepted convergence, an author round hands nothing; the submission does.
   const after = [round(1, 'reviewer', { verdict: 'converged', commit: 'R' }), round(2, 'author', { commit: 'A' }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
   assert.equal(predict({ ...base, rounds: after, submission: sub, submissions: [sub] }).next, 'converged');
+});
+
+test('an exchange starts after the convergence the task reopened from, and a catch-up stays in it', () => {
+  const subs = [{ id: 1, revision: 'c0', commit: 'c0', roundsBefore: 0 }, { id: 2, revision: 'c3', commit: 'c3', roundsBefore: 3 }];
+  const r = [
+    round(1, 'reviewer', { verdict: 'findings', commit: 'c0' }),
+    round(2, 'author'),
+    round(3, 'reviewer', { verdict: 'converged', commit: 'c2' }),
+    round(4, 'reviewer', { verdict: 'findings', commit: 'c3' }),
+    round(5, 'author'),
+    round(6, 'reviewer', { verdict: 'converged', commit: 'c5' }),
+  ];
+  assert.deepEqual(exchangeRounds(r, subs, r[2]!).map((x) => x.n), [1, 2, 3]);
+  assert.deepEqual(exchangeRounds(r, subs, r[5]!).map((x) => x.n), [4, 5, 6]);
+  // Round 3 converged on c2 while the branch was at c9: not accepted, so the catch-up in round 4 is the same exchange.
+  const c = [r[0]!, r[1]!, round(3, 'reviewer', { verdict: 'converged', commit: 'c9' }), round(4, 'reviewer', { verdict: 'converged', commit: 'c9' })];
+  assert.deepEqual(exchangeRounds(c, subs.slice(0, 1), c[3]!).map((x) => x.n), [1, 2, 3, 4]);
 });

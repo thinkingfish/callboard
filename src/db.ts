@@ -207,6 +207,27 @@ CREATE TABLE IF NOT EXISTS relays (
   PRIMARY KEY (task_id, trigger_key)
 );
 
+-- The developer has seen that a task converged (callboard ack). Keyed by the
+-- converged round, so a task that reopens and converges again is news again.
+CREATE TABLE IF NOT EXISTS acks (
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  round      INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
+);
+
+-- Attention items already pushed through notify-command, by item key, so a
+-- restarted watcher never pushes one twice. 'seeded' rows existed when the
+-- command was set and were deliberately not pushed.
+CREATE TABLE IF NOT EXISTS notified (
+  key     TEXT PRIMARY KEY,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  at      TEXT NOT NULL,
+  how     TEXT NOT NULL              -- pushed | seeded
+);
+
 CREATE TABLE IF NOT EXISTS predictions (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
