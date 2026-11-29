@@ -199,7 +199,11 @@ export function findCodexRollout(codexHome: string, threadId: string): string | 
   return walk(root, 0);
 }
 
-/** Prompt nonces found in a hook payload, without storing the prompt text. */
+/**
+ * Prompt nonces found in a hook payload, without storing the prompt text.
+ * `[callboard shadow relay]` marks a Callboard prompt the developer pasted
+ * by hand (callboard shadow prompt), so a relay is not a typed prompt.
+ */
 export function extractNonces(text: string): string[] {
-  return [...text.matchAll(/\[callboard (?:launch L\d+|handoff H\d+)\]/g)].map((m) => m[0]);
+  return [...text.matchAll(/\[callboard (?:launch L\d+|handoff H\d+|shadow relay)\]/g)].map((m) => m[0]);
 }

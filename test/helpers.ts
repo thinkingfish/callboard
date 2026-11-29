@@ -43,8 +43,9 @@ export function setup(): Env {
   git('commit', '-qm', 'init');
   execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
   const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: home };
-  delete env['CALLBOARD_CRASH_AT'];
-  delete env['CALLBOARD_CRASH_ROLE'];
+  // A session Callboard launched (an author running these tests) exports its
+  // own identity; the sessions under test must not inherit it.
+  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
   const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
   const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => {
     const r = spawnSync(BIN, args, { env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
@@ -111,4 +112,26 @@ export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[
   } finally {
     db.close();
   }
+}
+
+/** The visible text of a tmux session, without colours. */
+export function screen(ref: string): string {
+  return spawnSync('tmux', ['capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '';
+}
+
+export function waitForScreen(ref: string, pred: (s: string) => boolean, ms = 20000): string {
+  const end = Date.now() + ms;
+  for (;;) {
+    const s = screen(ref);
+    if (pred(s)) return s;
+    if (Date.now() > end) throw new Error(`screen of ${ref} did not match within ${ms}ms:\n${s}`);
+    sleep(200);
+  }
+}
+
+/** The developer typing a prompt into a session: keystrokes, not a paste. */
+export function typeInto(ref: string, text: string): void {
+  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, '-l', text]);
+  sleep(200);
+  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, 'Enter']);
 }

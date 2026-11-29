@@ -1,0 +1,121 @@
+// Codex's notify fires when a turn ends, which is also when the session turns
+// idle. The pass that ingests that event is the pass that would deliver, so
+// the hold must be recorded before delivery in the same tick.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, type DB } from '../src/db.ts';
+import { run, one, type ParticipantRow } from '../src/store.ts';
+import { releaseHold, tick, type Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import type { SessionInfo } from '../src/adapters/types.ts';
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+
+/** A delivery-on task whose Codex reviewer is confirmed, with no turn ended yet. */
+function world(): { c: Ctx; sent: string[] } {
+  const home = mkdtempSync(join(tmpdir(), 'cb-typed-home-'));
+  process.env['CALLBOARD_HOME'] = home;
+  const repo = join(home, 'repo');
+  mkdirSync(repo);
+  const db: DB = openDb(join(home, 'callboard.db'));
+  const t = '2026-01-01T00:00:00.000Z';
+  run(db, "INSERT INTO clients (name, codex_profile) VALUES ('acme', '/p/codex')");
+  run(db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('demo', 'Demo', 'acme', 1, ?)", t);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.1', 'demo', ?, 'feat/demo', ?)", repo, t);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.1.author', 'demo.1', 'author', 'claude', ?, 'me-author', '/p/claude', 'external')", repo);
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
+           VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'codex', ?, 'codex-reviewer', '/p/codex', 'running', 'ref', 'tag', 'thread-1', 1)`, repo);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at) VALUES (1, 'demo.1.reviewer', 'confirmed', 'ref', 'thread-1', ?)", t);
+  run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'abc', 'abc0000000000000000000000000000000000000', '[]', 0, ?)", t);
+  const info: SessionInfo = { tag: 'tag', launchId: 1, alive: true, exitStatus: null, screen: '›', rawScreen: '› ' };
+  const sent: string[] = [];
+  const adapter = {
+    inspect: () => info,
+    screenLooksIdle: () => ({ idle: true, why: 'empty input prompt with no dialog' }),
+    settledIdle: () => ({ idle: true, why: 'empty input prompt with no dialog', info }),
+    deliver: (_ref: string, text: string) => {
+      sent.push(text);
+      return { accepted: true, detail: 'pasted and submitted' };
+    },
+    attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
+  } as unknown as TmuxAdapter;
+  return { c: { db, adapter, out: () => {} }, sent };
+}
+
+/** Codex's notify for a turn that ended, through the real hook command. */
+function notify(inputMessages: string[], thread = 'thread-1'): void {
+  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': thread, 'input-messages': inputMessages })], { env: process.env });
+  assert.equal(r.status, 0);
+}
+
+function handoff(c: Ctx) {
+  return one<{ id: number; status: string; hold_reason: string | null }>(c.db, "SELECT id, status, hold_reason FROM handoffs WHERE kind = 'first-review'")!;
+}
+
+function hold(c: Ctx) {
+  return one<{ typed_at: string | null; typed_hook: string | null }>(c.db, "SELECT typed_at, typed_hook FROM participants WHERE id = 'demo.1.reviewer'")!;
+}
+
+test('a turn that ends with a Callboard prompt is delivered to in the same pass', () => {
+  const { c, sent } = world();
+  tick(c);
+  assert.equal(handoff(c).status, 'pending', 'no turn has ended, so the state is unknown');
+  notify(['[callboard launch L1]\nYou are the reviewer ...']);
+  tick(c);
+  assert.equal(sent.length, 1, 'the pass that ingests the notify delivers');
+  assert.equal(handoff(c).status, 'sent');
+  assert.equal(hold(c).typed_at, null);
+});
+
+test('a turn that ends with a typed prompt is held in the pass that would have delivered', () => {
+  const { c, sent } = world();
+  tick(c);
+  notify(['what does the retry budget cover?']);
+  tick(c);
+  assert.equal(sent.length, 0, 'nothing is pasted');
+  const h = handoff(c);
+  assert.equal(h.status, 'pending');
+  assert.match(h.hold_reason ?? '', /codex-reviewer was typed into at .* \(agent-turn-complete\).*callboard release demo\.1\.reviewer/);
+  const held = hold(c);
+  assert.ok(held.typed_at && held.typed_hook);
+  const ev = one<{ payload: string }>(c.db, 'SELECT payload FROM hook_events WHERE spool_name = ?', held.typed_hook!)!;
+  assert.doesNotMatch(ev.payload, /retry budget/, 'the prompt text is not stored');
+
+  // Further passes leave it pending; nothing is cancelled or resent.
+  tick(c);
+  assert.equal(sent.length, 0);
+  assert.equal(handoff(c).status, 'pending');
+});
+
+test('a prompt from another Codex thread does not hold', () => {
+  const { c } = world();
+  notify(['title this conversation'], 'thread-hidden');
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+});
+
+test('release lets the next pass deliver; a prompt typed before the release never holds', () => {
+  const { c, sent } = world();
+  tick(c);
+  notify(['what does the retry budget cover?']);
+  tick(c);
+  assert.equal(sent.length, 0);
+  const p = one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!;
+  assert.ok(releaseHold(c.db, p), 'a hold was in force');
+  tick(c);
+  assert.equal(sent.length, 1);
+  assert.equal(handoff(c).status, 'sent');
+
+  // Typed, then released before any pass ingested the prompt.
+  const w = world();
+  tick(w.c);
+  notify(['one more question']);
+  assert.equal(releaseHold(w.c.db, one<ParticipantRow>(w.c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!), null);
+  tick(w.c);
+  assert.equal(hold(w.c).typed_at, null);
+  assert.equal(w.sent.length, 1);
+});

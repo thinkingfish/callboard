@@ -7,7 +7,7 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { describePrediction, taskSnapshot, type Ctx } from './engine.ts';
+import { describePrediction, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
@@ -85,7 +85,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       }
       for (const part of snap.parts) {
         const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
-        out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(c.db, part)}`);
+        const held = typedHold(c.db, part);
+        const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
+        out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(c.db, part)}${typed}`);
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
@@ -172,6 +174,17 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       } else if (l.status === 'ambiguous') {
         items.push({ kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
       }
+      const held = typedHold(c.db, part);
+      if (held && t.delivery) {
+        // Shown only with delivery on: in shadow mode nothing is held back.
+        const waiting = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
+        const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
+        items.push({
+          kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
+          text: `${part.role} ${part.agent_name} (${part.id}) was typed into at ${held.at} (${held.event}), so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
+          action: `finish in ${where}, then: callboard release ${part.id}`,
+        });
+      }
       if (part.status === 'running' && part.state === 'permission') {
         items.push({ kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
@@ -180,7 +193,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const to = q.participant(c.db, h.to_participant)!;
       if (h.status === 'uncertain') {
         items.push({ kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
-      } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:')) {
+      } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+        // A typed hold is listed once, as the [typed] item above.
         items.push({ kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
     }
@@ -214,8 +228,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
     items.push({ kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
-  // Predictable order: decisions, relays, launch problems, then the rest; oldest first within a kind.
-  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' ? 2 : k.startsWith('handoff') ? 3 : 4);
+  // Predictable order: decisions, relays, launch problems and typed holds, then the rest; oldest first within a kind.
+  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' ? 2 : k.startsWith('handoff') ? 3 : 4);
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 

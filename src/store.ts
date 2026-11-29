@@ -72,6 +72,9 @@ export interface ParticipantRow {
   state: string;
   state_at: string | null;
   last_seen_at: string | null;
+  typed_at: string | null;
+  typed_hook: string | null;
+  released_at: string | null;
 }
 
 export interface LaunchRow {

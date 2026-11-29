@@ -56,13 +56,66 @@ function reject(c: Ctx, name: string, reason: string, data: Record<string, unkno
 function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   const launchId = d['launch'] ? Number(d['launch']) : null;
   const launch = launchId ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ?', launchId) : undefined;
-  run(
+  const at = String(d['at'] ?? now());
+  const event = String(d['event'] ?? '');
+  const session = (d['session_id'] as string) ?? null;
+  const nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
+  const r = run(
     c.db,
     'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    name, String(d['at'] ?? now()), launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''),
-    String(d['event'] ?? ''), (d['session_id'] as string) ?? null,
-    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces: d['nonces'] ?? [] }),
+    name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
+    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces }),
   );
+  if (r.changes && launch) noteTypedPrompt(c, name, at, launch, event, session, nonces);
+}
+
+/**
+ * The hook event that carries a prompt's text: Claude's UserPromptSubmit
+ * (also the fake harness's) and Codex notify's agent-turn-complete, whose
+ * input-messages are the turn's prompts.
+ */
+function isPromptEvent(harness: string, event: string): boolean {
+  return harness === 'codex' ? event === 'agent-turn-complete' : event === 'UserPromptSubmit';
+}
+
+/**
+ * Every prompt Callboard sends carries a nonce. A prompt without one means
+ * someone typed into the session, so hold delivery to it until the developer
+ * releases it. This runs while the spool is ingested, before any delivery in
+ * the same pass: Codex reports the prompt only when the turn ends, which is
+ * also when the session turns idle.
+ */
+function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, nonces: string[]): void {
+  if (nonces.length) return;
+  const p = q.participant(c.db, launch.participant_id);
+  if (!p || !isPromptEvent(p.harness, event)) return;
+  // A hold belongs to the session that was typed into, not an older launch of the role.
+  if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
+  // Another thread of the same harness, such as Codex's title generation.
+  if (p.harness_session && session && session !== p.harness_session) return;
+  // Typed before the developer released the session, or older than the hold in force.
+  if (p.released_at && at <= p.released_at) return;
+  if (p.typed_at && p.typed_at >= at) return;
+  run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ? WHERE id = ?', at, name, p.id);
+  logEvent(c.db, 'typed', `${p.agent_name} was typed into at ${at} (${event}); delivery held until: callboard release ${p.id}`, { task: p.task_id, participant: p.id });
+  c.out(`${p.id} was typed into; delivery held until callboard release ${p.id}`);
+}
+
+/** The hold on a participant someone typed into, if one is in force for its current session. */
+export function typedHold(db: DB, p: ParticipantRow): { at: string; event: string } | null {
+  if (!p.typed_at || !p.typed_hook) return null;
+  const ev = one<{ event: string; launch_id: number | null }>(db, 'SELECT event, launch_id FROM hook_events WHERE spool_name = ?', p.typed_hook);
+  const launch = q.latestLaunch(db, p.id);
+  if (!ev || !launch || ev.launch_id !== launch.id) return null;
+  return { at: p.typed_at, event: ev.event };
+}
+
+/** Clears a typed hold. Prompts typed before now, even ones not yet ingested, no longer hold. */
+export function releaseHold(db: DB, p: ParticipantRow): { at: string; event: string } | null {
+  const was = typedHold(db, p);
+  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, released_at = ? WHERE id = ?', now(), p.id);
+  logEvent(db, 'released', was ? `${p.agent_name} released by the developer (typed into at ${was.at})` : `${p.agent_name} released by the developer (no hold was in force)`, { task: p.task_id, participant: p.id });
+  return was;
 }
 
 function resolveParticipant(c: Ctx, task: TaskRow, d: Record<string, unknown>): ParticipantRow | null {
@@ -379,6 +432,8 @@ export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: stri
   if (!p.verified || !p.harness_session) return { ok: false, why: `${p.agent_name} is not verified` };
   const launch = q.latestLaunch(c.db, p.id);
   if (!launch || launch.status !== 'confirmed' || launch.adapter_ref !== p.adapter_ref) return { ok: false, why: `${p.agent_name} has no confirmed launch` };
+  const held = typedHold(c.db, p);
+  if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: callboard release ${p.id}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
   const settled = c.adapter.settledIdle(p.adapter_ref!);
