@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [9]
 ---
 
 # Resolve a submitted revision in the author's checkout
@@ -103,8 +104,8 @@ Shipped on branch `submit-resolve` at f5f96a0: `callboard submit`
 resolves the revision in the sender's checkout, ingest refuses a sender
 outside the task's repository and a commit that holds none of the
 branch's changes, and `[submission-warning]` lists a commit off the
-branch. Agent review converged at round 1 on f5f96a0. The PR number
-follows once the PR opens.
+branch. Agent review converged at round 1 on f5f96a0. Opened as #9
+(`submit-resolve` into `main`).
 
 While the old `callboard` was still installed, the author's own
 `--revision HEAD` submission of this change resolved to 0eb25e9 in the
