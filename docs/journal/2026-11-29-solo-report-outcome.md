@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [13]
 ---
 
 # Solo reports: explicit outcome, labeled evidence, skills used
@@ -123,8 +124,8 @@ Shipped on branch `solo-report-outcome`: `--outcome done|no-go`, the
 `[no-go]` attention item, the recorded outcome on `close`, the report
 contract in the worker briefing, and the upgrade that makes earlier
 reports `done`. The web console shows a no-go apart from a finished
-task. The PR number follows once the PR opens. No real solo task has
-signalled a `no-go` yet.
+task. Opened as #13 (`solo-report-outcome` into `main`). No real solo
+task has signalled a `no-go` yet.
 
 ## Derived Documents
 
