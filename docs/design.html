@@ -130,7 +130,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <div class="facts">
     <div class="fact"><b>Reads, never infers</b><span>Turns come from round headers and explicit signals, never from an agent's prose.</span></div>
-    <div class="fact go"><b>Types only when sure</b><span>Delivery is off per initiative until you turn it on, and then needs four checks to pass.</span></div>
+    <div class="fact go"><b>Types only when sure</b><span>Delivery is off per initiative until you turn it on, and then needs five checks to pass.</span></div>
     <div class="fact hold"><b>Holds when unsure</b><span>Questions, missing verdicts, wrong signatures, and the round cap wait for you.</span></div>
   </div>
   <nav class="toc" aria-label="Sections">
@@ -334,7 +334,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <figure>
     <div class="diagram">
-      <svg viewBox="0 0 960 250" role="img" aria-label="In shadow mode, a signed round leads to a recorded prediction, and you paste the prompt from callboard shadow prompt into the session. With delivery on, the same prediction becomes a handoff, four checks must pass, and Callboard pastes the prompt itself.">
+      <svg viewBox="0 0 960 250" role="img" aria-label="In shadow mode, a signed round leads to a recorded prediction, and you paste the prompt from callboard shadow prompt into the session. With delivery on, the same prediction becomes a handoff, five checks must pass, and Callboard pastes the prompt itself.">
         <defs>
           <marker id="d-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
           <marker id="d-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
@@ -369,7 +369,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <text class="t" x="415" y="175" text-anchor="middle">prediction and</text>
         <text class="t" x="415" y="192" text-anchor="middle">handoff recorded</text>
         <rect class="box-accent" x="540" y="150" width="170" height="56" rx="5"/>
-        <text class="t" x="625" y="175" text-anchor="middle">four checks</text>
+        <text class="t" x="625" y="175" text-anchor="middle">five checks</text>
         <text class="t" x="625" y="192" text-anchor="middle">pass</text>
         <rect class="box" x="770" y="150" width="170" height="56" rx="5"/>
         <text class="t" x="855" y="183" text-anchor="middle">agent session</text>
@@ -384,14 +384,23 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <figcaption>The first two steps are identical, which is what makes shadow mode a test of delivery: a prediction you mark right is the handoff Callboard would have sent.</figcaption>
   </figure>
   <div class="col">
-    <h3>The four checks before Callboard types</h3>
+    <h3>The five checks before Callboard types</h3>
     <ol class="checks">
       <li><div><b>Callboard launched the session</b> and confirmed its startup from the harness's own records: a session ID, and a transcript or rollout under the bound profile. Sessions recorded with <code>callboard assign</code> are never typed into.</div></li>
       <li><div><b>The tmux session is the same one.</b> It still carries that launch's <code>@callboard_launch</code> stamp and creation time.</div></li>
+      <li><div><b>Nobody has typed into it.</b> Every prompt Callboard sends carries a nonce. A prompt the session reports without one means you typed into it, so Callboard holds delivery there until you run <code>callboard release &lt;participant&gt;</code>, rather than paste into the middle of your conversation once the agent goes idle.</div></li>
       <li><div><b>Hooks say the session is idle.</b></div></li>
       <li><div><b>The screen agrees.</b> No busy marker, no dialog, an empty input box, and no change for 0.8 s.</div></li>
     </ol>
     <p>The prompt goes in as a bracketed paste, so a newline cannot submit it early, and it never contains keystrokes that could answer a dialog. Every prompt carries a nonce that the harness echoes back through its hook, which is how Callboard later proves the prompt arrived.</p>
+    <h3>A session you typed into</h3>
+    <p>The empty input box only proves you are not typing right now. If you ask an agent something and it answers, it goes idle with an empty box, and the other four checks pass. So Callboard looks at every prompt a launched session reports: Claude's <code>UserPromptSubmit</code>, or each input message in Codex's notify at the end of a turn, since one turn can mix a Callboard prompt with a typed one. A prompt without a Callboard nonce (<code>[callboard launch L&lt;n&gt;]</code>, <code>[callboard handoff H&lt;n&gt;]</code>, or <code>[callboard shadow relay]</code> on a prompt you relayed by hand) puts a hold on that participant. Callboard keeps the time and the hook event, never the prompt text.</p>
+    <ul>
+      <li>A handoff waiting for that participant stays pending, neither cancelled nor resent, and says why.</li>
+      <li><code>callboard attention</code> shows a <code>[typed]</code> item with the <code>tmux attach</code> command and the release command, and <code>callboard status</code> shows the hold on the participant's line. In shadow mode nothing is held back, so only status shows it.</li>
+      <li><code>callboard release &lt;participant&gt;</code> clears it. A prompt typed before the release never holds, and a relaunched session starts without a hold.</li>
+    </ul>
+    <p>Codex reports a prompt only when the turn ends, the same moment the session turns idle. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
     <h3>Judging predictions</h3>
     <p><code>callboard shadow review</code> shows each prediction whose next step has happened, with what came after it, and asks <code>[y/n/s/q]</code>. A prediction is wrong if it names the wrong role, the wrong account, or an agent when the exchange was waiting on you. The shadow test passes after two complete exchanges, one with a decision pause, with none of those three errors.</p>
   </div>
@@ -425,7 +434,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <figure>
     <div class="diagram">
-      <svg viewBox="0 0 960 262" role="img" aria-label="A handoff starts pending. When the four checks pass it becomes sending, then sent after the paste. If Callboard finds a handoff still sending after a restart, evidence makes it sent; no evidence makes it uncertain until you resolve it. A pending handoff the thread has moved past is cancelled.">
+      <svg viewBox="0 0 960 262" role="img" aria-label="A handoff starts pending. When the five checks pass it becomes sending, then sent after the paste. If Callboard finds a handoff still sending after a restart, evidence makes it sent; no evidence makes it uncertain until you resolve it. A pending handoff the thread has moved past is cancelled.">
         <defs>
           <marker id="r-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
           <marker id="r-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>

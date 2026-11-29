@@ -8,7 +8,7 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, eventState, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, eventState, releaseHold, tick, wouldSend, type Ctx } from './engine.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
 import { attentionText, statusText } from './view.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
@@ -43,6 +43,7 @@ Sessions
   launch abandon L<id>                  stop a bad launch so the role can be retried
   assign <task> --role R --agent NAME --harness H --profile DIR
                                         record an externally started session (shadow only)
+  release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
@@ -148,15 +149,17 @@ function hookCommand(argv: string[]): void {
     } else {
       payload = JSON.parse(readFileSync(0, 'utf8') || '{}');
     }
-    let event: string, session: unknown, text = '';
+    let event: string, session: unknown;
+    let prompts: string[] = [];
     if (harness === 'codex') {
       event = String(payload['type'] ?? '');
       session = payload['thread-id'];
-      text = ((payload['input-messages'] as string[] | undefined) ?? []).join('\n');
+      const msgs = payload['input-messages'];
+      prompts = Array.isArray(msgs) ? msgs.map((m) => String(m)) : [];
     } else {
       event = String(payload['hook_event_name'] ?? '');
       session = payload['session_id'];
-      text = String(payload['prompt'] ?? '');
+      if (payload['prompt'] != null) prompts = [String(payload['prompt'])];
     }
     writeSpool('hook', {
       harness,
@@ -165,7 +168,10 @@ function hookCommand(argv: string[]): void {
       session_id: session ?? null,
       transcript_path: payload['transcript_path'] ?? null,
       notification_type: payload['notification_type'] ?? null,
-      nonces: extractNonces(text),
+      nonces: extractNonces(prompts.join('\n')),
+      // Judged per prompt: a Codex turn can carry a Callboard prompt and a
+      // typed one together. Only this flag leaves the hook, never the text.
+      typed: prompts.some((m) => m.trim() !== '' && extractNonces(m).length === 0),
     });
   } catch {
     /* ignore */
@@ -438,6 +444,16 @@ function main(argv: string[]): void {
                ON CONFLICT(id) DO UPDATE SET harness = excluded.harness, agent_name = excluded.agent_name, profile = excluded.profile, status = 'external'`,
         id, t.id, a.values.role, a.values.harness, t.repo, a.values.agent, resolve(expandHome(a.values.profile)));
       say(`${id} recorded as external ${a.values.harness} session ${a.values.agent} (Callboard never delivers to external sessions)`);
+      return;
+    }
+    case 'release': {
+      // Someone typed into the session, so delivery to it was held.
+      const p = q.participant(db, rest[0] ?? '');
+      if (!p) die(`usage: release <participant>; no participant ${rest[0] ?? ''}`);
+      const was = releaseHold(db, p);
+      say(was
+        ? `${p.id} released (typed into at ${was.at}); the next pass may deliver to it, subject to the usual checks`
+        : `${p.id} released; it was not held, and prompts typed into it before now will not hold it`);
       return;
     }
     case 'answer':

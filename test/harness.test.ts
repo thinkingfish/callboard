@@ -34,6 +34,9 @@ test('startup confirmation requires the transcript under the bound profile', () 
 
 test('nonces are extracted without keeping prompt text', () => {
   assert.deepEqual(extractNonces('x [callboard handoff H12] y [callboard launch L3]'), ['[callboard handoff H12]', '[callboard launch L3]']);
+  // A prompt relayed by hand from callboard shadow prompt is Callboard's, not typed.
+  assert.deepEqual(extractNonces('[callboard shadow relay]\nReview request'), ['[callboard shadow relay]']);
+  assert.deepEqual(extractNonces('what does the retry budget cover?'), []);
 });
 
 test('input box: dim placeholder is empty, typed text is a draft (captured from live panes)', async () => {

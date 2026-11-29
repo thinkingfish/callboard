@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS participants (
   state           TEXT NOT NULL DEFAULT 'unknown', -- idle | working | permission | dialog | exited | unknown
   state_at        TEXT,
   last_seen_at    TEXT,
+  -- A prompt with no Callboard nonce reached the session: someone typed into
+  -- it, and delivery is held until callboard release. No prompt text is kept.
+  typed_at        TEXT,                          -- when, per the hook event
+  typed_hook      TEXT,                          -- hook_events.spool_name it came from
+  released_at     TEXT,                          -- prompts typed before this never hold
   UNIQUE (task_id, role)
 );
 
@@ -261,6 +266,7 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
+  for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   return db;
 }
 

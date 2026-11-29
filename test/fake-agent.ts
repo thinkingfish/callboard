@@ -11,6 +11,10 @@
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
+// A prompt arrives either as a bracketed paste (how Callboard delivers) or as
+// keystrokes ending in Enter (how the developer types; see typeInto in
+// test/helpers.ts). Both emit UserPromptSubmit with the prompt, so a typed
+// prompt reaches Callboard as one without a nonce.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

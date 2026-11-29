@@ -88,9 +88,45 @@ Callboard delivers only when every check in `deliverable()`
    harness's own records: session ID, and a transcript or rollout under
    the bound profile.
 2. The tmux session still carries that launch's stamp and creation time.
-3. Hook or notify events say the session is idle.
-4. The screen shows no busy marker, no dialog, and an empty input box,
+3. Nobody has typed into the session since you last released it (see
+   below).
+4. Hook or notify events say the session is idle.
+5. The screen shows no busy marker, no dialog, and an empty input box,
    and it stays unchanged for 0.8 s.
+
+The empty input box stops Callboard from pasting while you are typing. It
+does not stop it from pasting into a conversation you are having with the
+agent: you ask something, the agent answers and goes idle, and every other
+check passes. Check 3 covers that. Every prompt Callboard sends carries a
+nonce, `[callboard launch L<n>]` or `[callboard handoff H<n>]`, and a
+prompt you relay from `callboard shadow prompt` carries
+`[callboard shadow relay]`. When a session Callboard launched reports a
+prompt with none of them, someone typed into it. For Claude the prompt is
+`UserPromptSubmit`'s `prompt`. For Codex it is each of
+`agent-turn-complete`'s `input-messages`, judged one by one, because one
+turn can carry a Callboard prompt and a typed one together; a turn with no
+input messages holds nothing. The hook passes on only the nonces and
+whether some prompt lacked one, and the stored hook event keeps only its
+listed fields. Callboard records a hold on that participant: the time and
+the hook event it came from, never the prompt text. While the hold stands:
+
+- Handoffs to that participant stay pending. They are neither cancelled
+  nor resent, and their note names the time and the release command.
+- `callboard attention` shows a `[typed]` item with the session's
+  `tmux attach` command and `callboard release <participant>`, for
+  initiatives with delivery on. In shadow mode nothing is held back, so
+  only `callboard status` shows the hold, on the participant's line.
+
+`callboard release <participant>` clears the hold, and the next pass may
+deliver, subject to the other checks. A prompt typed before the release
+never holds, even if no pass had read its hook event yet. A hold belongs
+to the session that was typed into, so a relaunch of the role starts
+without one, and Codex events from another thread (such as its title
+generation) never hold.
+
+Codex reports a prompt only when its turn ends, which is also when the
+session turns idle. Each pass ingests hook events before it delivers, so
+the hold is in place in the same pass that would otherwise have pasted.
 
 A prompt is pasted with bracketed paste, so newlines cannot submit early,
 and it never contains keystrokes that could answer a dialog. Callboard
