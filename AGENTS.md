@@ -38,7 +38,7 @@ text. Change it here, not in a harness-specific copy.
   run in tmux.
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
-  and the reports.
+  and the reports. `docs/journal/` holds the engineering journal.
 
 ## Review exchange
 
@@ -56,6 +56,16 @@ agent that authors a change does not review it.
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose
   position should move.
+
+## Engineering journal
+
+`docs/journal/` keeps one entry per non-trivial effort, written with the
+`engineering-journal` skill. `docs/journal/README.md` is the index.
+
+- Each non-trivial change opens or updates its entry in the same PR.
+  Self-evident one-line changes need none.
+- The entry closes (`shipped` or `no-go`, with its index row) when the PR
+  merges.
 
 ## Signals to Callboard
 
