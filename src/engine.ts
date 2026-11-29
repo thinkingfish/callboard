@@ -65,7 +65,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
     c.db,
     'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
-    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces }),
+    // internal: some prompt was the harness's own, such as Claude Code's
+    // <task-notification>; it never holds (see judgePrompts).
+    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal: d['internal'] === true }),
   );
   // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
   const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
@@ -83,8 +85,9 @@ function isPromptEvent(harness: string, event: string): boolean {
 
 /**
  * Every prompt Callboard sends carries a nonce. A hook event reporting a
- * prompt without one (any one of a Codex turn's input messages) means
- * someone typed into the session, so hold delivery to it until the developer
+ * prompt without one (any one of a Codex turn's input messages) that is not
+ * one the harness submitted by itself (isHarnessInternal) means someone
+ * typed into the session, so hold delivery to it until the developer
  * releases it. This runs while the spool is ingested, before any delivery in
  * the same pass: Codex reports the prompt only when the turn ends, which is
  * also when the session turns idle.

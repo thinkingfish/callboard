@@ -110,10 +110,38 @@ test('a turn whose inputs all carry Callboard nonces, or that has no input, does
   tick(c);
   assert.equal(hold(c).typed_at, null);
   assert.equal(sent.length, 1);
-  // The stored event keeps only its fields and nonces, never the prompt or a derived flag.
+  // The stored event keeps only its fields, nonces, and the internal flag, never the prompt.
   for (const r of all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'codex'")) {
-    assert.deepEqual(Object.keys(JSON.parse(r.payload)).sort(), ['nonces', 'notification_type', 'transcript_path']);
+    assert.deepEqual(Object.keys(JSON.parse(r.payload)).sort(), ['internal', 'nonces', 'notification_type', 'transcript_path']);
   }
+});
+
+const TASK_NOTE = '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed (exit code 0)</summary>\n</task-notification>';
+
+test('a harness-internal input message does not hold; typed text beside it does', () => {
+  const { c, sent } = world();
+  tick(c);
+  notify([TASK_NOTE]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null, 'the harness submitted it, nobody typed');
+  assert.equal(sent.length, 1, 'delivery proceeds');
+  const ev = all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'codex'").map((r) => JSON.parse(r.payload) as { internal: boolean });
+  assert.deepEqual(ev.map((p) => p.internal), [true]);
+  assert.ok(ev.every((p) => !JSON.stringify(p).includes('npm test')), 'the prompt text is not stored');
+
+  const w = world();
+  tick(w.c);
+  notify([TASK_NOTE, 'Also, what does the retry budget cover?']);
+  tick(w.c);
+  assert.ok(hold(w.c).typed_at, 'the typed message holds even beside an internal one');
+  assert.equal(w.sent.length, 0);
+
+  const x = world();
+  tick(x.c);
+  notify([`${TASK_NOTE}\nAlso, what does the retry budget cover?`]);
+  tick(x.c);
+  assert.ok(hold(x.c).typed_at, 'text after the notification in the same message holds');
+  assert.equal(x.sent.length, 0);
 });
 
 test('a prompt from another Codex thread does not hold', () => {

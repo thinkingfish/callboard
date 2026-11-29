@@ -208,3 +208,52 @@ export function findCodexRollout(codexHome: string, threadId: string): string | 
 export function extractNonces(text: string): string[] {
   return [...text.matchAll(/\[callboard (?:launch L\d+|handoff H\d+|shadow relay)\]/g)].map((m) => m[0]);
 }
+
+/**
+ * Prompts a harness submits by itself. They fire the same prompt hook as a
+ * prompt someone typed, so the typed-prompt hold must tell them apart. Each
+ * is one block from its opening tag to its closing tag. Add a form only with
+ * evidence that the harness raises a prompt hook for it.
+ */
+const HARNESS_INTERNAL_PROMPTS: { open: RegExp; close: string }[] = [
+  // Claude Code 2.1.332: a background command or agent finished. Seen live in
+  // callboard.9, fed to the model mid-turn and reported as UserPromptSubmit.
+  { open: /^<task-notification>/, close: '</task-notification>' },
+  // Claude Code 2.1.332: a background subagent's report handed back to the
+  // session. A probe session with a UserPromptSubmit hook logged it.
+  { open: /^<agent-message from="[^"\n]*">/, close: '</agent-message>' },
+];
+
+/**
+ * True when a prompt is only harness-internal messages: one or more of the
+ * blocks above, separated by nothing but whitespace. Any other text, before,
+ * between, or after them, makes it a prompt someone may have typed.
+ */
+export function isHarnessInternal(prompt: string): boolean {
+  let rest = prompt.trimStart();
+  if (rest === '') return false;
+  while (rest !== '') {
+    const form = HARNESS_INTERNAL_PROMPTS.find((f) => f.open.test(rest));
+    if (!form) return false;
+    const end = rest.indexOf(form.close);
+    if (end < 0) return false;
+    rest = rest.slice(end + form.close.length).trimStart();
+  }
+  return true;
+}
+
+/**
+ * What Callboard keeps from a hook's prompts, judged one prompt at a time (a
+ * Codex turn can carry several), without keeping any text: the nonces of
+ * the prompts that are not harness-internal (a background command's summary
+ * can quote one), whether some prompt is neither Callboard's nor the
+ * harness's own (typed), and whether some prompt was harness-internal.
+ */
+export function judgePrompts(prompts: string[]): { nonces: string[]; typed: boolean; internal: boolean } {
+  const internal = prompts.map(isHarnessInternal);
+  return {
+    nonces: extractNonces(prompts.filter((_, i) => !internal[i]).join('\n')),
+    typed: prompts.some((m, i) => m.trim() !== '' && !internal[i] && extractNonces(m).length === 0),
+    internal: internal.some(Boolean),
+  };
+}

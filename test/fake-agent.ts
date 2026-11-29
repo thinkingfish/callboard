@@ -20,7 +20,10 @@
 // A prompt arrives either as a bracketed paste (how Callboard delivers) or as
 // keystrokes ending in Enter (how the developer types; see typeInto in
 // test/helpers.ts). Both emit UserPromptSubmit with the prompt, so a typed
-// prompt reaches Callboard as one without a nonce.
+// prompt reaches Callboard as one without a nonce. The notify action submits
+// a prompt of the harness's own mid-turn, as Claude Code does with a
+// <task-notification> when a background command finishes: it emits
+// UserPromptSubmit with that text and matches no rule.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -61,7 +64,8 @@ type Action =
   | { checkout: string }
   | { sleep: number }
   | { permission: true }
-  | { say: string };
+  | { say: string }
+  | { notify: string };
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
 let agentName = '';
@@ -129,6 +133,10 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       await new Promise<void>((r) => (waitingPermission = r));
     } else if ('say' in x) {
       log.push(`● ${x.say}`);
+    } else if ('notify' in x) {
+      if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
+      hook('UserPromptSubmit', { prompt: x.notify });
+      log.push(`⎿ ${x.notify.split('\n')[0]} (from the harness)`);
     }
   }
 }

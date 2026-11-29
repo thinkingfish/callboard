@@ -7,7 +7,7 @@ import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
-import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -279,10 +279,10 @@ function hookCommand(argv: string[]): void {
       session_id: session ?? null,
       transcript_path: payload['transcript_path'] ?? null,
       notification_type: payload['notification_type'] ?? null,
-      nonces: extractNonces(prompts.join('\n')),
       // Judged per prompt: a Codex turn can carry a Callboard prompt and a
-      // typed one together. Only this flag leaves the hook, never the text.
-      typed: prompts.some((m) => m.trim() !== '' && extractNonces(m).length === 0),
+      // typed one together, and Claude Code submits its own notifications.
+      // Only nonces and flags leave the hook, never the text.
+      ...judgePrompts(prompts),
     });
   } catch {
     /* ignore */

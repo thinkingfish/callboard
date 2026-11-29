@@ -109,10 +109,23 @@ prompt with none of them, someone typed into it. For Claude the prompt is
 `UserPromptSubmit`'s `prompt`. For Codex it is each of
 `agent-turn-complete`'s `input-messages`, judged one by one, because one
 turn can carry a Callboard prompt and a typed one together; a turn with no
-input messages holds nothing. The hook passes on only the nonces and
-whether some prompt lacked one, and the stored hook event keeps only its
-listed fields. Callboard records a hold on that participant: the time and
-the hook event it came from, never the prompt text. While the hold stands:
+input messages holds nothing.
+
+A harness also submits prompts of its own, and they fire the same hook.
+Claude Code 2.1.332 feeds the model a `<task-notification>` block when a
+background command or agent finishes, and an `<agent-message from="…">`
+block when a background subagent hands back its report. A prompt made only
+of such blocks, with nothing but whitespace around them, is
+harness-internal and never holds; any other text in it still does. The list
+of these forms lives in `src/adapters/harness.ts`, each with the harness
+version where it was seen. Nonces inside an internal prompt are ignored,
+since a notification can quote a command line that contains one.
+
+The hook passes on only the nonces, whether some prompt was typed, and
+whether some prompt was harness-internal. The stored hook event keeps only
+its listed fields, with that last flag as `internal`. Callboard records a
+hold on that participant: the time and the hook event it came from, never
+the prompt text. While the hold stands:
 
 - Handoffs to that participant stay pending. They are neither cancelled
   nor resent, and their note names the time and the release command.
