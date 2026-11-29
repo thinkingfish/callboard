@@ -275,13 +275,15 @@ function ensureExclude(root: string): void {
 }
 
 /**
- * An existing path is a solo worker's own worktree only if it is a worktree
- * of the task's repo with the task branch checked out: one an earlier launch
- * of this worker made. Another task's checkout (two branches can map to the
- * same path, such as chore/x and chore-x) or anything the developer put there
- * is refused, with what is there instead.
+ * An existing path is a solo worker's own worktree only if an earlier launch
+ * of this worker created it (recorded on the participant) and it is still a
+ * worktree of the task's repo with the task branch checked out. Another
+ * task's checkout (two branches can map to the same path, such as chore/x
+ * and chore-x), a checkout the developer made there, even on the task
+ * branch, or anything else is refused, with what is there instead.
  */
-function checkWorkerWorktree(task: TaskRow, path: string): void {
+function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
+  const path = p.worktree;
   const real = realpathSync(path);
   let listed: string | null = null;
   let branch: string | null = null;
@@ -299,6 +301,7 @@ function checkWorkerWorktree(task: TaskRow, path: string): void {
   };
   if (!listed) refuse(`is not a worktree of ${task.repo}`);
   if (branch !== task.branch) refuse(branch ? `has branch ${branch} checked out, not ${task.branch}` : `has a detached HEAD, not branch ${task.branch}`);
+  if (p.worktree_created !== 1) refuse(`has ${task.branch} checked out, but Callboard did not create it for ${p.id}`);
 }
 
 /**
@@ -308,7 +311,7 @@ function checkWorkerWorktree(task: TaskRow, path: string): void {
 function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
-    if (p.role === 'worker') checkWorkerWorktree(task, p.worktree);
+    if (p.role === 'worker') checkWorkerWorktree(task, p);
     // Present before this launch. A record from an earlier launch stands.
     run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
     return;

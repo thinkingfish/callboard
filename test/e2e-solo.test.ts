@@ -196,21 +196,27 @@ test('a worker never launches into a path that is not its own worktree; a retry 
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
   const add = (branch: string) => e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', branch);
-  for (const b of ['chore/x', 'chore-x', 'chore/y', 'chore/z']) add(b);
-  for (const t of ['demo.2', 'demo.3', 'demo.4', 'demo.5']) e.cb('plan', t, '--template', 'fakesolo');
+  for (const b of ['chore/x', 'chore-x', 'chore/y', 'chore/z', 'chore/w']) add(b);
+  for (const t of ['demo.2', 'demo.3', 'demo.4', 'demo.5', 'demo.6']) e.cb('plan', t, '--template', 'fakesolo');
   const own = part(e, 'demo.2.worker').worktree;
   assert.equal(part(e, 'demo.3.worker').worktree, own, 'chore/x and chore-x map to the same path');
   e.cb('start', 'demo.2');
   e.tickUntil(() => part(e, 'demo.2.worker').status === 'running', 30000);
 
-  // Another task's worktree, a foreign checkout, and a plain directory at the planned path.
+  // Another task's worktree, a foreign checkout, a plain directory, and the
+  // developer's own checkout of the task branch at the planned path.
   e.git('worktree', 'add', '-q', '-b', 'somebody-else', part(e, 'demo.4.worker').worktree);
   mkdirSync(part(e, 'demo.5.worker').worktree, { recursive: true });
+  const devs = part(e, 'demo.6.worker').worktree;
+  e.git('worktree', 'add', '-q', '-b', 'chore/w', devs, 'main');
+  writeFileSync(join(devs, 'developer-notes.txt'), 'mine\n');
   const blocked = (t: string) => e.cb('start', t);
   assert.match(blocked('demo.3'), new RegExp(`demo\\.3\\.worker: blocked: worktree ${own}: the path already exists and has branch chore/x checked out, not chore-x; a worker works only in a worktree of its own on chore-x`));
   assert.match(blocked('demo.4'), /demo\.4\.worker: blocked: worktree \S+chore-y-worker: the path already exists and has branch somebody-else checked out, not chore\/y/);
   assert.match(blocked('demo.5'), /demo\.5\.worker: blocked: worktree \S+chore-z-worker: the path already exists and is not a worktree of /);
-  assert.equal(rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.task_id IN ('demo.3', 'demo.4', 'demo.5')").length, 0, 'nothing launched');
+  assert.match(blocked('demo.6'), /demo\.6\.worker: blocked: worktree \S+chore-w-worker: the path already exists and has chore\/w checked out, but Callboard did not create it for demo\.6\.worker/);
+  assert.equal(readFileSync(join(devs, 'developer-notes.txt'), 'utf8'), 'mine\n', "the developer's checkout is untouched");
+  assert.equal(rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.task_id IN ('demo.3', 'demo.4', 'demo.5', 'demo.6')").length, 0, 'nothing launched');
   assert.equal(e.sessions().length, 1);
 
   // Its own worktree, from an earlier launch, is reused.
