@@ -71,7 +71,15 @@ change-brief feature, which does not exist yet; there is no
   nonce, the next tick sets the typed hold, the board shows it with
   `release <participant>`, and `release` clears it; `watch --console`
   serves the board while the watcher holds the tick lock and ticks.
-- `npm run check` on this branch: 96 tests, 96 pass (measured,
+- `test/console-page.test.ts` (3 tests) runs the page's own script in a
+  `node:vm` context with a small DOM stand-in and checks command
+  dispatch. Review round 1 found two bugs there: a command with no
+  target used a task opened earlier at session level instead of the
+  attention item in view, and the `:close` a `[close-left]` item offers
+  for a closed task never left the page, because the page took a target
+  only if it was an open task it knew. Both tests failed on `26e8418`
+  and pass on the fix.
+- `npm run check` on `26e8418`: 96 tests, 96 pass (measured,
   2026-11-29). Two earlier full runs each had two timeouts in other e2e
   tests (`e2e-exchange`, `e2e-typed`, `e2e-typed-internal`) while the
   machine's load average was about 12; each passed alone, and two more

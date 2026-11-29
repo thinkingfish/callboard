@@ -581,18 +581,24 @@ const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'e', 'edit'
 function focusedPane() {
   return panesNow()[S.focus] || null;
 }
+// What a command acts on when it names no target: always judged from the
+// mode and pane in view, never from a zoom level left behind by another mode.
+function focusedItem() {
+  return S.mode === 'attention' && B ? B.attention[S.focus] || null : null;
+}
 function focusedTask() {
+  if (S.mode === 'attention') {
+    // A closed task's item (close-left) names it too; the server checks it exists.
+    const i = focusedItem();
+    return i && i.task !== '-' ? i.task : null;
+  }
   if (S.level === 2) return S.task;
   const p = focusedPane();
-  if (!p) return null;
-  if (p.key.startsWith('task:')) return p.key.slice(5);
-  if (p.key.startsWith('att:')) {
-    const i = B.attention[S.focus];
-    return i && task(i.task) ? i.task : null;
-  }
-  return null;
+  return p && p.key.startsWith('task:') ? p.key.slice(5) : null;
 }
 function focusedSession() {
+  const i = focusedItem();
+  if (i) return i.kind === 'typed' ? i.key.split(':')[1] : null;
   const p = focusedPane();
   return p && p.session ? p.session.id : null;
 }
@@ -602,7 +608,8 @@ function focusedStream() {
     return p ? p.key.slice(7) : null;
   }
   const t = task(focusedTask());
-  return t ? t.initiative : S.stream;
+  if (t) return t.initiative;
+  return S.mode === 'streams' && S.level === 1 ? S.stream : null;
 }
 
 function names(head) {
@@ -635,8 +642,6 @@ function complete(c) {
   }
   return c;
 }
-
-const isTaskId = (x) => !!task(x);
 
 function runCommand(line) {
   const c = line.replace(/^:/, '').trim();
@@ -677,14 +682,16 @@ function runCommand(line) {
       const note = rest.slice(args[0].length).trim();
       return runAction('answered', note ? [args[0], note] : [args[0]]);
     }
+    // A target given on the line is taken by position, whether or not it is
+    // an open task the page knows: the server checks it and keeps to --client.
     case 'verdict': {
-      const a = isTaskId(args[0]) ? args : [focusedTask(), ...args];
+      const a = args.length === 3 ? args : [focusedTask(), ...args];
       if (!a[0]) return need('task');
       if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings', 'bad');
       return runAction('verdict', a);
     }
     case 'cap': {
-      const a = isTaskId(args[0]) ? args : [focusedTask(), ...args];
+      const a = args.length === 2 ? args : [focusedTask(), ...args];
       if (!a[0]) return need('task');
       if (a.length !== 2) return say('E471: :cap [task] <reviewer rounds>', 'bad');
       return runAction('cap', a);
@@ -708,9 +715,10 @@ function runCommand(line) {
       return;
     }
     case 'close': {
-      const t = isTaskId(args[0]) ? args[0] : focusedTask();
+      const named = args[0] && !args[0].startsWith('-') ? args[0] : null;
+      const t = named || focusedTask();
       if (!t) return need('task');
-      const tail = (isTaskId(args[0]) ? rest.slice(args[0].length) : rest).trim();
+      const tail = (named ? rest.slice(named.length) : rest).trim();
       const flags = [];
       const m = /--reason=([\s\S]*)$/.exec(tail);
       const before = m ? tail.slice(0, m.index) : tail;
