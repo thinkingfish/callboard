@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [11]
 ---
 
 # Developer preferences carried into every briefing
@@ -119,7 +120,7 @@ Shipped on branch `preferences`: `callboard pref set|unset|show`, the
 preferences" section in author, reviewer, and worker briefings, and the
 section appended to a session's next handoff after a change. Agent review
 converged at round 3 on 3582dcc. The console's preferences pane is
-deferred. The PR number follows once the PR opens.
+deferred. Opened as #11 (`preferences` into `main`).
 
 ## Deferred or Reopen Items
 
