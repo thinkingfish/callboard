@@ -1,0 +1,20 @@
+# Engineering Journal
+
+One durable, repository-local record per non-trivial effort. Entry frontmatter
+is authoritative for lifecycle status.
+
+The entries opened before 2026-11-29 were written on that date, after the
+efforts, from Git history, PR bodies, and review threads. Their `opened`
+date is the effort's first commit, in the developer's time zone (UTC−8).
+
+| Opened | Effort | Status | Result |
+| --- | --- | --- | --- |
+| 2026-11-28 | [Callboard M1 core: shadow prediction, launch, delivery, and the shadow test](2026-11-28-m1-core.md) | shipped | Shadow bar passed: 16 of 16 predictions right across two exchanges, one decision pause (#1) |
+| 2026-11-28 | [Paseo as Callboard's runtime adapter](2026-11-28-paseo-adapter.md) | no-go | Idempotent send only through the SDK; in-flight turns lost on a daemon restart; no native terminal attach |
+| 2026-11-28 | [Hold delivery to a session the developer typed into](2026-11-28-typed-prompt-hold.md) | shipped | `[typed]` hold and `callboard release` (#1) |
+| 2026-11-28 | [Report converged tasks and push new attention items](2026-11-28-finished-tasks-and-notify.md) | shipped | Converged-task item, `ack`, and `notify-command` (#2) |
+| 2026-11-28 | [Close a task and shut down its sessions](2026-11-28-close-task.md) | shipped | Live closes: Claude and Codex exited on `/exit` in 0.9–1.1 s (#3) |
+| 2026-11-29 | [Acknowledge or close several tasks at once](2026-11-29-ack-close-all.md) | shipped | `ack` and `close` on several tasks or `--all` (#4) |
+| 2026-11-29 | [Safe schema upgrades when two processes open the database at once](2026-11-29-migration-race.md) | shipped | 160 concurrent `openDb` processes, all succeeded (#5) |
+| 2026-11-29 | [Solo tasks, and honest names for converged and finished](2026-11-29-solo-tasks.md) | shipped | `solo` template, `callboard done`, `[converged]` and `[finished]` (#6) |
+| 2026-11-29 | [Adopt the engineering journal](2026-11-29-adopt-journal.md) | shipped | Index, entries through #6, and the journal convention in `AGENTS.md` (branch `adopt-journal`) |

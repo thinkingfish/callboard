@@ -20,6 +20,7 @@ callboard status && callboard attention
 
 - [Reproducing the M1 demo](docs/demo-m1.md)
 - [Design choices](docs/design-m1.md)
+- [Engineering journal](docs/journal/README.md): one record per effort
 - [Runtime adapter evaluation](docs/adapter-evaluation.md)
 - [Kickoff letter](docs/kickoff-m1.md) · [Requirements](docs/requirements-m1.md)
 - [Conventions for agents](AGENTS.md)
