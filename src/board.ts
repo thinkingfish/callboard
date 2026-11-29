@@ -218,11 +218,9 @@ export interface BoardOpts {
 
 const news = (kind: string) => kind === 'converged' || kind === 'finished';
 
-/** The template a task was last planned from, as the plan event recorded it, or its shape. */
-export function templateOf(db: Ctx['db'], taskId: string, parts: ParticipantRow[]): string {
-  const ev = one<{ detail: string }>(db, "SELECT detail FROM events WHERE task_id = ? AND kind = 'plan' ORDER BY id DESC LIMIT 1", taskId);
-  const m = ev ? /from template (\S+) \((pair|solo)\)/.exec(ev.detail) : null;
-  if (m) return m[1]!;
+/** The template a task was last planned from, as status shows it, or its shape. */
+export function templateOf(t: TaskRow, parts: ParticipantRow[]): string {
+  if (t.template) return t.template;
   if (parts.some((p) => p.role === 'worker')) return 'solo';
   return parts.length ? 'pair' : 'unplanned';
 }
@@ -255,10 +253,11 @@ const clip = (s: string) => (s.length > BODY_LIMIT ? `${s.slice(0, BODY_LIMIT)}\
 /** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
 function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
   const rows: ThreadRow[] = [];
-  for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string }>(c.db,
-    'SELECT id, revision, commit_sha, inputs_json, note, created_at FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string; warning: string | null }>(c.db,
+    'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
     const n = (JSON.parse(s.inputs_json) as string[]).length;
-    rows.push({ label: `S${s.id}`, text: `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}`, tone: 'dim', at: s.created_at });
+    const text = `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
+    rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });
   }
   for (const h of all<{ id: number; kind: string; to_participant: string; status: string; hold_reason: string | null; created_at: string; sent_at: string | null }>(c.db,
     'SELECT id, kind, to_participant, status, hold_reason, created_at, sent_at FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
@@ -302,7 +301,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[]): 
   const pending = openHandoffs(c.db, t.id);
   const base = {
     id: t.id, initiative: t.initiative_id, title: t.title || t.branch, repo: t.repo, repoKey, branch: t.branch, base: t.base,
-    template: templateOf(c.db, t.id, parts), derivedFrom: t.derived_from,
+    template: templateOf(t, parts), derivedFrom: t.derived_from,
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
   };
   let snap: ReturnType<typeof taskSnapshot>;

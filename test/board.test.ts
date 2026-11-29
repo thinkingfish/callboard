@@ -51,8 +51,11 @@ initiative('hush', 'globex');
 task('one.1', 'one', 'feat/one', 'First of one');
 task('two.1', 'two', 'feat/two', 'First of two');
 task('hush.1', 'hush', 'hush-branch', 'Hush title');
-logEvent(db, 'plan', 'launch plan from template fakepair (pair)', { task: 'one.1' });
-logEvent(db, 'plan', 'launch plan from template solo (solo)', { task: 'two.1' });
+// As planTask records it; hush.1 was never planned from a template.
+for (const [id, name, shape] of [['one.1', 'fakepair', 'pair'], ['two.1', 'solo', 'solo']] as const) {
+  run(db, 'UPDATE tasks SET template = ? WHERE id = ?', name, id);
+  logEvent(db, 'plan', `launch plan from template ${name} (${shape})`, { task: id });
+}
 
 // one.1's author works in a worktree Callboard made.
 git(repo, 'worktree', 'add', '-q', '-b', 'feat/one', wt('feat-one-author'), 'main');
@@ -131,9 +134,13 @@ test('with a client, the board carries nothing of another client', () => {
 });
 
 test('the board agrees with status and attention: the same stage, next step, session lines, and items', () => {
+  // A submission accepted with a warning: not on the task's branch.
+  run(db, `INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at, warning)
+           VALUES ('one.1', 'abc1234', 'abc1234abc1234abc1234abc1234abc1234abc1', '[]', 0, ?, 'abc1234 is not on feat/one')`, now());
   const b = buildBoard(c);
   const status = statusText(c);
   for (const t of b.tasks) {
+    if (t.id !== 'hush.1') assert.ok(status.includes(`branch ${t.branch}, template ${t.template}`), `status shows ${t.id}'s template ${t.template}`);
     assert.ok(status.includes(`    Stage   ${t.stage}\n`), `status shows ${t.id}'s stage "${t.stage}"`);
     assert.ok(status.includes(`    Next    ${t.next}\n`), `status shows ${t.id}'s next step`);
     for (const s of t.sessions) {
@@ -144,8 +151,9 @@ test('the board agrees with status and attention: the same stage, next step, ses
   assert.deepEqual(b.attention.filter((i) => !i.idle).map((i) => i.key), attention(c).map((i) => i.key));
   const one = b.tasks.find((t) => t.id === 'one.1')!;
   assert.equal(one.who, 'you');
-  assert.deepEqual(one.thread.map((r) => [r.label, r.tone]), [['Q1', 'hold']]);
+  assert.deepEqual(one.thread.map((r) => [r.label.replace(/^S\d+$/, 'Sn'), r.tone]), [['Q1', 'hold'], ['Sn', 'hold']]);
   assert.match(one.thread[0]!.text, /^Per request or per operation\? \(open\)$/);
+  assert.equal(one.thread[1]!.text, 'submitted abc1234abc, 0 inputs; warning: abc1234 is not on feat/one');
   const author = one.sessions.find((s) => s.role === 'author')!;
   assert.equal(author.canType, true);
   assert.equal(author.attach, "tmux attach -t '=cbxx-one-1-author-L1'");
@@ -154,6 +162,9 @@ test('the board agrees with status and attention: the same stage, next step, ses
   assert.equal(b.counts.live, 1);
   const decision = b.attention.find((i) => i.kind === 'decision')!;
   assert.deepEqual(decision.act, { command: 'answer Q1 ', run: null });
+  const warning = b.attention.find((i) => i.kind === 'submission-warning')!;
+  assert.match(warning.text, /^S\d+ \(abc1234, commit abc1234abc\): abc1234 is not on feat\/one\.$/);
+  assert.deepEqual(warning.act, { command: null, run: warning.action });
 });
 
 test('each attention item maps to a console command or to the shell command it needs', () => {

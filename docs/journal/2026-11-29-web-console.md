@@ -131,10 +131,16 @@ change-brief feature, which does not exist yet; there is no
   `src/close.ts`, and `remoteOf`, `scopeOf` from `src/derive.ts`. It
   never writes. `consoleAct` maps an attention item to the console
   command `a` puts on the command line, or to the shell command it needs.
-- **Template.** No column records a task's template; the board reads it
-  from the last `plan` event ("from template X (shape)") and falls back
-  to the shape. `callboard.11` is adding the template to `status`; when it
-  merges, the board should use whatever it stores.
+- **Template.** The board shows `tasks.template`, the column `status`
+  reads since PR #10, and falls back to the task's shape for a task never
+  planned from a template. Before the rebase onto #10 it parsed the last
+  `plan` event instead.
+- **Rebased onto #9, #10, and #11.** Besides the template, the board
+  carries #9's `[submission-warning]` attention items like any other (its
+  action is prose, so the console shows it to read, not as a command),
+  and a warned submission's thread row shows the warning. #11's
+  preferences touch no console action. `test/board.test.ts` checks the
+  template against `status` and the warning item against `attention`.
 - **Actions run the CLI.** The server runs `bin/callboard <command>` as a
   child process for each developer action, after checking its arguments
   and that its target belongs to the console's client. This shares the
