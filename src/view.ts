@@ -21,6 +21,20 @@ export function ago(iso: string | null): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
+/**
+ * A recorded time for "already happened" messages: the local clock time
+ * today, or the local date and time on another day.
+ */
+export function clock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const today = new Date();
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return sameDay ? hm : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+
 function stage(rounds: Round[], p: Prediction): string {
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
@@ -154,7 +168,40 @@ export function ackedAt(db: DB, taskId: string, round: number): string | null {
   return one<{ at: string }>(db, 'SELECT at FROM acks WHERE task_id = ? AND round = ?', taskId, round)?.at ?? null;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** How and when a converged round was acknowledged: by callboard ack or by callboard close. */
+export function ackOf(db: DB, taskId: string, round: number): { at: string; via: string | null } | null {
+  return one<{ at: string; via: string | null }>(db, 'SELECT at, via FROM acks WHERE task_id = ? AND round = ?', taskId, round) ?? null;
+}
+
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+export interface TaskFilter {
+  client?: string;
+  initiative?: string;
+}
+
+/**
+ * Open tasks in active initiatives whose current prediction is converged,
+ * with that prediction, narrowed as the views narrow. A task whose thread
+ * cannot be read is left out. These are the tasks ack --all and close --all
+ * consider; ack --all also leaves out those already acknowledged.
+ */
+export function convergedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; round: Round }[] {
+  const tasks = all<TaskRow & { client: string }>(c.db,
+    "SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL ORDER BY t.created_at, t.id")
+    .filter((t) => (!f.client || t.client === f.client) && (!f.initiative || t.initiative_id === f.initiative));
+  const out: { task: TaskRow; round: Round }[] = [];
+  for (const task of tasks) {
+    let p: Prediction;
+    try {
+      p = taskSnapshot(c, task).prediction;
+    } catch {
+      continue;
+    }
+    if (p.next === 'converged') out.push({ task, round: p.round });
+  }
+  return out;
+}
 
 /**
  * News that a task converged, until the developer acknowledges that round:
@@ -300,6 +347,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // the rest, and finished tasks last: they are news, not blockers. Oldest
   // first within a kind.
   const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : k === 'done' ? 5 : 4);
+  // Two or more finished tasks: one command acknowledges them all.
+  const done = items.filter((i) => i.kind === 'done');
+  if (done.length >= 2) {
+    const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
+    for (const i of done) i.action = `${i.action}, or all ${done.length} at once: ${ackAll}`;
+  }
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 

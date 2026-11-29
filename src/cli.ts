@@ -9,12 +9,12 @@ import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionR
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { extractNonces, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, ingestSpool, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
-import { CLOSE_GRACE_SETTING, closeGrace, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
+import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import { abandonLaunch, planTask, previewParticipant, retryParticipant, saveTemplate, startTask, getTemplate, repoRoot } from './launch.ts';
-import { ackedAt, attentionText, statusText } from './view.ts';
+import { ackOf, ackedAt, attentionText, clock, convergedTasks, plural, statusText, type TaskFilter } from './view.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
-import { bridgeVersion } from './core/thread.ts';
+import { bridgeVersion, readThread } from './core/thread.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -65,11 +65,16 @@ Decisions
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
   cap <task> <n>                        raise the reviewer-round cap for a task
-  ack <task>                            you have seen that the task converged; clears its [done] item
-  close <task> [--force]                a converged task is done: ack it, /exit the sessions Callboard
+  ack <task>... | ack --all [--client C] [--initiative I]
+                                        you have seen that the task converged; clears its [done] item.
+                                        --all: every converged task not yet acknowledged
+  close <task>... [--force]             a converged task is done: ack it, /exit the sessions Callboard
                                         launched, remove its worktrees that lose nothing
+  close --all [--client C] [--initiative I] [--yes] [--force]
+                                        every converged open task: lists what it would close, then asks;
+                                        with no terminal it needs --yes
   close <task> --abandon --reason TEXT [--force]
-                                        the same for a task that has not converged
+                                        the same for one task that has not converged (never with --all)
   reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
@@ -199,6 +204,36 @@ function runClose(c: Ctx, taskId: string, o: CloseOpts, say: (s: string) => void
   }
   for (const l of r.lines) say(l);
   return true;
+}
+
+/** The answer recorded for callboard answered without --note. */
+const TERMINAL_PLACEHOLDER = '(answered in the terminal)';
+
+/** Where an "already happened" message says it happened. */
+const ackVia = (via: string | null) => (via === 'close' ? 'by callboard close' : via === 'ack' ? 'by callboard ack' : 'by you');
+
+/**
+ * The tasks a multi-task ack or close acts on: the named tasks, in order and
+ * without repeats, or none when --all selects them. Refuses mixing the two,
+ * and a filter without --all.
+ */
+function namedTasks(cmd: string, positionals: string[], v: { all?: boolean; client?: string; initiative?: string }, usage: string): string[] {
+  if (v.all && positionals.length) die(`${cmd}: name tasks or pass --all, not both`);
+  if (!v.all && (v.client !== undefined || v.initiative !== undefined)) die(`${cmd}: --client and --initiative go with --all`);
+  if (!v.all && !positionals.length) die(`usage: ${usage}`);
+  return [...new Set(positionals)];
+}
+
+function filterOf(db: DB, v: { client?: string; initiative?: string }): { f: TaskFilter; where: string } {
+  if (v.initiative !== undefined && !q.initiative(db, v.initiative)) die(`no initiative ${v.initiative}`);
+  const parts = [v.client !== undefined && `client ${v.client}`, v.initiative !== undefined && `initiative ${v.initiative}`].filter(Boolean);
+  return { f: { client: v.client, initiative: v.initiative }, where: parts.length ? ` in ${parts.join(', ')}` : '' };
+}
+
+/** Prints one task's failure as its own error line; the command goes on with the rest. */
+function failLine(msg: string): void {
+  process.stderr.write(`callboard: ${msg}\n`);
+  process.exitCode = 2;
 }
 
 function hookCommand(argv: string[]): void {
@@ -565,10 +600,13 @@ function main(argv: string[]): void {
       // Someone typed into the session, so delivery to it was held.
       const p = q.participant(db, rest[0] ?? '');
       if (!p) die(`usage: release <participant>; no participant ${rest[0] ?? ''}`);
+      const before = p.released_at;
       const was = releaseHold(db, p);
       say(was
-        ? `${p.id} released (typed into at ${was.at}); the next pass may deliver to it, subject to the usual checks`
-        : `${p.id} released; it was not held, and prompts typed into it before now will not hold it`);
+        ? `${p.id} released (typed into at ${clock(was.at)}); the next pass may deliver to it, subject to the usual checks`
+        : before
+          ? `${p.id} was already released at ${clock(before)}, and nothing typed into it since holds it; prompts typed into it before now will not hold it`
+          : `${p.id} released; it was not held, and prompts typed into it before now will not hold it`);
       return;
     }
     case 'answer':
@@ -576,16 +614,24 @@ function main(argv: string[]): void {
       const id = idNum(rest[0], 'Q');
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id);
       if (!qn) die(`no question Q${id}`);
-      if (qn.status !== 'open') die(`Q${id} is already ${qn.status}`);
+      const text = cmd === 'answer' ? rest.slice(1).join(' ').trim() : '';
+      if (cmd === 'answer' && !text) die('answer needs the answer text');
+      const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
+      if (qn.status !== 'open') {
+        // Say what already happened. Repeating it is harmless; a different answer is not recorded.
+        const how = qn.answered_via === 'callboard' ? 'through Callboard' : qn.answered_via === 'terminal' ? 'in the terminal' : 'by you';
+        const was = `Q${id} was already ${qn.status}${qn.answered_at ? ` at ${clock(qn.answered_at)}` : ''} ${how}${qn.answer && qn.answer !== TERMINAL_PLACEHOLDER ? `: '${qn.answer}'` : ''}`;
+        const differs = cmd === 'answer' ? text !== qn.answer : note !== undefined && note !== qn.answer;
+        if (differs) die(`${was}. Your new ${cmd === 'answer' ? 'answer' : 'note'} was not recorded.`);
+        say(was);
+        return;
+      }
       if (cmd === 'answer') {
-        const text = rest.slice(1).join(' ').trim();
-        if (!text) die('answer needs the answer text');
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
         logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
         say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
-        const a = args(rest.slice(1), { note: { type: 'string' } });
-        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", a.values.note ?? '(answered in the terminal)', now(), id);
+        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
         logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
         say(`Q${id} marked answered; the exchange resumes`);
       }
@@ -593,10 +639,30 @@ function main(argv: string[]): void {
     }
     case 'verdict': {
       const [task, n, v] = rest;
-      if (!task || !q.task(db, task) || !n || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings');
+      const t = q.task(db, task ?? '');
+      if (!task || !t || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings');
+      // A round that carries its own verdict ignores yours: say so rather than record it.
+      let own: { verdict: string; agent: string; written: string } | null = null;
+      try {
+        const r = bridgeVersion(t.repo) > 0 ? readThread(t.repo, t.branch).find((x) => x.n === Number(n)) : undefined;
+        if (r?.verdict) own = { verdict: r.verdict, agent: r.agent, written: r.written };
+      } catch {
+        own = null; // An unreadable thread: record the verdict as before.
+      }
+      if (own) {
+        const was = `round ${n} of ${task} already carries verdict ${own.verdict} from ${own.agent}${own.written ? `, written at ${clock(own.written)}` : ''}`;
+        if (own.verdict !== v) die(`${was}. Your verdict ${v} was not recorded.`);
+        say(`${was}; nothing to record`);
+        return;
+      }
+      const prev = one<{ verdict: string; at: string }>(db, 'SELECT verdict, at FROM verdict_overrides WHERE task_id = ? AND n = ?', task, Number(n));
+      if (prev?.verdict === v) {
+        say(`round ${n} of ${task} already has verdict ${v} from you, set at ${clock(prev.at)}`);
+        return;
+      }
       run(db, 'INSERT OR REPLACE INTO verdict_overrides (task_id, n, verdict, at) VALUES (?, ?, ?, ?)', task, Number(n), v, now());
-      logEvent(db, 'verdict', `developer set verdict ${v} for round ${n}`, { task });
-      say(`round ${n} of ${task}: verdict ${v} (from you)`);
+      logEvent(db, 'verdict', `developer set verdict ${v} for round ${n}${prev ? ` (was ${prev.verdict}, set at ${prev.at})` : ''}`, { task });
+      say(`round ${n} of ${task}: verdict ${v} (from you)${prev ? `; it was ${prev.verdict}, set at ${clock(prev.at)}` : ''}`);
       return;
     }
     case 'cap': {
@@ -609,26 +675,115 @@ function main(argv: string[]): void {
     }
     case 'ack': {
       // Acknowledges the converged round, not the task: a later convergence is news again.
-      const t = q.task(db, rest[0] ?? '');
-      if (!t) die(`usage: ack <task>; no task ${rest[0] ?? ''}`);
-      const p = taskSnapshot(c, t).prediction;
-      if (p.next !== 'converged') die(`${t.id} has not converged (${describePrediction(p)}); nothing to acknowledge`);
-      if (ackedAt(db, t.id, p.round.n)) {
-        say(`${t.id}: round ${p.round.n} was already acknowledged`);
+      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' } });
+      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack --all [--client C] [--initiative I]');
+      // The reminder that a later convergence is listed again goes with a single ack, not on every line.
+      const several = a.values.all || ids.length > 1;
+      const ack = (id: string, round: { n: number; commit: string }) => {
+        run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, round.n, round.commit, now());
+        logEvent(db, 'ack', `developer acknowledged convergence at round ${round.n} (${round.commit.slice(0, 10)})`, { task: id });
+        say(`${id}: convergence at round ${round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
+      };
+      if (a.values.all) {
+        const { f, where } = filterOf(db, a.values);
+        const todo = convergedTasks(c, f).filter((x) => !ackedAt(db, x.task.id, x.round.n));
+        if (!todo.length) {
+          say(`nothing to acknowledge: no converged task${where} is waiting for an ack`);
+          return;
+        }
+        for (const x of todo) ack(x.task.id, x.round);
+        say(`acknowledged ${plural(todo.length, 'task')}`);
         return;
       }
-      run(db, 'INSERT INTO acks (task_id, round, commit_sha, at) VALUES (?, ?, ?, ?)', t.id, p.round.n, p.round.commit, now());
-      logEvent(db, 'ack', `developer acknowledged convergence at round ${p.round.n} (${p.round.commit.slice(0, 10)})`, { task: t.id });
-      say(`${t.id}: convergence at round ${p.round.n} acknowledged; a new submission that converges again is listed again`);
+      let acked = 0;
+      const already: string[] = [];
+      const failed: string[] = [];
+      for (const id of ids) {
+        const t = q.task(db, id);
+        if (!t) {
+          failLine(`no task ${id}`);
+          failed.push(id);
+          continue;
+        }
+        let p;
+        try {
+          p = taskSnapshot(c, t).prediction;
+        } catch (e) {
+          failLine(`${id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); nothing to acknowledge`);
+          failed.push(id);
+          continue;
+        }
+        if (p.next !== 'converged') {
+          failLine(`${id} has not converged (${describePrediction(p)}); nothing to acknowledge`);
+          failed.push(id);
+          continue;
+        }
+        const was = ackOf(db, id, p.round.n);
+        if (was) {
+          say(`${id}: round ${p.round.n} was already acknowledged at ${clock(was.at)} ${ackVia(was.via)}`);
+          already.push(id);
+          continue;
+        }
+        ack(id, p.round);
+        acked++;
+      }
+      if (several) {
+        const extra = [already.length && `${already.length} already acknowledged`, failed.length && `${failed.length} failed (${failed.join(', ')})`].filter(Boolean);
+        say(`acknowledged ${plural(acked, 'task')}${extra.length ? `; ${extra.join('; ')}` : ''}`);
+      }
       return;
     }
     case 'close': {
-      const t = q.task(db, rest[0] ?? '');
-      if (!t) die(`usage: close <task> [--abandon --reason TEXT] [--force]; no task ${rest[0] ?? ''}`);
-      const a = args(rest.slice(1), { abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' } });
+      const a = args(rest, {
+        abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' },
+        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' },
+      });
+      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
       if (a.values.reason !== undefined && !a.values.abandon) die('--reason goes with --abandon');
+      if (a.values.abandon && a.values.all) die('close --all closes only converged tasks; close an unconverged task by itself with --abandon --reason');
+      if (a.values.abandon && ids.length > 1) die('--abandon closes one task at a time; name one task');
+      if (a.values.yes && !a.values.all) die('--yes goes with --all');
+      const o: CloseOpts = { abandon: a.values.abandon, reason: a.values.reason, force: a.values.force };
       freshenSessions(c);
-      if (!runClose(c, t.id, { abandon: a.values.abandon, reason: a.values.reason, force: a.values.force }, say)) die(`${t.id} not closed; nothing was changed`);
+      let targets = ids;
+      if (a.values.all) {
+        const { f, where } = filterOf(db, a.values);
+        const todo = convergedTasks(c, f);
+        if (!todo.length) {
+          say(`nothing to close: no open task${where} has converged`);
+          return;
+        }
+        // Never silent: what it would close, then a confirmation.
+        say(`close --all would close ${plural(todo.length, 'task')}${where}:`);
+        for (const { task: t, round } of todo) {
+          say(`  ${t.id}  ${t.title || t.branch}: converged at round ${round.n} (commit ${round.commit.slice(0, 10)})`);
+          for (const l of closePreview(c, t, o)) say(`    ${l}`);
+          for (const r of closeRefusals(c, t, { force: o.force })) say(`    refused if closed now: ${r}`);
+        }
+        if (!a.values.yes) {
+          if (!process.stdin.isTTY) die('close --all needs --yes when no terminal is attached; nothing was closed');
+          process.stdout.write(`Close ${todo.length === 1 ? 'this task' : `these ${todo.length} tasks`}? [y/N] `);
+          const answer = stdinLines()();
+          if (!/^\s*y(es)?\s*$/i.test(answer ?? '')) die('not confirmed; nothing was closed');
+          freshenSessions(c);
+        }
+        targets = todo.map((x) => x.task.id);
+      }
+      let closed = 0;
+      const failed: string[] = [];
+      for (const id of targets) {
+        // Each close is judged on the task as it is now, after earlier ones shut down.
+        if (!q.task(db, id)) {
+          failLine(`no task ${id}`);
+          failed.push(id);
+        } else if (runClose(c, id, o, say)) {
+          closed++;
+        } else {
+          failLine(`${id} not closed; nothing was changed`);
+          failed.push(id);
+        }
+      }
+      if (targets.length > 1 || a.values.all) say(`closed ${plural(closed, 'task')}${failed.length ? `; ${failed.length} failed (${failed.join(', ')})` : ''}`);
       return;
     }
     case 'reopen': {
