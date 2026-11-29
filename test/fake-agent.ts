@@ -58,7 +58,7 @@ interface Rule {
 type Action =
   | { note: { role: 'author' | 'reviewer'; verdict?: string; body: string; repliesTo?: number } }
   | { commit: { file: string; text: string; message: string } }
-  | { submit: { inputs: string[]; note?: string } }
+  | { submit: { inputs: string[]; note?: string; revision?: string } }
   | { ask: string }
   | { done: string }
   | { checkout: string }
@@ -112,8 +112,9 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       sh('git', ['commit', '-qm', x.commit.message]);
       log.push(`$ git commit → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('submit' in x) {
-      const head = sh('git', ['rev-parse', 'HEAD']);
-      const args = ['submit', '--task', taskId, '--revision', head, ...x.submit.inputs.flatMap((i) => ['--input', i])];
+      // Without a revision, the full SHA of HEAD, as most authors pass it.
+      const rev = x.submit.revision ?? sh('git', ['rev-parse', 'HEAD']);
+      const args = ['submit', '--task', taskId, '--revision', rev, ...x.submit.inputs.flatMap((i) => ['--input', i])];
       if (x.submit.note) args.push('--note', x.submit.note);
       log.push(`$ callboard submit → ${sh(bin, args)}`);
     } else if ('ask' in x) {

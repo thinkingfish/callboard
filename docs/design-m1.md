@@ -63,10 +63,12 @@ change.
 Signals are CLI commands an agent runs from its shell:
 
 - `callboard submit --task T --revision REV --input PATH…` names the
-  revision and the inputs. An input inside the repo is pinned to the
-  submitted commit, and the prompt says `git show <commit>:<path>`.
-  Callboard forwards exactly the named inputs and nothing else from the
-  author's session.
+  revision and the inputs. The revision is resolved to a full commit when
+  the command runs, in the directory it runs in, so `HEAD` is the author's
+  worktree HEAD; the spool records both the text given and the commit. An
+  input inside the repo is pinned to the submitted commit, and the prompt
+  says `git show <commit>:<path>`. Callboard forwards exactly the named
+  inputs and nothing else from the author's session.
 - `callboard ask --task T "question"` raises a question for you, scoped to
   the named task. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
@@ -77,11 +79,16 @@ Signals are CLI commands an agent runs from its shell:
 No signal opens the database. Each writes a JSON file into
 `$CALLBOARD_HOME/spool`, so a sandboxed Codex can send it with
 `--add-dir` on that one directory. The next `tick` validates the signal:
-the task must exist, the revision must resolve, the inputs must exist,
-a submission must come from the task's author, and a `done` must come
+the task must exist, the inputs must exist, a submission must come from
+the task's author, from a checkout of the task's repository, and name a
+commit that holds the branch's changes (not the base or a commit already
+on it, unless the branch has no commits of its own), and a `done` must come
 from the task's worker with a report of 1 byte to 64 KiB. A solo task
 takes no `submit`. A signal that fails validation appears in
-`callboard attention`.
+`callboard attention`. A submission of a commit that is not on the task's
+branch is accepted, since an author may name another commit on purpose,
+and is listed in attention as `[submission-warning]` until the next
+submission.
 
 ## When Callboard types into a session
 
