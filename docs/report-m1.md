@@ -1,7 +1,8 @@
 # M1 report
 
-Status as of November 29, 2026. The shadow test on this repo has passed.
-Delivery is still off everywhere; turning it on is your decision.
+Status as of November 29, 2026. The shadow test on this repo has passed,
+and you turned delivery on for the `callboard` initiative. `agrippa`
+stays in shadow mode.
 
 ## What runs
 
@@ -28,7 +29,7 @@ Delivery is still off everywhere; turning it on is your decision.
   longer than `idle-after` minutes.
   `callboard handoff show` prints the exact prompt sent.
 
-`npm run check` passes: typecheck plus 45 tests. The 22 end-to-end tests
+`npm run check` passes: typecheck plus 52 tests. The 23 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.
@@ -119,9 +120,21 @@ second customer and personal account in walkthroughs 8 and 22. There is
 one real customer and no personal account, so those contexts use fake
 profiles.
 
-**Not yet observed:** Callboard's automatic delivery to a live Claude or
-Codex session. The mechanism was observed live, but delivery is off until
-you turn it on. demo-m1.md has the live steps.
+**Automatic delivery, observed live on November 29.** You turned delivery
+on for the `callboard` initiative, and Callboard ran task `callboard.3`
+(the typed-prompt hold) with a Claude author and a Codex reviewer it
+launched under `~/.claude` and `~/.codex`. Nobody relayed a prompt:
+
+| Handoff | To | Sent after the triggering event | Result |
+| --- | --- | --- | --- |
+| H1 first review | codex-reviewer | 2.5 s after `callboard submit` | Round 1, findings |
+| H2 findings | claude-author | 1.3 s after round 1 | Round 2 at `4f773f1` |
+| H3 re-review | codex-reviewer | 1.3 s after round 2 | Round 3, converged on `4f773f1` |
+
+Each prompt's nonce appeared in the recipient's transcript or rollout.
+The review found a real defect (a typed prompt hidden in a Codex
+notification that also carried a launch nonce), fixed in round 2. The
+branch is merged into `m1-core`.
 
 ## Choices to know about
 
