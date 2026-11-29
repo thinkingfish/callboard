@@ -1,0 +1,580 @@
+// The console's view model: functions from Callboard's state to view data,
+// with no HTML in them. The web console (console.ts) renders this data as a
+// page, and a terminal board can render the same data as text.
+//
+// Every line that status or attention also prints comes from their code in
+// view.ts (stage, waitingFor, sessionLine, attention, idleTurns) and the
+// engine (taskSnapshot, describePrediction), so the views cannot disagree.
+// Building a board reads the database, the review threads, git, and tmux; it
+// never writes.
+import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
+import { type InitiativeRow, type ParticipantRow, type TaskRow, all, one, q } from './store.ts';
+import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
+import { remoteOf, scopeOf } from './derive.ts';
+import { worktreeVerdict } from './close.ts';
+import { bridgeVersion, OBSERVER } from './core/thread.ts';
+import type { Prediction } from './core/predict.ts';
+
+/** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
+export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
+
+export interface StreamView {
+  id: string;
+  name: string;
+  client: string;
+  goal: string;
+  progress: string;
+  delivery: boolean;
+  scope: string[];
+  /** Open task IDs, oldest first. */
+  tasks: string[];
+}
+
+/**
+ * live: an agent has the turn. you: something on this task needs the
+ * developer (an attention item). idle: the turn holder has gone quiet.
+ * converged and finished: the agents are done. planned: roles planned, no
+ * session started yet. unplanned: no roles yet. error: the thread cannot be
+ * read.
+ */
+export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'planned' | 'unplanned' | 'error';
+
+export interface SessionView {
+  /** Participant ID, e.g. callboard.3.author. */
+  id: string;
+  task: string;
+  role: string;
+  agent: string;
+  harness: string;
+  model: string;
+  profile: string;
+  status: string;
+  state: string;
+  /** Status's line for this session. */
+  line: string;
+  /** Status's second line: what it is doing or waiting for. */
+  waiting: string;
+  ref: string | null;
+  attach: string | null;
+  external: boolean;
+  /** Whether the developer can type into it from the console: a running session Callboard launched. */
+  canType: boolean;
+  typed: { at: string; event: string } | null;
+  /** The console command that releases a typed hold, when one is in force. */
+  release: string | null;
+}
+
+export interface ThreadRow {
+  /** S<n> submission, H<n> handoff, r<n> round, Q<n> question, R<n> report. */
+  label: string;
+  text: string;
+  tone: Tone;
+  at: string | null;
+  /** A round's or report's text, shown on request. */
+  body?: string;
+}
+
+export interface TaskView {
+  id: string;
+  initiative: string;
+  title: string;
+  repo: string;
+  repoKey: string;
+  branch: string;
+  base: string;
+  template: string;
+  bridge: number;
+  derivedFrom: string | null;
+  stage: string;
+  /** describePrediction, as status prints after "Next". */
+  next: string;
+  /** Who moves next: author, reviewer, worker, you, converged, finished, or nobody. */
+  who: string;
+  state: TaskState;
+  sessions: SessionView[];
+  thread: ThreadRow[];
+  /** The read-only command that prints the whole review thread. */
+  peek: string;
+  error: string | null;
+}
+
+/** What the console does for an item: a command it puts on the command line, or a shell command to run elsewhere. */
+export interface ConsoleAct {
+  command: string | null;
+  run: string | null;
+}
+
+export interface AttentionView extends AttentionItem {
+  ago: string;
+  /** Listed under idle turns rather than as an item. */
+  idle: boolean;
+  act: ConsoleAct;
+}
+
+export interface WorktreeView {
+  path: string;
+  name: string;
+  /** Branch name, or "detached at <sha>". */
+  head: string;
+  /** in-use: an open task's session works here. left-over: its task closed or its session ended. unrecorded: no session Callboard knows of. */
+  kind: 'in-use' | 'left-over' | 'unrecorded';
+  participant: string | null;
+  task: string | null;
+  /** callboard: Callboard made it for the session. before: it existed when the session launched. unknown: not recorded. */
+  created: 'callboard' | 'before' | 'unknown' | null;
+  why: string;
+  tone: Tone;
+}
+
+export interface RepoSession {
+  participant: string;
+  task: string;
+  role: string;
+  agent: string;
+  harness: string;
+  status: string;
+  state: string;
+  ref: string | null;
+  attach: string | null;
+  /** The task is closed: a session its close left running. */
+  closed: boolean;
+}
+
+export interface PrimaryView {
+  branch: string | null;
+  dirty: number;
+  /** The first few uncommitted or untracked paths. */
+  paths: string[];
+  warning: string | null;
+  error: string | null;
+}
+
+export type CiState = 'passing' | 'failing' | 'pending' | 'none';
+
+export interface PrView {
+  number: number;
+  title: string;
+  branch: string;
+  draft: boolean;
+  ci: CiState;
+  url: string;
+  task: string | null;
+}
+
+export interface PrSection {
+  /** ok: listed. loading: being fetched. unavailable: no gh, or no GitHub remote. error: gh failed. */
+  status: 'ok' | 'loading' | 'unavailable' | 'error';
+  note: string;
+  prs: PrView[];
+}
+
+export interface RepoTask {
+  id: string;
+  initiative: string;
+  title: string;
+  branch: string;
+  state: TaskState;
+  next: string;
+  template: string;
+}
+
+export interface RepoView {
+  /** Name to open it by: the directory name, or the path when two repos share one. */
+  key: string;
+  path: string;
+  name: string;
+  remote: string | null;
+  initiatives: string[];
+  bridge: number;
+  tasks: RepoTask[];
+  worktrees: WorktreeView[];
+  sessions: RepoSession[];
+  primary: PrimaryView;
+  prs: PrSection;
+}
+
+export interface Board {
+  at: string;
+  client: string | null;
+  idleAfter: number;
+  streams: StreamView[];
+  tasks: TaskView[];
+  attention: AttentionView[];
+  repos: RepoView[];
+  counts: { decisions: number; attention: number; idle: number; typed: number; live: number };
+}
+
+export interface BoardOpts {
+  /** Only this client's initiatives, as --client narrows status and attention. */
+  client?: string;
+  /** A repository's open pull requests, by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
+  prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => PrSection;
+}
+
+// ---------------------------------------------------------------- tasks
+
+const news = (kind: string) => kind === 'converged' || kind === 'finished';
+
+/** The template a task was last planned from, as status shows it, or its shape. */
+export function templateOf(t: TaskRow, parts: ParticipantRow[]): string {
+  if (t.template) return t.template;
+  if (parts.some((p) => p.role === 'worker')) return 'solo';
+  return parts.length ? 'pair' : 'unplanned';
+}
+
+function whoNext(p: Prediction): string {
+  if (p.next === 'waiting-on-yao') return 'you';
+  return p.next;
+}
+
+function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questions: ReturnType<typeof q.openQuestions>, pending: ReturnType<typeof openHandoffs>): SessionView {
+  const external = part.status === 'external';
+  const held = typedHold(c.db, part);
+  return {
+    id: part.id, task: part.task_id, role: part.role, agent: part.agent_name, harness: part.harness, model: part.model, profile: part.profile,
+    status: part.status, state: part.state,
+    line: sessionLine(c.db, part),
+    waiting: p ? waitingFor(c.db, part, p, pending, questions) : '',
+    ref: external ? null : part.adapter_ref,
+    attach: !external && part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : null,
+    external,
+    canType: !external && !!part.adapter_ref && part.status === 'running',
+    typed: held,
+    release: held ? `release ${part.id}` : null,
+  };
+}
+
+const BODY_LIMIT = 16 * 1024;
+const clip = (s: string) => (s.length > BODY_LIMIT ? `${s.slice(0, BODY_LIMIT)}\n[… ${s.length - BODY_LIMIT} more characters]` : s);
+
+/** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
+function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
+  const rows: ThreadRow[] = [];
+  for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string; warning: string | null }>(c.db,
+    'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
+    const n = (JSON.parse(s.inputs_json) as string[]).length;
+    const text = `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
+    rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });
+  }
+  for (const h of all<{ id: number; kind: string; to_participant: string; status: string; hold_reason: string | null; created_at: string; sent_at: string | null }>(c.db,
+    'SELECT id, kind, to_participant, status, hold_reason, created_at, sent_at FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
+    const to = q.participant(c.db, h.to_participant);
+    const tone: Tone = h.status === 'sent' ? 'go' : h.status === 'cancelled' ? 'dim' : h.status === 'uncertain' ? 'bad' : 'hold';
+    const when = h.sent_at ? `, sent ${ago(h.sent_at)}` : h.hold_reason && h.status !== 'sent' ? `: ${h.hold_reason}` : '';
+    rows.push({ label: `H${h.id}`, text: `${h.kind} → ${to?.agent_name ?? h.to_participant}, ${h.status}${when}`, tone, at: h.created_at });
+  }
+  for (const r of rounds) {
+    const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, r.n)?.seen_at ?? null;
+    const tone: Tone = r.role === 'author' ? 'dim' : r.verdict === 'converged' ? 'go' : r.verdict === 'findings' ? 'hold' : 'bad';
+    const verdict = r.role === 'reviewer' ? ` · ${r.verdict ?? 'no verdict'}` : '';
+    rows.push({ label: `r${r.n}`, text: `${r.agent} · ${r.role}${verdict} · ${r.commit.slice(0, 10)}`, tone, at: seen ?? (r.written || null), body: clip(r.body) });
+  }
+  for (const x of all<{ id: number; text: string; status: string; answered_via: string | null; created_at: string }>(c.db,
+    'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
+    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at });
+  }
+  for (const r of all<{ id: number; text: string; at: string; acked_at: string | null; superseded_at: string | null }>(c.db,
+    'SELECT id, text, at, acked_at, superseded_at FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
+    const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
+    rows.push({ label: `R${r.id}`, text: `report from the worker (${state})`, tone: r.superseded_at ? 'dim' : 'go', at: r.at, body: clip(r.text) });
+  }
+  // Stable: rows with no time keep their place after the ones before them.
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.at ?? '').localeCompare(b.r.at ?? '') || a.i - b.i).map((x) => x.r);
+}
+
+function taskState(p: Prediction | null, error: boolean, parts: ParticipantRow[], items: AttentionView[]): TaskState {
+  if (error || !p) return 'error';
+  if (!parts.length) return 'unplanned';
+  if (p.next === 'converged' || p.next === 'finished') return p.next;
+  if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && !news(i.kind))) return 'you';
+  if (items.some((i) => i.idle)) return 'idle';
+  if (parts.every((x) => x.status === 'planned')) return 'planned';
+  return 'live';
+}
+
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[]): TaskView {
+  const parts = q.participantsOf(c.db, t.id);
+  const questions = q.openQuestions(c.db, t.id);
+  const pending = openHandoffs(c.db, t.id);
+  const base = {
+    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, repo: t.repo, repoKey, branch: t.branch, base: t.base,
+    template: templateOf(t, parts), derivedFrom: t.derived_from,
+    peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
+  };
+  let snap: ReturnType<typeof taskSnapshot>;
+  try {
+    snap = taskSnapshot(c, t);
+  } catch (e) {
+    const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
+    return {
+      ...base, bridge: 0, stage: error, next: error, who: 'nobody', state: 'error', error,
+      sessions: parts.map((p) => sessionView(c, p, null, questions, pending)), thread: [],
+    };
+  }
+  const mine = items.filter((i) => i.task === t.id);
+  return {
+    ...base,
+    bridge: snap.bridge,
+    stage: stage(snap.rounds, snap.prediction, snap.solo),
+    next: describePrediction(snap.prediction),
+    who: whoNext(snap.prediction),
+    state: taskState(snap.prediction, false, parts, mine),
+    sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending)),
+    thread: threadRows(c, t, snap.rounds),
+    error: null,
+  };
+}
+
+// ---------------------------------------------------------------- attention
+
+/**
+ * What the console does when the developer acts on an attention item: put a
+ * Callboard command on the command line for a developer action it runs, or
+ * show the shell command for anything it does not run (attaching, relaying,
+ * accepting a derived task).
+ */
+export function consoleAct(i: AttentionItem): ConsoleAct {
+  const k = i.key.split(':');
+  switch (i.kind) {
+    case 'decision':
+      return { command: `answer ${k[1]} `, run: null };
+    case 'typed':
+      return { command: `release ${k[1]}`, run: null };
+    case 'converged':
+    case 'finished':
+      return { command: `ack ${i.task}`, run: null };
+    case 'close-left':
+      return { command: `close ${i.task}`, run: null };
+    case 'hold-no-verdict':
+      return { command: `verdict ${i.task} ${k[2]} `, run: null };
+    case 'hold-round-cap':
+      return { command: `cap ${i.task} `, run: null };
+    default:
+      return { command: null, run: i.action };
+  }
+}
+
+function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
+  const view = (i: AttentionItem, idle: boolean): AttentionView => ({ ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i) });
+  return [...attention(c, client).map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
+}
+
+// ---------------------------------------------------------------- repositories
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/** The repo's normalized remote on GitHub as owner/name, or null. */
+export function githubRepo(remote: string | null): string | null {
+  const m = remote ? /^github\.com\/([^/]+\/[^/]+)$/.exec(remote) : null;
+  return m ? m[1]! : null;
+}
+
+/** One state for a pull request's checks, from gh's statusCheckRollup. */
+export function ciState(rollup: unknown): CiState {
+  if (!Array.isArray(rollup) || rollup.length === 0) return 'none';
+  let pending = false;
+  for (const x of rollup as Record<string, unknown>[]) {
+    const conclusion = String(x['conclusion'] ?? '').toUpperCase();
+    const state = String(x['state'] ?? '').toUpperCase();
+    const status = String(x['status'] ?? '').toUpperCase();
+    if (['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(conclusion) || ['FAILURE', 'ERROR'].includes(state)) return 'failing';
+    if ((x['__typename'] === 'CheckRun' || status) && status !== 'COMPLETED') pending = true;
+    if (['PENDING', 'EXPECTED'].includes(state)) pending = true;
+  }
+  return pending ? 'pending' : 'passing';
+}
+
+/** gh pr list --json output, matched to tasks by branch. */
+export function parsePrs(json: string, tasks: { id: string; branch: string }[]): PrView[] {
+  const rows = JSON.parse(json) as Record<string, unknown>[];
+  return rows.map((r) => {
+    const branch = String(r['headRefName'] ?? '');
+    return {
+      number: Number(r['number']), title: String(r['title'] ?? ''), branch, draft: r['isDraft'] === true,
+      ci: ciState(r['statusCheckRollup']), url: String(r['url'] ?? ''), task: tasks.find((t) => t.branch === branch)?.id ?? null,
+    };
+  });
+}
+
+interface WorktreeEntry {
+  path: string;
+  head: string;
+  prunable: boolean;
+}
+
+function worktreeEntries(root: string): WorktreeEntry[] {
+  const out: WorktreeEntry[] = [];
+  let cur: WorktreeEntry | null = null;
+  for (const line of git(root, ['worktree', 'list', '--porcelain']).split('\n')) {
+    if (line.startsWith('worktree ')) {
+      cur = { path: line.slice(9), head: '', prunable: false };
+      out.push(cur);
+    } else if (cur && line.startsWith('HEAD ')) cur.head = `detached at ${line.slice(5, 15)}`;
+    else if (cur && line.startsWith('branch ')) cur.head = line.slice(7).replace(/^refs\/heads\//, '');
+    else if (cur && line.startsWith('prunable')) cur.prunable = true;
+  }
+  return out;
+}
+
+type RepoPart = ParticipantRow & { closed_at: string | null; client: string };
+
+/**
+ * The worktrees under <repo>/.callboard-worktrees/: whose they are, whether
+ * Callboard made them, and for one left over after a close, why it is still
+ * there (the close's own verdict, as it would judge the worktree now).
+ */
+function worktreeViews(c: Ctx, root: string, parts: RepoPart[], client: string | undefined): WorktreeView[] {
+  const dir = join(root, '.callboard-worktrees');
+  if (!existsSync(dir)) return [];
+  const prefix = `${real(dir)}/`;
+  const out: WorktreeView[] = [];
+  for (const w of worktreeEntries(root)) {
+    const path = real(w.path);
+    if (!path.startsWith(prefix) && !w.path.startsWith(`${dir}/`)) continue;
+    // An open task's session first, then the most recent one.
+    const owners = parts.filter((p) => real(p.worktree) === path);
+    const p = owners.find((x) => !x.closed_at && x.status !== 'ended') ?? owners.at(-1) ?? null;
+    if (client && (!p || p.client !== client)) continue;
+    const created = !p ? null : p.worktree_created === 1 ? 'callboard' : p.worktree_created === 0 ? 'before' : 'unknown';
+    const base = { path: w.path, name: basename(w.path), head: w.head || '(unknown head)', participant: p?.id ?? null, task: p?.task_id ?? null, created } as const;
+    if (w.prunable) {
+      out.push({ ...base, kind: p && !p.closed_at && p.status !== 'ended' ? 'in-use' : 'left-over', why: 'its directory is gone; git worktree prune clears the entry', tone: 'dim' });
+    } else if (!p) {
+      out.push({ ...base, kind: 'unrecorded', why: 'no session Callboard knows of works here: made by hand or by another tool', tone: 'dim' });
+    } else if (!p.closed_at && p.status !== 'ended') {
+      out.push({ ...base, kind: 'in-use', why: `${p.role} of ${p.task_id} (${p.status}${p.status === 'running' ? `/${p.state}` : ''})`, tone: 'go' });
+    } else {
+      const task = q.task(c.db, p.task_id)!;
+      let v: { remove: boolean; why: string };
+      try {
+        v = worktreeVerdict(task, p);
+      } catch (e) {
+        v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
+      }
+      const closed = task.closed_at ? `${p.task_id} closed ${ago(task.closed_at)}` : `${p.id}'s session ended`;
+      out.push({
+        ...base, kind: 'left-over',
+        why: v.remove ? `${closed}; close would remove it now (${v.why}): callboard close ${p.task_id}` : `${closed}; kept: ${v.why}`,
+        tone: 'hold',
+      });
+    }
+  }
+  return out;
+}
+
+function primaryView(root: string): PrimaryView {
+  try {
+    const branch = git(root, ['branch', '--show-current']).trim() || null;
+    const lines = git(root, ['status', '--porcelain', '--untracked-files=normal']).split('\n').filter((l) => l.trim());
+    return {
+      branch, dirty: lines.length, paths: lines.slice(0, 8).map((l) => l.slice(3)),
+      warning: lines.length ? `the primary checkout has ${lines.length} uncommitted or untracked path${lines.length === 1 ? '' : 's'}: it is the developer's, and agents must not touch it` : null,
+      error: null,
+    };
+  } catch (e) {
+    return { branch: null, dirty: 0, paths: [], warning: null, error: (e as Error).message.split('\n')[0] ?? 'git failed' };
+  }
+}
+
+const NO_PRS: PrSection = { status: 'unavailable', note: 'pull requests are not fetched here', prs: [] };
+
+function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: string | undefined, prs: BoardOpts['prs']): RepoView[] {
+  const ids = inis.map((i) => i.id);
+  if (!ids.length) return [];
+  const marks = ids.map(() => '?').join(', ');
+  const paths = new Set([
+    ...all<{ path: string }>(c.db, `SELECT path FROM repos WHERE initiative_id IN (${marks})`, ...ids).map((r) => r.path),
+    ...tasks.map((t) => t.repo),
+  ]);
+  const sorted = [...paths].sort();
+  const names = sorted.map((p) => basename(p));
+  const out: RepoView[] = [];
+  for (const path of sorted) {
+    const name = basename(path);
+    const key = names.filter((n) => n === name).length > 1 ? path : name;
+    const parts = all<RepoPart>(c.db,
+      'SELECT p.*, t.closed_at, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE t.repo = ? ORDER BY p.rowid',
+      path).filter((p) => !client || p.client === client);
+    const mine = tasks.filter((t) => t.repo === path);
+    const initiatives = [...new Set([
+      ...all<{ initiative_id: string }>(c.db, `SELECT initiative_id FROM repos WHERE path = ? AND initiative_id IN (${marks})`, path, ...ids).map((r) => r.initiative_id),
+      ...mine.map((t) => t.initiative),
+    ])].sort();
+    if (!existsSync(path)) {
+      out.push({
+        key, path, name, remote: null, initiatives, bridge: 0, worktrees: [], sessions: [],
+        tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+        primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
+        prs: { status: 'unavailable', note: 'the repository is not there', prs: [] },
+      });
+      continue;
+    }
+    const remote = remoteOf(path);
+    const sessions: RepoSession[] = parts
+      .filter((p) => p.status !== 'external' && p.adapter_ref && ['launching', 'running', 'unconfirmed', 'ambiguous'].includes(p.status))
+      .map((p) => ({
+        participant: p.id, task: p.task_id, role: p.role, agent: p.agent_name, harness: p.harness, status: p.status, state: p.state,
+        ref: p.adapter_ref, attach: p.adapter_ref ? c.adapter.attachCommand(p.adapter_ref) : null, closed: !!p.closed_at,
+      }));
+    let worktrees: WorktreeView[];
+    try {
+      worktrees = worktreeViews(c, path, parts, client);
+    } catch {
+      worktrees = [];
+    }
+    out.push({
+      key, path, name, remote, initiatives, bridge: bridgeVersion(path),
+      tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+      worktrees, sessions, primary: primaryView(path),
+      prs: prs ? prs(remote, mine) : NO_PRS,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- board
+
+/** Everything the console shows, narrowed to one client when asked. */
+export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
+  const inis = all<InitiativeRow>(c.db, "SELECT * FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")
+    .filter((i) => !o.client || i.client === o.client);
+  const items = attentionViews(c, o.client);
+  const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
+  // Repo keys need every repo's name first; tasks carry the key they open by.
+  const draft = openTasks.map((t) => taskView(c, t, '', items));
+  const repos = repoViews(c, inis, draft, o.client, o.prs);
+  const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
+  const sessions = tasks.flatMap((t) => t.sessions);
+  return {
+    at: new Date().toISOString(),
+    client: o.client ?? null,
+    idleAfter: idleAfterMinutes(c.db),
+    streams: inis.map((i) => ({
+      id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
+      tasks: openTasks.filter((t) => t.initiative_id === i.id).map((t) => t.id),
+    })),
+    tasks,
+    attention: items,
+    repos,
+    counts: {
+      decisions: items.filter((i) => i.kind === 'decision').length,
+      attention: items.filter((i) => !i.idle).length,
+      idle: items.filter((i) => i.idle).length,
+      typed: sessions.filter((s) => s.typed).length,
+      live: sessions.filter((s) => s.status === 'running').length,
+    },
+  };
+}

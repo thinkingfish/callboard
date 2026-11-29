@@ -22,6 +22,7 @@ import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, ty
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
+import { startConsole } from './console.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -107,6 +108,8 @@ Preferences (the developer's settings; agents never set them)
 
 Views
   status [--all] [--client C]           every initiative and participant
+  console [--port N] [--client C]       a web console on 127.0.0.1: workstreams, attention, and repositories
+                                        side by side, live; prints the URL to open (with its token)
   attention [--client C]                what needs you, across initiatives
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
@@ -122,7 +125,8 @@ Views
 
 Loop
   tick                                  one reconciliation pass
-  watch [--interval S]                  reconcile continuously
+  watch [--interval S] [--console [--port N] [--client C]]
+                                        reconcile continuously; --console also serves the console
 `;
 
 function die(msg: string): never {
@@ -230,6 +234,14 @@ function runClose(c: Ctx, taskId: string, o: CloseOpts, say: (s: string) => void
   }
   for (const l of r.lines) say(l);
   return true;
+}
+
+/** Console options from --port and --client. */
+function consoleOpts(db: DB, v: { port?: string; client?: string }): { port: number; client?: string } {
+  const port = Number(v.port ?? '0');
+  if (!Number.isInteger(port) || port < 0 || port > 65535) die(`--port must be a port number, not ${v.port}`);
+  if (v.client !== undefined && !q.client(db, v.client)) die(`no client ${v.client}`);
+  return { port, client: v.client };
 }
 
 /** The answer recorded for callboard answered without --note. */
@@ -1212,17 +1224,39 @@ function main(argv: string[]): void {
         notifyPass(c);
       });
       return;
+    case 'console': {
+      const a = args(rest, { port: { type: 'string' }, client: { type: 'string' } });
+      const o = consoleOpts(db, a.values);
+      // No tick lock: the console only reads, and runs beside a watcher.
+      startConsole(o).then((h) => {
+        say(`Callboard console: ${h.url}`);
+        say('Open it in a browser on this machine. It reads Callboard state and never takes the tick lock; run callboard watch for the reconciliation passes. Ctrl-C to stop.');
+      }, (e: Error) => die(`console: ${e.message}`));
+      return;
+    }
     case 'watch': {
-      const a = args(rest, { interval: { type: 'string' } });
+      const a = args(rest, { interval: { type: 'string' }, console: { type: 'boolean' }, port: { type: 'string' }, client: { type: 'string' } });
+      if (!a.values.console && (a.values.port !== undefined || a.values.client !== undefined)) die('--port and --client go with --console');
       const ms = Number(a.values.interval ?? '3') * 1000;
+      const o = a.values.console ? consoleOpts(db, a.values) : null;
+      const lock = acquireLock();
+      if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
       say(`watching every ${ms / 1000}s (Ctrl-C to stop)`);
-      withLock(() => {
+      // An event loop rather than a blocking wait, so the console can serve between passes.
+      void (async () => {
+        if (o) {
+          try {
+            say(`Callboard console: ${(await startConsole(o)).url}`);
+          } catch (e) {
+            die(`console: ${(e as Error).message}`);
+          }
+        }
         for (;;) {
           tick(c);
           notifyPass(c);
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+          await new Promise((r) => setTimeout(r, ms));
         }
-      });
+      })();
       return;
     }
     default:

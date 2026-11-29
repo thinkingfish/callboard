@@ -113,6 +113,31 @@ td:first-child { white-space: nowrap; }
 
 footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
 
+/* The console figure keeps the console's own look in either theme: a dark terminal board, as in docs/board-mock.html. */
+.board { --b-bg: #0f1216; --b-pane: #151a20; --b-fg: #d5dae1; --b-dim: #7d8794; --b-line: #2a313b; --b-focus: #8fb4ff; --b-go: #7fd08a; --b-hold: #f0b45a; --b-sel: #1f2a3a;
+  background: var(--b-bg); color: var(--b-fg); font-family: var(--font-mono); font-size: 12px; line-height: 1.45; border-radius: 6px; padding: 10px 12px; overflow-x: auto; color-scheme: dark; }
+.board .bt { display: flex; border-bottom: 1px solid var(--b-line); min-width: 640px; }
+.board .bt span { padding: 2px 10px; color: var(--b-dim); border-right: 1px solid var(--b-line); }
+.board .bt span.on { background: var(--b-sel); color: var(--b-fg); font-weight: 500; }
+.board .bt .cr { margin-left: auto; border: 0; }
+.board .bp { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1px solid var(--b-line); margin-top: 6px; min-width: 640px; }
+.board .pn { background: var(--b-pane); border-right: 1px solid var(--b-line); min-width: 0; }
+.board .pn:last-child { border-right: 0; }
+.board .pn.f { box-shadow: inset 0 0 0 1px var(--b-focus); }
+.board .ph { padding: 3px 8px; border-bottom: 1px solid var(--b-line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board .pn.f .ph { background: var(--b-sel); }
+.board .pb { padding: 6px 8px; }
+.board .r { display: flex; gap: 8px; }
+.board .k { color: var(--b-dim); min-width: 6ch; flex: none; }
+.board .scr { background: #0b0e12; border: 1px solid var(--b-line); padding: 4px 6px; margin-top: 4px; white-space: pre-wrap; }
+.board .in { border: 1px solid var(--b-focus); padding: 2px 6px; margin-top: 6px; color: var(--b-fg); }
+.board .btn { border: 1px solid var(--b-hold); color: var(--b-hold); padding: 0 5px; margin-left: 4px; }
+.board .st { display: flex; flex-wrap: wrap; background: var(--b-sel); margin-top: 6px; min-width: 640px; }
+.board .st span { padding: 1px 8px; white-space: nowrap; }
+.board .st .md { background: var(--b-go); color: var(--b-bg); font-weight: 500; }
+.board .st .fl { flex: 1; }
+.board .g { color: var(--b-go); } .board .h { color: var(--b-hold); } .board .d { color: var(--b-dim); } .board .x { color: var(--b-focus); }
+
 @media (max-width: 560px) {
   body { font-size: 16px; }
   header.top { padding-block: 2.25rem 1.5rem; }
@@ -141,6 +166,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#accounts">Accounts</a>
     <a href="#restarts">Restarts</a>
     <a href="#sessions">Sessions and tasks</a>
+    <a href="#console">Web console</a>
     <a href="#stored">Stored data</a>
     <a href="#limits">Outside M1</a>
   </nav>
@@ -516,6 +542,56 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </ul>
 </section>
 
+<section id="console">
+  <div class="col">
+    <h2>The web console</h2>
+    <p><code>callboard console</code> serves a local page on <code>127.0.0.1</code>, and <code>callboard watch --console</code> serves it from the watcher. It shows concurrent work in side-by-side panes and takes its keys from vim: <code>h</code> and <code>l</code> move between panes, <code>Enter</code> zooms in, <code>-</code> zooms out, <code>Tab</code> cycles three modes, and <code>:</code> opens a command line with Tab completion. It does not embed vim.</p>
+  </div>
+  <figure>
+    <div class="board" role="img" aria-label="The console zoomed into task demo.1: the author's pane mirrors its tmux screen, the reviewer's pane shows a typed-prompt hold with a release button and an input box in insert mode, and the thread pane lists the submission, handoffs, the reviewer's findings round, and an answered question.">
+      <div class="bt"><span class="on">1 workstreams</span><span>2 attention (1)</span><span>3 repositories</span><span class="cr d">all workstreams ▸ demo ▸ <b>demo.1</b></span></div>
+      <div class="bp">
+        <div class="pn"><div class="ph"><span class="d">1</span> <b>author · fake-author</b></div><div class="pb">
+          <div class="r"><span class="k">state</span><span>idle</span></div>
+          <div class="r"><span class="k">doing</span><span>working on H3 (answer)</span></div>
+          <div class="r"><span class="k">tmux</span><span class="d">tmux attach -t '=cb…-author-L1'</span></div>
+          <div class="scr">› [callboard handoff H3] [+4 lines]
+● ready
+
+›</div></div></div>
+        <div class="pn f"><div class="ph"><span class="d">2</span> <b>reviewer · fake-reviewer</b></div><div class="pb">
+          <div class="r"><span class="k">state</span><span>idle</span></div>
+          <div class="h">● You typed into this session at 02:26. Callboard won't type into it until you hand it back:<span class="btn">release</span></div>
+          <div class="scr">› What did the author change?
+● ready
+
+›</div>
+          <div class="in">ask about finding 2▏</div></div></div>
+        <div class="pn"><div class="ph"><span class="d">3</span> <b>thread · feat/x</b></div><div class="pb">
+          <div class="r"><span class="k">next</span><span class="x">fake-author's turn: reviewer round 1 has findings</span></div>
+          <div class="r"><span class="k d">S1</span><span>submitted 055d219816, 1 input</span></div>
+          <div class="r"><span class="k g">H1</span><span>first-review → fake-reviewer, sent</span></div>
+          <div class="r"><span class="k h">r1</span><span>fake-reviewer · findings ▸</span></div>
+          <div class="r"><span class="k g">H2</span><span>findings → fake-author, sent</span></div>
+          <div class="r"><span class="k d">Q1</span><span>Per request or per operation? (answered)</span></div>
+          <div class="r"><span class="k g">H3</span><span>answer → fake-author, sent</span></div></div></div>
+      </div>
+      <div class="st"><span class="md">INSERT</span><span class="x">SESSIONS</span><span>reviewer · fake-reviewer</span><span class="fl"></span><span class="h">1 waiting for you to release</span><span class="d">● 2 live</span><span class="g">⇅ live</span><span>pane 2/3</span></div>
+    </div>
+    <figcaption>A task zoomed in, drawn from a run against the fake harness. The developer typed into the reviewer from the console, so Callboard stops typing into that session until the developer hands it back with <b>release</b>. The console keeps one dark terminal look in either page theme.</figcaption>
+  </figure>
+  <div class="col">
+    <ul>
+      <li><b>Three modes.</b> Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. Attention lists everything that needs you. Repositories show, per repository, its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub.</li>
+      <li><b>One view model.</b> <code>src/board.ts</code> holds the view data and no HTML. Its lines come from the code behind <code>status</code> and <code>attention</code>, so the views agree, and a later tmux-pane board will render the same data as text.</li>
+      <li><b>Your actions are the CLI's.</b> <code>:answer</code>, <code>:answered</code>, <code>:verdict</code>, <code>:cap</code>, <code>:ack</code>, <code>:release</code>, <code>:delivery on|off</code>, and <code>:close</code> run the <code>callboard</code> command of the same name; the last two ask first. <code>a</code> on an attention item puts its command on the command line. Agents' signals are not available.</li>
+      <li><b>Typing holds.</b> <code>i</code> types into a session Callboard launched, through the same bracketed paste Callboard uses. The text carries no Callboard nonce, so the typed-prompt hold engages, exactly as if you had typed in tmux.</li>
+      <li><b>Never the tick lock.</b> The console reads through its own database connection and changes nothing except through the CLI commands it runs, so it runs beside a watcher or inside one. Pages get live updates over Server-Sent Events.</li>
+      <li><b>Locked to you.</b> It binds to <code>127.0.0.1</code>, prints a new random token with each URL and requires it on every request, refuses a foreign <code>Host</code> or <code>Origin</code>, and shows agent text as text, never as markup. With <code>--client</code>, nothing about another client reaches the page.</li>
+    </ul>
+  </div>
+</section>
+
 <section id="stored" class="col">
   <h2>What Callboard stores</h2>
   <p>One SQLite database under <code>~/.local/share/callboard/</code> holds:</p>
@@ -534,7 +610,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   <h2>Outside milestone 1</h2>
   <ul>
     <li>Enrolling sessions started elsewhere. <code>callboard assign</code> records them for shadow predictions only.</li>
-    <li>A terminal UI. <code>status</code> and <code>attention</code> are the views.</li>
+    <li>A terminal board. <code>status</code>, <code>attention</code>, and the web console are the views; a tmux-pane fallback for the console comes later.</li>
     <li>PR tracking, artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects.</li>
     <li>A bridge field for the checked-out commit. Callboard infers the reviewed commit instead, as described under <a href="#turns">Whose turn</a>.</li>
   </ul>

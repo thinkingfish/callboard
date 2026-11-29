@@ -1,0 +1,199 @@
+// The console's view model (src/board.ts): the repository view across
+// initiatives, worktree verdicts, the --client filter, and agreement with
+// status and attention, whose code it reuses.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, logEvent, now } from '../src/db.ts';
+import { run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { buildBoard, ciState, consoleAct, githubRepo, parsePrs, type PrSection } from '../src/board.ts';
+import { attention, statusText, type AttentionItem } from '../src/view.ts';
+import { ROOT } from './helpers.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'cb-board-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const repo = join(dir, 'repo');
+const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+mkdirSync(repo);
+git(repo, 'init', '-q', '-b', 'main');
+git(repo, 'config', 'user.email', 't@example.invalid');
+git(repo, 'config', 'user.name', 'T');
+git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
+writeFileSync(join(repo, '.git', 'info', 'exclude'), '.callboard-worktrees/\n');
+const wt = (name: string) => join(repo, '.callboard-worktrees', name);
+
+// Sessions are not real here: no tmux session exists for any ref.
+const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'` } as unknown as TmuxAdapter;
+const db = openDb(join(dir, 'callboard.db'));
+const c: Ctx = { db, adapter, out: () => {} };
+
+for (const client of ['acme', 'globex']) run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', client, dir);
+const initiative = (id: string, client: string) => {
+  run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, `Initiative ${id}`, client, `goal of ${id}`, now());
+  run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, repo);
+};
+const task = (id: string, ini: string, branch: string, title: string) =>
+  run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, ini, repo, branch, 'main', title, now());
+const participant = (id: string, taskId: string, role: string, worktree: string, status: string, created: number | null, ref: string | null = null) =>
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, adapter_ref, worktree_created)
+           VALUES (?, ?, ?, 'fake', ?, ?, ?, ?, 'idle', ?, ?)`, id, taskId, role, worktree, `fake-${role}`, dir, status, ref, created);
+
+// Two initiatives of one client work in the same repository; a third client works there too.
+initiative('one', 'acme');
+initiative('two', 'acme');
+initiative('hush', 'globex');
+task('one.1', 'one', 'feat/one', 'First of one');
+task('two.1', 'two', 'feat/two', 'First of two');
+task('hush.1', 'hush', 'hush-branch', 'Hush title');
+// As planTask records it; hush.1 was never planned from a template.
+for (const [id, name, shape] of [['one.1', 'fakepair', 'pair'], ['two.1', 'solo', 'solo']] as const) {
+  run(db, 'UPDATE tasks SET template = ? WHERE id = ?', name, id);
+  logEvent(db, 'plan', `launch plan from template ${name} (${shape})`, { task: id });
+}
+
+// one.1's author works in a worktree Callboard made.
+git(repo, 'worktree', 'add', '-q', '-b', 'feat/one', wt('feat-one-author'), 'main');
+participant('one.1.author', 'one.1', 'author', wt('feat-one-author'), 'running', 1, 'cbxx-one-1-author-L1');
+participant('one.1.reviewer', 'one.1', 'reviewer', wt('feat-one-reviewer'), 'planned', null);
+participant('two.1.worker', 'two.1', 'worker', wt('feat-two-worker'), 'planned', null);
+// one.2 closed, and its author's worktree was kept: it has uncommitted work.
+task('one.2', 'one', 'feat/old', 'Old work');
+run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned', close_reason = 'superseded' WHERE id = 'one.2'", now());
+git(repo, 'worktree', 'add', '-q', '-b', 'feat/old', wt('feat-old-author'), 'main');
+writeFileSync(join(wt('feat-old-author'), 'notes.md'), 'unsaved\n');
+participant('one.2.author', 'one.2', 'author', wt('feat-old-author'), 'ended', 1);
+// The other client's worktree, and one nobody recorded.
+git(repo, 'worktree', 'add', '-q', '-b', 'hush-branch', wt('hush-branch-author'), 'main');
+participant('hush.1.author', 'hush.1', 'author', wt('hush-branch-author'), 'planned', 1);
+git(repo, 'worktree', 'add', '-q', '--detach', wt('by-hand'), 'main');
+// The developer's primary checkout has work in progress.
+writeFileSync(join(repo, 'scratch.txt'), 'mine\n');
+// A question from one.1's author.
+run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('one.1', 'one.1.author', 'Per request or per operation?', 'open', ?)", now());
+
+test('the repository view lists tasks from both initiatives, its worktrees and why each is there, and the primary checkout', () => {
+  const prs: PrSection = { status: 'ok', note: 'stub', prs: [] };
+  const b = buildBoard(c, { prs: () => prs });
+  assert.equal(b.repos.length, 1);
+  const r = b.repos[0]!;
+  assert.equal(r.key, 'repo');
+  assert.equal(r.bridge, 3);
+  assert.deepEqual(r.initiatives, ['hush', 'one', 'two']);
+  assert.deepEqual(r.tasks.map((t) => [t.id, t.initiative, t.branch, t.template, t.state]), [
+    ['one.1', 'one', 'feat/one', 'fakepair', 'you'],
+    ['two.1', 'two', 'feat/two', 'solo', 'planned'],
+    ['hush.1', 'hush', 'hush-branch', 'pair', 'planned'],
+  ]);
+  const w = Object.fromEntries(r.worktrees.map((x) => [x.name, x]));
+  assert.deepEqual(Object.keys(w).sort(), ['by-hand', 'feat-old-author', 'feat-one-author', 'hush-branch-author']);
+  assert.equal(w['feat-one-author']!.kind, 'in-use');
+  assert.equal(w['feat-one-author']!.created, 'callboard');
+  assert.equal(w['feat-one-author']!.why, 'author of one.1 (running/idle)');
+  assert.equal(w['feat-old-author']!.kind, 'left-over');
+  assert.equal(w['feat-old-author']!.task, 'one.2');
+  assert.match(w['feat-old-author']!.why, /^one\.2 closed \S+ ago; kept: 1 uncommitted or untracked path \(git -C .*feat-old-author status\)$/);
+  assert.equal(w['by-hand']!.kind, 'unrecorded');
+  assert.equal(w['by-hand']!.head, `detached at ${git(repo, 'rev-parse', 'main').slice(0, 10)}`);
+  assert.deepEqual(r.sessions.map((s) => [s.participant, s.attach]), [['one.1.author', "tmux attach -t '=cbxx-one-1-author-L1'"]]);
+  assert.equal(r.primary.branch, 'main');
+  assert.deepEqual(r.primary.paths, ['scratch.txt']);
+  assert.match(r.primary.warning!, /primary checkout has 1 uncommitted or untracked path: .*agents must not touch it/);
+  assert.equal(r.remote, null);
+  assert.equal(r.prs, prs, 'the PR section comes from the lookup the console passes');
+  // Without a lookup, the section says so instead of fetching.
+  assert.equal(buildBoard(c).repos[0]!.prs.status, 'unavailable');
+  // Closed tasks are not open work: one.2 is only its left-over worktree.
+  assert.ok(!b.tasks.some((t) => t.id === 'one.2'));
+});
+
+test('once its worktree is clean and merged, a left-over worktree is one close would remove', () => {
+  rmSync(join(wt('feat-old-author'), 'notes.md'));
+  const w = buildBoard(c).repos[0]!.worktrees.find((x) => x.name === 'feat-old-author')!;
+  assert.match(w.why, /^one\.2 closed \S+ ago; close would remove it now \(clean; [0-9a-f]{10} is merged into main\): callboard close one\.2$/);
+  writeFileSync(join(wt('feat-old-author'), 'notes.md'), 'unsaved\n');
+});
+
+test('with a client, the board carries nothing of another client', () => {
+  const all = JSON.stringify(buildBoard(c));
+  assert.match(all, /hush/);
+  const b = buildBoard(c, { client: 'acme' });
+  const json = JSON.stringify(b);
+  for (const secret of ['hush', 'Hush', 'globex']) assert.ok(!json.includes(secret), `the acme board names ${secret}`);
+  assert.deepEqual(b.streams.map((s) => s.id), ['one', 'two']);
+  const r = b.repos[0]!;
+  assert.deepEqual(r.initiatives, ['one', 'two']);
+  // A worktree nobody recorded may be anyone's, so a client's board leaves it out.
+  assert.deepEqual(r.worktrees.map((w) => w.name).sort(), ['feat-old-author', 'feat-one-author']);
+  assert.equal(buildBoard(c, { client: 'nobody' }).repos.length, 0);
+});
+
+test('the board agrees with status and attention: the same stage, next step, session lines, and items', () => {
+  // A submission accepted with a warning: not on the task's branch.
+  run(db, `INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at, warning)
+           VALUES ('one.1', 'abc1234', 'abc1234abc1234abc1234abc1234abc1234abc1', '[]', 0, ?, 'abc1234 is not on feat/one')`, now());
+  const b = buildBoard(c);
+  const status = statusText(c);
+  for (const t of b.tasks) {
+    if (t.id !== 'hush.1') assert.ok(status.includes(`branch ${t.branch}, template ${t.template}`), `status shows ${t.id}'s template ${t.template}`);
+    assert.ok(status.includes(`    Stage   ${t.stage}\n`), `status shows ${t.id}'s stage "${t.stage}"`);
+    assert.ok(status.includes(`    Next    ${t.next}\n`), `status shows ${t.id}'s next step`);
+    for (const s of t.sessions) {
+      assert.ok(status.includes(`${s.role.padEnd(8)} ${s.line}\n`), `status shows ${s.id} as "${s.line}"`);
+      assert.ok(status.includes(`             ${s.waiting}\n`), `status shows what ${s.id} waits for`);
+    }
+  }
+  assert.deepEqual(b.attention.filter((i) => !i.idle).map((i) => i.key), attention(c).map((i) => i.key));
+  const one = b.tasks.find((t) => t.id === 'one.1')!;
+  assert.equal(one.who, 'you');
+  assert.deepEqual(one.thread.map((r) => [r.label.replace(/^S\d+$/, 'Sn'), r.tone]), [['Q1', 'hold'], ['Sn', 'hold']]);
+  assert.match(one.thread[0]!.text, /^Per request or per operation\? \(open\)$/);
+  assert.equal(one.thread[1]!.text, 'submitted abc1234abc, 0 inputs; warning: abc1234 is not on feat/one');
+  const author = one.sessions.find((s) => s.role === 'author')!;
+  assert.equal(author.canType, true);
+  assert.equal(author.attach, "tmux attach -t '=cbxx-one-1-author-L1'");
+  assert.equal(one.sessions.find((s) => s.role === 'reviewer')!.canType, false, 'a planned session has nothing to type into');
+  assert.equal(b.counts.decisions, 1);
+  assert.equal(b.counts.live, 1);
+  const decision = b.attention.find((i) => i.kind === 'decision')!;
+  assert.deepEqual(decision.act, { command: 'answer Q1 ', run: null });
+  const warning = b.attention.find((i) => i.kind === 'submission-warning')!;
+  assert.match(warning.text, /^S\d+ \(abc1234, commit abc1234abc\): abc1234 is not on feat\/one\.$/);
+  assert.deepEqual(warning.act, { command: null, run: warning.action });
+});
+
+test('each attention item maps to a console command or to the shell command it needs', () => {
+  const item = (kind: string, key: string): AttentionItem => ({ key, kind, initiative: 'I', task: 'x.1', text: '', action: `do ${kind}`, at: null });
+  assert.deepEqual(consoleAct(item('decision', 'decision:Q7')), { command: 'answer Q7 ', run: null });
+  assert.deepEqual(consoleAct(item('typed', 'typed:x.1.reviewer:000-hook-ab.json')), { command: 'release x.1.reviewer', run: null });
+  assert.deepEqual(consoleAct(item('converged', 'converged:x.1:3')), { command: 'ack x.1', run: null });
+  assert.deepEqual(consoleAct(item('finished', 'finished:x.1:R2')), { command: 'ack x.1', run: null });
+  assert.deepEqual(consoleAct(item('hold-no-verdict', 'hold-no-verdict:x.1:4')), { command: 'verdict x.1 4 ', run: null });
+  assert.deepEqual(consoleAct(item('hold-round-cap', 'hold-round-cap:x.1:9')), { command: 'cap x.1 ', run: null });
+  assert.deepEqual(consoleAct(item('close-left', 'close-left:x.1.author:L3')), { command: 'close x.1', run: null });
+  assert.deepEqual(consoleAct(item('permission', 'permission:x.1.author:t')), { command: null, run: 'do permission' });
+  assert.deepEqual(consoleAct(item('relay', 'relay:x.1:round:2')), { command: null, run: 'do relay' });
+});
+
+test('pull requests: GitHub remotes only, with one CI state per pull request', () => {
+  assert.equal(githubRepo('github.com/iopsystems/skills-mcp'), 'iopsystems/skills-mcp');
+  assert.equal(githubRepo('gitlab.com/a/b'), null);
+  assert.equal(githubRepo(null), null);
+  assert.equal(ciState([]), 'none');
+  assert.equal(ciState(null), 'none');
+  assert.equal(ciState([{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'StatusContext', state: 'SUCCESS' }]), 'passing');
+  assert.equal(ciState([{ __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }]), 'pending');
+  assert.equal(ciState([{ __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'FAILURE' }]), 'failing');
+  assert.equal(ciState([{ __typename: 'StatusContext', state: 'PENDING' }]), 'pending');
+  assert.equal(ciState([{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SKIPPED' }]), 'passing');
+  const prs = parsePrs(JSON.stringify([
+    { number: 12, title: 'Web console', headRefName: 'console-web', isDraft: false, url: 'https://github.com/o/r/pull/12', statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }] },
+    { number: 13, title: 'Other', headRefName: 'elsewhere', isDraft: true, url: 'https://github.com/o/r/pull/13', statusCheckRollup: [] },
+  ]), [{ id: 'callboard.12', branch: 'console-web' }]);
+  assert.deepEqual(prs.map((p) => [p.number, p.task, p.ci, p.draft]), [[12, 'callboard.12', 'passing', false], [13, null, 'none', true]]);
+});

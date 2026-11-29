@@ -21,3 +21,4 @@ date is the effort's first commit, in the developer's time zone (UTC−8).
 | 2026-11-29 | [Resolve a submitted revision in the author's checkout](2026-11-29-submit-resolve.md) | shipped | `submit` resolves `--revision` in the sender's checkout; base commits refused (#9) |
 | 2026-11-29 | [No false close-left while a close is running; show each task's template](2026-11-29-close-left-race.md) | shipped | `[close-left]` only after a close finishes; template on the task line (#10) |
 | 2026-11-29 | [Developer preferences carried into every briefing](2026-11-29-developer-preferences.md) | shipped | `callboard pref` and a Developer preferences section in every briefing (#11) |
+| 2026-11-29 | [A local web console with vim-style panes, attention, and repositories](2026-11-29-web-console.md) | shipped | `callboard console` and `watch --console`: workstreams, attention, and repositories, with the view model in `src/board.ts` (#12) |

@@ -1,0 +1,423 @@
+// callboard console: a local web console over the board view model
+// (board.ts). It serves one self-contained page on 127.0.0.1 and pushes the
+// board to it with Server-Sent Events.
+//
+// It reads Callboard's state through its own database connection and never
+// takes the tick lock, so it runs beside `callboard watch` or inside it
+// (`callboard watch --console`). It writes nothing itself: a developer action
+// runs the Callboard CLI command of the same name, and text the developer
+// types goes into the session through the adapter's bracketed paste, exactly
+// as if typed in tmux, so the typed-prompt hold engages.
+//
+// Security: every request must carry the token printed with the URL, the Host
+// must be this server, and a state-changing request must be JSON and must not
+// come from a foreign Origin. Any page the developer visits can send requests
+// to localhost; the token and the Origin check are what stop it.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb } from './db.ts';
+import { callboardBin, dbPath } from './paths.ts';
+import { TmuxAdapter } from './adapters/tmux.ts';
+import { judgePrompts } from './adapters/harness.ts';
+import { type PrSection, buildBoard, githubRepo, parsePrs } from './board.ts';
+import type { Ctx } from './engine.ts';
+import { type ParticipantRow, one, q } from './store.ts';
+
+export const PAGE_PATH = join(import.meta.dirname, 'console.html');
+
+/** How long a repository's pull request list is reused before gh is asked again. */
+const PR_TTL_MS = 60_000;
+/** A board is rebuilt at least this often while a page is connected, so ages and idle turns move. */
+const SLOW_MS = 10_000;
+const BODY_LIMIT = 64 * 1024;
+const TYPE_LIMIT = 16 * 1024;
+
+export interface ConsoleOpts {
+  port: number;
+  client?: string;
+  /** How often to look for a change in Callboard's state while a page is connected. */
+  refreshMs?: number;
+}
+
+export interface ConsoleHandle {
+  url: string;
+  port: number;
+  close: () => Promise<void>;
+}
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** An argument the CLI command takes: a value that must match, and a description for the error. */
+const ID = /^[\w.-]+$/;
+
+/**
+ * The developer actions the console runs, each as the CLI command of the same
+ * name. Agent signals (submit, ask, done, derive) are not among them. Each
+ * entry checks its arguments and names what they act on, so the console can
+ * keep to its --client.
+ */
+type Target = { kind: 'question'; id: number } | { kind: 'task' | 'participant' | 'initiative'; id: string };
+const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target }> = {
+  answer: (a) => {
+    const n = qid(a[0]);
+    const text = a.slice(1).join(' ').trim();
+    if (!text) throw new HttpError(400, 'answer needs the answer text: :answer Q<id> <text>');
+    return { argv: ['answer', `Q${n}`, text], target: { kind: 'question', id: n } };
+  },
+  answered: (a) => {
+    const n = qid(a[0]);
+    const note = a.slice(1).join(' ').trim();
+    return { argv: ['answered', `Q${n}`, ...(note ? [`--note=${note}`] : [])], target: { kind: 'question', id: n } };
+  },
+  verdict: (a) => {
+    const [task, n, v] = a;
+    if (!task || !ID.test(task) || !/^\d+$/.test(n ?? '') || (v !== 'converged' && v !== 'findings')) throw new HttpError(400, 'usage: :verdict <task> <round> converged|findings');
+    return { argv: ['verdict', task, n!, v], target: { kind: 'task', id: task } };
+  },
+  cap: (a) => {
+    const [task, n] = a;
+    if (!task || !ID.test(task) || !/^\d+$/.test(n ?? '')) throw new HttpError(400, 'usage: :cap <task> <reviewer rounds>');
+    return { argv: ['cap', task, n!], target: { kind: 'task', id: task } };
+  },
+  ack: (a) => {
+    const [task] = a;
+    if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :ack <task>');
+    return { argv: ['ack', task], target: { kind: 'task', id: task } };
+  },
+  release: (a) => {
+    const [p] = a;
+    if (!p || !ID.test(p) || a.length !== 1) throw new HttpError(400, 'usage: :release <participant>');
+    return { argv: ['release', p], target: { kind: 'participant', id: p } };
+  },
+  delivery: (a) => {
+    const [mode, ini] = a;
+    if ((mode !== 'on' && mode !== 'off') || !ini || !ID.test(ini) || a.length !== 2) throw new HttpError(400, 'usage: :delivery on|off <workstream>');
+    return { argv: ['delivery', mode, ini], target: { kind: 'initiative', id: ini } };
+  },
+  close: (a) => {
+    const [task, ...flags] = a;
+    if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');
+    for (const f of flags) if (!/^--(force|abandon)$/.test(f) && !/^--reason=./s.test(f)) throw new HttpError(400, `close does not take ${f} here`);
+    return { argv: ['close', task, ...flags], target: { kind: 'task', id: task } };
+  },
+};
+
+function qid(s: string | undefined): number {
+  const m = /^Q?(\d+)$/i.exec(s ?? '');
+  if (!m) throw new HttpError(400, `expected a question like Q3, got "${s ?? ''}"`);
+  return Number(m[1]);
+}
+
+/** The environment for a CLI action: the console's own, without an agent's identity. */
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
+  return env;
+}
+
+function runCli(argv: string[]): Promise<{ code: number; output: string }> {
+  return new Promise((done) => {
+    const child = execFile(callboardBin(), argv, { env: childEnv(), timeout: 300_000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
+      done({ code, output: `${stdout}${stderr}`.trim() });
+    });
+    child.stdin?.end();
+  });
+}
+
+function readBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((ok, fail) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > BODY_LIMIT) {
+        fail(new HttpError(413, 'request too large'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        ok(JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'));
+      } catch {
+        fail(new HttpError(400, 'the body is not JSON'));
+      }
+    });
+    req.on('error', fail);
+  });
+}
+
+const SECURITY_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
+  const db = openDb(dbPath());
+  const c: Ctx = { db, adapter: new TmuxAdapter(), out: () => {} };
+  const token = randomBytes(24).toString('base64url');
+  const page = readFileSync(PAGE_PATH, 'utf8');
+  let port = 0;
+
+  // ---------------------------------------------------------- pull requests
+  let ghMissing = false;
+  const prCache = new Map<string, { at: number; json: string | null; error: string | null; busy: boolean }>();
+  let dirty = true;
+
+  const fetchPrs = (remote: string) => {
+    const e = prCache.get(remote) ?? { at: 0, json: null, error: null, busy: false };
+    e.busy = true;
+    prCache.set(remote, e);
+    // Read only: the console never writes to GitHub.
+    execFile('gh', ['pr', 'list', '--repo', remote, '--state', 'open', '--limit', '50', '--json', 'number,title,headRefName,isDraft,url,statusCheckRollup'],
+      { timeout: 30_000, maxBuffer: 4 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
+      (err, stdout, stderr) => {
+        e.busy = false;
+        e.at = Date.now();
+        if (err && (err as { code?: unknown }).code === 'ENOENT') ghMissing = true;
+        else if (err) {
+          e.error = `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed';
+        } else {
+          e.json = stdout;
+          e.error = null;
+        }
+        dirty = true;
+        refresh();
+      });
+  };
+
+  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): PrSection => {
+    if (!remote) return { status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] };
+    if (!githubRepo(remote)) return { status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] };
+    if (ghMissing) return { status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] };
+    const e = prCache.get(remote);
+    if (!e || (!e.busy && Date.now() - e.at > PR_TTL_MS)) fetchPrs(remote);
+    if (!e || (e.json === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
+    if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
+    try {
+      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((Date.now() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
+    } catch {
+      return { status: 'error', note: 'gh printed something other than JSON', prs: [] };
+    }
+  };
+
+  // ---------------------------------------------------------- the board, live
+  const streams = new Set<ServerResponse>();
+  let board = '';
+  let compare = '';
+  let builtAt = 0;
+  let lastVersion = -1;
+
+  // data_version changes whenever another connection (a tick, a CLI command) commits.
+  const dataVersion = () => Number(one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version);
+
+  const current = (): string => {
+    const v = dataVersion();
+    if (board && v === lastVersion && !dirty && Date.now() - builtAt < SLOW_MS) return board;
+    lastVersion = v;
+    dirty = false;
+    builtAt = Date.now();
+    let b: Record<string, unknown>;
+    try {
+      b = buildBoard(c, { client: o.client, prs }) as unknown as Record<string, unknown>;
+    } catch (e) {
+      b = { error: `cannot build the board: ${(e as Error).message.split('\n')[0]}` };
+    }
+    const next = JSON.stringify(b);
+    const same = JSON.stringify({ ...b, at: '' });
+    if (same !== compare) {
+      compare = same;
+      board = next;
+      for (const s of streams) s.write(`event: board\ndata: ${board}\n\n`);
+    }
+    return board;
+  };
+
+  const refresh = () => {
+    if (!streams.size) return;
+    try {
+      current();
+    } catch {
+      /* the next interval tries again */
+    }
+  };
+  const timer = setInterval(refresh, o.refreshMs ?? 1000);
+  const ping = setInterval(() => {
+    for (const s of streams) s.write(': ping\n\n');
+  }, 15_000);
+
+  // ---------------------------------------------------------- scope
+  const clientOf = (t: Target): string | null => {
+    const row = t.kind === 'question'
+      ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
+      : t.kind === 'task'
+        ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
+        : t.kind === 'participant'
+          ? one<{ client: string }>(db, 'SELECT i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
+          : one<{ client: string }>(db, 'SELECT client FROM initiatives WHERE id = ?', t.id);
+    return row?.client ?? null;
+  };
+  /** Refuses a target that does not exist or belongs to another client, the same way, so neither leaks. */
+  const checkScope = (t: Target) => {
+    const client = clientOf(t);
+    if (client === null || (o.client && client !== o.client)) {
+      const name = t.kind === 'question' ? `Q${t.id}` : t.id;
+      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
+    }
+  };
+
+  /** The participant's session, only while it is the one Callboard launched for it. */
+  const ownSession = (pid: unknown): { p: ParticipantRow; ref: string } => {
+    if (typeof pid !== 'string' || !ID.test(pid)) throw new HttpError(400, 'name a participant, e.g. callboard.3.author');
+    checkScope({ kind: 'participant', id: pid });
+    const p = q.participant(db, pid)!;
+    if (p.status === 'external' || !p.adapter_ref) throw new HttpError(409, `${p.id} is an external session: Callboard did not launch it, so talk to it where it runs`);
+    if (p.status !== 'running') throw new HttpError(409, `${p.id} is ${p.status}, not running`);
+    const launch = q.latestLaunch(db, p.id);
+    const info = c.adapter.inspect(p.adapter_ref);
+    if (!info || !launch || info.tag !== p.adapter_tag || info.launchId !== launch.id) {
+      throw new HttpError(409, `the tmux session ${p.adapter_ref} is not the one Callboard launched for ${p.id}`);
+    }
+    if (!info.alive) throw new HttpError(409, `${p.id}'s harness has exited`);
+    return { p, ref: p.adapter_ref };
+  };
+
+  // ---------------------------------------------------------- requests
+  const ownHost = (h: string | undefined) => h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+  const ownOrigin = (origin: string) => origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+  const want = Buffer.from(token);
+  const tokenOk = (given: string | null) => {
+    if (!given) return false;
+    const b = Buffer.from(given);
+    return b.length === want.length && timingSafeEqual(b, want);
+  };
+
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    // A DNS-rebinding page reaches 127.0.0.1 under its own host name.
+    if (!ownHost(req.headers.host)) throw new HttpError(403, 'wrong host');
+    const u = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const given = u.searchParams.get('token') ?? (typeof req.headers['x-callboard-token'] === 'string' ? req.headers['x-callboard-token'] : null);
+    if (!tokenOk(given)) throw new HttpError(403, 'missing or wrong token: open the URL callboard console printed');
+    if (req.method === 'POST') {
+      const origin = req.headers.origin;
+      if (origin !== undefined && !ownOrigin(origin)) throw new HttpError(403, `requests from ${origin} are refused`);
+      if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'send JSON');
+    } else if (req.method !== 'GET') throw new HttpError(405, 'GET or POST only');
+
+    const route = `${req.method} ${u.pathname}`;
+    if (route === 'GET /') {
+      const nonce = randomBytes(16).toString('base64');
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      });
+      res.end(page.replace('<script>', `<script nonce="${nonce}">`));
+      return;
+    }
+    if (route === 'GET /api/board') {
+      res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(current());
+      return;
+    }
+    if (route === 'GET /events') {
+      res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive' });
+      res.write('retry: 2000\n\n');
+      streams.add(res);
+      req.on('close', () => streams.delete(res));
+      res.write(`event: board\ndata: ${current()}\n\n`);
+      return;
+    }
+    if (route === 'GET /api/screen') {
+      const { ref } = ownSession(u.searchParams.get('participant'));
+      const info = c.adapter.inspect(ref);
+      const text = (info?.screen ?? '').split('\n').map((l) => l.trimEnd()).join('\n').trimEnd();
+      sendJson(res, 200, { ok: true, text, at: new Date().toISOString() });
+      return;
+    }
+    if (route === 'POST /api/action') {
+      const body = (await readBody(req)) as { cmd?: unknown; args?: unknown } | null;
+      const cmd = typeof body?.cmd === 'string' ? body.cmd : '';
+      const argList = Array.isArray(body?.args) && body.args.every((x) => typeof x === 'string') ? (body.args as string[]) : null;
+      const action = ACTIONS[cmd];
+      if (!action || !Object.hasOwn(ACTIONS, cmd)) throw new HttpError(400, `the console does not run "${cmd}"; its actions: ${Object.keys(ACTIONS).join(', ')}`);
+      if (!argList) throw new HttpError(400, 'args must be a list of strings');
+      const plan = action(argList);
+      checkScope(plan.target);
+      const r = await runCli(plan.argv);
+      dirty = true;
+      refresh();
+      sendJson(res, 200, { ok: r.code === 0, command: `callboard ${plan.argv.map((x) => (/^[\w.:=/-]+$/.test(x) ? x : JSON.stringify(x))).join(' ')}`, output: r.output });
+      return;
+    }
+    if (route === 'POST /api/type') {
+      const body = (await readBody(req)) as { participant?: unknown; text?: unknown } | null;
+      const text = typeof body?.text === 'string' ? body.text : '';
+      if (!text.trim()) throw new HttpError(400, 'nothing to send');
+      if (Buffer.byteLength(text) > TYPE_LIMIT) throw new HttpError(413, `at most ${TYPE_LIMIT} bytes`);
+      // The hold engages only for a prompt the hook judges typed: no Callboard nonce, not the harness's own.
+      if (!judgePrompts([text]).typed) throw new HttpError(400, "this text looks like Callboard's own prompt or the harness's, so it would not hold delivery; reword it");
+      const { p, ref } = ownSession(body?.participant);
+      const r = c.adapter.deliver(ref, text);
+      dirty = true;
+      sendJson(res, r.accepted ? 200 : 502, {
+        ok: r.accepted,
+        detail: r.accepted
+          ? `sent to ${p.agent_name} as your own message. Callboard will stop typing into ${p.id} so it doesn't talk over you; when you're done, release the session to hand it back: the release button, a, or :release`
+          : `not sent: ${r.detail}`,
+      });
+      return;
+    }
+    throw new HttpError(404, 'not found');
+  };
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (!res.headersSent) sendJson(res, status, { ok: false, error: (e as Error).message });
+      else res.end();
+    });
+  });
+
+  return new Promise((ok, fail) => {
+    server.once('error', (e) => {
+      clearInterval(timer);
+      clearInterval(ping);
+      db.close();
+      fail(e);
+    });
+    server.listen(o.port, '127.0.0.1', () => {
+      const addr = server.address();
+      port = typeof addr === 'object' && addr ? addr.port : o.port;
+      ok({
+        url: `http://127.0.0.1:${port}/?token=${token}`,
+        port,
+        close: () => new Promise<void>((done) => {
+          clearInterval(timer);
+          clearInterval(ping);
+          for (const s of streams) s.end();
+          server.close(() => {
+            db.close();
+            done();
+          });
+        }),
+      });
+    });
+  });
+}
