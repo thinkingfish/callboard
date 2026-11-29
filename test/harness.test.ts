@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildLaunch, confirmStartup, extractNonces, profileSelection } from '../src/adapters/harness.ts';
+import { buildLaunch, confirmStartup, extractNonces, isHarnessInternal, judgePrompts, profileSelection } from '../src/adapters/harness.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
@@ -37,6 +37,36 @@ test('nonces are extracted without keeping prompt text', () => {
   // A prompt relayed by hand from callboard shadow prompt is Callboard's, not typed.
   assert.deepEqual(extractNonces('[callboard shadow relay]\nReview request'), ['[callboard shadow relay]']);
   assert.deepEqual(extractNonces('what does the retry budget cover?'), []);
+});
+
+// Shapes captured from Claude Code 2.1.332 transcripts (paths shortened).
+const TASK_NOTE = '<task-notification>\n<task-id>beuebqk6x</task-id>\n<tool-use-id>toolu_019A</tool-use-id>\n<output-file>/tmp/x/tasks/beuebqk6x.output</output-file>\n<status>completed</status>\n<summary>Background command "npm run check" completed (exit code 0)</summary>\n</task-notification>';
+const AGENT_MSG = '<agent-message from="a4d1044c56821717a">\n[Subagent hand-back] The text below is the final report of a subagent. The report follows:\n  pong\n</agent-message>';
+
+test('harness-internal prompts are told apart from typed ones', () => {
+  assert.equal(isHarnessInternal(TASK_NOTE), true);
+  assert.equal(isHarnessInternal(`\n  ${TASK_NOTE}\n`), true, 'leading and trailing whitespace');
+  assert.equal(isHarnessInternal(AGENT_MSG), true);
+  assert.equal(isHarnessInternal(`${TASK_NOTE}\n${AGENT_MSG}\n${TASK_NOTE}`), true, 'several blocks in one prompt');
+  // Anything else in the prompt may have been typed.
+  assert.equal(isHarnessInternal(`${TASK_NOTE}\nAlso, what changed in draft.md?`), false, 'text after the block');
+  assert.equal(isHarnessInternal(`Look at this: ${TASK_NOTE}`), false, 'text before the block');
+  assert.equal(isHarnessInternal(`${TASK_NOTE}\nwait\n${TASK_NOTE}`), false, 'text between blocks');
+  assert.equal(isHarnessInternal('<task-notification>\n<status>completed</status>'), false, 'unclosed block');
+  assert.equal(isHarnessInternal('<agent-message>hi</agent-message>'), false, 'no sender');
+  assert.equal(isHarnessInternal('<task-notification-ish>x</task-notification>'), false);
+  assert.equal(isHarnessInternal('what does the retry budget cover?'), false);
+  assert.equal(isHarnessInternal('   '), false);
+});
+
+test('prompts are judged one by one, keeping only nonces and flags', () => {
+  assert.deepEqual(judgePrompts([TASK_NOTE]), { nonces: [], typed: false, internal: true });
+  assert.deepEqual(judgePrompts([`${TASK_NOTE}\nAnd one more thing`]), { nonces: [], typed: true, internal: false });
+  assert.deepEqual(judgePrompts(['[callboard handoff H2]\nFindings ...', TASK_NOTE]), { nonces: ['[callboard handoff H2]'], typed: false, internal: true });
+  assert.deepEqual(judgePrompts([TASK_NOTE, 'typed beside it']), { nonces: [], typed: true, internal: true });
+  // A notification quoting a nonce (a background grep, say) is not Callboard's prompt arriving.
+  assert.deepEqual(judgePrompts([TASK_NOTE.replace('npm run check', 'grep [callboard handoff H7] log')]), { nonces: [], typed: false, internal: true });
+  assert.deepEqual(judgePrompts([]), { nonces: [], typed: false, internal: false });
 });
 
 test('input box: dim placeholder is empty, typed text is a draft (captured from live panes)', async () => {
