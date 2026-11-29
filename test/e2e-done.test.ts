@@ -132,3 +132,37 @@ test('a converged task shows [done] until acked, and again after it reopens and 
   e.cb('ack', task);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
+
+test('the notify timeout also stops processes the command left running after its shell exited', () => {
+  const e = setup();
+  envs.push(e);
+  e.cb('config', 'show');
+  const pidFile = join(e.dir, 'bg.pid');
+  const runner = (command: string, timeout: string) => {
+    const t0 = Date.now();
+    const r = e.cbRaw({ CALLBOARD_NOTIFY_COMMAND: command, CALLBOARD_NOTIFY_TEXT: '[done] x', CALLBOARD_NOTIFY_KIND: 'done', CALLBOARD_NOTIFY_KEY: 'done:x:1', CALLBOARD_NOTIFY_TIMEOUT: timeout }, 'notify-run');
+    return { ...r, ms: Date.now() - t0 };
+  };
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // The shell exits at once; its background child outlives it and is killed at the timeout.
+  const r = runner(`sleep 30 & echo $! > '${pidFile}'; :`, '0.5');
+  assert.equal(r.status, 0);
+  assert.ok(r.ms >= 500, `runner waited for the leftover child (${r.ms}ms)`);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.ok(!alive(pid), `background child ${pid} was killed`);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE 'done:x:1: notify-command timed out after 0.5s%'").length, 1);
+
+  // A background child that finishes within the timeout is waited for and is not a failure.
+  const ok = runner('sleep 0.4 & :', '5');
+  assert.equal(ok.status, 0);
+  assert.ok(ok.ms >= 400 && ok.ms < 5000, `runner waited ${ok.ms}ms`);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed'").length, 1);
+});

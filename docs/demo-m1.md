@@ -198,3 +198,4 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a submission during a re-review does not hide the author round that started it` | — | limits |
 | `a converged task shows [done] until acked, and again after it reopens and converges` | 5 | — |
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
+| `the notify timeout also stops processes the command left running after its shell exited` | — | — |

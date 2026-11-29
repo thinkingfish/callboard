@@ -321,8 +321,10 @@ example `done` or `decision`) in `CALLBOARD_NOTIFY_KIND`. For example:
   moment as already notified. Only items that appear afterwards are
   pushed. `callboard config set notify-command ''` turns pushes off.
 - **Never in the way.** A detached runner (`callboard notify-run`) starts
-  the command in its own process group and kills it after
-  `notify-timeout` seconds (default 30). The pass does not wait for it. A
+  the command in its own process group and watches the group until it is
+  empty, so a process the command left running after its shell exited is
+  covered too. At `notify-timeout` seconds (default 30) it kills the whole
+  group. The pass does not wait for the runner. A
   command that fails or times out is logged as a `notify-failed` event on
   the item's task, and each push as a `notify` event.
 - **One line.** The summary is the item's kind, task, and text on one

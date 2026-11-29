@@ -146,31 +146,54 @@ export function runNotify(): void {
   };
   let stderr = '';
   let timedOut = false;
-  // Its own process group, so the timeout also stops whatever it started.
+  // Its own process group, so the timeout also stops whatever it started,
+  // including processes still running after the command's shell has exited.
   const child = spawn('/bin/sh', ['-c', `${command} "$@"`, 'callboard-notify', text], { env: childEnv, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const group = -child.pid!;
   child.stderr.on('data', (d: Buffer) => {
     if (stderr.length < 4000) stderr += d.toString();
   });
+  const groupAlive = () => {
+    try {
+      process.kill(group, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let exit: { code: number | null; signal: string | null } | null = null;
+  let poll: NodeJS.Timeout | undefined;
+  const finish = () => {
+    clearTimeout(timer);
+    clearInterval(poll);
+    // Let the last of stderr arrive, but never wait on a pipe a grandchild holds open.
+    setTimeout(() => {
+      const tail = stderr.trim().split('\n').at(-1)?.slice(0, 200) ?? '';
+      if (timedOut) fail(`timed out after ${timeoutS}s; it and every process it started were killed`);
+      else if (exit && exit.code !== 0) fail(`exited with ${exit.code ?? exit.signal}${tail ? `: ${tail}` : ''}`);
+      else process.exit(0);
+    }, 100);
+  };
   const timer = setTimeout(() => {
     timedOut = true;
     try {
-      process.kill(-child.pid!, 'SIGKILL');
+      process.kill(group, 'SIGKILL');
     } catch {
       /* already gone */
     }
+    if (exit) finish();
   }, timeoutS * 1000);
   child.on('error', (e) => {
     clearTimeout(timer);
     fail(`could not run: ${e.message}`);
   });
   child.on('exit', (code, signal) => {
-    clearTimeout(timer);
-    // Let the last of stderr arrive, but never wait on a pipe a grandchild holds open.
-    setTimeout(() => {
-      const tail = stderr.trim().split('\n').at(-1)?.slice(0, 200) ?? '';
-      if (timedOut) fail(`timed out after ${timeoutS}s and was killed`);
-      else if (code !== 0) fail(`exited with ${code ?? signal}${tail ? `: ${tail}` : ''}`);
-      else process.exit(0);
+    exit = { code, signal };
+    if (timedOut || !groupAlive()) return finish();
+    // The shell is done but something it started is still in its group:
+    // supervise the group until it empties or the timeout kills it.
+    poll = setInterval(() => {
+      if (!groupAlive()) finish();
     }, 100);
   });
 }
