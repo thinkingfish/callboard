@@ -38,7 +38,7 @@ stays in shadow mode.
   they are clean and pushed or merged. External sessions are left alone.
   A closed task stops ticking until `callboard reopen`.
 
-`npm run check` passes: typecheck plus 62 tests. The 29 end-to-end tests
+`npm run check` passes: typecheck plus 64 tests. The 31 end-to-end tests
 drive the real CLI and tmux with a scripted stand-in harness.
 [demo-m1.md](demo-m1.md) gives the reproduction commands and maps tests
 to demos and walkthroughs.

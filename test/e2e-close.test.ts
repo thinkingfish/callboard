@@ -3,9 +3,10 @@
 // removal, and external sessions left alone.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 const envs: Env[] = [];
 after(() => envs.forEach((e) => e.cleanup()));
@@ -175,4 +176,78 @@ test('an external participant is left alone; archive refuses open tasks and can 
   assert.match(archived, /initiative demo archived/);
   assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE lifecycle = 'archived'").length, 1);
   assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NULL').length, 0);
+});
+
+/** Runs the CLI without blocking, so the test can act while a close waits on a session. */
+function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: e.home };
+  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
+  const child = spawn(join(ROOT, 'bin', 'callboard'), args, { env });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  return new Promise((r) => child.on('close', (status) => r({ status, out })));
+}
+
+async function until(pred: () => boolean, what: string, ms = 20000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** demo.1 with a launched author that ignores /exit and an external reviewer that converged it. */
+function convergedWithStubbornAuthor(e: Env): string {
+  const prof = e.profile('acme', { author: [] });
+  writeFileSync(join(prof, 'author.ignore-exit'), '');
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
+  e.cb('start', task);
+  e.tickUntil(() => part(e, `${task}.author`).state === 'idle', 30000);
+  waitForScreen(part(e, `${task}.author`).adapter_ref!, atPrompt);
+  e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
+  e.cb('config', 'set', 'close-grace', '4');
+  return task;
+}
+
+test('a close leaves alone the tick lock a watcher took while it waited', async () => {
+  const e = setup();
+  envs.push(e);
+  const task = convergedWithStubbornAuthor(e);
+  const lock = join(e.home, 'tick.lock');
+  const closing = cbAsync(e, 'close', task);
+  await until(() => rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length === 1, 'the close to be recorded');
+  // A watcher starts while the close waits on the session.
+  const watcher = spawn('sleep', ['60']);
+  after(() => watcher.kill());
+  assert.ok(!existsSync(lock), 'close released its brief hold before ending sessions');
+  writeFileSync(lock, String(watcher.pid));
+  const r = await closing;
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /no exit within 4s; left running/);
+  assert.equal(readFileSync(lock, 'utf8'), String(watcher.pid), "the watcher's lock survives the close's exit");
+});
+
+test('archive --close-tasks does not archive when a close is refused after the first check', async () => {
+  const e = setup();
+  envs.push(e);
+  convergedWithStubbornAuthor(e);
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two');
+  e.git('branch', 'feat/two');
+  e.cb('assign', 'demo.2', '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
+  e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/two', '-m', 'Nothing actionable.');
+
+  const archiving = cbAsync(e, 'initiative', 'archive', 'demo', '--close-tasks');
+  await until(() => rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.1' AND closed_at IS NOT NULL").length === 1, 'demo.1 to close');
+  // While demo.1 waits on its author, demo.2's reviewer reopens the review.
+  e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'findings', '--branch', 'feat/two', '-m', 'Findings\n1. one more thing');
+  const r = await archiving;
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /refused: demo\.2 has not converged/);
+  assert.match(r.out, /initiative demo not archived; still open: demo\.2; closed: demo\.1/);
+  assert.doesNotMatch(r.out, /initiative demo archived/);
+  assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE lifecycle = 'active'").length, 1);
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.2' AND closed_at IS NULL").length, 1);
 });

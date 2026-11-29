@@ -145,7 +145,19 @@ function acquireLock(): { release: () => void } | { heldBy: number } {
       rmSync(lock, { force: true });
     }
   }
-  const release = () => rmSync(lock, { force: true });
+  // Removes the lock once, and only while it is still ours: a watcher may
+  // take it after a short hold (close) releases it.
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    process.removeListener('exit', release);
+    try {
+      if (Number(readFileSync(lock, 'utf8')) === process.pid) rmSync(lock, { force: true });
+    } catch {
+      /* already gone */
+    }
+  };
   process.once('exit', release);
   return { release };
 }
@@ -355,7 +367,13 @@ function main(argv: string[]): void {
             for (const x of refused) say(`refused: ${x}`);
             die(`initiative ${id} not archived; no task was closed`);
           }
-          for (const t of open) runClose(c, t.id, { force: a.values.force }, say);
+          // A task can change while earlier ones shut down: each close is honored.
+          const failed = open.filter((t) => !runClose(c, t.id, { force: a.values.force }, say)).map((t) => t.id);
+          const still = q.tasksOf(db, id).filter((t) => !t.closed_at).map((t) => t.id);
+          if (failed.length || still.length) {
+            const closed = open.filter((t) => !still.includes(t.id)).map((t) => t.id);
+            die(`initiative ${id} not archived; still open: ${[...new Set([...failed, ...still])].join(', ')}${closed.length ? `; closed: ${closed.join(', ')}` : ''}`);
+          }
         }
         run(db, "UPDATE initiatives SET lifecycle = 'archived' WHERE id = ?", id);
         logEvent(db, 'archive', `initiative ${id} archived${open.length ? ` after closing ${open.map((t) => t.id).join(', ')}` : ''}`);

@@ -400,8 +400,11 @@ closed task.
 
 `callboard initiative archive <id>` refuses while the initiative has open
 tasks, and lists them. `--close-tasks` closes each first, with the same
-refusals as `close`, checked for every task before any task closes. It has
-no `--abandon`, so an unconverged task must be closed by itself first.
+refusals as `close`, checked for every task before any task closes. A
+task can still change while earlier ones shut down. If its own close is
+then refused, the initiative stays active, and the output lists which
+tasks closed and which are still open. Archive has no `--abandon`, so an
+unconverged task must be closed by itself first.
 
 Claude launches now carry a `SessionEnd` hook. Codex 0.172.0 also has
 one, but Codex runs a hook only after you trust it, either in a startup
