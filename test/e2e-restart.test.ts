@@ -257,3 +257,30 @@ test('a submission after an author round reaches the reviewer with the submitted
   assert.equal(same[0]!.commit_sha, s);
   assert.match(same[0]!.prompt, /Review request for task demo\.2/);
 });
+
+test('a turn with no new round for longer than idle-after is listed under idle turns', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  e.cb('tick');
+  // The author working unprompted is not an idle turn, however long it takes.
+  e.cb('config', 'set', 'idle-after', '0.001');
+  assert.doesNotMatch(e.cb('attention'), /Idle turns/);
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  const idle = e.cb('attention');
+  assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 0\.001 min/);
+  assert.match(idle, /codex-reviewer \(reviewer, fake, profile .*\)'s turn has been open since .* external session/);
+  assert.match(idle, /callboard shadow prompt demo\.1/);
+  // A new round ends the turn; the default threshold keeps a fresh turn off the list.
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
+  e.cb('tick');
+  e.cb('config', 'set', 'idle-after', '30');
+  assert.doesNotMatch(e.cb('attention'), /Idle turns/);
+  assert.match(e.cb('config', 'show'), /idle-after 30 min/);
+});

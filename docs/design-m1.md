@@ -217,6 +217,17 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
 - **After convergence.** An author round that follows a converged review
   is held. A new `callboard submit` reopens the review.
 
+## Idle turns
+
+`callboard attention` ends with a separate list of turns that have gone
+quiet: a launched session idle on its turn for more than `idle-after`
+minutes (default 30, `callboard config set idle-after <minutes>`) with no
+new round or signal, or an external session's turn open that long.
+Callboard cannot see an external session, so for those it reports only
+how long the turn has been open. An author working on a first revision
+is listed only if Callboard launched it and it is idle. Callboard never
+prompts an idle session again; the list is for you.
+
 ## Stored data
 
 SQLite holds:

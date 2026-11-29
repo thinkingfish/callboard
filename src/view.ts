@@ -1,5 +1,5 @@
 // The status overview and the attention list.
-import type { DB } from './db.ts';
+import { type DB, getSetting } from './db.ts';
 import {
   type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow,
   all, one, q,
@@ -182,12 +182,69 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
+/** Minutes a turn may sit without a new round before it is listed as idle. */
+export function idleAfterMinutes(db: DB): number {
+  return Number(getSetting(db, 'idle_after_min', '30'));
+}
+
+/**
+ * Turns held by someone who has gone quiet: a launched session idle for more
+ * than idle-after minutes on its turn, or an external session's turn open
+ * that long. A new round or signal ends the turn and drops the item.
+ */
+export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
+  const limitMs = idleAfterMinutes(c.db) * 60_000;
+  const items: AttentionItem[] = [];
+  const tasks = all<TaskRow & { ini_name: string; client: string; delivery: number }>(c.db,
+    "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active'")
+    .filter((t) => !client || t.client === client);
+  for (const t of tasks) {
+    let p: Prediction;
+    try {
+      p = taskSnapshot(c, t).prediction;
+    } catch {
+      continue;
+    }
+    if ((p.next !== 'author' && p.next !== 'reviewer') || !p.target) continue;
+    const part = q.participant(c.db, p.target.participantId);
+    if (!part) continue;
+    const since = one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
+    const who = `${part.agent_name} (${part.role}, ${part.harness}, profile ${part.profile})`;
+    if (part.adapter_ref && part.status === 'running') {
+      // A launched session: idle per hooks and screen, and quiet since its turn began.
+      if (part.state !== 'idle' || !part.state_at) continue;
+      const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
+      if (Date.now() - Date.parse(quiet) < limitMs) continue;
+      items.push({
+        kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
+        text: `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
+        action: t.delivery
+          ? `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`
+          : `if you have not relayed it yet: callboard shadow prompt ${t.id}; otherwise look: ${c.adapter.attachCommand(part.adapter_ref)}`,
+      });
+    } else if (p.trigger && since) {
+      // An external session: Callboard cannot see it, only how long the turn has been open.
+      if (Date.now() - Date.parse(since) < limitMs) continue;
+      items.push({
+        kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
+        text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
+        action: t.delivery ? `check the session yourself` : `if you have not relayed it yet: callboard shadow prompt ${t.id}; otherwise check the session`,
+      });
+    }
+  }
+  return items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+}
+
 export function attentionText(c: Ctx, client?: string): string {
   const items = attention(c, client);
-  if (items.length === 0) return 'Nothing needs your attention.';
-  return items
-    .map((i, n) => `${n + 1}. [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`)
-    .join('\n');
+  const idle = idleTurns(c, client);
+  const fmt = (i: AttentionItem, label: string) => `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`;
+  const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
+  if (idle.length) {
+    out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
+    out.push(idle.map((i) => fmt(i, '-')).join('\n'));
+  }
+  return out.join('\n');
 }
 
 export function launchRows(db: DB, participantId: string): LaunchRow[] {

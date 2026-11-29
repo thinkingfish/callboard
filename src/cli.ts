@@ -29,6 +29,7 @@ Setup
   task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F]
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
+  config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
   config show
 
 Sessions
@@ -355,6 +356,11 @@ function main(argv: string[]): void {
         say(`each task may start ${value} derived task(s) without asking`);
         return;
       }
+      if (sub === 'set' && key === 'idle-after' && value && Number(value) > 0) {
+        setSetting(db, 'idle_after_min', String(Number(value)));
+        say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-template' && value) {
         getTemplate(db, value);
         setSetting(db, 'derive_template', value);
@@ -364,10 +370,11 @@ function main(argv: string[]): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die('usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | config show');
+      die('usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | config show');
     }
     case 'plan': {
       if (rest[0] === 'show') {
