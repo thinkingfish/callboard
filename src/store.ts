@@ -35,6 +35,10 @@ export interface TaskRow {
   closed_at: string | null;
   outcome: 'converged' | 'finished' | 'abandoned' | null;
   close_reason: string | null;
+  close_started_at: string | null;
+  close_progress_at: string | null;
+  close_finished_at: string | null;
+  template: string | null;
 }
 
 export interface DerivationRow {

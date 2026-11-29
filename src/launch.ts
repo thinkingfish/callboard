@@ -213,6 +213,7 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
           id, task.id, role, spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context);
       }
     }
+    run(db, 'UPDATE tasks SET template = ? WHERE id = ?', name, task.id);
     const only = o.roles ? ` for the ${o.roles.join(' and ')} only` : '';
     logEvent(db, 'plan', `launch plan${only} ${o.swap ? 'with roles swapped ' : ''}from template ${name} (${shape})`, { task: task.id });
   });

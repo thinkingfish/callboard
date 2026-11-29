@@ -78,7 +78,7 @@ test('a solo task needs no bridge: the worker signals done, the developer reads 
   assert.ok(!existsSync(join(repo, '.git', 'review-feedback')), 'no review thread');
 
   const status = e.cb('status');
-  assert.match(status, /ops\.1 {2}Refresh skills {2}\(plain, branch chore\/refresh, solo\)/);
+  assert.match(status, /ops\.1 {2}Refresh skills {2}\(plain, branch chore\/refresh, template fakesolo\)/);
   assert.match(status, /Stage {3}solo: finished, report R1/);
   assert.match(status, /worker {3}fake-worker .*\n {13}finished: signalled done with report R1 \(callboard report show ops\.1\)/);
 
