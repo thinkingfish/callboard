@@ -70,6 +70,16 @@ it the values and their layers.
      the fix.
 - **Review result.** Converged at round 3 on 3582dcc, with no findings
   on the round 1 fix.
+- **Rebase onto #9 and #10.** Both added schema changes to `src/db.ts`,
+  and so did this branch; the rebase keeps every migration. A new test in
+  `test/migration.test.ts` opens a database at each of the 12 distinct
+  schemas that the 14 commits on `main` changing `src/db.ts` created
+  (fixtures in `test/fixtures/schemas/`, written by `generate.ts` there).
+  Each upgrades to the fresh schema and keeps its rows. One leftover is
+  allowed by name: `predictions.relayed_at`, created only at 1428277 and
+  unused since 87e8ba3; it is nullable and nothing reads it. The test fails
+  when the `handoffs.launch_id` or the `submissions.warning` migration is
+  removed (checked by the author).
 - **Check.** `npm run check` passed with 91 tests at c83c106 (measured
   by the author and the reviewer) and 92 with the round 1 fix (measured
   by the author), 2026-11-29.
