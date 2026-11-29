@@ -409,6 +409,14 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li><code>callboard config set notify-command '&lt;command&gt;'</code> runs the command once for each new attention item, with a one-line summary as its last argument and in <code>CALLBOARD_NOTIFY_TEXT</code>, and the kind in <code>CALLBOARD_NOTIFY_KIND</code>. Items already listed when you set it are recorded as notified, not pushed. Pushed items are remembered across restarts.</li>
       <li>The command runs detached in its own process group. After <code>notify-timeout</code> seconds (default 30), that group is killed, including anything the command left running. A failure is logged as an event and never stops a pass. A <code>[decision]</code> summary leaves out the question's words.</li>
     </ul>
+    <h3>Closing a task</h3>
+    <p><code>callboard close &lt;task&gt;</code> says a converged task is done. <code>--abandon --reason "&lt;text&gt;"</code> does the same for one that has not converged. Callboard records the outcome, the reason, and the time, acknowledges a converged task, and then shuts down what it started:</p>
+    <ul>
+      <li><b>Sessions it launched.</b> Each one must pass the delivery checks above, or the whole close is refused and names the session. Callboard then pastes <code>/exit</code>, waits up to <code>close-grace</code> seconds (default 15) for a <code>SessionEnd</code> hook or a dead pane, and kills the tmux session. <code>--force</code> kills a session that fails the checks or does not exit in time. Without it, such a session is left running and listed as <code>[close-left]</code> in attention.</li>
+      <li><b>Worktrees it created</b> under <code>.callboard-worktrees/</code>, removed with <code>git worktree remove</code> only when clean and the checked-out commit is pushed or merged into the task's base. Anything else is kept, with the reason. The branch is never deleted.</li>
+      <li><b>Never</b> a session recorded with <code>callboard assign</code>, or its worktree. The close names it as yours to close.</li>
+    </ul>
+    <p>A closed task stops ticking and is hidden from <code>status</code> (except <code>status --all</code>) and <code>attention</code>. <code>callboard reopen &lt;task&gt;</code> makes it active again, and <code>callboard start</code> launches fresh sessions. <code>callboard initiative archive &lt;id&gt;</code> refuses while tasks are open, unless <code>--close-tasks</code> closes each first.</p>
     <h3>Judging predictions</h3>
     <p><code>callboard shadow review</code> shows each prediction whose next step has happened, with what came after it, and asks <code>[y/n/s/q]</code>. A prediction is wrong if it names the wrong role, the wrong account, or an agent when the exchange was waiting on you. The shadow test passes after two complete exchanges, one with a decision pause, with none of those three errors.</p>
   </div>
@@ -507,7 +515,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>each round's number, agent, role, verdict, commit, and sha256 hash;</li>
     <li>handoffs, with trigger, round, commit, the exact prompt sent, and the sent, read, and acted-on times;</li>
     <li>questions, predictions and your marks, derived-task proposals, and timestamped events;</li>
-    <li>acknowledged convergences, and which attention items were already pushed.</li>
+    <li>acknowledged convergences, and which attention items were already pushed;</li>
+    <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree.</li>
   </ul>
   <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>
 </section>

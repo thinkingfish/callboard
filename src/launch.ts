@@ -134,8 +134,10 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
       const context = JSON.stringify((o.context?.[role] ?? (existing ? (JSON.parse(existing.context_json) as string[]) : [])).map((p) => resolve(p)));
       const agent = `${spec.harness}-${role}`;
       if (existing) {
-        run(db, `UPDATE participants SET harness = ?, model = ?, permission_mode = ?, worktree = ?, agent_name = ?, profile = ?, context_json = ?, status = 'planned' WHERE id = ?`,
-          spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context, id);
+        // A new worktree path drops the record of who created the old one.
+        run(db, `UPDATE participants SET harness = ?, model = ?, permission_mode = ?, worktree = ?, agent_name = ?, profile = ?, context_json = ?, status = 'planned',
+                 worktree_created = CASE WHEN worktree = ? THEN worktree_created ELSE NULL END WHERE id = ?`,
+          spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context, worktree, id);
       } else {
         run(db, `INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, context_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned')`,
           id, task.id, role, spec.harness, spec.model, spec.permission, worktree, agent, prof.profile, context);
@@ -202,8 +204,16 @@ function ensureExclude(root: string): void {
   if (!cur.split('\n').includes('.callboard-worktrees/')) appendFileSync(f, `${cur.endsWith('\n') || !cur ? '' : '\n'}.callboard-worktrees/\n`);
 }
 
-function prepareWorktree(task: TaskRow, p: ParticipantRow): void {
-  if (existsSync(p.worktree)) return;
+/**
+ * Creates the participant's worktree if it is missing, and records whether
+ * Callboard created it: callboard close removes only worktrees it created.
+ */
+function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
+  if (existsSync(p.worktree)) {
+    // Present before this launch. A record from an earlier launch stands.
+    run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
+    return;
+  }
   const root = repoRoot(task.repo);
   if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
   const hasBranch = (() => {
@@ -220,6 +230,7 @@ function prepareWorktree(task: TaskRow, p: ParticipantRow): void {
   } else {
     git(task.repo, ['worktree', 'add', '--detach', p.worktree, hasBranch ? task.branch : task.base]);
   }
+  run(db, 'UPDATE participants SET worktree_created = 1 WHERE id = ?', p.id);
 }
 
 /** Distinguishes session names from different Callboard homes (launch IDs restart per home). */
@@ -242,6 +253,8 @@ export interface StartResult {
  */
 export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: Role[]): StartResult[] {
   const out: StartResult[] = [];
+  const closed = closedRefusal(db, taskId);
+  if (closed) return [{ participant: taskId, launch: null, outcome: closed }];
   const parts = q.participantsOf(db, taskId);
   for (const role of roles ?? []) {
     if (!parts.some((p) => p.role === role)) out.push({ participant: `${taskId}.${role}`, launch: null, outcome: `not planned; run: callboard plan ${taskId} --role ${role}` });
@@ -257,8 +270,15 @@ export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: 
 
 const EXTERNAL = 'refused: external session recorded with callboard assign; Callboard does not launch it';
 
+function closedRefusal(db: DB, taskId: string): string | null {
+  const t = q.task(db, taskId);
+  return t?.closed_at ? `refused: task ${taskId} is closed (${t.outcome}); reopen it first: callboard reopen ${taskId}` : null;
+}
+
 export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow): StartResult {
   if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
+  const closed = closedRefusal(db, p.task_id);
+  if (closed) return { participant: p.id, launch: null, outcome: closed };
   const last = q.latestLaunch(db, p.id);
   if (last && last.status === 'confirmed' && p.status === 'offline') {
     // The confirmed session has exited; a new launch replaces it.
@@ -273,7 +293,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   }
   const task = q.task(db, p.task_id)!;
   try {
-    prepareWorktree(task, p);
+    prepareWorktree(db, task, p);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }

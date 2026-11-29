@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   cap           INTEGER,            -- reviewer-round cap override set by the developer
   derived_from  TEXT,               -- the task whose author handed this work off
   created_at    TEXT NOT NULL,
+  -- callboard close: a closed task stops ticking and is hidden from the views.
+  closed_at     TEXT,
+  outcome       TEXT,               -- converged | abandoned
+  close_reason  TEXT,
   UNIQUE (repo, branch)
 );
 
@@ -93,6 +97,7 @@ CREATE TABLE IF NOT EXISTS verdict_overrides (
 
 -- One row per role assignment. status follows the launch lifecycle:
 -- planned -> launching -> running | failed | unconfirmed | ambiguous -> offline
+-- -> ended (callboard close ended its session; reopen plans it again).
 -- 'external' marks a session Callboard did not launch (shadow mode only).
 CREATE TABLE IF NOT EXISTS participants (
   id              TEXT PRIMARY KEY,
@@ -119,6 +124,9 @@ CREATE TABLE IF NOT EXISTS participants (
   typed_at        TEXT,                          -- when, per the hook event
   typed_hook      TEXT,                          -- hook_events.spool_name it came from
   released_at     TEXT,                          -- prompts typed before this never hold
+  -- 1: Callboard created the worktree; 0: it already existed at launch;
+  -- NULL: not recorded (launched before Callboard kept track).
+  worktree_created INTEGER,
   UNIQUE (task_id, role)
 );
 
@@ -127,7 +135,7 @@ CREATE TABLE IF NOT EXISTS participants (
 CREATE TABLE IF NOT EXISTS launches (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   participant_id  TEXT NOT NULL REFERENCES participants(id),
-  status          TEXT NOT NULL,   -- requested | started | confirmed | failed | unconfirmed | ambiguous | superseded
+  status          TEXT NOT NULL,   -- requested | started | confirmed | failed | unconfirmed | ambiguous | superseded | ended
   adapter_ref     TEXT NOT NULL,
   harness_session TEXT,
   cause           TEXT,
@@ -287,6 +295,8 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
+  for (const col of ['closed_at', 'outcome', 'close_reason']) addColumn(db, 'tasks', col, 'TEXT');
+  addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   return db;
 }
