@@ -19,6 +19,7 @@ import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plur
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, renderPrefs } from './core/prefs.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
@@ -72,8 +73,9 @@ Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD)
   ask --task T "<question>" [--as NAME]
-  done --task T --note-file F [--as NAME]
-                                        a solo task's worker is finished; F is its report (at most 64 KiB)
+  done --task T [--outcome done|no-go] --note-file F [--as NAME]
+                                        a solo task's worker is finished; F is its report (at most 64 KiB).
+                                        no-go: it could not do the chore. The default is done
   derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
                                         hand work off to a new task in another repo or branch
 
@@ -84,8 +86,8 @@ Decisions
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>... | ack --all [--client C] [--initiative I]
                                         you have seen that the task converged or finished; clears its
-                                        [converged] or [finished] item. --all: every such task not yet acknowledged
-  close <task>... [--force]             end a converged or finished task: ack it, /exit the sessions
+                                        [converged], [finished], or [no-go] item. --all: every such task not yet acknowledged
+  close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
   close --all [--client C] [--initiative I] [--yes] [--force]
                                         every converged or finished open task: lists what it would close,
@@ -381,19 +383,21 @@ function main(argv: string[]): void {
   }
 
   if (cmd === 'done') {
-    const a = args(rest, { task: { type: 'string' }, 'note-file': { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, outcome: { type: 'string' }, 'note-file': { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values['note-file']) die('done needs --task and --note-file <report>');
+    const outcome = a.values.outcome ?? 'done';
+    if (!isReportOutcome(outcome)) die(`--outcome is ${REPORT_OUTCOMES.join(' or ')}, not "${outcome}". no-go means you could not do the chore`);
     let text: string;
     try {
       text = readFileSync(a.values['note-file'], 'utf8');
     } catch (e) {
       die(`cannot read the report: ${(e as Error).message}`);
     }
-    if (!text.trim()) die('the report is empty: state what you did, what you verified and how, what you did not do, and what the developer should check');
+    if (!text.trim()) die('the report is empty: state the result, what you did, the evidence, what you did not do, and the skills you used');
     const size = Buffer.byteLength(text);
     if (size > REPORT_LIMIT) die(`the report is ${size} bytes; the limit is ${REPORT_LIMIT}. Shorten it.`);
-    const name = writeSpool('done', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
-    process.stdout.write(`report queued for ${a.values.task} (${name}); Callboard validates it on its next pass and shows the task as finished. Stop here: the developer reads the report and closes the task.\n`);
+    const name = writeSpool('done', { task: a.values.task, outcome, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
+    process.stdout.write(`${outcome} report queued for ${a.values.task} (${name}); Callboard validates it on its next pass and shows the task as ${outcome === 'no-go' ? 'a no-go' : 'finished'}. Stop here: the developer reads the report and closes the task.\n`);
     return;
   }
 
@@ -1074,7 +1078,7 @@ function main(argv: string[]): void {
       if (!r) die(`${id} has no report${isSolo(db, id) ? ': its worker has not signalled done' : '; only a solo task\'s worker reports with callboard done'}`);
       const by = q.participant(db, r.by_participant);
       const state = r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}` : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
-      say(`Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; ${state}`);
+      say(`Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${state}`);
       say('-----');
       say(r.text.trimEnd());
       say('-----');

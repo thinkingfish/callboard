@@ -173,6 +173,7 @@ test('each attention item maps to a console command or to the shell command it n
   assert.deepEqual(consoleAct(item('typed', 'typed:x.1.reviewer:000-hook-ab.json')), { command: 'release x.1.reviewer', run: null });
   assert.deepEqual(consoleAct(item('converged', 'converged:x.1:3')), { command: 'ack x.1', run: null });
   assert.deepEqual(consoleAct(item('finished', 'finished:x.1:R2')), { command: 'ack x.1', run: null });
+  assert.deepEqual(consoleAct(item('no-go', 'no-go:x.1:R3')), { command: 'ack x.1', run: null });
   assert.deepEqual(consoleAct(item('hold-no-verdict', 'hold-no-verdict:x.1:4')), { command: 'verdict x.1 4 ', run: null });
   assert.deepEqual(consoleAct(item('hold-round-cap', 'hold-round-cap:x.1:9')), { command: 'cap x.1 ', run: null });
   assert.deepEqual(consoleAct(item('close-left', 'close-left:x.1.author:L3')), { command: 'close x.1', run: null });
@@ -196,4 +197,29 @@ test('pull requests: GitHub remotes only, with one CI state per pull request', (
     { number: 13, title: 'Other', headRefName: 'elsewhere', isDraft: true, url: 'https://github.com/o/r/pull/13', statusCheckRollup: [] },
   ]), [{ id: 'callboard.12', branch: 'console-web' }]);
   assert.deepEqual(prs.map((p) => [p.number, p.task, p.ci, p.draft]), [[12, 'callboard.12', 'passing', false], [13, null, 'none', true]]);
+});
+
+test('a no-go solo report shows as no-go, not finished: the task state, who moves, the thread row, and the attention item', () => {
+  // Last: it gives two.1 reports, which the tests above do not expect.
+  const report = (outcome: string) => run(db, 'INSERT INTO reports (task_id, by_participant, text, at, outcome) VALUES (?, ?, ?, ?, ?)',
+    'two.1', 'two.1.worker', outcome === 'no-go' ? 'Could not build: cargo fails.\nMechanism: E0433.' : 'Installed.\n', now(), outcome);
+  report('done');
+  let two = buildBoard(c).tasks.find((t) => t.id === 'two.1')!;
+  assert.deepEqual([two.state, two.who], ['finished', 'finished']);
+  assert.deepEqual(two.thread.map((r) => [r.label, r.text, r.tone]), [['R1', 'report from the worker (not acknowledged)', 'go']]);
+
+  run(db, "UPDATE reports SET superseded_at = ? WHERE task_id = 'two.1'", now()); // As reopen does.
+  report('no-go');
+  const b = buildBoard(c);
+  two = b.tasks.find((t) => t.id === 'two.1')!;
+  assert.deepEqual([two.state, two.who], ['no-go', 'no-go']);
+  assert.match(two.stage, /^solo: no-go, report R2 /);
+  // The stage ends with how long ago the report came, which can tick between the two calls.
+  assert.match(statusText(c), /\n {4}Stage {3}solo: no-go, report R2 /, 'status shows the same stage');
+  assert.deepEqual(two.thread.map((r) => [r.label, r.text, r.tone]),
+    [['R1', 'report from the worker (superseded)', 'dim'], ['R2', 'no-go report from the worker (not acknowledged)', 'bad']]);
+  const item = b.attention.find((i) => i.task === 'two.1')!;
+  assert.equal(item.kind, 'no-go');
+  assert.match(item.text, /is a no-go: fake-worker could not do the chore\. Report R2: Could not build: cargo fails\.$/);
+  assert.deepEqual(item.act, { command: 'ack two.1', run: null });
 });

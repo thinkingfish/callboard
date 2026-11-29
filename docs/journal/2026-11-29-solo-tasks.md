@@ -119,7 +119,8 @@ Shipped in #6. When it merged, no real solo task had run yet (PR #6 body).
 - **An explicit outcome for a solo report.** Decided with the developer on
   2026-11-29 and queued as a follow-up task: `done` takes `--outcome
   done|no-go`, and the report labels its evidence and names the skills it
-  used. Solo chores do not get journal entries. Not started.
+  used. Solo chores do not get journal entries. Taken up in
+  [Solo reports: explicit outcome, labeled evidence, skills used](2026-11-29-solo-report-outcome.md).
 
 ## Appendix: Skills Invoked
 

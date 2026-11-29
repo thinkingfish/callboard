@@ -36,11 +36,11 @@ export interface StreamView {
 /**
  * live: an agent has the turn. you: something on this task needs the
  * developer (an attention item). idle: the turn holder has gone quiet.
- * converged and finished: the agents are done. planned: roles planned, no
- * session started yet. unplanned: no roles yet. error: the thread cannot be
- * read.
+ * converged and finished: the agents are done. no-go: a solo task's worker
+ * could not do the chore. planned: roles planned, no session started yet.
+ * unplanned: no roles yet. error: the thread cannot be read.
  */
-export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'planned' | 'unplanned' | 'error';
+export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'unplanned' | 'error';
 
 export interface SessionView {
   /** Participant ID, e.g. callboard.3.author. */
@@ -91,7 +91,7 @@ export interface TaskView {
   stage: string;
   /** describePrediction, as status prints after "Next". */
   next: string;
-  /** Who moves next: author, reviewer, worker, you, converged, finished, or nobody. */
+  /** Who moves next: author, reviewer, worker, you, converged, finished, no-go, or nobody. */
   who: string;
   state: TaskState;
   sessions: SessionView[];
@@ -216,7 +216,7 @@ export interface BoardOpts {
 
 // ---------------------------------------------------------------- tasks
 
-const news = (kind: string) => kind === 'converged' || kind === 'finished';
+const news = (kind: string) => kind === 'converged' || kind === 'finished' || kind === 'no-go';
 
 /** The template a task was last planned from, as status shows it, or its shape. */
 export function templateOf(t: TaskRow, parts: ParticipantRow[]): string {
@@ -225,9 +225,16 @@ export function templateOf(t: TaskRow, parts: ParticipantRow[]): string {
   return parts.length ? 'pair' : 'unplanned';
 }
 
+/** How a task ended, when it has: a solo task's finished prediction splits by the report's outcome. */
+function ended(p: Prediction): 'converged' | 'finished' | 'no-go' | null {
+  if (p.next === 'converged') return 'converged';
+  if (p.next === 'finished') return p.report.outcome === 'no-go' ? 'no-go' : 'finished';
+  return null;
+}
+
 function whoNext(p: Prediction): string {
   if (p.next === 'waiting-on-yao') return 'you';
-  return p.next;
+  return ended(p) ?? p.next;
 }
 
 function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questions: ReturnType<typeof q.openQuestions>, pending: ReturnType<typeof openHandoffs>): SessionView {
@@ -276,10 +283,12 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
     rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at });
   }
-  for (const r of all<{ id: number; text: string; at: string; acked_at: string | null; superseded_at: string | null }>(c.db,
-    'SELECT id, text, at, acked_at, superseded_at FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const r of all<{ id: number; text: string; at: string; acked_at: string | null; superseded_at: string | null; outcome: string }>(c.db,
+    'SELECT id, text, at, acked_at, superseded_at, outcome FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
-    rows.push({ label: `R${r.id}`, text: `report from the worker (${state})`, tone: r.superseded_at ? 'dim' : 'go', at: r.at, body: clip(r.text) });
+    const nogo = r.outcome === 'no-go';
+    const tone: Tone = r.superseded_at ? 'dim' : nogo ? 'bad' : 'go';
+    rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, body: clip(r.text) });
   }
   // Stable: rows with no time keep their place after the ones before them.
   return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.at ?? '').localeCompare(b.r.at ?? '') || a.i - b.i).map((x) => x.r);
@@ -288,7 +297,8 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
 function taskState(p: Prediction | null, error: boolean, parts: ParticipantRow[], items: AttentionView[]): TaskState {
   if (error || !p) return 'error';
   if (!parts.length) return 'unplanned';
-  if (p.next === 'converged' || p.next === 'finished') return p.next;
+  const end = ended(p);
+  if (end) return end;
   if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && !news(i.kind))) return 'you';
   if (items.some((i) => i.idle)) return 'idle';
   if (parts.every((x) => x.status === 'planned')) return 'planned';
@@ -345,6 +355,7 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `release ${k[1]}`, run: null };
     case 'converged':
     case 'finished':
+    case 'no-go':
       return { command: `ack ${i.task}`, run: null };
     case 'close-left':
       return { command: `close ${i.task}`, run: null };

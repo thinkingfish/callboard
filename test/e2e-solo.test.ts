@@ -1,5 +1,6 @@
 // Solo tasks with the fake harness: one worker, no review, no bridge. It
 // signals done with a report, or asks the developer first, and is closed.
+// A worker that could not do the chore reports a no-go.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -16,6 +17,7 @@ const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interr
 const lastNext = (e: Env, task: string) => rows<{ next: string }>(e, 'SELECT next FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0]?.next;
 
 const REPORT = 'Rebuilt skills-mcp from origin/main and installed it.\n\nVerified: the installed binary prints the new version.\nNot done: running servers were left alone; sessions pick it up when they restart.\n';
+const NOGO = '# Could not build skills-mcp: cargo build fails on origin/main.\n\nMechanism: run: cargo build fails with E0433 in src/catalog.rs.\nReopens when: origin/main builds.\n';
 
 /** A git repo with no review bridge. */
 function plainRepo(e: Env): string {
@@ -57,7 +59,7 @@ test('template list shows pair and solo with their roles; template set takes one
   assert.match(e.cbRaw({}, 'template', 'set', 'solo', '--author', 'fake', '--reviewer', 'fake').out, /solo is built in as a solo template/);
 });
 
-test('a solo task needs no bridge: the worker signals done, the developer reads the report, and close ends it', () => {
+test('a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it', () => {
   const e = setup();
   envs.push(e);
   const log = join(e.dir, 'notified.log');
@@ -80,11 +82,13 @@ test('a solo task needs no bridge: the worker signals done, the developer reads 
   const status = e.cb('status');
   assert.match(status, /ops\.1 {2}Refresh skills {2}\(plain, branch chore\/refresh, template fakesolo\)/);
   assert.match(status, /Stage {3}solo: finished, report R1/);
-  assert.match(status, /worker {3}fake-worker .*\n {13}finished: signalled done with report R1 \(callboard report show ops\.1\)/);
+  assert.match(status, /worker {3}fake-worker .*\n {13}finished: signalled done, report R1 \(callboard report show ops\.1\)/);
+  assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM reports')[0]!.outcome, 'done', 'done without --outcome records done');
 
   const att = e.cb('attention');
   assert.match(att, /\[finished\] Ops · ops\.1/);
-  assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\. Verified: the installed binary/);
+  // The report's first line only.
+  assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\.\n/);
   assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
   e.cb('tick');
   const end = Date.now() + 10000;
@@ -92,7 +96,7 @@ test('a solo task needs no bridge: the worker signals done, the developer reads 
   assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
 
   const shown = e.cb('report', 'show', task);
-  assert.match(shown, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d; not acknowledged yet\n-----\n/);
+  assert.match(shown, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
   assert.ok(shown.includes(REPORT.trimEnd()), 'the full report');
 
   // A finished task cannot be abandoned; close ends it and acknowledges the report.
@@ -140,6 +144,43 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
 });
 
+test('a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go', () => {
+  const e = setup();
+  envs.push(e);
+  const log = join(e.dir, 'notified.log');
+  const notify = join(e.dir, 'notify.sh');
+  writeFileSync(notify, `#!/bin/sh\nprintf '%s\\t%s\\n' "$CALLBOARD_NOTIFY_KIND" "$CALLBOARD_NOTIFY_TEXT" >> '${log}'\n`, { mode: 0o755 });
+  const prof = e.profile('acme', { worker: [{ match: 'You are the worker', do: [{ say: 'the build fails' }, { done: NOGO, outcome: 'no-go' }] }] });
+  const { task } = soloTask(e, prof, notify);
+  e.cb('plan', task, '--template', 'fakesolo');
+  e.cb('delivery', 'on', 'ops');
+  e.cb('start', task);
+
+  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM reports')[0]!.outcome, 'no-go');
+  const status = e.cb('status');
+  assert.match(status, /Stage {3}solo: no-go, report R1/);
+  assert.match(status, /worker {3}fake-worker .*\n {13}no-go: could not do the chore, report R1 \(callboard report show ops\.1\)/);
+
+  const att = e.cb('attention');
+  assert.match(att, /\[no-go\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" is a no-go: fake-worker could not do the chore\. Report R1: Could not build skills-mcp: cargo build fails on origin\/main\.\n/);
+  assert.doesNotMatch(att, /\[finished\]/);
+  assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
+  e.cb('tick');
+  const end = Date.now() + 10000;
+  while (!(existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8'))) && Date.now() < end) execFileSync('sleep', ['0.1']);
+  assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1: Task ops\.1 "Refresh skills" is a no-go: /m);
+  assert.match(e.cb('report', 'show', task), /; outcome no-go; not acknowledged yet\n-----\n# Could not build skills-mcp/);
+
+  // A no-go is how the task ended: close takes it without --abandon and records it.
+  assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 no-go \(report R1\); close it without --abandon/);
+  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: no-go \(report R1\)[\s\S]*ops\.1 closed as no-go \(report R1 acknowledged\)/);
+  assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM tasks WHERE id = ?', task)[0]!.outcome, 'no-go');
+  assert.match(e.cb('status', '--all'), /Closed {2}no-go /);
+  assert.match(e.cb('attention'), /Nothing needs your attention/);
+});
+
 test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', () => {
   const e = setup();
   envs.push(e);
@@ -169,6 +210,9 @@ test('done is refused unless the task\'s worker sends a report; submit is refuse
   const empty = e.cbRaw({}, 'done', '--task', solo, '--note-file', report);
   assert.equal(empty.status, 2);
   assert.match(empty.out, /the report is empty/);
+  const badOutcome = e.cbRaw({}, 'done', '--task', solo, '--outcome', 'failed', '--note-file', report);
+  assert.equal(badOutcome.status, 2);
+  assert.match(badOutcome.out, /--outcome is done or no-go, not "failed"/);
   writeFileSync(report, 'x'.repeat(64 * 1024 + 1));
   assert.match(e.cbRaw({}, 'done', '--task', solo, '--note-file', report).out, /the report is 65537 bytes; the limit is 65536/);
   e.cb('tick');

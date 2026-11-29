@@ -295,7 +295,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
       pred = null; // Only an abandon gets here without a readable thread.
     }
     const end = pred ? endingOf(c.db, pred) : null;
-    const outcome = o.abandon ? 'abandoned' : end?.kind === 'finished' ? 'finished' : 'converged';
+    const outcome = o.abandon ? 'abandoned' : end?.kind === 'finished' ? (end.report.outcome === 'no-go' ? 'no-go' : 'finished') : 'converged';
     tx(c.db, () => {
       run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
       // Closing a converged or finished task acknowledges it.

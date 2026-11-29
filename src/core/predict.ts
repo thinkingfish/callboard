@@ -22,6 +22,15 @@ export interface SubmissionRef {
 export interface ReportRef {
   id: number;
   at: string;
+  /** done: the chore is done; no-go: the worker could not do it. */
+  outcome: ReportOutcome;
+}
+
+export const REPORT_OUTCOMES = ['done', 'no-go'] as const;
+export type ReportOutcome = (typeof REPORT_OUTCOMES)[number];
+
+export function isReportOutcome(s: string): s is ReportOutcome {
+  return (REPORT_OUTCOMES as readonly string[]).includes(s);
 }
 
 export interface PredictInput {
@@ -151,15 +160,19 @@ export function exchangeRounds(rounds: Round[], submissions: SubmissionRef[], la
 const short = (sha: string) => sha.slice(0, 10);
 
 /**
- * A solo task: the worker is working until it signals done (finished) or asks
- * the developer (held on the question). There is no review and no thread.
+ * A solo task: the worker is working until it signals done (finished, with
+ * the outcome done or no-go) or asks the developer (held on the question).
+ * There is no review and no thread.
  */
 function predictSolo(input: PredictInput): Prediction {
   if (input.openQuestions.length > 0) {
     const q = input.openQuestions[0]!;
     return hold('question', null, `question Q${q.id} is open: ${q.text}`);
   }
-  if (input.report) return { next: 'finished', report: input.report, reason: `the worker signalled done with report R${input.report.id}` };
+  if (input.report) {
+    const how = input.report.outcome === 'no-go' ? 'reported no-go' : 'signalled done';
+    return { next: 'finished', report: input.report, reason: `the worker ${how} with report R${input.report.id}` };
+  }
   if (!input.worker) return hold('missing-role', null, 'no worker is assigned to do the chore');
   return {
     next: 'worker',

@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [8]
 ---
 
 # Adopt the engineering journal
@@ -89,9 +90,11 @@ source changes.
 
 ## Outcome
 
-Shipped on branch `adopt-journal`: the index, nine entries, the pointer
-in `docs/report-m1.md`, and the `AGENTS.md` section. The PR number follows
-once the PR opens.
+Shipped in #8 from branch `adopt-journal`, merged on 2026-11-29 as
+0eb25e9: the index, nine entries, the pointer in `docs/report-m1.md`, and
+the `AGENTS.md` section. #7 merged before #8, so this entry's set ends at
+#6; #7 got its entry with the next change
+([Ignore harness-internal prompts in the typed-prompt hold](2026-11-29-typed-hold-internal.md)).
 
 ## Derived Documents
 

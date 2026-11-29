@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at    TEXT NOT NULL,
   -- callboard close: a closed task stops ticking and is hidden from the views.
   closed_at     TEXT,
-  outcome       TEXT,               -- converged | finished | abandoned
+  outcome       TEXT,               -- converged | finished | no-go | abandoned
   close_reason  TEXT,
   -- The latest close's shutdown of the task's sessions. A start with no
   -- finish after it is a close still ending sessions, or one whose process
@@ -241,8 +241,10 @@ CREATE TABLE IF NOT EXISTS acks (
 );
 
 -- A solo task's worker signalled done (callboard done) with this report.
--- The developer acknowledges it (ack, or close); a reopen supersedes it, so
--- the task is worked on again until the next report.
+-- outcome is done, or no-go when the worker could not do the chore; reports
+-- from before outcomes existed are done. The developer acknowledges it (ack,
+-- or close); a reopen supersedes it, so the task is worked on again until
+-- the next report.
 CREATE TABLE IF NOT EXISTS reports (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id        TEXT NOT NULL REFERENCES tasks(id),
@@ -251,7 +253,8 @@ CREATE TABLE IF NOT EXISTS reports (
   at             TEXT NOT NULL,
   acked_at       TEXT,
   acked_via      TEXT,             -- ack | close
-  superseded_at  TEXT
+  superseded_at  TEXT,
+  outcome        TEXT NOT NULL DEFAULT 'done' -- done | no-go
 );
 
 -- Attention items already pushed through notify-command, by item key, so a
@@ -345,6 +348,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
+  // Reports from before outcomes existed are done.
+  addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

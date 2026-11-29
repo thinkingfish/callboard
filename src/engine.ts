@@ -11,7 +11,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
-import { isTurn, predict, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask } from './prefs.ts';
@@ -277,18 +277,25 @@ function ingestDone(c: Ctx, d: Record<string, unknown>): void {
   const by = resolveParticipant(c, task, d);
   if (!by) throw new Error(`done for ${task.id} must come from that task's worker (pass --as <name>)`);
   if (by.task_id !== task.id || by.role !== 'worker') throw new Error(`done for ${task.id} came from ${by.id}, which is not that task's worker`);
+  // A signal written before outcomes existed has none, and means done.
+  const outcome = d['outcome'] == null ? 'done' : String(d['outcome']);
+  if (!isReportOutcome(outcome)) throw new Error(`done for ${task.id} has outcome "${outcome}"; it must be ${REPORT_OUTCOMES.join(' or ')}`);
   const text = String(d['text'] ?? '');
   if (!text.trim()) throw new Error(`done for ${task.id} has an empty report`);
   const size = Buffer.byteLength(text);
   if (size > P.REPORT_LIMIT) throw new Error(`done for ${task.id} has a report of ${size} bytes; the limit is ${P.REPORT_LIMIT}`);
-  const r = run(c.db, 'INSERT INTO reports (task_id, by_participant, text, at) VALUES (?, ?, ?, ?)', task.id, by.id, text, String(d['at'] ?? now()));
-  logEvent(c.db, 'done', `R${r.lastId}: ${by.agent_name} signalled done (${size} bytes): ${reportSummary(text, 120)}`, { task: task.id, participant: by.id });
-  c.out(`report R${r.lastId} recorded for ${task.id}`);
+  const r = run(c.db, 'INSERT INTO reports (task_id, by_participant, text, at, outcome) VALUES (?, ?, ?, ?, ?)', task.id, by.id, text, String(d['at'] ?? now()), outcome);
+  logEvent(c.db, 'done', `R${r.lastId}: ${by.agent_name} signalled done, outcome ${outcome} (${size} bytes): ${reportSummary(text, 120)}`, { task: task.id, participant: by.id });
+  c.out(`report R${r.lastId} (${outcome}) recorded for ${task.id}`);
 }
 
-/** A report's opening, on one line, for attention and the log. */
+/**
+ * A report's first line, for attention and the log. The worker's briefing
+ * asks for a first line that states the result.
+ */
 export function reportSummary(text: string, max = 200): string {
-  const line = text.replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
+  const first = text.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l) ?? '';
+  const line = first.replace(/\s+/g, ' ');
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
@@ -604,7 +611,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     // No review, so no bridge or thread is read.
     const report = q.currentReport(c.db, task.id);
     const prediction = predict({
-      solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at } : null,
+      solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
       rounds: [], author: null, reviewer: null, submission: null,
       openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
     });
