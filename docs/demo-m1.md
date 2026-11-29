@@ -191,3 +191,5 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out; `shadow review` marks from piped answers and `--next` prints one card) | shadow | rollout test |
 | `a question names its own task: an asker from another task is rejected` | — | limits |
 | `a submission after an author round reaches the reviewer with the submitted commit` | — | — |
+| `a turn with no new round for longer than idle-after is listed under idle turns` | — | — |
+| `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |

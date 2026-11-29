@@ -46,13 +46,16 @@ Where it stands:
 
 **Convergence on a moved branch.** With `--branch`, the bridge records
 the branch tip when a round is signed, not the commit the reviewer checked
-out. If the author commits during a review, a `converged` round names a
-commit nobody reviewed. Callboard compares the recorded commit with the one
-it handed the reviewer, either the submission just before the round or the
-previous round's commit. When the two differ, it does not count the round
-as convergence. Instead it asks the reviewer to review the commits in
-between. Recording the checked-out commit in the bridge would remove the
-guess; that would be another upstream change.
+out. If the author commits or submits during a review, a `converged` round
+can name a commit nobody reviewed. Callboard takes the earliest commit
+handed to the reviewer since the previous round: the first submission made
+after that round, or else that round's own commit. The reviewer saw at
+least that commit. If the recorded commit differs, the round does not count
+as convergence, and the reviewer is asked to review the diff from that
+commit to the tip. These catch-up rounds count toward the round cap, and
+only an accepted convergence resets it. Recording the checked-out commit in
+the bridge would remove the inference; that would be another upstream
+change.
 
 ## Signals from agents
 
@@ -207,7 +210,8 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
 - **Round cap.** After five reviewer rounds without convergence,
   Callboard stops and asks. The hold stays in force if the author replies
   or submits again; only `callboard cap <task> <n>` raises the limit for
-  that task. The count starts over after a converged round.
+  that task. The count starts over after an accepted convergence, and
+  catch-up rounds count toward it.
 - **Submissions after an author round.** A submission of a new commit
   replaces the pending review handoff with one for that commit. A
   submission of the same commit completes the held handoff in place.

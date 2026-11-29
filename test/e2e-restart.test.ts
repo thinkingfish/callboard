@@ -284,3 +284,26 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   assert.doesNotMatch(e.cb('attention'), /Idle turns/);
   assert.match(e.cb('config', 'show'), /idle-after 30 min/);
 });
+
+test('a converged round stamped with a newer submission than the one first handed asks for a catch-up', () => {
+  const e = setup();
+  envs.push(e);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'A');
+  const a = e.git('rev-parse', 'HEAD').toString().trim();
+  e.cb('submit', '--task', task, '--revision', a, '--as', 'claude-author');
+  e.cb('tick');
+  e.git('commit', '-q', '--allow-empty', '-m', 'B');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  const last = rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions ORDER BY id DESC LIMIT 1')[0]!;
+  assert.equal(last.next, 'reviewer');
+  assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}, but the branch was at`));
+  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git diff ${a} `));
+});

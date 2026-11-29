@@ -315,14 +315,14 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <tr><td>Open question</td><td><code>callboard answer Q&lt;n&gt; "…"</code> delivers your answer to the asker. <code>callboard answered Q&lt;n&gt;</code> records that you replied in its terminal.</td></tr>
           <tr><td>No verdict</td><td><code>callboard verdict &lt;task&gt; &lt;round&gt; converged|findings</code>. Callboard never reads the round's prose to guess.</td></tr>
           <tr><td>Signature mismatch</td><td>The round's <code>agent</code> or <code>role</code> does not match the assignment, including a name that belongs to the other role. Fix the assignment or the round.</td></tr>
-          <tr><td>Round cap</td><td><code>callboard cap &lt;task&gt; &lt;n&gt;</code>. The hold stays if the author replies or submits again, and the count restarts after a converged round.</td></tr>
+          <tr><td>Round cap</td><td><code>callboard cap &lt;task&gt; &lt;n&gt;</code>. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
           <tr><td>Missing role</td><td><code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere.</td></tr>
           <tr><td>After convergence</td><td>A new <code>callboard submit</code> from the author.</td></tr>
         </tbody>
       </table>
     </div>
     <h3>Which commit a verdict covers</h3>
-    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits during a review, a converged round names a commit nobody reviewed. Callboard compares the recorded commit with the one it handed the reviewer: the submission made just before the round, or the previous round's commit. When they differ, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;reviewed&gt; &lt;tip&gt;</code>.</p>
+    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits or submits during a review, a converged round can name a commit nobody reviewed. Callboard takes the earliest commit handed to the reviewer since the previous round: the first submission made after that round, or else that round's own commit. The reviewer saw at least that much. When the recorded commit differs, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;handed&gt; &lt;tip&gt;</code>. Catch-up rounds count toward the round cap.</p>
     <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
   </div>
 </section>
@@ -505,6 +505,6 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 </section>
 
 <footer>
-  <p>Source of truth: <code>docs/design-m1.md</code>, <code>docs/report-m1.md</code>, and <code>AGENTS.md</code> on branch <code>m1-core</code>. This page reflects commit 93c2226, November 28, 2026.</p>
+  <p>Source of truth: <code>docs/design-m1.md</code>, <code>docs/report-m1.md</code>, and <code>AGENTS.md</code> on branch <code>m1-core</code>. This page reflects branch <code>m1-core</code> as of November 29, 2026.</p>
 </footer>
 </div>

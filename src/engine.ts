@@ -431,6 +431,9 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     author: assigned(parts.find((p) => p.role === 'author')),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
+    submissions: all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
+      'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
+      .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before })),
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
     cap: task.cap ?? undefined,
   });

@@ -130,3 +130,25 @@ test('missing reviewer assignment holds', () => {
   const p = predict({ ...base, reviewer: null, rounds: [], submission: { id: 1, revision: 'r', commit: 'r', roundsBefore: 0 } });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role');
 });
+
+test('a newer submission during a review does not hide the commits after the first one handed', () => {
+  // A is submitted and handed; B is submitted while the reviewer works; the round is stamped B.
+  const subs = [{ id: 1, revision: 'A', commit: 'A', roundsBefore: 0 }, { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 }];
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: subs[1]!, submissions: subs });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  // The catch-up round signed at B is accepted.
+  const done = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' }), round(2, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: subs[1]!, submissions: subs });
+  assert.equal(done.next, 'converged');
+});
+
+test('catch-up rounds count toward the cap until a convergence is accepted', () => {
+  const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 6; i++) rounds.push(round(i, 'reviewer', { verdict: 'converged', commit: `t${i}` }));
+  const p = predict({ ...base, rounds, submission: sub, submissions: [sub] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'round-cap', JSON.stringify(p));
+  assert.equal(predict({ ...base, rounds: rounds.slice(0, 4), submission: sub, submissions: [sub] }).next, 'reviewer');
+  // An accepted convergence resets the count: a converged round at an unchanged tip.
+  const settled = [...rounds.slice(0, 4), round(5, 'reviewer', { verdict: 'converged', commit: 't4' })];
+  assert.equal(predict({ ...base, rounds: settled, submission: sub, submissions: [sub] }).next, 'converged');
+});

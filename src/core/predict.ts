@@ -24,6 +24,8 @@ export interface PredictInput {
   reviewer: Assigned | null;
   /** Latest explicit author submission, if any. */
   submission: SubmissionRef | null;
+  /** Every submission for the task, oldest first; defaults to the latest alone. */
+  submissions?: SubmissionRef[];
   /** Open human questions on this task. */
   openQuestions: { id: number; text: string }[];
   cap?: number;
@@ -74,26 +76,36 @@ export function signatureProblem(r: Round, author: Assigned | null, reviewer: As
   return null;
 }
 
-/** Reviewer rounds since the last converged one: the rounds the cap counts. */
-function unconvergedReviewerRounds(rounds: Round[]): number {
+/**
+ * The commit a reviewer round covers at least: the earliest commit handed to
+ * the reviewer since the previous round. That is the first submission made
+ * after that round, or else the previous round's own commit. The reviewer may
+ * have checked out a later one, so a catch-up from this commit to the
+ * recorded tip covers every commit nobody reviewed. The bridge records the
+ * branch tip when a round is signed, which is why the two can differ.
+ */
+function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
+  const i = rounds.indexOf(last);
+  const first = submissions.find((s) => s.roundsBefore === i);
+  if (first) return first.commit;
+  return i > 0 ? rounds[i - 1]!.commit : null;
+}
+
+/** A converged verdict counts only if no commit after the handed one went unreviewed. */
+function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: Round): boolean {
+  if (r.role !== 'reviewer' || r.verdict !== 'converged') return false;
+  const handed = handedCommit(rounds, submissions, r);
+  return handed === null || handed === r.commit;
+}
+
+/** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
+function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]): number {
   let n = 0;
   for (const r of rounds) {
     if (r.role !== 'reviewer') continue;
-    n = r.verdict === 'converged' ? 0 : n + 1;
+    n = acceptedConvergence(rounds, submissions, r) ? 0 : n + 1;
   }
   return n;
-}
-
-/**
- * The commit the reviewer of round `last` was handed: a submission made just
- * before it, or else the round before it. The bridge records the branch tip
- * when a round is signed, so a different commit there means the branch moved
- * during the review.
- */
-function handedCommit(rounds: Round[], submission: SubmissionRef | null, last: Round): string | null {
-  const i = rounds.indexOf(last);
-  if (submission && submission.roundsBefore === i) return submission.commit;
-  return i > 0 ? rounds[i - 1]!.commit : null;
 }
 
 const short = (sha: string) => sha.slice(0, 10);
@@ -104,7 +116,8 @@ export function predict(input: PredictInput): Prediction {
   const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
   // The cap holds every reviewer turn until the developer raises it, whatever
   // the author does after the capped round.
-  const unconverged = unconvergedReviewerRounds(rounds);
+  const submissions = input.submissions ?? (submission ? [submission] : []);
+  const unconverged = unconvergedReviewerRounds(rounds, submissions);
   const capped = unconverged >= cap
     ? hold('round-cap', last, `${unconverged} reviewer rounds without convergence (cap ${cap})`)
     : null;
@@ -154,9 +167,10 @@ export function predict(input: PredictInput): Prediction {
       return hold('no-verdict', last, `reviewer round ${last.n} has no verdict field; Callboard cannot tell whether it is empty`);
     }
     if (last.verdict === 'converged') {
-      const handed = handedCommit(rounds, submission, last);
+      const handed = handedCommit(rounds, submissions, last);
       if (handed && handed !== last.commit) {
         if (!reviewer) return hold('missing-role', last, `reviewer round ${last.n} needs a follow-up review but no reviewer is assigned`);
+        if (capped) return capped;
         return {
           next: 'reviewer',
           trigger: `round:${last.n}:catch-up`,
@@ -185,7 +199,7 @@ export function predict(input: PredictInput): Prediction {
 
   // Last round is the author's.
   const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
-  if (convergedBefore && convergedBefore.verdict === 'converged' && !submissionIsLatest) {
+  if (convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore) && !submissionIsLatest) {
     return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
   }
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);

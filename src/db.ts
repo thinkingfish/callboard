@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id        TEXT NOT NULL REFERENCES tasks(id),
   trigger_key    TEXT NOT NULL,
-  kind           TEXT NOT NULL,     -- first-review | findings | re-review | answer
+  kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
