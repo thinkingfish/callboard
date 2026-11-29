@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS launches (
   adapter_ref     TEXT NOT NULL,
   harness_session TEXT,
   cause           TEXT,
+  prefs           TEXT,            -- the Developer preferences section its briefing carried
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
   resolved_at     TEXT
@@ -197,6 +198,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
   prompt         TEXT NOT NULL,
   status         TEXT NOT NULL,     -- pending | sending | sent | uncertain | cancelled
   hold_reason    TEXT,
+  prefs          TEXT,              -- preferences appended when sent (the recipient had others, or none)
+  launch_id      INTEGER,           -- the launch whose session it was sent to
   created_at     TEXT NOT NULL,
   sending_at     TEXT,
   sent_at        TEXT,
@@ -278,6 +281,18 @@ CREATE TABLE IF NOT EXISTS predictions (
   marked_at   TEXT
 );
 
+-- The developer's preferences (callboard pref). One value per key per layer:
+-- global (scope ''), client, initiative, or repo (scope is the repo root).
+-- Only the developer's CLI writes here; agent signals never touch it.
+CREATE TABLE IF NOT EXISTS prefs (
+  layer  TEXT NOT NULL,             -- global | client | initiative | repo
+  scope  TEXT NOT NULL,
+  key    TEXT NOT NULL,
+  value  TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  PRIMARY KEY (layer, scope, key)
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -327,6 +342,9 @@ export function openDb(path: string): DB {
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   addColumn(db, 'submissions', 'warning', 'TEXT');
+  addColumn(db, 'launches', 'prefs', 'TEXT');
+  addColumn(db, 'handoffs', 'prefs', 'TEXT');
+  addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

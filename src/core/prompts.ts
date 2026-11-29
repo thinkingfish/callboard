@@ -1,5 +1,6 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
+import { pushPolicy, renderPrefs, type Effective } from './prefs.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -9,6 +10,8 @@ export interface TaskCtx {
   branch: string;
   base: string;
   brief: string;
+  /** The developer's preferences in effect for this task. */
+  prefs: Effective[];
 }
 
 export interface PartCtx {
@@ -44,6 +47,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     (p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '') +
     `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
     (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+    `\n${renderPrefs(t.prefs)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
     `  callboard done --task ${t.taskId} --note-file <file>\n` +
     `The report states what you did, what you verified and how, what you did not do, and anything the developer should check. ` +
@@ -53,7 +57,9 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
     `\nGuardrails:\n` +
     `- Never open a pull request, and never push to a branch someone else is using.\n` +
-    `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n` +
+    (pushPolicy(t.prefs) === 'allowed'
+      ? `- Anything else that leaves this machine (a publish, a message) needs callboard ask and the developer's answer first. Pushes follow the developer preferences above.\n`
+      : `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n`) +
     `- Work in your own worktree, ${p.worktree}. The developer's other checkouts are theirs: do not edit them, and leave their uncommitted changes alone.\n` +
     `- Do not stop or kill processes this task did not start. Processes already running, such as servers other sessions use, belong to those sessions: ` +
     `install what the chore asks for, and say in the report when they pick it up (for example, when those sessions restart).\n` +
@@ -74,6 +80,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       head +
       ctx +
       (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+      `\n${renderPrefs(t.prefs)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
@@ -88,6 +95,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
   return (
     head +
     ctx +
+    `\n${renderPrefs(t.prefs)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
     `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`

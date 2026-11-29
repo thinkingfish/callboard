@@ -13,6 +13,8 @@ import {
 import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
 import { isTurn, predict, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
+import { prefsUpdate, renderPrefs } from './core/prefs.ts';
+import { prefsForTask } from './prefs.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
@@ -545,7 +547,36 @@ function assigned(p: ParticipantRow | undefined): Assigned | null {
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t) };
+}
+
+/**
+ * The Developer preferences section a session last received from Callboard:
+ * in its briefing, or appended to a later handoff sent to that same launch.
+ * Null when it received none (an external session, or one launched before
+ * preferences existed). A handoff counts for the launch it was sent to, not
+ * by timestamp: a send recovered after a crash is stamped sent at recovery,
+ * which can be after a relaunch. Among one launch's handoffs the last send
+ * attempt wins; a resend restamps sending_at.
+ */
+export function prefsReceived(db: DB, p: ParticipantRow): string | null {
+  const launch = q.latestLaunch(db, p.id);
+  if (!launch) return null;
+  const h = one<{ prefs: string }>(db,
+    "SELECT prefs FROM handoffs WHERE to_participant = ? AND launch_id = ? AND status = 'sent' AND prefs IS NOT NULL ORDER BY sending_at DESC, id DESC LIMIT 1",
+    p.id, launch.id);
+  return h ? h.prefs : launch.prefs;
+}
+
+/** The section to append to a prompt for this session now, or null when it already has the current one. */
+function prefsDue(db: DB, task: TaskRow, p: ParticipantRow): string | null {
+  const section = renderPrefs(prefsForTask(db, task));
+  return prefsReceived(db, p) === section ? null : section;
+}
+
+/** The exact text a handoff carried (or will carry): its prompt and any preferences appended when sent. */
+export function handoffText(h: { prompt: string; prefs: string | null }): string {
+  return h.prefs === null ? h.prompt : `${h.prompt}\n\n${prefsUpdate(h.prefs)}`;
 }
 
 export function partCtx(p: ParticipantRow): P.PartCtx {
@@ -791,8 +822,12 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
       setHold(c, h, `waiting: ${d.why}`);
       continue;
     }
-    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ? WHERE id = ?", now(), h.id);
-    const res = c.adapter.deliver(target.adapter_ref!, h.prompt);
+    // A preference set since the session last heard from Callboard reaches it here, and only here.
+    // deliverable() checked that the latest launch is the confirmed one we type into.
+    const prefs = prefsDue(c.db, task, target);
+    const into = q.latestLaunch(c.db, target.id)!;
+    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", now(), prefs, into.id, h.id);
+    const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
     const sentAt = now();
     crashPoint('after-send', target.role);
     if (!res.accepted) {
@@ -860,6 +895,7 @@ export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: st
   const p = snap.prediction;
   if (!isTurn(p) || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
-  const text = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  const prompt = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  const text = handoffText({ prompt, prefs: prefsDue(c.db, task, to) });
   return { to, text, trigger: p.trigger };
 }

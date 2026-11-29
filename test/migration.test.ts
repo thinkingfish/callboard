@@ -2,7 +2,7 @@
 // filling in what earlier versions did not store.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -78,6 +78,63 @@ test('openDb fills in the template of a task planned before it was stored', () =
     const tpl = (again.prepare('SELECT id, template FROM tasks ORDER BY id').all() as { id: string; template: string | null }[]).map((r) => [r.id, r.template]);
     assert.deepEqual(tpl, [['i.1', 'fast-pair'], ['i.2', 'solo'], ['i.3', null]], 'the latest plan wins; a task never planned has none');
     again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Every table's columns and explicit indexes, independent of column order. */
+function shape(db: DatabaseSync): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const objs = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
+  for (const o of objs) {
+    if (o.type === 'table') {
+      const cols = db.prepare(`PRAGMA table_info(${o.name})`).all() as { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }[];
+      out[o.name] = cols.map((c) => `${c.name} ${c.type} notnull=${c.notnull} default=${c.dflt_value} pk=${c.pk}`).sort();
+    } else if (o.sql) out[`index ${o.name}`] = [o.sql];
+  }
+  return out;
+}
+
+/**
+ * Columns an earlier version created and a later one stopped using. openDb
+ * leaves them in place: each is nullable, nothing reads it, and an insert
+ * that omits it still succeeds.
+ */
+const LEFTOVERS: Record<string, string[]> = {
+  // 1428277 kept the relay acknowledgement on the prediction; 87e8ba3 moved it to the relays table.
+  predictions: ['relayed_at TEXT notnull=0 default=null pk=0'],
+};
+
+test('a database created by any earlier version upgrades to the current schema and keeps its rows', () => {
+  const fixtures = join(import.meta.dirname, 'fixtures', 'schemas');
+  const files = readdirSync(fixtures).filter((f) => f.endsWith('.sql')).sort();
+  // One per distinct schema on main up to #10; generate.ts adds the next ones.
+  assert.ok(files.length >= 12, `expected the historical schemas in ${fixtures}`);
+  const dir = mkdtempSync(join(tmpdir(), 'cb-upgrade-'));
+  try {
+    const freshDb = openDb(join(dir, 'fresh.db'));
+    const fresh = shape(freshDb);
+    freshDb.close();
+    for (const f of files) {
+      const path = join(dir, `${f}.db`);
+      const old = new DatabaseSync(path);
+      old.exec(readFileSync(join(fixtures, f), 'utf8'));
+      // Columns every version has had.
+      old.exec("INSERT INTO clients (name) VALUES ('acme')");
+      old.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
+      old.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
+      old.close();
+      for (let pass = 0; pass < 2; pass++) {
+        const db = openDb(path);
+        const got = shape(db);
+        for (const [table, cols] of Object.entries(LEFTOVERS)) got[table] = got[table]!.filter((c) => !cols.includes(c));
+        assert.deepEqual(got, fresh, `${f}, open ${pass + 1}`);
+        assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
+          [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
+        db.close();
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
