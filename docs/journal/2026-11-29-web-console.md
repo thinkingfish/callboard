@@ -92,6 +92,16 @@ change-brief feature, which does not exist yet; there is no
   across live re-renders, the hold with its release button, `:delivery
   off` behind its `y/n`, and HTML in a question and a round shown as
   text.
+- After convergence, Yao found that a redraw in a zoomed-in task made
+  every pane but the rightmost jump up. The page restored each pane's
+  `scrollTop` right after appending it, while it was still wider than its
+  final width, so its wrapped text was shorter and the browser clamped the
+  position. The fix restores positions after every pane is appended, and a
+  pane that was at the end stays at the end. Measured in headless Chromium
+  on `callboard.12` (author, reviewer) after one `l`: 685 of 1306 and 1062
+  of 1495 before the fix, 1306 of 1306 and 1495 of 1495 after. A fourth
+  test in `test/console-page.test.ts` models the narrowing panes; it fails
+  on the old page and passes on the fix.
 
 ## Design and Implementation
 

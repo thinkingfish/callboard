@@ -413,8 +413,12 @@ function renderPanes() {
   S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
   const root = $('panes');
   // Keep what the developer is doing across a re-render: scroll positions and the input in use.
+  // A pane scrolled to the end stays at the end, so a live screen keeps showing its newest line.
   const scroll = {};
-  for (const el of root.querySelectorAll('.pane')) scroll[el.dataset.key] = el.querySelector('.pane-body').scrollTop;
+  for (const el of root.querySelectorAll('.pane')) {
+    const b = el.querySelector('.pane-body');
+    scroll[el.dataset.key] = { top: b.scrollTop, end: b.scrollTop + b.clientHeight >= b.scrollHeight - 4 };
+  }
   const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.say : null;
   const sel = active ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   root.replaceChildren();
@@ -422,14 +426,22 @@ function renderPanes() {
     root.append(h('div', { class: 'empty' }, emptyText()));
     return ps;
   }
+  const bodies = [];
   ps.forEach((p, i) => {
     if (S.only && i !== S.focus) return;
+    const body = h('div', { class: 'pane-body' }, p.body());
     const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name ${p.tone || ''}` }, p.title), h('span', { class: 'tag' }, p.tag || '')),
-      h('div', { class: 'pane-body' }, p.body()));
+      body);
     root.append(el);
-    if (scroll[p.key]) el.querySelector('.pane-body').scrollTop = scroll[p.key];
+    bodies.push([p.key, body]);
   });
+  // Only now does each pane have its final width. Restored earlier, a pane that is still wider
+  // than it will end up has fewer wrapped lines, and the browser clamps its scrollTop.
+  for (const [k, body] of bodies) {
+    const s = scroll[k];
+    if (s) body.scrollTop = s.end ? body.scrollHeight : s.top;
+  }
   if (active) {
     const input = document.querySelector(`input[data-say="${CSS.escape(active)}"]`);
     if (input) {

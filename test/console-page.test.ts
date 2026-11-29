@@ -15,18 +15,38 @@ class El extends Node {
   textContent = '';
   hidden = true;
   value = '';
-  append(): void {}
-  replaceChildren(): void {}
+  children: El[] = [];
+  parent: El | null = null;
+  #top = 0;
+  append(...kids: unknown[]): void {
+    for (const k of kids) if (k instanceof El) { k.parent = this; this.children.push(k); }
+  }
+  replaceChildren(): void { for (const k of this.children) k.parent = null; this.children = []; }
   after(): void {}
   remove(): void {}
   setAttribute(): void {}
   addEventListener(): void {}
-  querySelector(): null { return null; }
-  querySelectorAll(): El[] { return []; }
+  querySelector(sel: string): El | null { return this.querySelectorAll(sel)[0] ?? null; }
+  querySelectorAll(sel: string): El[] {
+    if (!sel.startsWith('.')) return [];
+    const out: El[] = [];
+    const walk = (e: El): void => { for (const k of e.children) { if (k.className.split(' ').includes(sel.slice(1))) out.push(k); walk(k); } };
+    walk(this);
+    return out;
+  }
   closest(): null { return null; }
   focus(): void {}
   blur(): void {}
   setSelectionRange(): void {}
+  // A stand-in for layout: a pane body's text wraps to more lines the more
+  // panes share the row, and the browser clamps scrollTop to what fits.
+  get clientHeight(): number { return 100; }
+  get scrollHeight(): number {
+    const row = this.parent?.parent;
+    return row ? 200 * row.children.length : 0;
+  }
+  get scrollTop(): number { return this.#top; }
+  set scrollTop(v: number) { this.#top = Math.max(0, Math.min(v, this.scrollHeight - this.clientHeight)); }
 }
 
 interface Page {
@@ -38,8 +58,9 @@ interface Page {
 function loadPage(): Page {
   const html = readFileSync(PAGE_PATH, 'utf8');
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
+  const byId: Record<string, El> = {};
   const document = {
-    getElementById: () => new El(), createElement: () => new El(), createTextNode: () => new Node(),
+    getElementById: (id: string) => (byId[id] ??= new El()), createElement: () => new El(), createTextNode: () => new Node(),
     querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, activeElement: null, visibilityState: 'hidden',
   };
   const ctx = vm.createContext({
@@ -128,4 +149,21 @@ test('an unknown command gets a vim-style error, and agent signals are not comma
     assert.equal(p.run('S.msg'), `E492: Not a console command: ${c}`);
   }
   assert.equal(p.sent.length, 0);
+});
+
+test('a redraw keeps each pane where it was, and a pane at the end stays at the end', () => {
+  const p = withBoard();
+  p.run("runCommand(':e demo.1'); render();");
+  const tops = (): number[] => JSON.parse(String(p.run("JSON.stringify($('panes').querySelectorAll('.pane-body').map((b) => b.scrollTop))")));
+  const n = tops().length;
+  assert.ok(n >= 3, `zoomed into a task shows its sessions and thread side by side (${n} panes)`);
+  // Every pane at the end, except the second, which is part way down.
+  p.run("$('panes').querySelectorAll('.pane-body').forEach((b, i) => { b.scrollTop = i === 1 ? 150 : b.scrollHeight; });");
+  const end = 200 * n - 100;
+  assert.deepEqual(tops(), Array.from({ length: n }, (_, i) => (i === 1 ? 150 : end)));
+  // Leaving a pane redraws them all. Restored one at a time while the row was
+  // still filling, the first panes were clamped to a single pane's height.
+  p.run("key('l');");
+  assert.equal(p.run('S.focus'), 1);
+  assert.deepEqual(tops(), Array.from({ length: n }, (_, i) => (i === 1 ? 150 : end)));
 });
