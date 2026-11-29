@@ -337,12 +337,13 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
 
 /**
  * What closing this task would do, without doing it: each session it would
- * end, each external session it leaves alone, and what would happen to each
- * worktree. A worktree goes only if its session ends, so its line says
- * "if the session ends" while the session is still running.
+ * end and how (with /exit, or killed under --force and why), each external
+ * session it leaves alone, and what would happen to each worktree. It uses
+ * the same readiness check as the close, which runs it again when it acts.
  */
-export function closePreview(c: Ctx, task: TaskRow): string[] {
+export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const lines: string[] = [];
+  const grace = closeGrace(c.db);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session; left alone, with its worktree`);
   }
@@ -350,10 +351,24 @@ export function closePreview(c: Ctx, task: TaskRow): string[] {
     const who = `${l.p.id} (${l.p.agent_name}, ${l.p.harness}, ${l.launch.adapter_ref})`;
     if (l.p.status === 'ended') continue;
     const state = sessionState(c, l);
-    const how = state === 'live' ? 'session ends with /exit'
-      : state === 'dead' ? 'the harness has exited; its tmux session is killed'
-      : state === 'foreign' ? `the session named ${l.launch.adapter_ref} carries another launch; left alone`
-      : 'no session left to end';
+    // Whether the session would end, and so whether its worktree can go.
+    let ends = state !== 'foreign';
+    let how: string;
+    if (state === 'live') {
+      const d = deliverable(c, l.p);
+      if (d.ok) {
+        how = `session ends with /exit; ${o.force ? `killed with --force if it has not exited within ${grace}s` : `left running if it has not exited within ${grace}s`}`;
+      } else if (o.force) {
+        how = `killed with --force without /exit (${d.why})`;
+      } else {
+        how = `not ready to exit (${d.why}); the close of ${task.id} is refused unless it changes`;
+        ends = false;
+      }
+    } else {
+      how = state === 'dead' ? 'the harness has exited; its tmux session is killed'
+        : state === 'foreign' ? `the session named ${l.launch.adapter_ref} carries another launch; left alone`
+        : 'no session left to end';
+    }
     lines.push(`${who}: ${how}`);
     if (state === 'foreign') continue;
     let v: { remove: boolean; why: string };
@@ -363,7 +378,8 @@ export function closePreview(c: Ctx, task: TaskRow): string[] {
       v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
     }
     if (v.why === 'already gone') continue;
-    lines.push(`worktree ${l.p.worktree}: ${v.remove ? `removed${state === 'live' ? ' if the session ends' : ''} (${v.why})` : `kept; ${v.why}`}`);
+    const line = !ends ? `kept while ${l.p.id}'s session runs` : v.remove ? `removed${state === 'live' ? ' if the session ends' : ''} (${v.why})` : `kept; ${v.why}`;
+    lines.push(`worktree ${l.p.worktree}: ${line}`);
   }
   return lines;
 }

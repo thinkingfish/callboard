@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
+import { ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 const envs: Env[] = [];
 after(() => envs.forEach((e) => e.cleanup()));
@@ -135,13 +135,30 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
   const r = e.cbRaw({}, 'close', '--all');
   assert.equal(r.status, 2, r.out);
   assert.match(r.out, /close --all would close 2 tasks:/);
-  assert.match(r.out, new RegExp(`demo\\.1\\.author \\(fake-author, fake, ${ref}\\): session ends with /exit`));
+  assert.match(r.out, new RegExp(`demo\\.1\\.author \\(fake-author, fake, ${ref}\\): session ends with /exit; left running if it has not exited within 15s`));
   assert.match(r.out, new RegExp(`worktree ${worktree}: removed if the session ends \\(clean; [0-9a-f]{10} is merged into main\\)`));
   assert.match(r.out, /demo\.1\.reviewer \(their-reviewer, codex\): external session; left alone, with its worktree/);
   assert.match(r.out, /demo\.2  Task on feat\/two: converged at round 1/);
   assert.match(r.out, /close --all needs --yes when no terminal is attached; nothing was closed/);
   assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length, 0);
   assert.equal(e.sessions().length, 1);
+  assert.match(e.cbRaw({}, 'close', '--all', '--force').out, /session ends with \/exit; killed with --force if it has not exited within 15s/);
+
+  // A session typed into is not ready to exit: the preview says it would be refused, or killed under --force.
+  typeInto(ref, 'are you there?');
+  waitForScreen(ref, (s) => atPrompt(s) && /● ready/.test(s));
+  e.cb('tick');
+  const held = e.cbRaw({}, 'close', '--all');
+  assert.match(held.out, new RegExp(`demo\\.1\\.author \\([^)]*\\): not ready to exit \\(fake-author was typed into at .*callboard release demo\\.1\\.author\\); the close of demo\\.1 is refused unless it changes`));
+  assert.match(held.out, new RegExp(`worktree ${worktree}: kept while demo\\.1\\.author's session runs`));
+  assert.match(held.out, /refused if closed now: demo\.1\.author .*is not ready to exit/);
+  const forced = e.cbRaw({}, 'close', '--all', '--force');
+  assert.equal(forced.status, 2, forced.out);
+  assert.match(forced.out, new RegExp(`demo\\.1\\.author \\([^)]*\\): killed with --force without /exit \\(fake-author was typed into at`));
+  assert.match(forced.out, new RegExp(`worktree ${worktree}: removed if the session ends`));
+  assert.doesNotMatch(forced.out, /refused if closed now/);
+  assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length, 0, 'nothing closed without --yes');
+  e.cb('release', 'demo.1.author');
 
   // On a terminal it asks; anything but yes closes nothing.
   const onTty = (answer: string) => {

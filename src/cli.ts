@@ -757,7 +757,7 @@ function main(argv: string[]): void {
         say(`close --all would close ${plural(todo.length, 'task')}${where}:`);
         for (const { task: t, round } of todo) {
           say(`  ${t.id}  ${t.title || t.branch}: converged at round ${round.n} (commit ${round.commit.slice(0, 10)})`);
-          for (const l of closePreview(c, t)) say(`    ${l}`);
+          for (const l of closePreview(c, t, o)) say(`    ${l}`);
           for (const r of closeRefusals(c, t, { force: o.force })) say(`    refused if closed now: ${r}`);
         }
         if (!a.values.yes) {
