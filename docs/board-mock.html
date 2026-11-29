@@ -65,6 +65,11 @@ body {
 .sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
 .chip { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 2px; font-size: 11px; line-height: 1.5; }
 .ex { color: var(--hold); font-size: 11px; }
+.say { display: flex; gap: 6px; margin-top: 8px; }
+.say input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: #0b0e12; border: 1px solid var(--line); padding: 4px 6px; }
+.say input:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
+.held { margin-top: 6px; color: var(--hold); }
+.held button { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
 .screen { background: #0b0e12; border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
 
 .status { display: flex; flex-wrap: wrap; gap: 0; background: var(--sel); }
@@ -99,7 +104,7 @@ body {
   <div class="mocknote">Mock of <b>callboard board</b>, for reacting to the layout. Real names come from this session; anything marked <b>example</b> is invented. Click this page, then use the keys. Nothing here runs a command.</div>
   <div class="tabline" role="tablist" aria-label="Mode">
     <button class="tab" role="tab" id="tab-streams" data-mode="streams">1 workstreams</button>
-    <button class="tab" role="tab" id="tab-issues" data-mode="issues">2 issues</button>
+    <button class="tab" role="tab" id="tab-attention" data-mode="attention">2 attention</button>
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"></div>
@@ -111,8 +116,9 @@ body {
     <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
     <button data-key="-"><kbd>-</kbd> zoom out</button>
     <button data-key="o"><kbd>o</kbd> only</button>
-    <button data-key="Tab"><kbd>⇥</kbd> mode</button>
+    <button data-key="Tab"><kbd>Tab</kbd> mode</button>
     <button data-key="a"><kbd>a</kbd> act</button>
+    <button data-key="i"><kbd>i</kbd> type</button>
     <button data-key=":"><kbd>:</kbd> command</button>
     <button data-key="?"><kbd>?</kbd> keys</button>
   </div>
@@ -120,13 +126,14 @@ body {
     <h2>Keys</h2>
     <table>
       <tr><td>h l ← →</td><td>Move between panes (also 1–9 to jump).</td></tr>
-      <tr><td>⏎</td><td>Zoom in: workstream → its tasks → a task's author, reviewer, and thread.</td></tr>
-      <tr><td>- ⌫</td><td>Zoom out one level.</td></tr>
+      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's author, reviewer, and thread.</td></tr>
+      <tr><td>- Backspace</td><td>Zoom out one level.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
-      <tr><td>⇥</td><td>Switch between workstreams and issues.</td></tr>
+      <tr><td>Tab</td><td>Switch between workstreams and attention.</td></tr>
       <tr><td>a</td><td>The focused pane's action: attach to a session, answer a question, release a hold.</td></tr>
+      <tr><td>i</td><td>Type into the focused session pane (insert mode). Enter sends, Esc leaves. Sending holds Callboard's handoffs to that session until you release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc returns to normal mode, Tab completes.</td></tr>
-      <tr><td>:attention</td><td>Everything that needs you, across workstreams (also :issues).</td></tr>
+      <tr><td>:attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td>:streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream or task, for example :e callboard.3 or :e callboard.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
@@ -180,7 +187,7 @@ const stateClass = (s) => ({ live: 'go', done: 'dim', yao: 'hold', idle: 'hold',
 const nextClass = (who) => (who === 'you' ? 'hold' : who === 'done' ? 'dim' : 'fx');
 
 function panesNow() {
-  if (S.mode === 'issues') {
+  if (S.mode === 'attention') {
     return D.issues.map((i) => ({
       title: `[${i.kind}] ${i.task}`, tag: i.example ? 'example' : '', cls: i.kind === 'decision' || i.kind === 'permission' ? 'hold' : 'dim',
       body: `<div class="v">${esc(i.text)}</div><hr class="sep"><div class="row"><span class="k">act</span><span class="v fx">${esc(i.act)}</span></div><div class="row"><span class="k">runs</span><span class="v dim">${esc(i.run)}</span></div><hr class="sep"><div class="dim">⏎ opens ${esc(i.task)}</div>`,
@@ -218,7 +225,10 @@ function panesNow() {
     title: `${role} · ${p.name}`, tag: `${p.harness} · ${p.profile}`,
     body: `<div class="row"><span class="k">state</span><span class="v ${stateClass(p.state)}">${esc(p.note)}</span></div>` +
       `<div class="row"><span class="k">tmux</span><span class="v dim">${esc(p.tmux || 'not launched by Callboard')}</span></div>` +
-      (p.screen ? `<div class="screen"><pre>${esc(p.screen)}</pre></div><div class="dim" style="margin-top:6px">read-only mirror · a attaches</div>` : ''),
+      (p.screen ? `<div class="screen"><pre>${esc(p.screen + (p.sent || []).map((m) => `\n\n❯ ${m}`).join(''))}</pre></div>` : '') +
+      (p.tmux ? `<form class="say" data-who="${esc(p.tmux)}"><input id="say-${esc(p.tmux)}" placeholder="message ${esc(p.name)} (i to focus, Enter sends)" autocomplete="off"></form>` +
+        (p.held ? `<div class="held">● delivery held: you are talking to this session<button type="button" data-release="${esc(p.tmux)}">release</button></div>` : '<div class="dim" style="margin-top:6px">a attaches in tmux</div>')
+        : '<div class="dim" style="margin-top:6px">external session: talk to it where it runs</div>'),
     act: p.tmux ? `tmux attach -t '=${p.tmux}'` : 'external session: switch to it yourself',
   });
   return [
@@ -241,15 +251,15 @@ function render() {
   }).join('');
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
   const s = D.streams[S.stream];
-  $('crumbs').innerHTML = S.mode === 'issues' ? 'issues across all workstreams' :
+  $('crumbs').innerHTML = S.mode === 'attention' ? 'attention: everything that needs you, across workstreams' :
     S.level === 0 ? '<b>all workstreams</b>' : S.level === 1 ? `all ▸ <b>${esc(s.id)}</b>` : `all ▸ ${esc(s.id)} ▸ <b>${esc(S.task)}</b>`;
-  const lvl = S.mode === 'issues' ? 'ISSUES' : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const vimMode = S.cmd !== null ? 'COMMAND' : 'NORMAL';
   $('status').innerHTML = `<span class="mode">${vimMode}</span><span class="fx">${lvl}</span><span>${esc(ps[S.focus]?.title || '')}</span><span class="fill"></span><span class="hold">◆ 1 decision</span><span class="dim">● 1 live</span><span>pane ${S.focus + 1}/${ps.length}${S.only ? ' (only)' : ''}</span>`;
   $('cmd').innerHTML = S.cmd !== null ? esc(':' + S.cmd) + '▏' : S.msg ? esc(S.msg) : '<span class="dim">try :attention, :e callboard.3, :streams · ? for keys</span>';
 }
 
-const COMMANDS = ['attention', 'issues', 'streams', 'ws', 'e', 'only', 'answer', 'release', 'verdict', 'cap', 'help', 'q'];
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'e', 'only', 'answer', 'release', 'verdict', 'cap', 'help', 'q'];
 const NAMES = () => [...D.streams.map((x) => x.id), ...Object.keys(D.tasks)];
 
 function complete(c) {
@@ -262,7 +272,7 @@ function complete(c) {
 function focusedTask() {
   if (S.mode === 'streams' && S.level === 2) return S.task;
   if (S.mode === 'streams' && S.level === 1) return D.streams[S.stream].tasks[S.focus];
-  if (S.mode === 'issues') return D.issues[S.focus]?.task;
+  if (S.mode === 'attention') return D.issues[S.focus]?.task;
   return null;
 }
 
@@ -271,7 +281,7 @@ function runCommand(c) {
   const arg = args.join(' ');
   S.msg = '';
   if (!cmd) return;
-  if (cmd === 'attention' || cmd === 'issues') { S.mode = 'issues'; S.focus = 0; S.only = false; S.msg = `${D.issues.length} items need you`; }
+  if (cmd === 'attention' || cmd === 'att') { S.mode = 'attention'; S.focus = 0; S.only = false; S.msg = `${D.issues.length} items need you`; }
   else if (cmd === 'streams' || cmd === 'ws') { S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; }
   else if (cmd === 'e' || cmd === 'edit') {
     const si = D.streams.findIndex((x) => x.id === arg);
@@ -298,16 +308,23 @@ function key(k) {
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);
   else if (k === 'Enter') { const f = ps[S.focus]; if (f?.enter) { f.enter(); S.only = false; S.msg = ''; } else S.msg = 'deepest level: a attaches to the session'; }
-  else if (k === '-' || k === 'Backspace') { if (S.mode === 'issues') S.msg = 'issues has one level'; else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; S.msg = ''; } }
+  else if (k === '-' || k === 'Backspace') { if (S.mode === 'attention') S.msg = 'attention has one level'; else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; S.msg = ''; } }
   else if (k === 'o') S.only = !S.only;
-  else if (k === 'Tab') { S.mode = S.mode === 'streams' ? 'issues' : 'streams'; S.focus = 0; S.only = false; S.msg = ''; }
+  else if (k === 'Tab') { S.mode = S.mode === 'streams' ? 'attention' : 'streams'; S.focus = 0; S.only = false; S.msg = ''; }
   else if (k === 'a') S.msg = `would run: ${ps[S.focus]?.act || 'nothing'}`;
+  else if (k === 'i') { const inp = document.querySelector('.pane.focus .say input'); if (inp) { inp.focus(); return; } S.msg = 'nothing to type into here: zoom into a task to reach its sessions'; }
   else if (k === ':') { S.cmd = ''; }
   else return;
   render();
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.target.matches && e.target.matches('.say input')) return;
+  if (S.cmd === null && e.key === 'i') {
+    const inp = document.querySelector('.pane.focus .say input');
+    if (inp) { e.preventDefault(); inp.focus(); } else { S.msg = 'nothing to type into here: zoom into a task to reach its sessions'; render(); }
+    return;
+  }
   if (S.cmd !== null) {
     e.preventDefault();
     if (e.key === 'Escape') S.cmd = null;
@@ -322,7 +339,18 @@ document.addEventListener('keydown', (e) => {
   if (['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', 'ArrowLeft', 'ArrowRight'].includes(e.key) || /^[hloa1-9]$/.test(e.key)) e.preventDefault();
   key(e.key);
 });
-$('panes').addEventListener('click', (e) => { const p = e.target.closest('.pane'); if (p) { S.focus = Number(p.dataset.i); render(); } });
+const findSession = (tmux) => { for (const x of Object.values(D.tasks)) for (const p of [x.author, x.reviewer]) if (p.tmux === tmux) return p; return null; };
+$('panes').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target.closest('form.say'); const p = findSession(f.dataset.who); const inp = f.querySelector('input');
+  const text = inp.value.trim(); if (!p || !text) return;
+  (p.sent ||= []).push(text); p.held = true;
+  S.msg = `sent to ${p.name} as your own message; Callboard holds its handoffs until you release`;
+  render(); const again = document.getElementById(inp.id); if (again) again.focus();
+});
+$('panes').addEventListener('keydown', (e) => { if (e.target.matches('.say input') && e.key === 'Escape') { e.target.blur(); e.stopPropagation(); } });
+$('panes').addEventListener('click', (e) => {
+  const r = e.target.closest('[data-release]'); if (r) { const p = findSession(r.dataset.release); if (p) { p.held = false; S.msg = `would run: callboard release (${p.name}); delivery may resume`; } render(); return; } const p = e.target.closest('.pane'); if (p) { S.focus = Number(p.dataset.i); render(); } });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { if (t.dataset.mode !== S.mode) key('Tab'); });
