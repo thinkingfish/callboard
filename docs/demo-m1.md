@@ -203,3 +203,4 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a solo task needs no bridge: the worker signals done, the developer reads the report, and close ends it` | — | — |
 | `a solo worker asks, gets the answer, then finishes; ack clears the item` | — | — |
 | `done is refused unless the task's worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts` | — | — |
+| `a worker never launches into a path that is not its own worktree; a retry reuses its own` | — | — |

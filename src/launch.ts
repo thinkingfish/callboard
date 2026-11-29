@@ -1,7 +1,7 @@
 // Launch plans, the explicit Start, and single-role retry.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type TaskRow, type LaunchRow, all, one, q, run } from './store.ts';
@@ -275,11 +275,40 @@ function ensureExclude(root: string): void {
 }
 
 /**
+ * An existing path is a solo worker's own worktree only if it is a worktree
+ * of the task's repo with the task branch checked out: one an earlier launch
+ * of this worker made. Another task's checkout (two branches can map to the
+ * same path, such as chore/x and chore-x) or anything the developer put there
+ * is refused, with what is there instead.
+ */
+function checkWorkerWorktree(task: TaskRow, path: string): void {
+  const real = realpathSync(path);
+  let listed: string | null = null;
+  let branch: string | null = null;
+  let path0: string | null = null;
+  for (const line of git(task.repo, ['worktree', 'list', '--porcelain']).split('\n')) {
+    if (line.startsWith('worktree ')) path0 = line.slice(9);
+    else if (path0 && existsSync(path0) && realpathSync(path0) === real) {
+      listed = path0;
+      if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
+      else if (line === 'detached') branch = null;
+    }
+  }
+  const refuse = (what: string) => {
+    throw new Error(`the path already exists and ${what}; a worker works only in a worktree of its own on ${task.branch}. Move it away, or finish the task that uses it, then start again`);
+  };
+  if (!listed) refuse(`is not a worktree of ${task.repo}`);
+  if (branch !== task.branch) refuse(branch ? `has branch ${branch} checked out, not ${task.branch}` : `has a detached HEAD, not branch ${task.branch}`);
+}
+
+/**
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
 function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
   if (existsSync(p.worktree)) {
+    // A worker works only in its own worktree: never in whatever else sits at its path.
+    if (p.role === 'worker') checkWorkerWorktree(task, p.worktree);
     // Present before this launch. A record from an earlier launch stands.
     run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
     return;

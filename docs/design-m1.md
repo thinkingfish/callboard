@@ -261,7 +261,12 @@ no bridge, and no thread.
   the other roles. A worker always gets a worktree of its own at
   `<repo>/.callboard-worktrees/<branch>-worker`, on the task branch; it
   never reuses a checkout that already has the branch, so launching is
-  blocked if one does. There is no task column or flag: a planned worker
+  blocked if one does. Something already at that path is used only if it
+  is a worktree of the task's repo with the task branch checked out, as an
+  earlier launch of the worker leaves it. Anything else, such as another
+  task's worktree (`chore/x` and `chore-x` map to the same path), a
+  checkout on another branch, or a plain directory, blocks the launch and
+  says what is there. There is no task column or flag: a planned worker
   is what makes a task solo. Re-planning with a template of the other
   shape replaces the planned roles while no session has started, and is
   refused once any has (an external session counts). Derived tasks are
