@@ -1,0 +1,367 @@
+// callboard close: the developer says a task is done (or abandoned). Callboard
+// records the outcome, ends the sessions it launched for the task by typing
+// /exit the way it delivers a prompt, and removes the worktrees it created
+// when that loses nothing. External sessions are never touched.
+import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { readSpool } from './spool.ts';
+import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { deliverable, taskSnapshot, type Ctx } from './engine.ts';
+import type { Prediction } from './core/predict.ts';
+import { repoRoot } from './launch.ts';
+import { ackedAt } from './view.ts';
+import { composerDraft } from './adapters/tmux.ts';
+
+export const CLOSE_GRACE_SETTING = 'close_grace_s';
+
+export function closeGrace(db: DB): number {
+  return Number(getSetting(db, CLOSE_GRACE_SETTING, '15'));
+}
+
+export interface CloseOpts {
+  abandon?: boolean;
+  reason?: string;
+  force?: boolean;
+}
+
+const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** A participant Callboard launched, with the session its latest launch names. */
+interface Launched {
+  p: ParticipantRow;
+  launch: LaunchRow;
+}
+
+function launchedParticipants(db: DB, task: TaskRow): Launched[] {
+  const out: Launched[] = [];
+  for (const p of q.participantsOf(db, task.id)) {
+    if (p.status === 'external') continue;
+    const launch = q.latestLaunch(db, p.id);
+    if (launch) out.push({ p, launch });
+  }
+  return out;
+}
+
+/** What the session named by a launch is now: gone, someone else's, exited, or live. */
+function sessionState(c: Ctx, l: Launched): 'gone' | 'foreign' | 'dead' | 'live' {
+  if (!l.launch.adapter_ref) return 'gone';
+  const info = c.adapter.inspect(l.launch.adapter_ref);
+  if (!info) return 'gone';
+  if (info.launchId !== l.launch.id) return 'foreign';
+  return info.alive ? 'live' : 'dead';
+}
+
+/**
+ * Every reason the close cannot go ahead. Nothing has changed when this
+ * returns a refusal. A closed task can be closed again, to finish shutting
+ * down what an earlier close left running; its outcome is not re-recorded.
+ */
+export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
+  const out: string[] = [];
+  if (!task.closed_at) {
+    let p: Prediction | null = null;
+    try {
+      p = taskSnapshot(c, task).prediction;
+    } catch (e) {
+      // Without a readable thread, only an abandon can close the task.
+      if (!o.abandon) out.push(`${task.id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
+    }
+    if (o.abandon) {
+      if (!o.reason?.trim()) out.push(`${task.id}: --abandon needs --reason "<text>"`);
+      if (p?.next === 'converged') out.push(`${task.id} converged at round ${p.round.n}; close it without --abandon`);
+    } else if (p && p.next !== 'converged') {
+      out.push(`${task.id} has not converged; to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
+    }
+  }
+  if (o.force) return out;
+  for (const l of launchedParticipants(c.db, task)) {
+    if (sessionState(c, l) !== 'live') continue;
+    const d = deliverable(c, l.p);
+    if (!d.ok) {
+      out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${d.why}. Callboard types /exit only into a session it would deliver to. ` +
+        `Finish in ${c.adapter.attachCommand(l.launch.adapter_ref)} and close again, or pass --force to kill the session.`);
+    }
+  }
+  return out;
+}
+
+/** A SessionEnd hook event for this launch at or after `since`, ingested or still in the spool. */
+function sessionEndAt(db: DB, launchId: number, since: string): string | null {
+  const row = one<{ at: string }>(db, "SELECT at FROM hook_events WHERE launch_id = ? AND event = 'SessionEnd' AND at >= ? ORDER BY at LIMIT 1", launchId, since);
+  if (row) return row.at;
+  // Read only: the watcher, if one runs, ingests and removes these.
+  for (const { data } of readSpool()) {
+    if (data['kind'] === 'hook' && data['event'] === 'SessionEnd' && Number(data['launch']) === launchId && String(data['at'] ?? '') >= since) {
+      return String(data['at']);
+    }
+  }
+  return null;
+}
+
+export interface SessionOutcome {
+  participant: string;
+  ended: boolean;
+  line: string;
+}
+
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+/** Ends one launched session: /exit, wait for the harness to exit, then kill the tmux session. */
+function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOutcome {
+  const { p, launch } = l;
+  const ref = launch.adapter_ref;
+  const who = `${p.id} (${p.agent_name}, ${p.harness}, ${ref})`;
+  const state = sessionState(c, l);
+  const ended = (how: string): SessionOutcome => {
+    tx(c.db, () => {
+      // A launch that already failed or was superseded keeps its own record.
+      run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ? AND status NOT IN ('failed', 'superseded')", how, now(), launch.id);
+      run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+      logEvent(c.db, 'session-ended', `L${launch.id} ${p.role} ${p.harness} ${ref}: ${how}`, { task: p.task_id, participant: p.id });
+    });
+    return { participant: p.id, ended: true, line: `${who}: ${how}` };
+  };
+
+  if (state === 'gone') return ended('no session left to end');
+  if (state === 'foreign') {
+    // A session by that name carries another launch: never touch it.
+    const how = `the session named ${ref} carries another launch; left alone`;
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}` };
+  }
+  if (state === 'dead') {
+    c.adapter.kill(ref);
+    return ended('the harness had already exited; tmux session killed');
+  }
+
+  // Re-checked here: the session may have changed since the refusal pass.
+  const d = deliverable(c, p);
+  if (!d.ok) {
+    if (o.force) {
+      c.adapter.kill(ref);
+      return ended(`killed with --force without /exit (${d.why})`);
+    }
+    const how = `not ended: ${d.why}; left running`;
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}` };
+  }
+
+  const since = now();
+  const t0 = Date.now();
+  const res = c.adapter.deliver(ref, '/exit');
+  if (!res.accepted) {
+    if (o.force) {
+      c.adapter.kill(ref);
+      return ended(`/exit could not be typed (${res.detail}); killed with --force`);
+    }
+    const how = `/exit could not be typed (${res.detail}); left running`;
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}` };
+  }
+
+  let hookAt: number | null = null;
+  let deadAt: number | null = null;
+  let exitStatus: number | null = null;
+  const deadline = t0 + grace * 1000;
+  for (;;) {
+    const info = c.adapter.inspect(ref);
+    if (!info || info.launchId !== launch.id || !info.alive) {
+      deadAt = Date.now();
+      exitStatus = info?.exitStatus ?? null;
+      break;
+    }
+    if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = Date.now();
+    // After SessionEnd, give the process a moment to finish exiting on its own.
+    if (hookAt !== null && Date.now() - hookAt > 2000) break;
+    if (Date.now() > deadline) break;
+    sleepMs(200);
+  }
+  if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = deadAt ?? Date.now();
+
+  if (hookAt === null && deadAt === null) {
+    const after = c.adapter.inspect(ref);
+    const draft = after ? composerDraft(after.rawScreen) : null;
+    const stuck = draft && /\/exit/.test(draft) ? '; /exit is sitting unsubmitted in the input box' : '';
+    if (o.force) {
+      c.adapter.kill(ref);
+      return ended(`/exit typed; no exit within ${grace}s${stuck}; killed with --force`);
+    }
+    const how = `/exit typed; no exit within ${grace}s${stuck}; left running`;
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}. Close it in ${c.adapter.attachCommand(ref)}, or: callboard close ${p.task_id} --force` };
+  }
+  const parts = ['/exit typed'];
+  if (hookAt !== null) parts.push(`SessionEnd hook after ${secs(hookAt - t0)}`);
+  if (deadAt !== null) parts.push(`pane dead after ${secs(deadAt - t0)}${exitStatus !== null ? ` (exit status ${exitStatus})` : ''}`);
+  else parts.push('pane still alive 2s after SessionEnd');
+  c.adapter.kill(ref);
+  parts.push('tmux session killed');
+  return ended(parts.join('; '));
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function gitOk(cwd: string, args: string[]): boolean {
+  try {
+    git(cwd, args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the participant's worktree can go without losing anything, and why.
+ * It must be one Callboard created under <repo>/.callboard-worktrees/, be
+ * clean, and its checked-out commit must be in the task branch's upstream or
+ * merged into the task's base.
+ */
+export function worktreeVerdict(task: TaskRow, p: ParticipantRow): { remove: boolean; why: string } {
+  const root = repoRoot(task.repo);
+  const dir = join(root, '.callboard-worktrees');
+  if (!existsSync(p.worktree)) return { remove: false, why: 'already gone' };
+  const real = realpathSync(p.worktree);
+  if (!existsSync(dir) || !real.startsWith(realpathSync(dir) + '/')) return { remove: false, why: `not under ${dir}/` };
+  // Before Callboard kept track (NULL), a worktree at the exact path it plans counts as its own.
+  const conventional = join(dir, `${task.branch.replaceAll('/', '-')}-${p.role}`);
+  if (p.worktree_created === 0) return { remove: false, why: 'it existed before Callboard launched the session' };
+  if (p.worktree_created === null && p.worktree !== conventional) return { remove: false, why: 'not recorded as created by Callboard' };
+  const listed = git(root, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
+  const idx = listed.findIndex((w) => existsSync(w) && realpathSync(w) === real);
+  if (idx < 0) return { remove: false, why: 'git does not list it as a worktree' };
+  if (idx === 0) return { remove: false, why: 'it is the main checkout' };
+  const dirty = git(real, ['status', '--porcelain', '--untracked-files=all']);
+  if (dirty) {
+    const n = dirty.split('\n').length;
+    return { remove: false, why: `${n} uncommitted or untracked path${n === 1 ? '' : 's'} (git -C ${real} status)` };
+  }
+  const head = git(real, ['rev-parse', 'HEAD']);
+  const short = head.slice(0, 10);
+  let upstream: string | null = null;
+  try {
+    upstream = git(root, ['rev-parse', '--abbrev-ref', '--verify', '--quiet', `${task.branch}@{upstream}`]);
+  } catch {
+    upstream = null;
+  }
+  if (upstream && gitOk(root, ['merge-base', '--is-ancestor', head, upstream])) return { remove: true, why: `clean; ${short} is pushed (${upstream} contains it)` };
+  const baseOk = gitOk(root, ['rev-parse', '--verify', '--quiet', `${task.base}^{commit}`]);
+  if (baseOk && gitOk(root, ['merge-base', '--is-ancestor', head, task.base])) return { remove: true, why: `clean; ${short} is merged into ${task.base}` };
+  return {
+    remove: false,
+    why: `${short} is not pushed (${upstream ? `${upstream} does not contain it` : `${task.branch} has no upstream`}) and not merged into ${baseOk ? task.base : `${task.base} (no such ref)`}`,
+  };
+}
+
+export interface CloseResult {
+  refused: string[];
+  lines: string[];
+  /** Sessions left running; the close is complete when this is empty. */
+  leftRunning: string[];
+}
+
+/** Records the close (first time only), ends launched sessions, and removes worktrees that lose nothing. */
+export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
+  const refused = closeRefusals(c, task, o);
+  if (refused.length) return { refused, lines: [], leftRunning: [] };
+  const lines: string[] = [];
+  if (!task.closed_at) {
+    let pred: Prediction | null = null;
+    try {
+      pred = taskSnapshot(c, task).prediction;
+    } catch {
+      pred = null; // Only an abandon gets here without a readable thread.
+    }
+    const outcome = o.abandon ? 'abandoned' : 'converged';
+    tx(c.db, () => {
+      run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
+      // Closing a converged task acknowledges it.
+      if (pred?.next === 'converged' && !ackedAt(c.db, task.id, pred.round.n)) {
+        run(c.db, 'INSERT INTO acks (task_id, round, commit_sha, at) VALUES (?, ?, ?, ?)', task.id, pred.round.n, pred.round.commit, now());
+        logEvent(c.db, 'ack', `acknowledged by callboard close at round ${pred.round.n} (${pred.round.commit.slice(0, 10)})`, { task: task.id });
+      }
+      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'task closed' WHERE task_id = ? AND status IN ('pending', 'uncertain')", task.id).changes;
+      logEvent(c.db, 'close', `closed as ${outcome}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}${cancelled ? `; ${cancelled} pending handoff(s) cancelled` : ''}`, { task: task.id });
+    });
+    lines.push(`${task.id} closed as ${outcome}${pred?.next === 'converged' ? ` (round ${pred.round.n} acknowledged)` : ''}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}`);
+  } else {
+    lines.push(`${task.id} was closed as ${task.outcome} at ${task.closed_at}; finishing its shutdown`);
+  }
+
+  for (const p of q.participantsOf(c.db, task.id)) {
+    if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session recorded with callboard assign; it is yours to close, and its worktree is left alone`);
+  }
+  const grace = closeGrace(c.db);
+  const leftRunning: string[] = [];
+  const endedIds = new Set<string>();
+  for (const l of launchedParticipants(c.db, task)) {
+    if (l.p.status === 'ended') {
+      endedIds.add(l.p.id);
+      continue;
+    }
+    const r = endSession(c, l, o, grace);
+    lines.push(r.line);
+    if (r.ended) endedIds.add(r.participant);
+    else leftRunning.push(r.participant);
+  }
+  for (const p of q.participantsOf(c.db, task.id)) {
+    if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
+    if (!endedIds.has(p.id)) {
+      lines.push(`worktree ${p.worktree}: kept; ${p.id}'s session was not ended`);
+      continue;
+    }
+    let v: { remove: boolean; why: string };
+    try {
+      v = worktreeVerdict(task, p);
+    } catch (e) {
+      v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
+    }
+    if (v.why === 'already gone') continue;
+    if (v.remove) {
+      try {
+        git(repoRoot(task.repo), ['worktree', 'remove', p.worktree]);
+      } catch (e) {
+        v = { remove: false, why: `git worktree remove failed: ${((e as { stderr?: string }).stderr ?? (e as Error).message).trim().split('\n')[0]}` };
+      }
+    }
+    const line = v.remove ? `removed (${v.why})` : `kept; ${v.why}`;
+    logEvent(c.db, v.remove ? 'worktree-removed' : 'worktree-kept', `${p.worktree}: ${line}`, { task: task.id, participant: p.id });
+    lines.push(`worktree ${p.worktree}: ${line}`);
+  }
+  if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
+  return { refused: [], lines, leftRunning };
+}
+
+/** Makes a closed task active again. Sessions start fresh with callboard start. */
+export function reopenTask(db: DB, task: TaskRow): string[] {
+  if (!task.closed_at) throw new Error(`${task.id} is not closed`);
+  const planned: string[] = [];
+  tx(db, () => {
+    run(db, 'UPDATE tasks SET closed_at = NULL, outcome = NULL, close_reason = NULL WHERE id = ?', task.id);
+    for (const p of all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND status = 'ended'", task.id)) {
+      run(db, "UPDATE participants SET status = 'planned', state = 'unknown' WHERE id = ?", p.id);
+      planned.push(p.id);
+    }
+    logEvent(db, 'reopen', `reopened by the developer (was closed as ${task.outcome} at ${task.closed_at})`, { task: task.id });
+  });
+  return [
+    `${task.id} reopened`,
+    planned.length ? `${planned.join(', ')} planned again; start fresh sessions with: callboard start ${task.id}` : 'no ended sessions to plan again',
+  ];
+}
+
+/** Sessions of closed tasks that a close left running, for attention. */
+export function leftoverSessions(c: Ctx): { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] {
+  const out: { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] = [];
+  for (const task of all<TaskRow>(c.db, 'SELECT * FROM tasks WHERE closed_at IS NOT NULL ORDER BY closed_at')) {
+    for (const l of launchedParticipants(c.db, task)) {
+      if (l.p.status === 'ended') continue;
+      const s = sessionState(c, l);
+      if (s === 'live' || s === 'dead') out.push({ task, ...l, exited: s === 'dead' });
+    }
+  }
+  return out;
+}

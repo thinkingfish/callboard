@@ -77,7 +77,8 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   const briefing = `${launchNonce(spec.launchId)}\n${spec.briefing}`;
 
   if (spec.harness === 'claude') {
-    const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification', 'Stop'];
+    // SessionEnd tells callboard close that /exit worked.
+    const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification', 'Stop', 'SessionEnd'];
     const hooks: Record<string, unknown> = {};
     for (const e of events) {
       hooks[e] = [{ hooks: [{ type: 'command', command: hook('claude').map(shq).join(' ') }] }];

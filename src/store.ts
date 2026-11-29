@@ -32,6 +32,9 @@ export interface TaskRow {
   cap: number | null;
   derived_from: string | null;
   created_at: string;
+  closed_at: string | null;
+  outcome: 'converged' | 'abandoned' | null;
+  close_reason: string | null;
 }
 
 export interface DerivationRow {
@@ -75,6 +78,7 @@ export interface ParticipantRow {
   typed_at: string | null;
   typed_hook: string | null;
   released_at: string | null;
+  worktree_created: number | null;
 }
 
 export interface LaunchRow {
