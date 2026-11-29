@@ -11,6 +11,11 @@
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
+//   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
+//                       does not exit, for the close-grace timeout)
+// /exit or /quit, as callboard close types it, emits SessionEnd and exits 0,
+// as Claude Code does; like a real slash command it is not a prompt, so it
+// emits no UserPromptSubmit.
 // A prompt arrives either as a bracketed paste (how Callboard delivers) or as
 // keystrokes ending in Enter (how the developer types; see typeInto in
 // test/helpers.ts). Both emit UserPromptSubmit with the prompt, so a typed
@@ -122,7 +127,19 @@ async function act(rule: Rule, prompt: string): Promise<void> {
   }
 }
 
+function onExit(cmd: string): void {
+  if (existsSync(roleFile('ignore-exit'))) {
+    log.push(`(${cmd} ignored)`);
+    draw('❯ ');
+    return;
+  }
+  hook('SessionEnd', { reason: 'prompt_input_exit' });
+  process.stdout.write('\nbye\n');
+  process.exit(0);
+}
+
 async function onPrompt(prompt: string): Promise<void> {
+  if (/^\/(exit|quit)$/.test(prompt.trim())) return onExit(prompt.trim());
   busy = true;
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
   hook('UserPromptSubmit', { prompt });
