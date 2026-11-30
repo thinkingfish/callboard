@@ -981,3 +981,46 @@ test('Enter opens a task: its predictions in order with what happened next; y, n
   assert.equal(p.run('S.level'), 0);
   assert.equal(p.run('S.focus'), 1);
 });
+
+test('j, k, and s keep the prediction in focus in view in a timeline longer than its pane', async () => {
+  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: Array.from({ length: 20 }, (_, i) => predItem(i + 1)) });
+  const shown: string[] = [];
+  const proto = El.prototype as unknown as { scrollIntoView?: () => void };
+  proto.scrollIntoView = function (this: El) { if (this.className.split(' ').includes('pick')) shown.push(this.dataset['pred']!); };
+  try {
+    p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+    await settle(); await settle();
+    assert.equal(shown.at(-1), '1', 'opening a task shows the first one to judge');
+    for (let i = 0; i < 15; i++) p.run("key('j');");
+    assert.equal(p.run('S.sh.pick'), 16);
+    assert.equal(shown.at(-1), '16');
+    p.run("key('k');");
+    assert.equal(shown.at(-1), '15');
+    p.run("key('s');");
+    assert.equal(shown.at(-1), '16');
+    // A board push re-reads the timeline but leaves where you are reading alone.
+    const n = shown.length;
+    p.run('applyBoard(B);');
+    await settle(); await settle();
+    assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2);
+    assert.equal(shown.length, n);
+  } finally {
+    delete proto.scrollIntoView;
+  }
+});
+
+test('a background refresh of the timeline waits while you select text in it', async () => {
+  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: [predItem(1), predItem(2)] });
+  p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+  await settle(); await settle();
+  const before = p.panes();
+  const body = before[0]!.querySelector('.pane-body');
+  Object.assign(p.selection, { isCollapsed: false, anchorNode: body, focusNode: body });
+  p.run('applyBoard(B);');
+  await settle(); await settle();
+  assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2, 'the timeline was read again');
+  assert.deepEqual(p.panes(), before, 'but the pane keeps its text, and the selection');
+  p.selection.isCollapsed = true;
+  p.doc.fire('selectionchange');
+  assert.notEqual(p.panes()[0], before[0], 'the redraw that waited runs once the selection clears');
+});

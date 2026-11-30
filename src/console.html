@@ -1057,7 +1057,18 @@ function placePick() {
   S.sh.pick = i >= 0 ? items[i].id : null;
 }
 
-async function loadShadow() {
+/** Scrolls the prediction in focus into view: after you open a task, move, mark, or undo, never on a background refresh. */
+function revealPick() {
+  const pick = $('panes').querySelector('.pick');
+  if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * Reads the open task's predictions again. background: a board push, not
+ * something you did. It then keeps where you were reading, and while you
+ * select text in the pane it waits, as a board redraw does (holds).
+ */
+async function loadShadow(background) {
   const id = S.sh.task;
   if (!id) return;
   let j;
@@ -1068,14 +1079,21 @@ async function loadShadow() {
     j = { ok: false, error: e.message };
   }
   if (S.sh.task !== id || S.mode !== 'shadow' || S.level !== 1) return;
-  if (!j.ok) say(`E: cannot read ${id}'s predictions: ${j.error}`, 'bad');
-  else {
+  if (!j.ok) {
+    if (!background) say(`E: cannot read ${id}'s predictions: ${j.error}`, 'bad');
+  } else {
     SH = j.shadow;
     placePick();
   }
+  if (background) {
+    renderTabs();
+    if (holds($('panes'))) heldBoard = true;
+    else renderPanes();
+    renderStatus();
+    return;
+  }
   render();
-  const pick = document.querySelector('.pick');
-  if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
+  revealPick();
 }
 
 const picked = () => (SH ? SH.items.find((x) => x.id === S.sh.pick) || null : null);
@@ -1149,7 +1167,7 @@ function shadowKey(k) {
       const last = items.filter((y) => y.mark && y.markedAt).sort((p, q) => (p.markedAt < q.markedAt ? 1 : p.markedAt > q.markedAt ? -1 : q.id - p.id))[0];
       if (!last) { say('no mark to undo in this task', 'dim'); return true; }
       S.sh.focusId = last.id;
-      runAction('shadow', ['unmark', `P${last.id}`]).then(loadShadow);
+      runAction('shadow', ['unmark', `P${last.id}`]).then(() => loadShadow());
       return true;
     }
     default:
@@ -2039,6 +2057,7 @@ function key(k) {
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
   if (S.mode === 'shadow' && S.level === 1 && $('help').hidden && shadowKey(k)) {
     render();
+    revealPick();
     const note = document.querySelector('.shadow-note');
     if (note) note.focus();
     return;
@@ -2256,7 +2275,7 @@ function applyBoard(board) {
   if (open.length !== P.open.length) { P.open = open; savePrefs(); }
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The open task's predictions may have changed: a new one, or a mark made elsewhere.
-  if (S.mode === 'shadow' && S.level === 1) loadShadow();
+  if (S.mode === 'shadow' && S.level === 1) loadShadow(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
   renderTabs();
