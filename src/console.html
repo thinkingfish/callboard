@@ -164,12 +164,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 <body>
 <div class="app" id="app">
   <div class="banner" id="banner" role="alert" hidden></div>
-  <div class="tabline" role="tablist" aria-label="Mode">
-    <button class="tab" role="tab" data-mode="streams">workstreams</button>
-    <button class="tab" role="tab" data-mode="attention">attention</button>
-    <button class="tab" role="tab" data-mode="repos">repositories</button>
-    <button class="tab" role="tab" data-mode="shadow">shadow</button>
-    <button class="tab" role="tab" data-mode="delegated">delegated</button>
+  <div class="tabline" id="tabs" role="tablist" aria-label="Mode">
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
@@ -201,13 +196,13 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: workstreams → attention → repositories → shadow → delegated. :1 to :5 jump to one.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → shadow</span>. <span id="help-jump">:1 to :5</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
-    <h2 style="margin-top:12px">Judging predictions (:4 shadow, then Enter on a task)</h2>
+    <h2 style="margin-top:12px">Judging predictions (<span class="vk" data-view="shadow">:5</span> shadow, then Enter on a task)</h2>
     <table>
       <tr><td>y</td><td>Callboard predicted right: that party acted next, under that account.</td></tr>
       <tr><td>n</td><td>It predicted wrong: press the number of the reason, then type a note (optional, except for other) and press Enter. Esc cancels.</td></tr>
@@ -220,11 +215,11 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     </table>
     <h2 style="margin-top:12px">Commands</h2>
     <table>
-      <tr><td>:1 :streams</td><td>All workstreams side by side (also :ws).</td></tr>
-      <tr><td>:2 :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td>:3 :repos</td><td>All repositories side by side (also :r).</td></tr>
-      <tr><td>:5 :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
-      <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
+      <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
+      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td><span class="vk" data-view="shadow">:5</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -252,7 +247,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
-/* @layout: the console puts layoutPanes and SESSION_COLS here */
+/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */
 
 let B = null;
 const S = {
@@ -268,15 +263,7 @@ const S = {
 /** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
 let SH = null;
 
-/** The views, numbered in this order on the tabs and by :1, :2, and so on. A new view goes at the end. */
-const VIEWS = [
-  { mode: 'streams', label: 'workstreams' },
-  { mode: 'attention', label: 'attention' },
-  { mode: 'repos', label: 'repositories' },
-  { mode: 'shadow', label: 'shadow' },
-  { mode: 'delegated', label: 'delegated' },
-];
-/** The number of a view on the tabs, for text that sends you there: ":5". */
+/** The number of a view on the tabs, for text that sends you there: ":5". Text names a view through this, never by its number. */
 const viewKey = (mode) => `:${VIEWS.findIndex((v) => v.mode === mode) + 1}`;
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
@@ -1503,7 +1490,7 @@ function tabLabel(mode) {
 }
 
 function renderTabs() {
-  for (const t of document.querySelectorAll('.tab')) {
+  for (const t of TABS) {
     t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
     const l = tabLabel(t.dataset.mode);
     t.textContent = l.text;
@@ -1565,7 +1552,7 @@ function renderCmd() {
   const kids = [];
   if (S.confirm) kids.push(h('span', { class: 'hold' }, `${S.confirm.text} (y/n)`));
   else if (S.msg) kids.push(h('span', { class: S.tone }, S.msg));
-  else kids.push(h('span', { class: 'dim' }, 'try :2 for attention, :4 for shadow, :e <task> · ? for keys'));
+  else kids.push(h('span', { class: 'dim' }, `try ${viewKey('attention')} for attention, ${viewKey('shadow')} for shadow, :e <task> · ? for keys`));
   if (S.out) kids.push(h('pre', null, S.out));
   el.replaceChildren(...kids);
 }
@@ -2085,7 +2072,7 @@ function runCommand(line) {
     case 'take': {
       const i = focusedItem();
       const ref = args[0] || (S.mode === 'delegated' && i && i.takeRef) || null;
-      if (!ref) return say('E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (:5)', 'bad');
+      if (!ref) return say(`E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (${viewKey('delegated')})`, 'bad');
       return runAction('take', [ref]);
     }
     case 'release': {
@@ -2242,9 +2229,14 @@ $('panes').addEventListener('click', (e) => {
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
-for (const t of document.querySelectorAll('.tab')) {
-  t.addEventListener('click', () => { S.mode = t.dataset.mode; S.level = 0; S.focus = 0; S.only = false; say(''); render(); });
-}
+/** The tabs, one per view in the order of VIEWS, before the crumbs. */
+const TABS = VIEWS.map((v) => h('button', { class: 'tab', role: 'tab', data: { mode: v.mode },
+  onclick: () => { S.mode = v.mode; S.level = 0; S.focus = 0; S.only = false; say(''); render(); } }, v.label));
+for (const t of TABS) $('tabs').insertBefore(t, $('crumbs'));
+// The help names each view by its number on the tabs.
+for (const el of document.querySelectorAll('.vk')) el.textContent = viewKey(el.dataset.view);
+$('help-cycle').textContent = VIEWS.map((v) => v.label).join(' → ');
+$('help-jump').textContent = `:1 to :${VIEWS.length}`;
 
 // ---------------------------------------------------------------- live data
 

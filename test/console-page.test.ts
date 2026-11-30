@@ -38,6 +38,11 @@ class El extends Node {
     this.children = [];
     this.append(...kids);
   }
+  insertBefore(k: El, before: El | null): void {
+    this.append(k);
+    const at = before ? this.children.indexOf(before) : -1;
+    if (at >= 0) this.children.splice(at, 0, this.children.pop()!);
+  }
   after(): void {}
   remove(): void {}
   setAttribute(k: string, v: string): void { this.attrs[k] = String(v); }
@@ -860,23 +865,25 @@ test(':1 to :5 open the numbered views, Tab cycles through all five, and bare di
   p.run("runCommand(':2');");
   assert.equal(p.run('S.mode'), 'attention');
   p.run("runCommand(':3');");
-  assert.equal(p.run('S.mode'), 'repos');
+  assert.equal(p.run('S.mode'), 'delegated');
   p.run("runCommand(':4');");
+  assert.equal(p.run('S.mode'), 'repos');
+  p.run("runCommand(':5');");
   assert.equal(p.run('S.mode'), 'shadow');
   assert.equal(p.run('S.msg'), 'No predictions to judge.');
   p.run("render();");
   assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\.$/);
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
-  p.run("runCommand(':5');");
-  assert.equal(p.run('S.mode'), 'delegated');
-  p.run("runCommand(':1');");
   p.run("runCommand(':6');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :5 open a view: 1 workstreams, 2 attention, 3 repositories, 4 shadow, 5 delegated/);
-  // Tab: workstreams → attention → repositories → shadow → delegated → workstreams.
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :5 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 shadow/);
+  // Tab: workstreams → attention → delegated → repositories → shadow → workstreams.
   const seen = [];
   for (let i = 0; i < 5; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'repos', 'shadow', 'delegated', 'streams']);
+  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'shadow', 'streams']);
+  // The tabs are in the same order, and the help names each view by its number.
+  assert.deepEqual(p.byId('tabs').children.slice(0, 5).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 shadow']);
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → shadow');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -988,7 +995,7 @@ test('Enter opens a task: its predictions in order with what happened next; y, n
     ],
   };
   const p = withShadow(detail);
-  p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+  p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
   await settle(); await settle();
   assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')), ['/api/shadow?task=demo.1']);
   assert.equal(p.run('S.level'), 1);
@@ -1069,7 +1076,7 @@ test('j, k, and s keep the prediction in focus in view in a timeline longer than
   const proto = El.prototype as unknown as { scrollIntoView?: () => void };
   proto.scrollIntoView = function (this: El) { if (this.className.split(' ').includes('pick')) shown.push(this.dataset['pred']!); };
   try {
-    p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+    p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
     await settle(); await settle();
     assert.equal(shown.at(-1), '1', 'opening a task shows the first one to judge');
     for (let i = 0; i < 15; i++) p.run("key('j');");
@@ -1092,7 +1099,7 @@ test('j, k, and s keep the prediction in focus in view in a timeline longer than
 
 test('a background refresh of the timeline waits while you select text in it', async () => {
   const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: [predItem(1), predItem(2)] });
-  p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+  p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
   await settle(); await settle();
   const before = p.panes();
   const body = before[0]!.querySelector('.pane-body');
@@ -1131,7 +1138,7 @@ test('attention keeps one line for delegated items, which opens the delegated vi
   const p = withDelegated();
   p.run("runCommand(':attention'); render();");
   const titles = String(p.run('panesNow().map((x) => x.title).join("|")'));
-  assert.equal(titles, '[converged] demo.2|2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :5', 'your item, then the one line');
+  assert.equal(titles, '[converged] demo.2|2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :3', 'your item, then the one line');
   p.run("S.focus = 1; key('Enter');");
   assert.equal(p.run('S.mode'), 'delegated');
   p.run("runCommand(':attention'); S.focus = 1; key('a');");
@@ -1140,7 +1147,7 @@ test('attention keeps one line for delegated items, which opens the delegated vi
 
 test('the delegated view lists each held item grouped by delegate, and its tab counts them with a sign when one comes back soon', () => {
   const p = withDelegated();
-  p.run("runCommand(':5'); render();");
+  p.run("runCommand(':3'); render();");
   assert.equal(p.run('S.mode'), 'delegated');
   assert.match(String(p.run('S.msg')), /^3 items your delegates hold, 1 coming back to you soon/);
   assert.equal(String(p.run('panesNow().map((x) => x.title + " " + x.tag).join("|")')),
@@ -1149,14 +1156,14 @@ test('the delegated view lists each held item grouped by delegate, and its tab c
   assert.match(text, /drafting the PR body/);
   assert.match(text, /codex-lead has posted no status yet/);
   assert.match(text, /in 3 min, unless codex-lead posts a status \(soon\)/);
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '5 delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '3 delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
   p.run('B.counts.nearStale = 0;');
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '5 delegated (3)', title: '' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '3 delegated (3)', title: '' });
 });
 
 test('a on a delegated item shows its notes and the command it would run; :take takes it back', () => {
   const p = withDelegated();
-  p.run("runCommand(':5'); S.focus = 1; key('a');");
+  p.run("runCommand(':delegated'); S.focus = 1; key('a');");
   assert.equal(p.run('S.msg'), 'lead would run: callboard ack demo.1 --as lead · to take it back: :take demo.1');
   assert.equal(p.run('S.out'), 'lead\'s latest statuses on demo.1, newest first:\n  "drafting the PR body" (1m ago)\n  "reading the thread" (9m ago)');
   assert.equal(p.sent.length, 0, 'a only shows');

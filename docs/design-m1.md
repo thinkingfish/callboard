@@ -934,14 +934,14 @@ it. Any other hold stays the developer's to release. Callboard keeps
 when each hold began (`participants.hold_since`), since `typed_at` moves
 to the latest prompt typed.
 
-**The console** has a `delegated` view (`:5`): one pane per item a
+**The console** has a `delegated` view (`:3`): one pane per item a
 delegate holds, grouped by delegate, with its kind, task, delegate, the
 delegate's latest status and its age, and the minutes until it comes
 back to the developer. The tab's title counts the items, with ⚠ while one
 is near going stale. `a` on an item shows the delegate's latest notes
 (up to three) and the command it would run; `:take` takes it back. The
 attention view ends with one pane carrying the summary line, "4
-delegated to claude-lead: see :5", which `Enter` or `a` opens. A task's
+delegated to claude-lead: see :3", which `Enter` or `a` opens. A task's
 pane shows its delegates, and its thread shows each note and each
 delegated action.
 
@@ -996,7 +996,7 @@ You judge a prediction by what happened next in its exchange, so you
 review one exchange at a time, in order. `callboard shadow review` groups
 its cards by task, oldest task first, under a heading that names the task
 and whether its workstream has delivery on; `--task T` (or the task as an
-argument) reviews one. The console's shadow view (`:4`, below) does the
+argument) reviews one. The console's shadow view (`:5`, below) does the
 same with keys.
 
 Each card shows the evidence and a suggested mark, both from one pure
@@ -1432,8 +1432,13 @@ line that `status` or `attention` also prints comes from their code
 test checks that it does not.
 
 **Modes and levels.** Five views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 repositories`, `4 shadow`, `5 delegated`), opened with
-`:1` to `:5` and cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
+`2 attention`, `3 delegated`, `4 repositories`, `5 shadow`), opened with
+`:1` to `:5` and cycled with `Tab`. Delegated sits next to attention, the
+list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
+`src/core/views.ts`: the server puts it into the page, which builds its
+tabs from it, and every text that sends the developer to a view, in the
+page or in the CLI's usage, names the view through `viewKey`, so a
+reorder cannot leave a wrong number behind. Bare `1`–`9` still
 move focus between panes:
 
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
@@ -1445,6 +1450,10 @@ move focus between panes:
 - *Attention*: one pane per item of the developer's, idle turns
   included, then one pane for the items delegates hold, which opens the
   delegated view. `Enter` opens the item's task.
+- *Delegated*: one pane per item a delegate holds, grouped by delegate
+  ("Delegations" above). `Enter` opens the item's task, `a` shows the
+  delegate's notes and the command it would run, and `:take` takes the
+  item back.
 - *Repositories*: one pane per repository Callboard works in. Each shows
   the open tasks in it across initiatives, with branch, state, and
   template; the worktrees under `.callboard-worktrees/`, with the session each
@@ -1473,10 +1482,6 @@ move focus between panes:
   After each mark, focus moves to the next prediction to judge. A mark
   runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
   console's action list, so agents cannot send one.
-- *Delegated*: one pane per item a delegate holds, grouped by delegate
-  ("Delegations" above). `Enter` opens the item's task, `a` shows the
-  delegate's notes and the command it would run, and `:take` takes the
-  item back.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1493,7 +1498,7 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
 Command mode (`:`): `:1` to `:5`, `:streams` (`:ws`), `:attention`
-(`:att`), `:repos` (`:r`), `:shadow`, `:delegated` (`:del`), `:e <workstream|task|repository>` with Tab completion, `:only`,
+(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:shadow`, `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,

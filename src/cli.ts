@@ -29,6 +29,7 @@ import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIME
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
+import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
@@ -193,8 +194,8 @@ Preferences (the developer's settings; agents never set them)
 Views
   status [--all] [--client C]           every initiative and participant
   console [--port N] [--client C] [--new-token]
-                                        a web console on 127.0.0.1: workstreams, attention, repositories,
-                                        shadow predictions, and delegated items.
+                                        a web console on 127.0.0.1: workstreams, attention, delegated items,
+                                        repositories, and shadow predictions.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
@@ -225,7 +226,7 @@ Views
                                         that answer it. Only predictions made while delivery was
                                         off, so you can trust them before you turn it on; --all
                                         adds those made while it was on; --marked revisits marked
-                                        ones. The console's shadow view (:4) does the same
+                                        ones. The console's shadow view (${viewKey('shadow')}) does the same
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]     every prediction's tally and the wrong ones, whatever

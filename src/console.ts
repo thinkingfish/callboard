@@ -27,6 +27,7 @@ import { nowIso, nowMs } from './clock.ts';
 import { callboardBin, callboardHome, dbPath } from './paths.ts';
 import { SESSION_COLS, TmuxAdapter } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
+import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
@@ -37,8 +38,8 @@ import { type ParticipantRow, one, q } from './store.ts';
 
 export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
-/** Where the page's script takes the shared pane geometry (src/core/layout.ts). */
-const LAYOUT_MARK = '/* @layout: the console puts layoutPanes and SESSION_COLS here */';
+/** Where the page's script takes the shared pane geometry (src/core/layout.ts) and its views (src/core/views.ts). */
+const LAYOUT_MARK = '/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */';
 
 /**
  * The page as served, before its script nonce: console.html with the pane
@@ -48,7 +49,8 @@ const LAYOUT_MARK = '/* @layout: the console puts layoutPanes and SESSION_COLS h
 export function pageSource(): string {
   const page = readFileSync(PAGE_PATH, 'utf8');
   if (!page.includes(LAYOUT_MARK)) throw new Error(`${PAGE_PATH} has lost its layout mark`);
-  return page.replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}`);
+  return page.replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
+    `/** The views, numbered in this order on the tabs and by :1, :2, and so on (src/core/views.ts). */\nconst VIEWS = ${JSON.stringify(CONSOLE_VIEWS)};`);
 }
 
 /** What persists across console starts: the token, and the port each console (by --client) last served on. */
