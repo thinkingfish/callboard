@@ -226,9 +226,10 @@ leaves a server the run sweeps by name.
 
 **Rebase.** The runs above were on `main` at `5f31fc3`. Before merging,
 the branch was rebased onto `main` with #21 (test admission), #28, #29
-(`callboard.31`), #30 (the simulator), and #31. The rebase converted the
-one new end-to-end file that waited on a deadline, `e2e-receipt`, to
-`tickUntil` and gates, and replaced the fake agent's `{ waitFor: <file> }`
+(`callboard.31`), #30 (the simulator), #31, and #32 (starting tasks from
+the console). The rebase converted the two new end-to-end files that
+waited on a deadline, `e2e-receipt` to `tickUntil` and gates and
+`e2e-task-create` to `tickUntil`, and replaced the fake agent's `{ waitFor: <file> }`
 action, which #29 added for the same purpose, with gates. The simulator
 passes its own runtime to the CLI (`main(argv, { adapter })`); that
 adapter is used as given, and only without one does the CLI read the
