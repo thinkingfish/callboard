@@ -53,7 +53,7 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   assert.doesNotMatch(events.map((e) => e.detail).join('\n'), /Zanzibar/);
   const eff = resolvePrefs([{ layer: 'client', scope: 'iop', key: 'privacy.names', value: 'Zanzibar' }]);
   assert.deepEqual(privateNames(eff), ['Zanzibar']);
-  const section = renderPrefs(eff);
+  const section = renderPrefs(eff, { journal: true });
   assert.match(section, /Before every push, run callboard private-check --task <this task>/);
   assert.doesNotMatch(section, /Zanzibar/);
 });
@@ -91,12 +91,12 @@ test('a journal entry is closed when its frontmatter says shipped or no-go', () 
   assert.equal(entryStatus('# No frontmatter\nstatus: shipped\n'), null);
 });
 
-const t: TaskCtx = { taskId: 'cb.27', title: 'Prompts', initiative: 'M1', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: resolvePrefs([]) };
+const t: TaskCtx = { taskId: 'cb.27', title: 'Prompts', initiative: 'M1', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: resolvePrefs([]), journal: true };
 
 test('each prompt names the next command, and the push approval follows the push policy', () => {
   const base = { id: 9, round: 4, commit: 'c0ffee', reviewer: 'codex-reviewer' };
   const body = convergedPrompt(t, { ...base, stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/feat-x.md' });
-  assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet, and this repository keeps no journal\./);
+  assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet\.\n/);
   assert.match(body, /callboard ask --task cb\.27 --kind pr-body --file \/w\/pr-bodies\/feat-x\.md "PR body for feat\/x is ready for your approval\. Approving it also approves pushing feat\/x/);
   assert.match(body, /name no client the work is for/);
   const allowed = { ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }, { layer: 'global', scope: '', key: 'skills.pr-body', value: 'my-pr' }]) };
@@ -119,7 +119,7 @@ test('the journal prompts name the entry and its frontmatter, never an index row
   const close = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['docs/journal/2026-11-29-x.md'] });
   assert.match(close, /1\. Close docs\/journal\/2026-11-29-x\.md with the engineering-journal skill: set its status to shipped \(or no-go\), record the result, and name the branch feat\/x as the one that merges it\.\n/);
   const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it' });
-  assert.match(approved, /add the PR number to the entry's prs: frontmatter, in one docs-only commit/);
+  assert.match(approved, /Add the PR number to the journal entry's prs: frontmatter, in one docs-only commit/);
   for (const p of [close, approved]) assert.doesNotMatch(p, /README|index|row/i);
 });
 

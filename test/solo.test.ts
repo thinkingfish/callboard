@@ -64,7 +64,7 @@ test('templates declare their roles: pair, solo, and docs are built in; a templa
 
 test('the worker briefing names the signals, the developer preferences, the report contract, and the guardrails, and no review', () => {
   const text = briefing(
-    { taskId: 'ops.2', title: 'Refresh skills-mcp', initiative: 'Ops', goal: '', branch: 'chore/refresh', base: 'origin/main', brief: 'Build from origin/main and install.', prefs: resolvePrefs([]) },
+    { taskId: 'ops.2', title: 'Refresh skills-mcp', initiative: 'Ops', goal: '', branch: 'chore/refresh', base: 'origin/main', brief: 'Build from origin/main and install.', prefs: resolvePrefs([]), journal: true },
     { role: 'worker', agentName: 'claude-worker', worktree: '/r/.callboard-worktrees/chore-refresh-worker', context: [] },
   );
   assert.match(text, /^You are the worker on Callboard task ops\.2 \("Refresh skills-mcp"\)/);

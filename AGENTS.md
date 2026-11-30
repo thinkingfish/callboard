@@ -75,8 +75,9 @@ text. Change it here, not in a harness-specific copy.
   launch gate, the cleanup sweep, and the watcher's health.
 - `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
   branches for private names; `src/followup.ts` reads the git state the
-  engine's post-convergence prompts depend on. `test/fake-gh.ts` stands in
-  for `gh` in tests.
+  engine's post-convergence prompts depend on, and whether a repository
+  keeps an engineering journal, which decides whether any prompt names
+  one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/agents.ts` holds the agents view's data: what the watcher reads
   from sessions' transcripts and rollouts, the status line's quota

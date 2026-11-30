@@ -156,7 +156,7 @@ test('a plain question takes a comment but not an approval; an agent session can
 });
 
 test("the author's briefing points to the prompts after convergence; the answer prompt says to use the developer's version exactly", () => {
-  const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [] };
+  const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [], journal: true };
   const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
   // The steps themselves arrive when they are due (convergedPrompt, then this answer), so the briefing does not repeat them.
   assert.match(b, /When the review converges, Callboard tells you each next step through to an open PR/);

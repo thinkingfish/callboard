@@ -12,7 +12,7 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, prefsReceived, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
@@ -20,7 +20,7 @@ import {
 } from './launch.ts';
 import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
-import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
+import { PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
@@ -1565,7 +1565,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       say('New sessions get these in their briefing. A change reaches a session already running only through its next handoff prompt.');
       if (task) {
-        const section = renderPrefs(eff);
+        const section = prefsSection(db, task);
         for (const p of q.participantsOf(db, task.id)) {
           if (p.status === 'planned' || p.status === 'ended') continue;
           if (p.status === 'external') {

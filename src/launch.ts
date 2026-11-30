@@ -506,7 +506,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   // Record intent before asking the adapter, so a restart can reconcile.
   const launchId = tx(db, () => {
     const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_at) VALUES (?, 'requested', '', ?, ?, ?, ?)",
-      p.id, sessionId, renderPrefs(tctx.prefs), sessionTempDir(p.harness, tmp, p.worktree, sessionId), now());
+      p.id, sessionId, renderPrefs(tctx.prefs, tctx), sessionTempDir(p.harness, tmp, p.worktree, sessionId), now());
     const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
     run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
     run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
