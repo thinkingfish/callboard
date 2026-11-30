@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -85,7 +85,42 @@ From the task, written before the work:
 
 ## Outcome
 
-Open. Implemented on `journal-no-index`; under review.
+Shipped; merges from branch `journal-no-index`. All four criteria met:
+
+1. `docs/journal/README.md` has no table.
+2. `callboard journal` at `29ff249` lists all 23 entries with their status
+   and exits 0 (measured).
+3. Neither prompt names a README, an index, or a row (asserted in
+   `test/followup.test.ts`). `AGENTS.md` states the no-index rule without
+   naming an index row.
+4. `test/journal.test.ts` merges two branches that each add an entry, with
+   no conflict, and shows that two branches each adding a table row conflict
+   in the README.
+
+Review: codex-reviewer converged in round 3, on `29ff249`. Round 1 found
+that a YAML comment was read as part of a frontmatter value. The README's
+own example `status: open  # open | shipped | no-go` read as an invalid
+status, and `prs: [19] # merged 2026-11-29` as four PR numbers. Fixed in
+`29ff249`: a quoted value ends at its closing quote, and an unquoted one at a
+`#` that starts it or follows whitespace. The regression test reads the
+README's example as it stands. It fails against the `9c19d5d` reader
+(measured).
+
+Verification:
+
+- `npm run check` at `9c19d5d`, one test slot: typecheck passed, unit
+  134/134, end-to-end 87/87, leftover check passed.
+- On the `29ff249` fix, with `CALLBOARD_TEST_SLOTS=2 CALLBOARD_TEST_CONCURRENCY=2`
+  as the lead asked: unit 135/135. End-to-end: 85 of 87 passed. The two
+  failures were timeouts, at `e2e-close.test.ts:91` (15 s for `/exit`) and
+  `e2e-docs.test.ts:122` (30 s), while another suite shared the machine.
+  Those two files run alone: 7/7 passed.
+
+Merge order: #23 merged into `main` before this entry closed. Its entry
+carries `prs: [23]`, so it loses no PR number, and its index row is this
+branch's only conflict with `main`, in `docs/journal/README.md`, resolved
+by taking this branch's README. #21 and #22 were still open when this entry
+closed.
 
 ## Derived Documents
 
@@ -96,13 +131,14 @@ None.
 - The engineering-journal skill's no-index mode (skills-mcp), a separate
   task. When it ships, the override line in `AGENTS.md` can name the mode
   instead.
-- When #21, #22, and #23 merge before this branch, check that each of their
+- When #21 and #22 merge before this branch, check that each of their
   entries carries `prs:`, since the rows that named their PRs go with the
-  table.
+  table. #23's entry does.
 - `src/followup.ts` keeps its own `entryStatus` reader for the convergence
   prompts; `src/journal.ts` has a second frontmatter reader. They agree on
   `status:`; merging them was left out to keep this change small.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry, without an index row.
+- `engineering-journal` — opened and closed this entry, without an index row.
+- `review-exchange` — answered codex-reviewer's round 1.
