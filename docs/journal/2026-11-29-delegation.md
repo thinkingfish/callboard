@@ -122,6 +122,14 @@ Decisions made in the work, against the brief's text:
    sweep now keeps `found_at` for a key it finds again
    (`test/delegate.test.ts` runs the sweep twice; the test fails on the
    old sweep).
+6. **Rebased onto #17 (the decision dialog).** A `[decision]` item,
+   including an author's `--kind pr-body` question, is never marked as
+   delegated (`markDelegated` skips it outright), tested with a real
+   pr-body question on a task whose converged follow-up is delegated.
+   The console's attention panes keep #17's dialog and conversation
+   panes, with the Delegated group after the developer's items. At the
+   developer's direction, `delegate list` is a developer action like
+   `add` and `rm`, so a launched session can no longer list delegations.
 
 ## Outcome
 
@@ -131,7 +139,7 @@ Delegated section in `attention`, `status`, the console, and
 notify-command, in `src/delegate.ts` and its callers. Agent review
 converged at round 3 on 2c0756d, after one finding (a cleanup finding's
 first-found time, decision 5). `npm run check` passes (measured
-2026-11-29 at round 2: 88 unit tests, 77 end-to-end tests, and the
+2026-11-29 after the rebase onto #17: 108 unit tests, 79 end-to-end tests, and the
 leftovers check). The new tests are `test/e2e-delegation.test.ts`
 (the brief's criteria: covered items move to Delegated and are not
 counted, the author's question counts, a stale item returns, never-delegable

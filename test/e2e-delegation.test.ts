@@ -6,6 +6,8 @@
 // assign, so no session starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
@@ -68,6 +70,26 @@ test('a converged task delegated to claude-lead is listed under Delegated, and o
   assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 · .* · delegated to claude-lead, no update for \d+ min\n {3}claude-lead: "drafting the PR body"/);
   assert.doesNotMatch(att, /\nDelegated \(/);
   assert.match(e.cb('config', 'show'), /delegate-stale 0\.001 min/);
+});
+
+test('an author\'s pr-body question is the developer\'s, even when the converged follow-up is delegated', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const task = addTask(e, 'demo', 'feat/two');
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
+  const body = join(e.dir, 'pr-body.md');
+  writeFileSync(body, '# Delegations\n\nThe body.\n');
+  e.cb('ask', '--task', task, '--kind', 'pr-body', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
+  e.cb('tick');
+  const att = e.cb('attention');
+  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 · [^\n]*\n {3}Q1 from claude-author [^\n]*Approve this PR body\? \(the body to approve: /);
+  assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
+  assert.doesNotMatch(att, /\nDelegated \(/);
+  // Never answered under a delegation.
+  const r = e.cbRaw({}, 'answer', 'Q1', '--approve', '--as', 'claude-lead');
+  assert.equal(r.status, 2);
+  assert.match(r.out, /answering a task's question stays the developer's/);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
 });
 
 test('a delegate acts only where a delegation covers it, and never on what stays the developer\'s', (t) => {
@@ -179,6 +201,11 @@ test('from a session Callboard launched, a developer action runs only under its 
   r = e.cbRaw(env, 'delivery', 'on', 'demo');
   assert.match(r.out, /turning delivery on or off stays the developer's/);
   assert.equal(rows(e, `SELECT 1 FROM acks WHERE task_id = '${theirs}'`).length, 0);
-  // Its own status reads stay scoped: no beta delegation shows.
-  assert.doesNotMatch(e.cbRaw(env, 'delegate', 'list').out, /client beta/);
+  // Delegations are the developer's to set and to list, even for a session that holds one.
+  for (const argv of [['delegate', 'list'], ['delegate', 'list', '--client', 'acme'], ['delegate', 'rm', 'rev-demo']]) {
+    r = e.cbRaw(env, ...argv);
+    assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
+    assert.doesNotMatch(r.out, /client beta|rev-demo {2}/, argv.join(' '));
+  }
+  assert.equal(rows(e, "SELECT 1 FROM delegations WHERE agent = 'rev-demo'").length, 2);
 });

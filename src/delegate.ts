@@ -277,6 +277,9 @@ export function markDelegated(db: DB, items: AttentionItem[]): void {
   if (!one(db, 'SELECT 1 FROM delegations LIMIT 1')) return;
   const limit = staleAfterMinutes(db);
   for (const i of items) {
+    // A question is the developer's own decision, whoever asked it: a pr-body question from the
+    // author stays theirs even when a delegation covers the task's converged follow-up.
+    if (i.kind === 'decision') continue;
     const d = coverOf(db, i);
     if (!d) continue;
     const note = i.task === '-' ? null : latestNote(db, i.task, d.agent);

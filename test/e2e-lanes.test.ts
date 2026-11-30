@@ -108,7 +108,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
     ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
-    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'], ['delegate', 'list'], ['delegate', 'list', '--client', 'iop'],
+    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -241,7 +241,7 @@ const DEVELOPER: string[][] = [
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
-  ['delegate', 'rm', 'nosuch'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
+  ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

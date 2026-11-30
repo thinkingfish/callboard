@@ -495,8 +495,8 @@ checks them:
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `attention`, `shadow list|report`,
-  `derive list`, `delegate list`, `pref show`, `template list`,
-  `resources`, `docs show`, and `help`.
+  `derive list`, `pref show`, `template list`, `resources`, `docs show`,
+  and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
   `--client` that names any other client is refused with the same
   message whether that client exists or not. Scoping is the default: a
@@ -760,8 +760,9 @@ A delegation names a client, an initiative, or a repository. A
 repository can hold more than one client's tasks; then `--client` must
 say whose. A delegation with no scope is refused, so no delegation
 covers every client at once. Each change is logged as a `delegation`
-event. `delegate list --client C` shows only that client's delegations,
-and from a session Callboard launched it shows only the session's own.
+event. `delegate list --client C` shows only that client's delegations.
+All three are developer actions: a session Callboard launched can
+neither set nor list delegations, even one that holds a delegation.
 
 **The kinds** are a fixed list (`DELEGATION_KINDS` in `src/delegate.ts`).
 Each kind names the items it covers and the actions it allows:
@@ -811,7 +812,10 @@ keeps well-behaved agents to what the developer allowed and records who
 did what. Namespaced lanes (proposed above) are the real boundary.
 
 **Attention.** `markDelegated` marks each item a delegation covers with
-the delegate, the kind, and the delegate's latest status line.
+the delegate, the kind, and the delegate's latest status line. A
+`[decision]` is never marked: a question is the developer's own decision,
+including an author's `--kind pr-body` question about a task whose
+converged follow-up is delegated.
 `callboard attention` lists the developer's items first, then a section:
 
 ```
@@ -837,9 +841,10 @@ delegated" beside it.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
 author, who opens the PR, also asks for approval of its body, with
-`callboard ask` on its own task. That question is a `[decision]`, never
-delegated, and the developer's answer goes back to the author's
-session. So the brief's `callboard request --kind approve-pr-body` is not
+`callboard ask --task <its task> --kind pr-body --file <body>` (the
+decision dialog, #17). That question is a `[decision]`, never delegated
+and never answered under a delegation, and the developer's answer goes
+back to the author's session. So the brief's `callboard request --kind approve-pr-body` is not
 built: the request it described is the author's question. While the
 question is open, the task is held on it, so its `[converged]` item
 steps aside until the answer; the delegation stays in force, and `status`

@@ -672,7 +672,7 @@ export const LANES: Record<string, LaneEntry> = {
   shadow: { subs: { list: READ, report: READ }, other: DEV },
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
-  delegate: { subs: { list: READ }, other: DEV },
+  delegate: DEV,
   note: DEV,
   typing: DEV,
   tick: DEV,
