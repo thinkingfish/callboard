@@ -134,7 +134,7 @@ keep `answer` in the developer's lane.
 
 ## Outcome
 
-Shipped on branch `decision-dialog`: `callboard ask --kind pr-body --file`
+Shipped on branch `decision-dialog` (PR #17): `callboard ask --kind pr-body --file`
 with a fixed copy of the body; `callboard answer --approve`, `--comment`,
 and `--body`, which save the developer's version and name it; the
 attention pane rendering the body as Markdown; the answer dialog for
