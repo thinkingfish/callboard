@@ -87,6 +87,15 @@ already appear only with delivery off.
   request; a task's predictions are fetched again with `&all=1`. `A` and
   `:shadow all` toggle. The tab count, the crumbs, each task pane, and
   the empty view follow the toggle and name what is hidden.
+- **Stale timelines (review round 1).** The reviewer found that an
+  `all=1` read still in flight when the developer pressed `A` could
+  answer last and replace the scoped timeline, showing delivery-on
+  predictions, which could still be marked, under the "delivery off"
+  heading. `loadShadow` now drops an answer whose filter is not the
+  current one, or that is older than a read already shown. Pressing `A`
+  in a task clears the timeline until the new read answers, so nothing
+  can be judged in between. A console-page test answers reads out of
+  order; it fails without the fix.
 
 ## Outcome
 

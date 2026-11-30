@@ -1001,7 +1001,11 @@ const hiddenText = (n) => `${plural(n, 'more prediction')} to judge ${n === 1 ? 
 function toggleShadowAll() {
   S.shAll = !S.shAll;
   if (S.level === 0) S.focus = 0;
-  else loadShadow();
+  else {
+    // Drop the timeline read under the other filter, so nothing in it can be judged under the new heading.
+    SH = null;
+    loadShadow();
+  }
   say(S.shAll ? 'Including predictions made while delivery was on. A again shows only those made while it was off.' : 'Showing only predictions made while delivery was off. A includes the others.');
 }
 
@@ -1130,22 +1134,31 @@ function revealPick() {
   if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
 }
 
+/** Timeline reads in the order they were asked for, and the latest one shown, so an older answer never replaces a newer one. */
+let shadowAsked = 0;
+let shadowShown = 0;
+
 /**
  * Reads the open task's predictions again. background: a board push, not
  * something you did. It then keeps where you were reading, and while you
  * select text in the pane it waits, as a board redraw does (holds).
+ * An answer is dropped if the view moved on: another task, the other
+ * delivery filter (A), or a later read already shown.
  */
 async function loadShadow(background) {
   const id = S.sh.task;
   if (!id) return;
+  const every = S.shAll;
+  const n = ++shadowAsked;
   let j;
   try {
-    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}${S.shAll ? '&all=1' : ''}`, { headers: { 'X-Callboard-Token': TOKEN } });
+    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}${every ? '&all=1' : ''}`, { headers: { 'X-Callboard-Token': TOKEN } });
     j = await r.json();
   } catch (e) {
     j = { ok: false, error: e.message };
   }
-  if (S.sh.task !== id || S.mode !== 'shadow' || S.level !== 1) return;
+  if (S.sh.task !== id || S.shAll !== every || n < shadowShown || S.mode !== 'shadow' || S.level !== 1) return;
+  shadowShown = n;
   if (!j.ok) {
     if (!background) say(`E: cannot read ${id}'s predictions: ${j.error}`, 'bad');
   } else {

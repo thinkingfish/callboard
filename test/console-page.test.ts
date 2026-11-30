@@ -937,6 +937,44 @@ test('the shadow view leaves out predictions made while delivery was on, says ho
   assert.match(String(p.run('S.msg')), /^E488: :shadow opens the shadow view; :shadow all includes/);
 });
 
+test('a timeline answer for the other delivery filter, or older than one shown, never replaces what the view shows', async () => {
+  // Each fetch waits until the test answers it, so answers can arrive out of order.
+  const asked: { url: string; answer: (items: unknown[]) => void }[] = [];
+  const p = loadPage({
+    fetch: (url) => new Promise((resolve) => asked.push({
+      url, answer: (items) => resolve({ json: () => Promise.resolve({ ok: true, shadow: { task: shadowTask('demo.1'), items, reasons: REASONS } }) }),
+    })),
+  });
+  p.run(`B = ${JSON.stringify({ ...BOARD, shadow: [shadowTask('demo.1')], shadowAll: [shadowTask('demo.1')], counts: { ...BOARD.counts, shadow: 2, shadowHidden: 1 } })};`);
+  const shown = () => JSON.parse(String(p.run('JSON.stringify(SH ? SH.items.map((x) => x.id) : null)'))) as number[] | null;
+  const scoped = [predItem(1), predItem(2)];
+  const every = [...scoped, predItem(3, { delivery: true })];
+  p.run("runCommand(':shadow all'); key('Enter');");
+  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1']);
+  // A: back to delivery off while the all=1 read is still out. The old timeline goes at once.
+  p.run("key('A');");
+  assert.equal(shown(), null);
+  assert.match(p.panes()[0]!.text, /reading its predictions…/);
+  assert.equal(p.run("shadowKey('y')"), true);
+  assert.equal(p.sent.length, 0, 'nothing to judge while the new filter is read');
+  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1', '/api/shadow?task=demo.1']);
+  // The scoped answer arrives first, then the older all=1 one: the second is dropped.
+  asked[1]!.answer(scoped);
+  await settle(); await settle();
+  assert.deepEqual(shown(), [1, 2]);
+  asked[0]!.answer(every);
+  await settle(); await settle();
+  assert.deepEqual(shown(), [1, 2], 'the all=1 answer came for the other filter');
+  assert.doesNotMatch(p.panes()[0]!.text, /made while delivery was on ·/);
+  // Same filter, out of order: a background read asked later and answered first wins over the earlier one.
+  p.run('loadShadow(); loadShadow(true);');
+  asked[3]!.answer([predItem(1, { mark: 'right', markedAt: '2026-11-29T11:00:00Z' }), predItem(2)]);
+  await settle(); await settle();
+  asked[2]!.answer(scoped);
+  await settle(); await settle();
+  assert.equal(p.run('SH.items[0].mark'), 'right', 'the earlier read answered last is dropped');
+});
+
 test('Enter opens a task: its predictions in order with what happened next; y, n with a reason, and Enter on a suggestion mark them', async () => {
   const detail: { task: unknown; reasons: unknown[]; items: Record<string, unknown>[] } = {
     task: shadowTask('demo.1'), reasons: REASONS,
