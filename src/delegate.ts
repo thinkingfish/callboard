@@ -9,6 +9,7 @@ import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts'
 import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
+import { isDocsTask, readOf } from './docs.ts';
 import type { AttentionItem } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
@@ -39,6 +40,8 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'answer', what: "answering a task's question" },
   { cmd: 'answered', what: "answering a task's question" },
   { cmd: 'verdict', what: 'the verdict on a round that has none' },
+  { cmd: 'docs', sub: 'helped', what: 'your read of a docs task' },
+  { cmd: 'docs', sub: 'readers', what: "a docs task's readers" },
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
   { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
 ];
@@ -244,9 +247,23 @@ export interface Delegated {
   stale: boolean;
 }
 
+/**
+ * A converged docs task asks for the developer's read of it (callboard docs
+ * helped), which is the developer's judgment: until it is recorded for that
+ * round, the convergence is not a delegate's to follow up.
+ */
+export function awaitsRead(db: DB, taskId: string, round: number): boolean {
+  const t = q.task(db, taskId);
+  return !!t && isDocsTask(db, t) && !readOf(db, taskId, round);
+}
+
 /** The kind and agent covering one item, or null when it stays the developer's. */
 function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
-  if (i.kind === 'converged') return coveringTask(db, 'converged', i.task)[0] ?? null;
+  if (i.kind === 'converged') {
+    const round = Number(i.key.split(':').at(-1));
+    if (awaitsRead(db, i.task, round)) return null;
+    return coveringTask(db, 'converged', i.task)[0] ?? null;
+  }
   if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;
   if (i.kind === 'typed') {
     const p = q.participant(db, i.key.split(':')[1] ?? '');
@@ -368,6 +385,9 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       for (const id of tasks) {
         const s = prediction(id);
         if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
+        if (s.p.next === 'converged' && awaitsRead(db, id, s.p.round.n)) {
+          return { refuse: `${cmd}: ${id} is a docs task that converged at round ${s.p.round.n}, and the developer's read of it comes first (callboard docs helped ${id} yes|partly|no); it is not a delegate's to ${cmd} until then` };
+        }
         if (s.p.next === 'converged' && mine('converged', id)) continue;
         // cleanup closes an ended task only while attention lists its sessions as sitting idle.
         if (cmd === 'close' && (s.p.next === 'converged' || s.p.next === 'finished') && mine('cleanup', id)

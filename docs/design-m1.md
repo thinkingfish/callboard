@@ -783,8 +783,10 @@ sweep finds belong to no client, so they stay the developer's.
 
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
 `delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
-(a task's question, `[decision]`); `verdict`; `delegate add|rm`; and
-another client's work, since every delegation names one client. Each is
+(a task's question, `[decision]`); `verdict`, including a docs task's
+`text-only|skills accept|return`; `docs helped` and `docs readers`;
+`delegate add|rm`; and another client's work, since every delegation
+names one client. Each is
 refused with `<command>: <what> stays the developer's; no delegation
 covers it, whatever kinds it names`.
 
@@ -815,7 +817,11 @@ did what. Namespaced lanes (proposed above) are the real boundary.
 the delegate, the kind, and the delegate's latest status line. A
 `[decision]` is never marked: a question is the developer's own decision,
 including an author's `--kind pr-body` question about a task whose
-converged follow-up is delegated.
+converged follow-up is delegated. A converged docs task asks for the
+developer's read ("did it help?", `callboard docs helped`), so its
+`[converged]` item stays the developer's, and a delegate may not `ack`
+or `close` the task, until that read is recorded for the converged
+round.
 `callboard attention` lists the developer's items first, then a section:
 
 ```

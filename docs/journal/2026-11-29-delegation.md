@@ -130,6 +130,13 @@ Decisions made in the work, against the brief's text:
    panes, with the Delegated group after the developer's items. At the
    developer's direction, `delegate list` is a developer action like
    `add` and `rm`, so a launched session can no longer list delegations.
+7. **Rebased onto #18 (the docs template).** A converged docs task's
+   item asks for the developer's read ("did it help?"). That is the
+   developer's judgment, so the item stays theirs, and a delegate may not
+   `ack` or `close` the task, until the read is recorded for the
+   converged round (`awaitsRead`). `docs helped` and `docs readers` are
+   never delegated; `verdict`, including a docs task's
+   `text-only|skills` verdict, already was.
 
 ## Outcome
 
@@ -139,7 +146,7 @@ Delegated section in `attention`, `status`, the console, and
 notify-command, in `src/delegate.ts` and its callers. Agent review
 converged at round 3 on 2c0756d, after one finding (a cleanup finding's
 first-found time, decision 5). `npm run check` passes (measured
-2026-11-29 after the rebase onto #17: 108 unit tests, 79 end-to-end tests, and the
+2026-11-29 after the rebase onto #18: 123 unit tests, 81 end-to-end tests, and the
 leftovers check). The new tests are `test/e2e-delegation.test.ts`
 (the brief's criteria: covered items move to Delegated and are not
 counted, the author's question counts, a stale item returns, never-delegable

@@ -138,3 +138,21 @@ test('a delegated cleanup item goes stale though every sweep finds it again', (t
   assert.ok(later.delegated!.quietMin >= 59);
   assert.ok(isYours(later));
 });
+
+test('a converged docs task stays the developer\'s until they record their read of it', (t) => {
+  const { db } = world(t);
+  run(db, "UPDATE tasks SET template = 'docs' WHERE id = 'demo.1'");
+  run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', 'converged', 'initiative', 'demo', 'acme', ?)", iso(Date.now()));
+  const converged = (): AttentionItem => ({
+    key: 'converged:demo.1:3', kind: 'converged', initiative: 'Demo', task: 'demo.1', text: 'converged; did it help?', action: 'callboard docs helped demo.1 yes|partly|no', at: iso(Date.now()),
+  });
+  const before = [converged()];
+  markDelegated(db, before);
+  assert.equal(before[0]!.delegated, undefined, 'the read is the developer\'s');
+  run(db, "INSERT INTO docs_reads (task_id, round, helped, at) VALUES ('demo.1', 3, 'yes', ?)", iso(Date.now()));
+  const after = [converged()];
+  markDelegated(db, after);
+  assert.equal(after[0]!.delegated?.agent, 'claude-lead', 'once read, the follow-up is the delegate\'s');
+  for (const sub of ['helped', 'readers']) assert.ok(neverDelegated(['docs', sub, 'demo.1']), `docs ${sub}`);
+  assert.equal(neverDelegated(['docs', 'show', 'demo.1']), null);
+});
