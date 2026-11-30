@@ -21,6 +21,7 @@ import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plur
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
+import { journalCommand } from './journal.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -190,6 +191,10 @@ Views
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C]                what needs you, across initiatives
+  journal [--status open|shipped|no-go|superseded] [--repo PATH]
+                                        the engineering journal's entries (docs/journal/), from each
+                                        entry's frontmatter: date, status, PR, and title. Prints only;
+                                        the journal keeps no index file
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
   report show <task>                    the report a solo task's worker signalled done with
@@ -685,6 +690,8 @@ export const LANES: Record<string, LaneEntry> = {
   // scoped reads open the database to write, so it checks itself that --task is the session's own.
   'private-check': { lane: 'read', scope: 'none' },
   'private-name': DEV,
+  // Reads a repository's docs/journal/, never Callboard's database, so it shows no client's data.
+  journal: { lane: 'read', scope: 'none' },
 };
 
 /** The signals that name a task, which must be the session's own. */
@@ -1030,6 +1037,16 @@ function main(argv: string[]): void {
     if (!t) die(`no task ${a.values.task}`);
     const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
     process.stdout.write(`${r.text}\n`);
+    process.exitCode = r.code;
+    return;
+  }
+
+  // Reads only the repository's journal, so it needs no Callboard home or database.
+  if (cmd === 'journal') {
+    const a = args(rest, { status: { type: 'string' }, repo: { type: 'string' } });
+    const r = journalCommand(resolve(expandHome(a.values.repo ?? '.')), a.values.status);
+    if (r.out) process.stdout.write(`${r.out}\n`);
+    if (r.err) process.stderr.write(`${r.err}\n`);
     process.exitCode = r.code;
     return;
   }
