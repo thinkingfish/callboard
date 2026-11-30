@@ -27,13 +27,19 @@ function frontmatter(text: string): string | null {
   return /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? null;
 }
 
-/** One frontmatter field's value, unquoted, or null. */
+/**
+ * One frontmatter field's value, or null. A quoted value is read up to its
+ * closing quote; otherwise a YAML comment (# at the start or after
+ * whitespace) ends the value, as in `status: open  # open | shipped`.
+ */
 export function field(text: string, name: string): string | null {
   const fm = frontmatter(text);
   if (fm === null) return null;
   const m = new RegExp(`^${name}:[ \\t]*(.*)$`, 'm').exec(fm);
   if (!m) return null;
-  const v = m[1]!.trim().replace(/^(["'])(.*)\1$/, '$2');
+  const raw = m[1]!;
+  const quoted = /^(["'])(.*?)\1/.exec(raw);
+  const v = quoted ? quoted[2]! : raw.replace(/(^|\s)#.*$/, '').trim();
   return v === '' ? null : v;
 }
 

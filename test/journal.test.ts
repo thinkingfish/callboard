@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { journalCommand, journalTable, parseEntry, readJournal } from '../src/journal.ts';
 import { ROOT, tempDir, type Cleanup } from './helpers.ts';
@@ -35,6 +35,23 @@ test('an entry is read from its frontmatter: status, opened, PRs, and the first 
   assert.equal(bare.opened, '2026-11-30', 'the file name gives the date when the frontmatter does not');
   assert.deepEqual(bare.problems, ['no status in its frontmatter', 'no opened date in its frontmatter']);
   assert.deepEqual(parseEntry('2026-11-30-z.md', entry('paused', 'Z')).problems, ['status "paused" is not open, shipped, no-go, superseded']);
+});
+
+test('a YAML comment is not part of a frontmatter value, and a quoted # is', () => {
+  // The example in the journal's README, copied into an entry as it stands.
+  const readme = readFileSync(join(ROOT, 'docs', 'journal', 'README.md'), 'utf8');
+  const example = /```yaml\n([\s\S]*?)```/.exec(readme)![1]!;
+  assert.match(example, /status: open +# open \| shipped \| no-go/);
+  const e = parseEntry('2026-11-29-x.md', `${example}\n# X\n`);
+  assert.equal(e.status, 'open');
+  assert.deepEqual(e.prs, [123]);
+  assert.deepEqual(e.problems, []);
+  const commented = parseEntry('2026-11-29-y.md', '---\nstatus: shipped#not a comment\nopened: 2026-11-29 # the first commit\nprs: [19] # merged 2026-11-29\n---\n# Y\n');
+  assert.deepEqual(commented.prs, [19], 'digits in a comment are not PR numbers');
+  assert.equal(commented.opened, '2026-11-29');
+  assert.equal(commented.status, 'shipped#not a comment', 'a # with no whitespace before it is part of the value');
+  assert.equal(parseEntry('2026-11-29-z.md', '---\nstatus: "no-go" # rejected\nopened: \'2026-11-29 #1\'\n---\n').opened, '2026-11-29 #1');
+  assert.equal(parseEntry('2026-11-29-z.md', '---\nstatus: "no-go" # rejected\nopened: 2026-11-29\n---\n').status, 'no-go');
 });
 
 test('callboard journal prints every entry in file-name order, filters by status, and writes nothing', (t) => {
