@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -90,7 +90,13 @@ handoff as a preferences update; the briefing is not re-sent.
 
 ## Outcome
 
-Implemented; review round 1's finding (a branch adopting a journal) fixed. `test/journal-wording.test.ts`:
+Shipped on branch `journal-wording`, which merges it. The review
+converged in round 3 at 882536a; round 1's one finding (a branch that
+adopts a journal lost the `prs:` step) was fixed in that commit.
+All four decision criteria are met. `npm run check` at 882536a passed:
+typecheck clean, 280 unit and 112 end-to-end tests.
+
+Verified by `test/journal-wording.test.ts`:
 
 - Every author, reviewer, and worker briefing, the preferences section,
   the `pr-body`, `push`, and `private` convergence prompts, and the
