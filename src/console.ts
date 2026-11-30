@@ -30,6 +30,8 @@ import { layoutPanes } from './core/layout.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
+import { attention } from './view.ts';
+import { cleanupFinding } from './delegate.ts';
 import type { Ctx } from './engine.ts';
 import { type ParticipantRow, one, q } from './store.ts';
 
@@ -124,7 +126,7 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative'; id: string };
+type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item'; id: string };
 /** input: what the command reads on stdin. */
 const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target; input?: string }> = {
   answer: (a) => {
@@ -172,6 +174,12 @@ const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target;
     const [task] = a;
     if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :ack <task>');
     return { argv: ['ack', task], target: { kind: 'task', id: task } };
+  },
+  // Taking a delegated item back, by its task or, when the task has more than one, by the item's key.
+  take: (a) => {
+    const [ref] = a;
+    if (!ref || a.length !== 1 || !/^[\w.:/@+-]+$/.test(ref)) throw new HttpError(400, 'usage: :take <task>|<item>');
+    return { argv: ['delegated', 'take', ref], target: ID.test(ref) ? { kind: 'task', id: ref } : { kind: 'item', id: ref } };
   },
   release: (a) => {
     const [p] = a;
@@ -379,6 +387,13 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
 
   // ---------------------------------------------------------- scope
   const clientOf = (t: Target): string | null => {
+    // An attention item: its task's client, or for an item of no task (a Callboard session's temp files), the finding's.
+    if (t.kind === 'item') {
+      const i = attention(c).find((x) => x.key === t.id);
+      if (!i) return null;
+      if (i.task !== '-') return clientOf({ kind: 'task', id: i.task });
+      return i.key.startsWith('cleanup:') ? cleanupFinding(db, i.key.slice('cleanup:'.length))?.client ?? null : null;
+    }
     const row = t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
       : t.kind === 'prediction'
@@ -395,7 +410,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
       const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.id;
-      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
+      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
 

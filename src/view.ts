@@ -19,7 +19,7 @@ import { short } from './core/docs.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
-import { type Delegated, delegatedLabel, delegatesOf, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes } from './delegate.ts';
+import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -205,6 +205,19 @@ export interface AttentionItem {
   secret?: string;
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
+  /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
+  takenBack?: { agent: string; at: string };
+}
+
+/**
+ * The task's latest change to a round already read, unless the developer
+ * acknowledged it (callboard ack). Only the latest is listed: a later change
+ * is a new event, listed again even when an earlier one was acknowledged.
+ */
+export function pendingRoundChange(db: DB, taskId: string): { id: number; at: string; detail: string } | null {
+  const e = one<{ id: number; at: string; detail: string }>(db, "SELECT id, at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", taskId);
+  if (!e || one(db, 'SELECT 1 FROM round_change_acks WHERE event_id = ?', e.id)) return null;
+  return e;
 }
 
 /** When the developer acknowledged relaying the prompt for this trigger, if ever. */
@@ -534,8 +547,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     } catch {
       /* status shows thread errors */
     }
-    for (const e of all<{ id: number; at: string; detail: string }>(c.db, "SELECT id, at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", t.id)) {
-      items.push({ key: `round-changed:E${e.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
+    const changed = pendingRoundChange(c.db, t.id);
+    if (changed) {
+      items.push({
+        key: `round-changed:E${changed.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: changed.at,
+        text: `${changed.detail[0]!.toUpperCase()}${changed.detail.slice(1)}: what the next agent reads may differ from what you or Callboard saw.`,
+        action: `read the round: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek; then callboard ack ${t.id}`,
+      });
     }
   }
   // A closed task is hidden, except for a session its close left running, in any initiative.
@@ -673,26 +691,67 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
   return items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
-export function attentionText(c: Ctx, client?: string): string {
+/**
+ * callboard attention: the developer's items and idle turns, then one line
+ * for the items delegates hold, which callboard delegated (or attention
+ * --delegated) lists in full.
+ */
+export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean } = {}): string {
   const listed = attention(c, client);
+  if (o.delegated) return delegatedText(c, listed);
   const items = listed.filter(isYours);
-  const delegated = listed.filter((i) => !isYours(i));
   const idle = idleTurns(c, client);
   const fmt = (i: AttentionItem, label: string) => {
     const d = i.delegated;
-    const tag = d ? ` · ${delegatedLabel(d)}` : '';
-    const status = d ? (d.note ? `\n   ${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `\n   ${d.agent} has posted no status yet`) : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    const tag = yoursLabel(i);
+    const status = d ? `\n   ${statusOf(d)}` : '';
+    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
-  if (delegated.length) {
-    out.push(`\nDelegated (${plural(delegated.length, 'item')}, not counted as yours; each comes back to you after ${staleAfterMinutes(c.db)} min with no status update):`);
-    out.push(delegated.map((i) => fmt(i, '-')).join('\n'));
-  }
   if (idle.length) {
     out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
     out.push(idle.map((i) => fmt(i, '-')).join('\n'));
   }
+  const summary = delegatedSummary(listed);
+  if (summary) out.push(`\n${summary}: see callboard delegated`);
+  return out.join('\n');
+}
+
+/** A delegate's latest status on an item, with its age. */
+function statusOf(d: Delegated): string {
+  return d.note ? `${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `${d.agent} has posted no status yet`;
+}
+
+/**
+ * What to pass callboard delegated take for an item: its task when that
+ * names only this item, otherwise the item's key.
+ */
+export function takeRef(i: AttentionItem, held: AttentionItem[]): string {
+  return i.task !== '-' && held.filter((x) => x.task === i.task).length === 1 ? i.task : i.key;
+}
+
+/** callboard delegated: every item a delegate holds, grouped by delegate, with its status and when it comes back to you. */
+export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
+  const held = listed.filter(isHeld);
+  const limit = staleAfterMinutes(c.db);
+  if (!held.length) return `Nothing is delegated right now. callboard delegate list shows what you have delegated, and to whom.`;
+  const by = new Map<string, AttentionItem[]>();
+  for (const i of held) by.set(i.delegated!.agent, [...(by.get(i.delegated!.agent) ?? []), i]);
+  const out: string[] = [];
+  for (const [agent, group] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (out.length) out.push('');
+    out.push(`Delegated to ${agent} (${plural(group.length, 'item')}):`);
+    for (const i of group) {
+      const d = i.delegated!;
+      out.push(`- [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}`);
+      out.push(`   ${statusOf(d)}`);
+      out.push(`   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
+      out.push(`   ${i.text}`);
+      out.push(`   ${agent} would run: ${d.command}`);
+      out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
+    }
+  }
+  out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>).`);
   return out.join('\n');
 }
 
