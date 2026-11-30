@@ -49,33 +49,45 @@ with a load average of 20 to 27 from other agents' work.
 
 ### Seeds explored
 
-`npm run sim -- --seeds 2000 --from 1 --jobs 6 --no-shrink`, at commit
-`bd4dd46` with the regression's metadata since edited: 2,000 seeds in
-1,651 s, six processes at once.
+Two campaigns of 2,000 seeds, `npm run sim -- --seeds 2000 --from 1
+--no-shrink`, before and after main brought in `callboard.31`'s fix
+(PR #29: a handoff's arrival decided by events, and the `delivered`
+event stamped when typing began):
 
-- **No invariant failure other than one known issue.** 56 seeds failed
-  invariant 6, all with the same mechanism (below). Re-run at the final
-  pattern, all 56 match it.
-- **1,826 seeds closed** (the developer closed the task: at convergence,
-  or after the PR merged), 55 converged and were left open, 63 stalled.
-- **What the runs exercised**, in how many of the 2,000 each happened:
-  typed prompts 832 (holds released 795), questions 1,933, uncertain
-  handoffs 458 (resolved by the developer 456), unconfirmed launches 260,
-  hooks held in flight 868, hooks lost 72, prompt hooks landing after the
-  reply 93, an Enter taken as a newline 314, late submits 532, Claude's
-  exit dialog 332, crashes 58, rounds without a verdict 154, PRs merged
-  1,534.
+| | Before #29 (`bd4dd46`, 6 jobs) | After #29 (`11119f7`, 4 jobs) |
+| --- | --- | --- |
+| Time | 1,651 s | 2,067 s |
+| Failed, not a known issue | 0 | 0 |
+| Hit the known issue (invariant 6) | 56 | 52 |
+| Closed by the developer | 1,826 | 1,894 |
+| Converged, left open | 55 | 7 |
+| Stalled | 63 | 47 |
+| A session stuck working | 195 | 26 |
+| Closes the developer forced | 391 | 367 |
 
-A seed runs in 1 to 25 s, depending on how far it gets and on the load;
+The forced closes were the simulated developer's impatience, not
+Callboard's: a session that has just stopped reads as idle only on the
+next pass, and the developer forced at the first refusal. Since
+`a25be66` it closes again after a pass and forces only after three
+refusals; 200 seeds then forced 4 closes and had 1 session stuck.
+
+What the second campaign exercised, in how many of the 2,000 seeds each
+happened: typed prompts 847 (holds released 795), questions 1,917,
+handoffs resolved by the developer 558, unconfirmed launches 260, hooks
+held in flight 872, hooks lost 70, prompt hooks landing after the reply
+101, an Enter taken as a newline 306, late submits 534, Claude's exit
+dialog 344, crashes 56, rounds without a verdict 154, PRs merged 1,636.
+
+A seed runs in 1 to 25 s, depending on how far it gets and on the load
+(a load average of 6 to 30 from other agents' work, over these runs);
 most of that is the bridge (`git review-feedback` is a bash script, about
 26 ms a call). The simulator reads the thread again only when the
 bridge's files changed.
 
 After review round 1 made a step that throws fail its run (it had been
-written to the session's screen and skipped), 400 seeds ran again
-(`--seeds 400 --from 1 --jobs 8`, 417 s, load average 6 to 9): no step
-threw; 12 hit the known issue, 367 closed, 10 converged and were left
-open, 11 stalled.
+written to the session's screen and skipped), 400 seeds ran
+(`--seeds 400 --jobs 8`, 417 s): no step threw. The second campaign ran
+with that rule too: no step threw in 2,000 seeds.
 
 ### The invariants catch what they claim to
 
@@ -99,17 +111,18 @@ in a scratch copy, on seeds 4, 7, and 30 (and more for invariant 1):
    shrunk from 27): the author signs round 2 and then submits; a pass
    between the two sends the re-review on round 2; the reviewer converges
    in round 3; the next pass reads the submission as coming after round 3
-   and sends the converged commit for review again. 56 of 2,000 seeds.
+   and sends the converged commit for review again. 56 of 2,000 seeds
+   (52 after #29).
    Kept as a known issue with a todo regression.
 2. **The handoff race (`callboard.31`).** After the adapter's Enter,
    the agent takes the prompt, acts, and reports its turn's end before
-   Callboard reads the clock to stamp the delivery. Callboard's
-   `delivered` event then orders after the agent's `Stop` (or Codex's
-   `agent-turn-complete`), so the session reads as working for good and
-   nothing is delivered to it again. 195 of 2,000 seeds had a session
-   stuck that way; 391 closes were refused for it, and the simulated
-   developer closed with `--force`. Reproduced as the named scenario
-   `HANDOFF_RACE` (`test/sim/scenarios.ts`).
+   Callboard reads the clock to stamp the delivery. Before #29,
+   Callboard's `delivered` event then ordered after the agent's `Stop`
+   (or Codex's `agent-turn-complete`), so the session read as working for
+   good and nothing was delivered to it again: 195 of 2,000 seeds.
+   Reproduced as the named scenario `HANDOFF_RACE`
+   (`test/sim/scenarios.ts`). With #29 merged, the same scenario runs to
+   the close, and it stays in `npm test` as that fix's regression.
 3. **A lost `Stop` hook** leaves its session working for good, for the
    same reason: Callboard's state for a session comes from its hooks
    only.
@@ -120,9 +133,10 @@ in a scratch copy, on seeds 4, 7, and 30 (and more for invariant 1):
    handoff stays sent, `callboard retry` relaunches the role with only its
    briefing, and nothing sends that turn again.
 
-The 63 stalls break down by cause: a session held working or in an
-unknown state (the handoff race, lost hooks) 37, a crash mid-turn 24, and
-the reviewer cap 2, which the simulated developer never raises.
+After #29, the 47 stalls break down by cause: a crash mid-turn 21, a
+session held working 19 (lost hooks, a prompt hook landing after the
+reply), a Codex session in an unknown state 4, and the reviewer cap 3,
+which the simulated developer never raises.
 
 Items 3 to 5 are progress failures, not violations of invariants 1, 2,
 3, or 6. They are recorded here for step 3 of the design, which adds the
@@ -132,17 +146,17 @@ progress invariants.
 
 ### Changes in `src/`
 
-Four small ones, none to the engine's logic:
+Three small ones, none to Callboard's logic:
 
 - `src/clock.ts`: `useClockSource()` replaces the clock in this process.
   `nowMs()`, `sleepSync()`, and `sleep()` defer to it. The simulator's
   clock moves only when the scheduler moves it, and a wait hands control
   to the scheduler.
-- `src/engine.ts`: the 1.2 s wait after a delivery, before the input-box
-  check, was a bare `Atomics.wait`; it is now `sleepSync(1200)`, the one
-  clock's wait, as AGENTS.md asks of every time decision. Same behavior
-  with the real clock and the test clock.
-- `src/close.ts`: the 200 ms poll while a session exits, likewise.
+- `src/close.ts`: the 200 ms poll while a session exits was a bare
+  `Atomics.wait`; it is now `sleepSync(200)`, the one clock's wait, as
+  AGENTS.md asks. The first revision did the same to the 1.2 s wait after
+  a delivery in `src/engine.ts`; #29 removed that wait, and this branch
+  no longer changes `src/engine.ts`.
 - `src/cli.ts`: `main()` is exported and takes an optional `CliIo` (the
   runtime adapter, a hook's standard input, an open database). The CLI
   itself passes none, so nothing changes for it. `main()` also clears the
@@ -182,7 +196,10 @@ Four small ones, none to the engine's logic:
   draft, and runs `answer`, `release`, `handoff resolve`, `verdict`,
   `retry`, and `close` from its own shell; merges the PR on the scripted
   GitHub. It decides from what attention shows (the recorded prediction,
-  open questions, uncertain handoffs, holds) and from the screen.
+  open questions, uncertain handoffs and overdue receipts, holds) and from
+  the screen, and does what attention says: Enter on a prompt sitting in
+  the input box, `--delivered` for one the session took, `--resend`
+  otherwise.
 - `scheduler.ts`: the `World` and the run loop. Each event is a watcher
   pass (the real `tick`), a session's step, a slow hook landing, a
   developer action, or a clock jump, picked from a seeded stream. Then the
@@ -211,9 +228,9 @@ came from review round 1 (`test/sim-driver.test.ts`).
 ### Where it interleaves
 
 Between whole passes, as the brief asks, and inside a pass only where
-Callboard already waits or can be descheduled: each `sleepSync` (the
-settle wait, the paste's wait, the 1.2 s wait after a delivery, close's
-poll), and right after the adapter's Enter. At those points the scheduler
+Callboard already waits or can be descheduled: each wait on the clock
+(the adapter's settle wait and paste wait, close's poll), and right after
+the adapter's Enter. At those points the scheduler
 may let sessions take steps and slow hooks land, never run another pass
 or a developer action. A pass is otherwise atomic.
 
@@ -234,26 +251,29 @@ version reaches:
 
 Open: in review. Against the criteria:
 
-1. Met. 2,000 seeds; in 1,835 of them at least one actor misbehaves, in
-   943 both (counted from `configFor`).
+1. Met. 2,000 seeds, twice; in 1,835 of them at least one actor
+   misbehaves, in 943 both (counted from `configFor`).
 2. Met. Invariants 1, 2, 3, and 6 are checked after every event and hold
-   in every seed except the 56 that hit one known issue, kept as a todo
-   regression;
-   `test/sim-seeds.test.ts` runs seven seeds chosen for coverage in
-   `npm test`.
-3. Met. `HANDOFF_RACE` reproduces it, the same way on every run
-   (`test/sim-engine.test.ts`); its "the exchange goes on" test is a todo
-   for `callboard.31`.
-4. Met. No dependency was added; passes are whole; `src/engine.ts`
-   changed by two lines (the wait after a delivery, and its import).
+   in every seed except those that hit one known issue (52 of 2,000 after
+   #29), kept as a todo regression. `test/sim-seeds.test.ts` runs seven
+   seeds chosen for coverage in `npm test`.
+3. Met. `HANDOFF_RACE` reproduced it the same way on every run; since #29
+   it is that fix's regression (`test/sim-engine.test.ts`).
+4. Met. No dependency was added; passes are whole; `src/engine.ts` is
+   unchanged.
 
-Verification: `CALLBOARD_TEST_SLOTS=2 CALLBOARD_TEST_CONCURRENCY=2 npm run
-check` on 2026-11-30, load average about 20: typecheck clean; unit files
-201 passed, 2 todo (the two above); end-to-end 89 passed, 2 failed
-(`e2e-docs`, `e2e-followup`), each with a handoff marked uncertain because
-the fake agent had not taken the paste within the 1.2 s check. Both passed
-when run again alone (load average 10). Neither advances the test clock,
-so the 1.2 s wait, now `sleepSync`, was real time in both versions.
+Verification, first revision: `CALLBOARD_TEST_SLOTS=2
+CALLBOARD_TEST_CONCURRENCY=2 npm run check` on 2026-11-30, load average
+about 20: typecheck clean; unit files 201 passed, 2 todo; end-to-end 89
+passed, 2 failed (`e2e-docs`, `e2e-followup`), each with a handoff marked
+uncertain by the 1.2 s screen check that #29 removed. Both passed when run
+again alone.
+
+Verification, after review round 1 and the merge of #29: `npm run check`
+at `a25be66` plus this entry, on 2026-11-30 (the run waited for the
+machine under `test/admission.ts`; load average 6 when it finished):
+typecheck clean; unit files 240 passed, 1 todo (the known issue's
+regression); end-to-end 98 passed, 0 failed; nothing left behind.
 
 ## Deferred or Reopen Items
 
@@ -262,9 +282,6 @@ so the 1.2 s wait, now `sleepSync`, was real time in both versions.
   checkout, and send the count in the spool entry; ingest would record
   that instead of the thread's length at the pass. Then remove the known
   entry; its regression runs as a plain test.
-- **The handoff race** is `callboard.31`'s to fix. The scenario's second
-  test is a todo until then, and should pass as written once the
-  delivery's own event no longer orders after the reply it caused.
 - **A lost `Stop` hook** leaves its session working for good: Callboard
   never looks at the screen to undo a `working` state. Callboard's design
   treats hooks as the evidence, so this wants a decision, not just a fix.
