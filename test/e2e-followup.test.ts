@@ -17,7 +17,7 @@ function followUps(e: Env, task: string): { kind: string; trigger_key: string; s
 
 const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((h) => h.kind === kind && h.status === 'sent').length;
 
-test('a converged task goes from the journal entry to an open PR with its number, and nobody types into the author', (t) => {
+test('a converged task goes from the journal entry to an open PR with its number, and nobody types into the author', async (t) => {
   const e = setup(t);
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
   writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
@@ -58,7 +58,7 @@ test('a converged task goes from the journal entry to an open PR with its number
   e.cb('start', task);
 
   // Convergence: close the journal entry first; its catch-up converging brings the PR-body ask.
-  e.tickUntil(() => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 1, 90000);
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 1);
   const journal = followUps(e, task).find((h) => h.kind === 'journal')!;
   assert.match(journal.prompt, /^\[callboard handoff H\d+\]\nYour review converged: fake-reviewer signed round 1 on feat\/demo/);
   assert.match(journal.prompt, new RegExp(`1\\. Close ${entry} with the engineering-journal skill`));
@@ -78,8 +78,8 @@ test('a converged task goes from the journal entry to an open PR with its number
 
   // The developer's one answer: the author pushes, opens the PR, records it, and names it in the journal.
   e.cb('answer', `Q${qn!.id}`, 'open it');
-  e.tickUntil(() => sent(e, task, 'push') === 1 && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid IS NOT NULL', task).length === 1
-    && e.git('rev-parse', 'refs/remotes/origin/feat/demo') === e.git('rev-parse', 'feat/demo'), 90000);
+  await e.tickUntil('the push prompt sent and the PR polled', () => sent(e, task, 'push') === 1 && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid IS NOT NULL', task).length === 1
+    && e.git('rev-parse', 'refs/remotes/origin/feat/demo') === e.git('rev-parse', 'feat/demo'));
   const answer = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
   assert.match(answer, /The developer answered your PR-body question Q1 on task demo\.1\.\nQuestion: PR body for feat\/demo/);
   assert.match(answer, /gh pr create --base main --head feat\/demo --title "[^"]+" --body-file /);
@@ -100,7 +100,7 @@ test('a converged task goes from the journal entry to an open PR with its number
   assert.ok(gh.calls().some((c) => c.startsWith('pr view https://github.com/acme/demo/pull/7 --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid')));
 });
 
-test('privacy.names holds the push of a public repository until the name is gone, and never shows the name to the author or a scoped view', (t) => {
+test('privacy.names holds the push of a public repository until the name is gone, and never shows the name to the author or a scoped view', async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
@@ -124,7 +124,7 @@ test('privacy.names holds the push of a public repository until the name is gone
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
-  e.tickUntil(() => sent(e, task, 'private') === 1, 60000);
+  await e.tickUntil('the privacy prompt sent', () => sent(e, task, 'private') === 1);
   const att = e.cb('attention');
   assert.match(att, /\[private-name\] Initiative demo · demo\.1/);
   assert.match(att, /holds a name you marked private, in draft\.md:1 in commit [0-9a-f]{7};/);
@@ -156,7 +156,7 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.doesNotMatch(check.out, /Zanzibar/);
 
   // The author removed it and resubmitted; the next convergence goes on to the PR body.
-  e.tickUntil(() => sent(e, task, 'pr-body') === 1, 60000);
+  await e.tickUntil('the pr-body prompt sent', () => sent(e, task, 'pr-body') === 1);
   assert.doesNotMatch(e.cb('attention'), /private-name/);
   const clean = e.cbAt(wt, 'private-check', '--task', task);
   assert.equal(clean.status, 0, clean.out);

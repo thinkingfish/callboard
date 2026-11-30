@@ -2,12 +2,12 @@
 // come, never by how long ago it was typed (callboard.31). The reviewer's
 // hooks are held (<role>.hooks-held) and its transcript keeps no prompts, so
 // the test decides when its prompt hook arrives: after its reply, or long
-// after every timeout. Its reply waits for a file the test writes.
+// after every timeout. Its reply waits at a gate the test opens.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { AUTHOR_STD, advance, basicInitiative, openGate, rows, setup, type Env } from './helpers.ts';
 
 interface H { id: number; status: string; received_at: string | null; receipt: string | null; acted_at: string | null }
 
@@ -22,22 +22,22 @@ const reviewerIdle = (e: Env) => rows(e, "SELECT 1 FROM participants WHERE role 
  * A pair task whose author has submitted and whose reviewer sits idle after
  * its briefing, with the reviewer's hooks held from then on and delivery on.
  */
-function heldReviewer(t: Parameters<typeof setup>[0], reviewer: unknown[]): { e: Env; prof: string } {
+async function heldReviewer(t: Parameters<typeof setup>[0], reviewer: unknown[]): Promise<{ e: Env; prof: string }> {
   const e = setup(t);
   const prof = e.profile('acme', { author: [AUTHOR_STD[0]], reviewer });
   writeFileSync(join(prof, 'reviewer.drop'), 'transcript');
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, 'SELECT 1 FROM submissions').length > 0 && reviewerIdle(e));
+  await e.tickUntil('the submission, with the reviewer idle after its briefing', () => rows(e, 'SELECT 1 FROM submissions').length > 0 && reviewerIdle(e));
   writeFileSync(join(prof, 'reviewer.hooks-held'), '');
   return { e, prof };
 }
 
-test('a reply that comes before the prompt hook is the receipt; the hook, late past every timeout, changes nothing', (t) => {
-  const { e, prof } = heldReviewer(t, [{ match: 'Review request', do: CONVERGE }]);
+test('a reply that comes before the prompt hook is the receipt; the hook, late past every timeout, changes nothing', async (t) => {
+  const { e, prof } = await heldReviewer(t, [{ match: 'Review request', do: CONVERGE }]);
   e.cb('delivery', 'on', 'demo');
-  e.tickUntil(() => h1(e).received_at !== null);
+  await e.tickUntil('H1 received', () => h1(e).received_at !== null);
   const got = h1(e);
   assert.equal(got.status, 'sent');
   assert.match(got.receipt!, /^acted on: fake-reviewer signed round 1$/);
@@ -49,18 +49,18 @@ test('a reply that comes before the prompt hook is the receipt; the hook, late p
   assert.doesNotMatch(e.cb('attention'), /handoff-(unconfirmed|uncertain)/);
 
   rmSync(join(prof, 'reviewer.hooks-held'));
-  e.tickUntil(() => rows(e, "SELECT 1 FROM hook_events WHERE event = 'UserPromptSubmit' AND participant_id = 'demo.1.reviewer' AND payload LIKE '%handoff H1%'").length > 0 && reviewerIdle(e));
+  await e.tickUntil('the late prompt hook taken in', () => rows(e, "SELECT 1 FROM hook_events WHERE event = 'UserPromptSubmit' AND participant_id = 'demo.1.reviewer' AND payload LIKE '%handoff H1%'").length > 0 && reviewerIdle(e));
   assert.deepEqual(h1(e), got, 'the late hook changes nothing');
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-uncertain'").length, 0);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-received' AND detail LIKE 'H1 %'").length, 1);
 });
 
-test('a prompt hook late past every timeout still confirms the handoff, and clears what attention said', (t) => {
-  const { e, prof } = heldReviewer(t, [{ match: 'Review request', do: [{ waitFor: 'reviewer.go' }, ...CONVERGE] }]);
+test('a prompt hook late past every timeout still confirms the handoff, and clears what attention said', async (t) => {
+  const { e, prof } = await heldReviewer(t, [{ match: 'Review request', do: [{ gate: 'reply' }, ...CONVERGE] }]);
   e.cb('delivery', 'on', 'demo');
   // The reviewer is busy with the prompt, which its screen still shows: before
   // callboard.31, that alone made the handoff uncertain 1.2 s after it was typed.
-  e.tickUntil(() => h1(e).status !== 'pending');
+  await e.tickUntil('H1 typed in', () => h1(e).status !== 'pending');
   e.cb('tick');
   assert.equal(h1(e).status, 'sent');
   assert.equal(h1(e).received_at, null);
@@ -80,21 +80,21 @@ test('a prompt hook late past every timeout still confirms the handoff, and clea
   advance(e, LATE_MS);
   e.cb('tick');
   rmSync(join(prof, 'reviewer.hooks-held'));
-  e.tickUntil(() => h1(e).received_at !== null);
+  await e.tickUntil('H1 received from the late hook', () => h1(e).received_at !== null);
   assert.match(h1(e).receipt!, /^received: the harness reported a prompt carrying \[callboard handoff H1\]$/);
   att = e.cb('attention');
   assert.doesNotMatch(att, /handoff-(unconfirmed|uncertain)/, 'the evidence cleared it');
   assert.match(e.cbRaw({}, 'handoff', 'resolve', 'H1', '--delivered').out, /H1 was received \(received: the harness reported/);
 
   // The reply comes last; the handoff was sent once.
-  writeFileSync(join(prof, 'reviewer.go'), '');
-  e.tickUntil(() => h1(e).acted_at !== null);
+  openGate(prof, 'reply');
+  await e.tickUntil('H1 acted on', () => h1(e).acted_at !== null);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-sent' AND detail LIKE 'H1 %'").length, 1);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-uncertain'").length, 0);
 });
 
-test('an uncertain send after an interruption is delivered after all once its hook arrives', (t) => {
-  const { e, prof } = heldReviewer(t, [{ match: 'Review request', do: [{ waitFor: 'reviewer.go' }, ...CONVERGE] }]);
+test('an uncertain send after an interruption is delivered after all once its hook arrives', async (t) => {
+  const { e, prof } = await heldReviewer(t, [{ match: 'Review request', do: [{ gate: 'reply' }, ...CONVERGE] }]);
   e.cb('delivery', 'on', 'demo');
   let crashed = false;
   for (let i = 0; i < 20 && !crashed; i++) crashed = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-send' }, 'tick').status === 70;
@@ -104,12 +104,12 @@ test('an uncertain send after an interruption is delivered after all once its ho
   assert.match(e.cb('attention'), /\[handoff-uncertain\].*demo\.1/);
 
   rmSync(join(prof, 'reviewer.hooks-held'));
-  e.tickUntil(() => h1(e).status === 'sent');
+  await e.tickUntil('H1 delivered after all', () => h1(e).status === 'sent');
   assert.match(h1(e).receipt!, /^received: the harness reported a prompt carrying \[callboard handoff H1\]$/);
   assert.doesNotMatch(e.cb('attention'), /handoff-uncertain/);
   assert.match(e.cb('log', 'demo.1'), /H1 was delivered after all \(received: .*\); it no longer needs you/);
 
-  writeFileSync(join(prof, 'reviewer.go'), '');
-  e.tickUntil(() => h1(e).acted_at !== null);
+  openGate(prof, 'reply');
+  await e.tickUntil('H1 acted on', () => h1(e).acted_at !== null);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-sent' AND detail LIKE 'H1 %'").length, 0, 'never resent');
 });

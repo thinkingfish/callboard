@@ -9,27 +9,28 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { basicInitiative, cbAsync, clockNow, closePastGrace, rows, setup, sleep, until, waitForScreen, type Env } from './helpers.ts';
+import { atPrompt, agentDid, basicInitiative, cbAsync, clockNow, closePastGrace, openGate, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
-const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
 
 /**
  * demo.1, converged, with a launched author and an external reviewer, and a
- * notify-command that logs each push. `slow` sets how the author takes /exit.
+ * notify-command that logs each push. `slow` sets how the author takes
+ * /exit: it shuts down only once the test opens the gate `exit`, or it
+ * ignores /exit.
  */
-function convergedTask(e: Env, slow: { exitDelayMs?: number; ignoreExit?: boolean }): { task: string; log: string; prof: string } {
+async function convergedTask(e: Env, slow: { exitGate?: boolean; ignoreExit?: boolean }): Promise<{ task: string; log: string; prof: string }> {
   const prof = e.profile('acme', { author: [] });
-  if (slow.exitDelayMs) writeFileSync(join(prof, 'author.exit-delay'), String(slow.exitDelayMs));
+  if (slow.exitGate) writeFileSync(join(prof, 'author.exit-gate'), 'exit');
   if (slow.ignoreExit) writeFileSync(join(prof, 'author.ignore-exit'), '');
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
   e.cb('start', task);
-  e.tickUntil(() => part(e, `${task}.author`).state === 'idle', 30000);
-  waitForScreen(part(e, `${task}.author`).adapter_ref!, atPrompt);
+  await e.tickUntil('the author idle', () => part(e, `${task}.author`).state === 'idle');
+  await waitForScreen(e, part(e, `${task}.author`).adapter_ref!, 'the author at its prompt', atPrompt);
   e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
   e.cb('tick');
   const log = join(e.dir, 'notified.log');
@@ -42,14 +43,15 @@ function convergedTask(e: Env, slow: { exitDelayMs?: number; ignoreExit?: boolea
 const closeLeftPushes = (e: Env) => rows(e, "SELECT 1 FROM notified WHERE kind = 'close-left'").length;
 
 /** A tick while the close waits on the slow author: nothing left over, nothing pushed. */
-async function tickDuringClose(e: Env, task: string, closing: Promise<{ status: number | null; out: string }>): Promise<void> {
+async function tickDuringClose(e: Env, task: string, prof: string, closing: Promise<{ status: number | null; out: string }>): Promise<void> {
   const ref = part(e, `${task}.author`).adapter_ref!;
-  await until(() => rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length === 1 && /shutting down/.test(waitForScreen(ref, () => true)), 'the close to type /exit');
+  await waitFor('the close to type /exit', () => rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length === 1 && agentDid(prof, 'waiting', { role: 'author', detail: 'exit' }), { env: e });
   e.cb('tick');
   assert.ok(e.sessions().includes(ref), 'the tick ran while the author was still exiting');
   assert.doesNotMatch(e.cb('attention'), /close-left/);
   assert.match(e.cb('status', '--all'), /Closed\s+converged .*; its sessions are being ended/);
   assert.equal(closeLeftPushes(e), 0, 'no [close-left] push from the tick during the close');
+  openGate(prof, 'exit');
   const r = await closing;
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /demo\.1\.author \([^)]*\): \/exit typed; SessionEnd hook after [\d.]+s; pane dead after/);
@@ -62,17 +64,22 @@ async function tickDuringClose(e: Env, task: string, closing: Promise<{ status: 
   assert.doesNotMatch(e.cb('status', '--all'), /being ended/);
 }
 
+/** close-grace in these tests: long, so the author's shutdown, however slow the machine, ends within it. */
+const GRACE = 300;
+
 test('a tick while close waits on a slow session raises no [close-left] and pushes nothing', async (t) => {
   const e = setup(t);
-  const { task } = convergedTask(e, { exitDelayMs: 4000 });
-  await tickDuringClose(e, task, cbAsync(e, 'close', task));
+  const { task, prof } = await convergedTask(e, { exitGate: true });
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  await tickDuringClose(e, task, prof, cbAsync(e, 'close', task));
 });
 
 test('initiative archive --close-tasks: a tick during its close raises no [close-left]', async (t) => {
   const e = setup(t);
-  const { task } = convergedTask(e, { exitDelayMs: 4000 });
+  const { task, prof } = await convergedTask(e, { exitGate: true });
+  e.cb('config', 'set', 'close-grace', String(GRACE));
   const archiving = cbAsync(e, 'initiative', 'archive', 'demo', '--close-tasks');
-  await tickDuringClose(e, task, archiving.then((r) => {
+  await tickDuringClose(e, task, prof, archiving.then((r) => {
     assert.match(r.out, /initiative demo archived/);
     return r;
   }));
@@ -80,10 +87,10 @@ test('initiative archive --close-tasks: a tick during its close raises no [close
 
 test('close --all that leaves a session running raises [close-left] once it finishes; so does a close that died', async (t) => {
   const e = setup(t);
-  const { task, log, prof } = convergedTask(e, { ignoreExit: true });
+  const { task, log, prof } = await convergedTask(e, { ignoreExit: true });
   // Long, so the test advances Callboard's clock past it instead of waiting.
-  e.cb('config', 'set', 'close-grace', '300');
-  const author = { profile: prof, role: 'author', graceS: 300 };
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  const author = { profile: prof, role: 'author', graceS: GRACE };
   const r = await closePastGrace(e, author, ['close', '--all', '--yes'], () => {
     assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length, 1, 'the close is recorded');
     e.cb('tick');
@@ -98,8 +105,7 @@ test('close --all that leaves a session running raises [close-left] once it fini
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
   assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*"\)/);
   assert.equal(closeLeftPushes(e), 1, 'the leftover session is pushed');
-  const end = Date.now() + 10000;
-  while (!(existsSync(log) && /close-left/.test(readFileSync(log, 'utf8'))) && Date.now() < end) sleep(200);
+  await waitFor('the [close-left] push', () => existsSync(log) && /close-left/.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^close-left\t\[close-left\] demo\.1: demo\.1 is closed, but author fake-author/m);
 
   // A close whose process died: a start with no finish counts as in progress

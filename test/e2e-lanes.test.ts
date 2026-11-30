@@ -334,12 +334,12 @@ function prompts(profile: string): string[] {
   return out;
 }
 
-test('briefings and prompts to one client\'s sessions never mention another client', (t) => {
+test('briefings and prompts to one client\'s sessions never mention another client', async (t) => {
   const { e, custRepo, custProfile, iopProfile } = twoClients(t);
   assert.equal(e.cbRaw(CUST, 'ask', '--task', 'custwork.1', 'CUST-QUESTION?').status, 0);
   e.cb('delivery', 'on', 'iopwork');
   e.cb('start', 'iopwork.1');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'iopwork.1' AND next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence of iopwork.1', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'iopwork.1' AND next = 'converged'").length > 0);
   const got = prompts(iopProfile);
   assert.ok(got.filter((p) => /^\[callboard launch L\d+\]\nYou are the/.test(p)).length === 2, 'both briefings were recorded');
   assert.ok(got.some((p) => p.startsWith('[callboard handoff H')), 'handoff prompts were recorded');

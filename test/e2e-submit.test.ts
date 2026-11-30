@@ -12,7 +12,7 @@ interface S { revision: string; commit_sha: string; warning: string | null }
 const subs = (e: Env) => rows<S>(e, 'SELECT revision, commit_sha, warning FROM submissions ORDER BY id').map((r) => ({ ...r }));
 const rejected = (e: Env) => rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
 
-test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', (t) => {
+test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: [{
@@ -29,7 +29,7 @@ test('HEAD submitted from the author worktree is that worktree\'s commit; its ba
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
-  e.tickUntil(() => subs(e).length > 0 && rejected(e).length > 0, 60000);
+  await e.tickUntil('a submission and a rejected signal', () => subs(e).length > 0 && rejected(e).length > 0);
 
   const base = e.git('rev-parse', 'main');
   const tip = e.git('rev-parse', 'feat/demo');
@@ -119,4 +119,51 @@ test('a branch already merged into its base can still be submitted, with a note'
   e.cb('tick');
   assert.deepEqual(rejected(e), []);
   assert.deepEqual(subs(e), [{ revision: 'feat/demo', commit_sha: tip, warning: `${tip.slice(0, 7)} is already on main; feat/demo has no commits beyond main` }]);
+});
+
+test('a submission counts the rounds signed when the author sent it, not when Callboard reads it', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  const note = (...a: string[]) => e.git('review-note', '--branch', 'feat/demo', ...a);
+  const before = () => rows<{ rounds_before: number }>(e, 'SELECT rounds_before FROM submissions ORDER BY id').map((r) => r.rounds_before);
+
+  // No thread yet: nothing came before the first submission.
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. fix it');
+  e.cb('tick');
+  assert.deepEqual(before(), [0]);
+
+  // Round 2 is the author's reply, then the submission; the reviewer's round 3 lands before the pass reads it.
+  note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Looks good');
+  e.cb('tick');
+  assert.deepEqual(before(), [0, 2]);
+  assert.match(e.cb('log', task), /S2: HEAD \([0-9a-f]{10}\) with 0 input\(s\); submitted before round 3, signed before this pass read it/);
+});
+
+test('a branch named like an Object.prototype member gets its own round count', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'constructor', '--title', 'On constructor', '--brief', 'Write it.');
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', '__proto__', '--title', 'On __proto__', '--brief', 'Write it.');
+  const before = () => rows<{ task_id: string; rounds_before: number }>(e, 'SELECT task_id, rounds_before FROM submissions ORDER BY id').map((r) => [r.task_id, r.rounds_before]);
+  e.git('checkout', '-qb', 'constructor');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  e.git('checkout', '-qb', '__proto__');
+  e.git('commit', '-q', '--allow-empty', '-m', 'more work');
+  e.git('review-note', '--branch', '__proto__', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. fix it');
+  e.git('review-note', '--branch', '__proto__', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+
+  // No thread on constructor: the list's inherited constructor is not a count.
+  e.cb('submit', '--task', 'demo.2', '--revision', 'constructor');
+  e.cb('submit', '--task', 'demo.3', '--revision', '__proto__');
+  e.cb('tick');
+  assert.deepEqual(rejected(e), []);
+  assert.deepEqual(before(), [['demo.2', 0], ['demo.3', 2]]);
 });

@@ -2,18 +2,18 @@
 // pending handoff into the middle of that conversation until `release`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, typeInto, waitForScreen } from './helpers.ts';
+import { atPrompt, AUTHOR_STD, REVIEWER_STD, attachOf, basicInitiative, openGate, rows, setup, sleep, typeInto, waitForScreen } from './helpers.ts';
 
 
 interface H { id: number; kind: string; status: string; hold_reason: string | null }
 interface Ev { event: string; payload: string }
 
-test('a typed prompt holds a pending handoff until the developer releases the session', (t) => {
+test('a typed prompt holds a pending handoff until the developer releases the session', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
-    // The reviewer is still busy with its briefing when the first review is due.
-    reviewer: [{ match: 'You are the reviewer', do: [{ sleep: 4000 }] }, ...REVIEWER_STD],
+    // The reviewer is still busy with its briefing when the first review is due: it waits at a gate the test opens.
+    reviewer: [{ match: 'You are the reviewer', do: [{ gate: 'briefing' }] }, ...REVIEWER_STD],
   });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -21,14 +21,14 @@ test('a typed prompt holds a pending handoff until the developer releases the se
   e.cb('start', task);
 
   // Handoff pending: the reviewer is working, so the first review waits.
-  e.tickUntil(() => rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'first-review' AND status = 'pending' AND hold_reason LIKE 'waiting:%working%'").length > 0, 30000);
+  await e.tickUntil('the first review held while the reviewer works', () => rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'first-review' AND status = 'pending' AND hold_reason LIKE 'waiting:%working%'").length > 0);
   const ref = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM participants WHERE id = 'demo.1.reviewer'")[0]!.adapter_ref;
 
   // No pass runs from here until the agent has answered the developer.
-  const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
-  waitForScreen(ref, atPrompt);
-  typeInto(ref, 'What did the author change in draft.md?');
-  waitForScreen(ref, (s) => atPrompt(s) && /❯ What did the author change in draft\.md\?\n● ready/.test(s));
+  openGate(prof, 'briefing');
+  await waitForScreen(e, ref, 'the reviewer at its prompt', atPrompt);
+  typeInto(e, ref, 'What did the author change in draft.md?');
+  await waitForScreen(e, ref, 'the reviewer to answer the typed prompt', (s) => atPrompt(s) && /❯ What did the author change in draft\.md\?\n● ready/.test(s));
 
   // The agent is idle with an empty input box, and Callboard would otherwise paste now.
   for (let i = 0; i < 3; i++) {
@@ -47,15 +47,15 @@ test('a typed prompt holds a pending handoff until the developer releases the se
   const att = e.cb('attention');
   assert.match(att, /\[typed\] Initiative demo · demo\.1/);
   assert.match(att, /fake-reviewer \(demo\.1\.reviewer\)/);
-  assert.match(att, new RegExp(`tmux attach -t '=${ref}'`));
+  assert.ok(att.includes(attachOf(e, ref)), att);
   assert.match(att, /callboard release demo\.1\.reviewer/);
   assert.doesNotMatch(att, /\[handoff-blocked\]/, 'the typed item already says why the handoff waits');
   assert.match(e.cb('status'), /reviewer\s+fake-reviewer[^\n]*typed into at [^\n]*UserPromptSubmit[^\n]*callboard release demo\.1\.reviewer/);
 
   // Release: the next pass delivers, and the exchange carries on.
   assert.match(e.cb('release', 'demo.1.reviewer'), /released/);
-  e.tickUntil(() => rows<H>(e, 'SELECT * FROM handoffs WHERE id = ? AND status = ?', h.id, 'sent').length > 0 && prompts().length > 2, 20000);
+  await e.tickUntil('the released handoff sent and received', () => rows<H>(e, 'SELECT * FROM handoffs WHERE id = ? AND status = ?', h.id, 'sent').length > 0 && prompts().length > 2);
   assert.deepEqual(prompts().slice(1), [[], [`[callboard handoff H${h.id}]`]]);
   assert.doesNotMatch(e.cb('attention'), /\[typed\]/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
 });

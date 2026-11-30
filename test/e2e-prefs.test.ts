@@ -24,7 +24,7 @@ function prompts(profile: string): string[] {
   return out;
 }
 
-test('briefings carry the preferences; a later change rides each session\'s next handoff once; other clients\' never appear', (t) => {
+test('briefings carry the preferences; a later change rides each session\'s next handoff once; other clients\' never appear', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
@@ -42,7 +42,7 @@ test('briefings carry the preferences; a later change rides each session\'s next
   // Shadow first, so the sessions start and the author submits before anything is delivered.
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2 && rows(e, 'SELECT 1 FROM submissions').length === 1, 30000);
+  await e.tickUntil('both sessions running and the first submission', () => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2 && rows(e, 'SELECT 1 FROM submissions').length === 1);
   const launched = rows<{ prefs: string }>(e, 'SELECT prefs FROM launches ORDER BY id');
   assert.equal(launched.length, 2);
   for (const l of launched) {
@@ -65,7 +65,7 @@ test('briefings carry the preferences; a later change rides each session\'s next
   assert.match(e.cb('shadow', 'prompt', task), /These replace any you received before:\nDeveloper preferences[\s\S]*NOTE-AFTER-START/);
 
   e.cb('delivery', 'on', 'demo');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   // The exchange's own handoffs; what the author is told after convergence is e2e-followup's.
   const hs = rows<{ id: number; kind: string; prefs: string | null }>(e, "SELECT id, kind, prefs FROM handoffs WHERE kind IN ('first-review', 'findings', 're-review', 'catch-up') ORDER BY id");
   assert.deepEqual(hs.map((h) => h.kind), ['first-review', 'findings', 're-review']);

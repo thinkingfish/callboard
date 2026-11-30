@@ -31,11 +31,18 @@ text. Change it here, not in a harness-specific copy.
   (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
   (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
-  if a test leaves a directory or tmux session behind. A test that makes a
-  temp directory or a Callboard home uses `tempDir(t)` or `setup(t)` from
-  `test/helpers.ts`, which remove it when the test ends. A test that
+  if a test leaves a directory, tmux session, or tmux server behind. A
+  test that makes a temp directory or a Callboard home uses `tempDir(t)`
+  or `setup(t)` from `test/helpers.ts`, which remove it when the test
+  ends; each home's sessions run on a tmux server of its own (`e.server`,
+  `e.tmux(...)`), never the developer's. A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
-  calls `advance(e, ms)` from `test/helpers.ts` instead.
+  calls `advance(e, ms)` from `test/helpers.ts` instead. A test that
+  waits for a real process waits for what happened, with `waitFor` or
+  `e.tickUntil` (a generous budget, stretched on a busy machine), on a
+  fake-agent marker (`agentDid`) or a database row where one exists;
+  a fake agent that must stay busy waits at a gate the test opens
+  (`openGate`), never a scripted sleep.
 - `npm run check`: runs both. It must pass before you sign an author round.
 
 ## Layout
@@ -51,7 +58,9 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
-  run in tmux. `test/run.ts` is the runner behind `npm test`.
+  run in tmux; it writes a progress marker for each step it takes.
+  `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
+  names, kills, and checks each test environment's tmux server.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every

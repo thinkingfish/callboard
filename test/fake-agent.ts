@@ -13,6 +13,13 @@
 //                  (default 600)
 // It also ends its own tmux session when its profile directory is removed,
 // so a test that dies before its cleanup leaves no fake agent running.
+// Progress markers: each step it takes appends a line, `<ms>\t<event>\t<detail>`,
+// to <profile>/events/<role>-<session id>.log, so a test waits for the step
+// (agentEvents in test/helpers.ts) instead of for a deadline: started,
+// prompt (detail: its nonce, or typed, pasted, or harness), turn-end,
+// committed, round (the review round written), submitted, asked, done,
+// waiting and opened (a gate), exit-ignored, exit-prompt (shown instead of
+// exiting), exiting, exited, and error.
 // Per-role behaviour lives in the profile directory, so the launch command is
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
@@ -25,10 +32,13 @@
 //                       (a slow machine), however late the test wants it
 //   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
 //                       does not exit, for the close-grace timeout); each one
-//                       ignored adds a line to <role>.exits-ignored, so a test
+//                       ignored writes an exit-ignored marker, so a test
 //                       knows when a close has started waiting out its grace
-//   <role>.exit-delay   milliseconds to wait after /exit before exiting (a
-//                       harness that takes a while to shut down)
+//   <role>.exit-gate    the name of a gate to wait at after /exit before
+//                       exiting (a harness that takes a while to shut down,
+//                       for as long as the test needs)
+//   gates/<name>        a script's { "gate": "<name>" } action waits, busy,
+//                       until the test creates this file (openGate)
 //   <role>.exit-prompt  text to show on /exit instead of exiting, as Claude
 //                       Code shows a confirmation while background work runs.
 //                       Typing 1, or Enter, then exits; any other key is
@@ -90,8 +100,8 @@ type Action =
   | { done: string; outcome?: string }
   | { checkout: string }
   | { sleep: number }
-  /** Waits until this file, relative to the profile directory, exists: the test decides when the agent replies. */
-  | { waitFor: string }
+  /** Stays busy until the test opens the gate (creates <profile>/gates/<name>). */
+  | { gate: string }
   | { permission: true }
   | { say: string }
   | { notify: string }
@@ -105,6 +115,21 @@ type Action =
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
   /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
   | { background: string };
+
+const events = join(profile, 'events', `${role}-${sessionId}.log`);
+mkdirSync(dirname(events), { recursive: true });
+/**
+ * Appends a progress marker for the test to wait on. Never throws: once the
+ * test's directory is gone, the agent must live on to end its own session
+ * (below), not die on a marker and leave a dead pane.
+ */
+function mark(event: string, detail = ''): void {
+  try {
+    appendFileSync(events, `${Date.now()}\t${event}\t${detail.replace(/[\t\n]+/g, ' ')}\n`);
+  } catch {
+    /* the profile is gone */
+  }
+}
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
 let agentName = '';
@@ -169,13 +194,17 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const args = ['review-note', '--as', agentName, '--role', x.note.role, '--branch', branch, '-m', sub(x.note.body, replyRound)];
       if (x.note.verdict) args.push('--verdict', x.note.verdict);
       if (x.note.role === 'author') args.push('--replies-to', String(x.note.repliesTo ?? replyRound ?? 1));
-      log.push(`$ git review-note ... → ${sh('git', args)}`);
+      const out = sh('git', args);
+      log.push(`$ git review-note ... → ${out}`);
+      mark('round', `${x.note.role} ${Number(/(\d{3})-[^/\s]*\.md/.exec(out)?.[1] ?? 0) || '?'}${x.note.verdict ? ` ${x.note.verdict}` : ''}`);
     } else if ('commit' in x) {
       mkdirSync(dirname(resolve(sub(x.commit.file, replyRound))), { recursive: true });
       writeFileSync(sub(x.commit.file, replyRound), sub(x.commit.text, replyRound));
       sh('git', ['add', sub(x.commit.file, replyRound)]);
       sh('git', ['commit', '-qm', x.commit.message]);
-      log.push(`$ git commit → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+      const head = sh('git', ['rev-parse', '--short', 'HEAD']);
+      log.push(`$ git commit → ${head}`);
+      mark('committed', head);
     } else if ('submit' in x) {
       // Without a revision, the full SHA of HEAD, as most authors pass it.
       const rev = x.submit.revision ?? sh('git', ['rev-parse', 'HEAD']);
@@ -183,8 +212,10 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       if (x.submit.note) args.push('--note', x.submit.note);
       if (x.submit.rebaseOf) args.push('--rebase-of', sub(x.submit.rebaseOf, replyRound, prompt));
       log.push(`$ callboard submit → ${sh(bin, args)}`);
+      mark('submitted', rev);
     } else if ('ask' in x) {
       log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
+      mark('asked', x.ask);
     } else if ('askDoc' in x) {
       // Asks with a document (a PR body), written to the file first.
       writeFileSync(x.askDoc.file, x.askDoc.text);
@@ -218,12 +249,16 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       writeFileSync(file, sub(x.done, replyRound));
       const outcome = x.outcome ? ['--outcome', x.outcome] : [];
       log.push(`$ callboard done → ${sh(bin, ['done', '--task', taskId, ...outcome, '--note-file', file])}`);
+      mark('done', x.outcome ?? '');
     } else if ('checkout' in x) {
       sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
     } else if ('sleep' in x) {
       await new Promise((r) => setTimeout(r, x.sleep));
-    } else if ('waitFor' in x) {
-      while (!existsSync(join(profile!, x.waitFor))) await new Promise((r) => setTimeout(r, 100));
+    } else if ('gate' in x) {
+      const gate = join(profile!, 'gates', x.gate);
+      mark('waiting', x.gate);
+      while (!existsSync(gate)) await new Promise((r) => setTimeout(r, 50));
+      mark('opened', x.gate);
     } else if ('permission' in x) {
       hook('PermissionRequest');
       hook('Notification', { notification_type: 'permission_prompt' });
@@ -258,6 +293,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('notify' in x) {
       if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
       hook('UserPromptSubmit', { prompt: x.notify });
+      mark('prompt', 'harness');
       log.push(`⎿ ${x.notify.split('\n')[0]} (from the harness)`);
     }
   }
@@ -282,36 +318,55 @@ function onExit(cmd: string): void {
       draw(text);
     };
     draw(text);
+    mark('exit-prompt', cmd);
     return;
   }
   if (existsSync(roleFile('ignore-exit'))) {
     log.push(`(${cmd} ignored)`);
-    appendFileSync(roleFile('exits-ignored'), `${cmd}\n`);
     draw('❯ ');
+    mark('exit-ignored', cmd);
     return;
   }
   const bye = () => {
     hook('SessionEnd', { reason: 'prompt_input_exit' });
+    mark('exited', '0');
     process.stdout.write('\nbye\n');
     process.exit(0);
   };
-  const delay = existsSync(roleFile('exit-delay')) ? Number(readFileSync(roleFile('exit-delay'), 'utf8')) : 0;
-  if (!(delay > 0)) return bye();
+  mark('exiting', cmd);
+  const gate = existsSync(roleFile('exit-gate')) ? readFileSync(roleFile('exit-gate'), 'utf8').trim() : '';
+  if (!gate) return bye();
   log.push(`(${cmd}: shutting down)`);
   draw('');
-  setTimeout(bye, delay);
+  mark('waiting', gate);
+  const wait = setInterval(() => {
+    if (!existsSync(join(profile!, 'gates', gate))) return;
+    clearInterval(wait);
+    mark('opened', gate);
+    bye();
+  }, 50);
 }
 
-async function onPrompt(prompt: string): Promise<void> {
+/** What a prompt's progress marker names: its nonce, or how it came when it has none. */
+function promptKind(prompt: string, typed: boolean): string {
+  return /^\[callboard (?:launch L\d+|handoff H\d+)\]/.exec(prompt)?.[0] ?? (typed ? 'typed' : 'pasted');
+}
+
+async function onPrompt(prompt: string, typed: boolean): Promise<void> {
   if (/^\/(exit|quit)$/.test(prompt.trim())) return onExit(prompt.trim());
   busy = true;
+  mark('prompt', promptKind(prompt, typed));
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
   hook('UserPromptSubmit', { prompt });
   log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
   agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(prompt)?.[1] ?? '';
   branch ||= /Branch: (\S+) \(base/.exec(prompt)?.[1] ?? '';
   taskId ||= /Callboard task (\S+) /.exec(prompt)?.[1] ?? '';
-  draw('✻ Working… (esc to interrupt)');
+  // Below the busy line, an empty input box, as Claude Code keeps one while
+  // it works: otherwise the last ❯ line on the screen is the submitted
+  // prompt echoed above, which reads as a draft still in the input box when
+  // Callboard looks before this turn ends (a slow turn on a loaded machine).
+  draw('✻ Working… (esc to interrupt)\n\n❯ ');
   const rule = rules.find((r) => !r.used && new RegExp(r.match).test(prompt));
   try {
     if (rule) {
@@ -322,15 +377,19 @@ async function onPrompt(prompt: string): Promise<void> {
     }
   } catch (e) {
     log.push(`! ${(e as Error).message.split('\n')[0]}`);
+    mark('error', (e as Error).message.split('\n')[0] ?? '');
   }
   await new Promise((r) => setTimeout(r, 200));
   busy = false;
   hook('Stop');
   draw('❯ ');
+  mark('turn-end', rule ? rule.match : 'no rule');
 }
 
 let input = '';
 let inPaste = false;
+/** Whether the input being collected came, at least in part, from a paste. */
+let pasted = false;
 process.stdin.setRawMode?.(true);
 process.stdin.setEncoding('utf8');
 // Ask the terminal for bracketed paste, as real harness TUIs do; tmux only
@@ -347,7 +406,7 @@ process.stdin.on('data', (chunk: string) => {
     s = s.slice(0, esc);
   }
   while (s.length) {
-    if (s.startsWith('\x1b[200~')) { inPaste = true; s = s.slice(6); continue; }
+    if (s.startsWith('\x1b[200~')) { inPaste = true; pasted = true; s = s.slice(6); continue; }
     if (s.startsWith('\x1b[201~')) { inPaste = false; s = s.slice(6); continue; }
     const ch = s[0]!;
     s = s.slice(1);
@@ -362,8 +421,10 @@ process.stdin.on('data', (chunk: string) => {
     }
     if ((ch === '\r' || ch === '\n') && !inPaste) {
       const p = input;
+      const typed = !pasted;
       input = '';
-      if (p.trim() && !busy) void onPrompt(p);
+      pasted = false;
+      if (p.trim() && !busy) void onPrompt(p, typed);
       else if (p.trim()) log.push(`(typed while busy, ignored: ${p.slice(0, 40)})`);
       continue;
     }
@@ -391,4 +452,5 @@ setInterval(() => {
 writeFileSync(transcript, '');
 hook('SessionStart');
 draw('❯ ');
-if (initial) void onPrompt(initial);
+mark('started', launch);
+if (initial) void onPrompt(initial, false);
