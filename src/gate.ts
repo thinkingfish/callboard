@@ -75,18 +75,37 @@ export function reservedByOthers(db: DB, client: string): number {
  * everything else as one figure.
  */
 export interface View {
-  /** The one client shown in detail; null for the developer's full view. */
+  /**
+   * The one client shown in detail; null for the developer's full view.
+   * '' matches no client: a launched session whose participant this
+   * Callboard home does not know sees no client's detail.
+   */
   client: string | null;
 }
 
-export function viewOf(db: DB, client?: string): View {
-  if (client !== undefined) return { client };
+/** The client of the session Callboard launched that this process runs in: undefined outside one, '' when this home does not know it. */
+export function agentClient(db: DB): string | undefined {
   const pid = process.env['CALLBOARD_PARTICIPANT'];
-  if (!pid) return { client: null };
+  if (!pid) return undefined;
   const p = q.participant(db, pid);
   const task = p && q.task(db, p.task_id);
-  // An unknown participant sees no client's detail.
-  return { client: task ? clientOfTask(db, task) : '' };
+  return task ? clientOfTask(db, task) : '';
+}
+
+/**
+ * The agent's own client comes first: a --client flag never widens or
+ * moves an agent's view. Outside a launched session, the developer's flag
+ * picks the client, and no flag means the full view.
+ */
+export function viewOf(db: DB, client?: string): View {
+  const agent = agentClient(db);
+  if (agent !== undefined) return { client: agent };
+  return { client: client ?? null };
+}
+
+/** How a scoped view names its client. */
+export function clientLabel(v: View): string {
+  return v.client === '' ? 'this session\'s client (unknown to this Callboard home)' : `client ${v.client}`;
 }
 
 export interface Gate {
@@ -177,11 +196,11 @@ export interface TaskUse {
   uses: SessionUse[];
 }
 
-/** Callboard's live sessions with the memory each holds, for one client or all. */
-export function sessionUses(c: Ctx, client?: string): SessionUse[] {
+/** Callboard's live sessions with the memory each holds, for one client, or for all when client is null or omitted. */
+export function sessionUses(c: Ctx, client?: string | null): SessionUse[] {
   const rows = all<ParticipantRow & { client: string }>(c.db,
     `SELECT p.*, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-     WHERE p.status IN ${LIVE_PARTS} AND p.adapter_ref IS NOT NULL`).filter((r) => !client || r.client === client);
+     WHERE p.status IN ${LIVE_PARTS} AND p.adapter_ref IS NOT NULL`).filter((r) => client == null || r.client === client);
   if (!rows.length) return [];
   const panes = c.adapter.sessions();
   const table = processTable();
@@ -252,7 +271,7 @@ const ELSE = 'everything else on this machine';
 function consumersLine(v: View, tasks: TaskUse[], tmpfs: Tmpfs[], mem: Memory, n = 3): string {
   const bits = tasks.slice(0, n).map(taskUseText);
   if (tasks.length > n) bits.push(`${tasks.length - n} more task(s) ${fmt(tasks.slice(n).reduce((s, t) => s + t.total, 0))}`);
-  const whose = v.client === null ? 'Callboard sessions' : `client ${v.client}'s sessions`;
+  const whose = v.client === null ? 'Callboard sessions' : `${clientLabel(v)}'s sessions`;
   const sessions = bits.length ? `${whose} by task: ${bits.join('; ')}` : `no ${whose} are running`;
   const fs = v.client === null ? tmpfs.filter((f) => f.used >= 64 * 1024 * 1024).map((f) => `${f.mount} ${fmt(f.used)}`) : [];
   const rest = everythingElse(mem, tasks.reduce((s, t) => s + t.total, 0));
@@ -308,7 +327,7 @@ export function watchCommand(h: WatcherHealth): string {
 }
 
 export function watcherLine(h: WatcherHealth, v: View = { client: null }): string {
-  const whose = v.client === null ? 'Callboard session' : `session of client ${v.client}`;
+  const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
   return `The watcher is not running: the last pass was ${h.lastPass ? `at ${clock(h.lastPass)} (${ago(h.lastPass)})` : 'never'}, while ${h.sessions} ${h.sessions === 1 ? whose : whose.replace('session', 'sessions')} ${h.sessions === 1 ? 'runs' : 'run'}. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered.`;
 }
 
@@ -490,7 +509,7 @@ interface Measured {
 
 /** One measurement per list: memory, tmpfs, and the view's sessions by task. */
 function measure(c: Ctx, v: View): Measured {
-  return { mem: readMemory(), tmpfs: tmpfsUsage(), tasks: byTask(sessionUses(c, v.client ?? undefined)) };
+  return { mem: readMemory(), tmpfs: tmpfsUsage(), tasks: byTask(sessionUses(c, v.client)) };
 }
 
 /** The thresholds that apply to a view: the global layer, or the view's client layer. */
@@ -550,11 +569,11 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   if (m && lowNow(m.mem) && sessions > 0) {
     const since = getSetting(c.db, LOW_SINCE, '') || null;
     const own = m.tasks.reduce((s, x) => s + x.total, 0);
-    const whose = v.client === null ? 'Callboard session' : `session of client ${v.client}`;
+    const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
     items.push({
       key: `memory:${since ?? 'now'}`, kind: 'memory', initiative: '-', task: '-', at: since,
       text: `${fmt(m.mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available), while ${sessions} ${sessions === 1 ? whose : whose.replace('session', 'sessions')} ${sessions === 1 ? 'runs' : 'run'}${own ? ` holding ${fmt(own)}` : ''}. Largest consumers: ${consumersLine(v, m.tasks, m.tmpfs, m.mem)}. New launches wait until memory is available.`,
-      action: [...freeingActions(m.tasks), `see everything: callboard resources${client !== undefined ? ` --client ${client}` : ''}`].join('; or '),
+      action: [...freeingActions(m.tasks), `see everything: callboard resources${v.client && agentClient(c.db) === undefined ? ` --client ${v.client}` : ''}`].join('; or '),
     });
   }
   // Ended tasks whose sessions have sat idle longer than idle-after.
@@ -562,7 +581,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   // Measured only when some session has been idle that long: attention runs on every pass.
   const quietBefore = new Date(Date.now() - idleMs).toISOString();
   const anyQuiet = !!one(c.db, `SELECT 1 FROM participants WHERE status IN ${LIVE_PARTS} AND state = 'idle' AND state_at < ?`, quietBefore);
-  const ended = (m?.tasks ?? (anyQuiet ? byTask(sessionUses(c, v.client ?? undefined)) : [])).filter((x) => x.done && x.ended !== 'closed');
+  const ended = (m?.tasks ?? (anyQuiet ? byTask(sessionUses(c, v.client)) : [])).filter((x) => x.done && x.ended !== 'closed');
   for (const x of ended) {
     const quiet = x.uses.map((u) => u.p.state_at ?? '').sort().at(-1) ?? '';
     if (!quiet || Date.now() - Date.parse(quiet) < idleMs) continue;
@@ -627,8 +646,8 @@ export function resourcesText(c: Ctx, client?: string): string {
     const reserves = all<{ scope: string; value: string }>(c.db, "SELECT scope, value FROM prefs WHERE layer = 'client' AND key = 'resources.reserve' ORDER BY scope");
     if (reserves.length) out.push(`${pad('Reserved')}${reserves.map((r) => `${r.value} for client ${r.scope}`).join(', ')} (resources.reserve); other clients' launches leave it free`);
   } else {
-    out.push(`${pad('Sessions')}${sessions} ${sessions === 1 ? 'session' : 'sessions'} of client ${v.client} running; ${limit}`);
-    out.push(`${pad('Callboard')}client ${v.client}'s sessions ${fmt(own)}`);
+    out.push(`${pad('Sessions')}${sessions} ${sessions === 1 ? 'session' : 'sessions'} of ${clientLabel(v)} running; ${limit}`);
+    out.push(`${pad('Callboard')}${clientLabel(v)}'s sessions ${fmt(own)}`);
   }
   if (m.tasks.length) out.push(`${pad('')}by task, those done and idle first:`);
   for (const x of m.tasks) out.push(`${pad('')}  ${taskUseText(x)}${x.done ? ` → ${closeCommand(x)}` : ''}`);
@@ -653,13 +672,13 @@ export function resourceSummary(c: Ctx, client?: string): { text: string; tone: 
   const mem = readMemory();
   if (mem.available === null) return { text: 'memory unknown', tone: 'dim' };
   const t = viewThresholds(c.db, v);
-  const own = byTask(sessionUses(c, v.client ?? undefined)).reduce((s, x) => s + x.total, 0);
+  const own = byTask(sessionUses(c, v.client)).reduce((s, x) => s + x.total, 0);
   const swap = mem.swapTotal ? ` · swap ${fmt(mem.swapTotal - (mem.swapFree ?? 0))}/${fmt(mem.swapTotal)}` : '';
   const psi = mem.pressure === null ? '' : ` · psi ${mem.pressure}%`;
   const tt = v.client === null ? testTemp(c.db) : null;
   const tests = tt && tt.bytes >= 64 * 1024 * 1024 ? ` · tests ${fmt(tt.bytes)}` : '';
   const rest = everythingElse(mem, own);
   const low = mem.available < t.minAvailable || (mem.pressure ?? 0) > t.maxPressure;
-  const mine = v.client === null ? `callboard ${fmt(own)}` : `${v.client} ${fmt(own)}`;
+  const mine = v.client === null ? `callboard ${fmt(own)}` : `${v.client || 'this client'} ${fmt(own)}`;
   return { text: `mem ${fmt(mem.available)} free${swap}${psi} · ${mine}${tests}${rest === null ? '' : ` · everything else ${fmt(rest)}`}`, tone: low ? 'bad' : 'dim' };
 }

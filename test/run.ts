@@ -133,11 +133,44 @@ function pidLock(): () => void {
   };
 }
 
+/** The test process running now, in a process group of its own, with what resolves when it exits. */
+let active: { child: ChildProcess; exited: Promise<number> } | null = null;
+
+/**
+ * Runs node in a process group of its own, so a signal to this runner can
+ * be passed to every test process under it (node --test runs each file in
+ * a process of its own), whether it came from a terminal or to this pid.
+ */
 function node(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  return new Promise((ok) => {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...args], { cwd: ROOT, env, stdio: 'inherit' });
-    child.on('exit', (code, signal) => ok(code ?? (signal ? 1 : 0)));
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...args], { cwd: ROOT, env, stdio: 'inherit', detached: true });
+  const exited = new Promise<number>((ok) => child.on('exit', (code, signal) => ok(code ?? (signal ? 1 : 0))));
+  active = { child, exited };
+  return exited.finally(() => {
+    if (active?.child === child) active = null;
   });
+}
+
+function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
+  try {
+    process.kill(-child.pid!, sig);
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * Stops the running test processes: the signal first, so each test's
+ * cleanup runs (test/helpers.ts handles SIGINT and SIGTERM), then SIGKILL
+ * for whatever is left after the grace time.
+ */
+async function stopTests(sig: NodeJS.Signals, graceMs = 15000): Promise<void> {
+  const a = active;
+  if (!a) return;
+  signalGroup(a.child, sig);
+  const timedOut = await Promise.race([a.exited.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), graceMs))]);
+  // The leader may exit before its file processes do: end the whole group either way.
+  signalGroup(a.child, 'SIGKILL');
+  if (timedOut) await a.exited;
 }
 
 /** Kills tmux sessions of the Callboard homes this run's tests made, and removes the root. */
@@ -188,23 +221,33 @@ const finish = () => {
   release();
 };
 process.once('exit', finish);
+let stopping = false;
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => {
-    // The tests get the signal too and clean up after themselves; this takes the rest.
-    setTimeout(() => {
+    stopping = true;
+    // Only this process may have been signalled (kill <pid>), and the tests
+    // run in their own process group: stop them, wait, then sweep and release.
+    void stopTests(sig).then(() => {
       finish();
       process.exit(130);
-    }, 2000);
+    });
   });
 }
 
-const env = { ...process.env, CALLBOARD_TEST_TMP: root };
+const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root };
+// Set when this runner itself runs inside a node:test file; node --test would then report to that file's runner instead.
+delete env['NODE_TEST_CONTEXT'];
+/** After a signal, the handler owns the exit: the run goes no further. */
+const halt = () => new Promise<never>(() => {});
 const started = Date.now();
 // Both groups run, whatever the first returns.
 const unit = unitFiles.length ? await node(['--test', `--test-concurrency=${UNIT}`, ...unitFiles], env) : 0;
+if (stopping) await halt();
 const e2e = e2eFiles.length ? await node(['--test', `--test-concurrency=${E2E}`, ...e2eFiles], env) : 0;
+if (stopping) await halt();
 const failed = unit || e2e;
 process.stdout.write(`\nSuite took ${((Date.now() - started) / 1000).toFixed(0)}s (unit files ${UNIT} at once, end-to-end files ${E2E} at once).\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', 'test/leftovers.check.ts'], env);
+if (stopping) await halt();
 finish();
 process.exit(failed || check);

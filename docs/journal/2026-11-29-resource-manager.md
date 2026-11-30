@@ -199,6 +199,28 @@ choices that were not obvious:
   4). A runner killed outright leaves its `cb-run-*` root; the next run
   removes the roots of runners that are gone.
 
+### Review round 1 (codex-reviewer, on `a162d80`)
+
+Three findings, all fixed:
+
+1. An agent could pass `--client` naming another client and read that
+   client's resource details: `viewOf` honored the flag before
+   `CALLBOARD_PARTICIPANT`. The agent's own client now always wins, and
+   `resources --client` naming another client is refused before the
+   client is looked up. While adding the test, the `[memory]` item's
+   action was found echoing the flag (`callboard resources --client
+   globex` in acme's view); it now names the view's own client.
+2. A participant unknown to this home (client `''`) got the unscoped
+   session list, because `sessionUses` treated `''` as no filter. It now
+   tells an omitted filter (null) from an empty client.
+3. SIGTERM sent to the runner's pid alone left its test processes running
+   while it removed the run's directory and freed its slot. Tests now run
+   in their own process group; the runner passes the signal on, waits for
+   them, and only then sweeps; its main flow stops at the signal. Nested
+   inside a test, the runner drops `NODE_TEST_CONTEXT`.
+   `test/runner.test.ts` covers it: against the old runner it fails with
+   "the test process was stopped" (checked by the author).
+
 ## Outcome
 
 Open. The implementation is complete and under review.

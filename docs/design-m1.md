@@ -888,7 +888,11 @@ client: `resources`, the status bar line, the watcher warning, and the
 sessions, waits, and leftovers only, and the rest as one figure,
 "everything else on this machine": total memory, less available memory,
 less the sessions shown. That figure includes processes that are not
-Callboard's, and says nothing about whether other clients exist. A
+Callboard's, and says nothing about whether other clients exist. In a
+launched session the agent's own client always wins: `--client` never
+moves its view, `resources --client` naming another client is refused
+before any lookup, and a participant this home does not know (a session
+pointed at another Callboard home) sees no client's detail. A
 sweep finding is shown in a scoped view only when Callboard knows it is
 that client's (the temp files of one of its ended sessions). Scoping
 `status`, `attention`'s other items, `shadow`, and the other read
@@ -1000,7 +1004,12 @@ puts the run's files in a new `cb-run-*` directory under
 `CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session of a home the run made, is left, and
-finally removes the run's directory.
+finally removes the run's directory. The test processes run in a process
+group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
+to its pid alone, is passed to that group, the runner waits for it to
+exit (SIGKILL after 15 s), and only then sweeps the directory and frees
+its slot. A runner killed outright frees its slot with it, and the next
+run removes its directory.
 
 ## Stored data
 

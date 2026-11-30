@@ -26,7 +26,7 @@ import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, 
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
-import { cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -943,6 +943,11 @@ function main(argv: string[]): void {
     }
     case 'resources': {
       const a = args(rest, { client: { type: 'string' } });
+      // Refused before the client is looked up, so the answer says nothing about which clients exist.
+      const own = agentClient(db);
+      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) {
+        die("a session Callboard launched sees only its own client's resources; run callboard resources without --client");
+      }
       if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
       say(resourcesText(c, a.values.client));
       return;

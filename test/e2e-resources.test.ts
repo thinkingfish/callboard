@@ -270,6 +270,24 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
     assert.doesNotMatch(res, /by client|tmpfs|test temp/);
   }
 
+  // An agent cannot pick another client with --client: resources refuses, and the new attention items stay on its own client.
+  const pick = e.cbRaw(agent, 'resources', '--client', 'globex');
+  assert.equal(pick.status, 2);
+  assert.match(pick.out, /a session Callboard launched sees only its own client's resources/);
+  assert.doesNotMatch(pick.out.replace(/--client globex/, ''), secret);
+  assert.match(e.cbRaw(agent, 'resources', '--client', 'acme').out, /^Sessions {3}1 session of client acme running/m);
+  const picked = resourceItemTexts(e.cbRaw(agent, 'attention', '--client', 'globex').out);
+  assert.ok(picked.some((i) => /\[waiting: memory\] Initiative demo · demo\.2/.test(i)), 'still its own waiting launch');
+  for (const i of picked) assert.doesNotMatch(i, secret, i);
+
+  // A session whose participant this home does not know sees no client's detail at all.
+  const stranger = { CALLBOARD_PARTICIPANT: 'missing.worker' };
+  const res = e.cbRaw(stranger, 'resources').out;
+  assert.match(res, /^Sessions {3}0 sessions of this session's client \(unknown to this Callboard home\) running/m);
+  assert.doesNotMatch(res, /demo|acme|by task/);
+  assert.doesNotMatch(res, secret);
+  for (const i of resourceItemTexts(e.cbRaw(stranger, 'attention').out)) assert.doesNotMatch(i, /demo|acme|globex|hush|Hush/, i);
+
   // A reserve on globex holds acme's launch, named only as other work; globex's own launch is not held by it.
   assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a client layer/);
   e.cb('pref', 'set', '--client', 'globex', 'resources.reserve', '8GiB');
