@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [31]
 ---
 
 # The shadow review asks only about predictions made while delivery was off
