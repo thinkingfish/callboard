@@ -27,7 +27,48 @@ within seconds; for 16 minutes nothing was processed.
 ## Decision Criteria
 
 From the task brief, written before the work (kept outside the
-repository; copied here):
+repository; copied here). What to build:
+
+1. Stop the test leak: every test that creates a temporary repository or
+   `CALLBOARD_HOME` removes it when it finishes, failed or passed
+   (`t.after`), and kills the tmux sessions it started; a test that times
+   out leaves no fake-agent session running; the temporary root goes
+   under `CALLBOARD_TEST_TMP` when set, else `os.tmpdir()`; a test checks
+   that the suite leaves no `cb-e2e-*` directory and no `cb*-demo-*`
+   tmux session.
+2. Measure, in `src/resources.ts`, on Linux: `MemAvailable`, `SwapTotal`,
+   `SwapFree`; PSI `some avg10`; each tmpfs mount's usage; the RSS of
+   each Callboard-launched session's process tree. No dependencies; on
+   other platforms, "unknown", never blocking.
+3. Gate launches (Start, retry, a derived task, later docs triggers) on
+   preferences `resources.min-available` (4 GiB), `resources.max-sessions`
+   (none), and `resources.max-pressure` (20%). A held launch shows as
+   `[waiting: memory]` with available memory against the threshold, the
+   largest consumers (Callboard sessions by task, idle sessions of
+   converged or closed tasks first, and tmpfs), and commands: close a
+   converged task, raise the threshold, or `callboard start <task>
+   --force`. The watcher starts it when memory frees up, oldest first,
+   and never kills or closes anything on its own.
+4. Report: `callboard resources` and a console status-bar line show
+   available memory, swap, pressure, and Callboard's share (sessions by
+   task, plus test temp space); `[memory]` when available memory is below
+   the threshold while sessions run, naming the largest Callboard
+   consumers, idle sessions of converged tasks first.
+5. Clean up without an agent: closing a task removes its sessions' Claude
+   Code temp directories (`$TMPDIR/claude-<uid>/<worktree slug>/<session
+   id>`), and Codex's if it keeps any; each pass finds tmux sessions named
+   like Callboard's but missing from its database, temp directories over
+   a size threshold, and idle sessions of converged tasks, and lists them
+   as `[cleanup]` with sizes and a command each. Callboard deletes only
+   what it created or what the developer named.
+6. A stopped watcher is noticed: `watch` waits up to 30 s for a lock
+   whose holder is exiting; when the last pass is older than three
+   intervals while sessions run, `status`, `attention`, and the console's
+   status bar say so and give the command to start it.
+
+Constraints: follow AGENTS.md; test the gate with injected meminfo and
+pressure files; write every message from the developer's point of view;
+update `docs/design-m1.md` and `docs/design.html`. Done when:
 
 - The full suite leaves nothing behind in `/tmp` or tmux.
 - A launch waits below the threshold, starts by itself once memory is
