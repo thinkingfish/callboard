@@ -254,10 +254,12 @@ export class Actor {
       return;
     }
     const s = this.queue.shift()!;
+    // A step that throws is a fault in the simulator or in what it drives (git, the bridge), not a
+    // modeled misbehavior: it fails the run. Misbehavior is the configured kind only.
     try {
       this.take(s);
     } catch (e) {
-      this.log.push(`! ${(e as Error).message.split('\n')[0]}`);
+      throw new Error(`${this.ref}: step ${s.a} threw: ${(e as Error).message}`, { cause: e });
     }
   }
 

@@ -47,13 +47,14 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
   'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice, and a delivery is never re-sent after it was confirmed',
   'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
+  simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
 export interface Violation {

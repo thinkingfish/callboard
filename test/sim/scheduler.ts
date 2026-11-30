@@ -580,7 +580,12 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
       const step = (entry: Entry, replay: boolean): boolean => {
         w!.setAt(log.length);
         log.push(entry);
-        w!.top(entry, replay);
+        try {
+          w!.top(entry, replay);
+        } catch (e) {
+          failure = new SimFailure({ inv: 'simulator', text: `event ${log.length} (${describeEv(entry.e)}) threw: ${(e as Error).stack ?? String(e)}` }, cfg.seed, log, w!.notes);
+          return false;
+        }
         return check(log.length - 1, entry.e);
       };
       let ok = true;

@@ -71,6 +71,12 @@ most of that is the bridge (`git review-feedback` is a bash script, about
 26 ms a call). The simulator reads the thread again only when the
 bridge's files changed.
 
+After review round 1 made a step that throws fail its run (it had been
+written to the session's screen and skipped), 400 seeds ran again
+(`--seeds 400 --from 1 --jobs 8`, 417 s, load average 6 to 9): no step
+threw; 12 hit the known issue, 367 closed, 10 converged and were left
+open, 11 stalled.
+
 ### The invariants catch what they claim to
 
 Each invariant was checked against Callboard with one safeguard removed,
@@ -191,7 +197,16 @@ Four small ones, none to the engine's logic:
   carries a `todo`.
 - `scenarios.ts`: named scenarios written as logs. The first is the
   handoff race.
-- `main.ts`: `npm run sim -- --seeds N [--from S] [--jobs J]`.
+- `main.ts`: `npm run sim -- --seeds N [--from S] [--jobs J]`. Each seed
+  runs in a worker process; `workers.ts` judges what it left. A worker
+  that exits badly, prints no result, or prints one for another seed is a
+  failed seed, as is a seed whose world cannot be set up, and the command
+  exits 1.
+
+A step that throws (in the simulator, git, or the bridge) fails the run as
+a `simulator` failure, with the seed and the event log. Only the
+configured misbehavior is modeled; nothing else is swallowed. Both rules
+came from review round 1 (`test/sim-driver.test.ts`).
 
 ### Where it interleaves
 
