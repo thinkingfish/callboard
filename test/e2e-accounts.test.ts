@@ -1,11 +1,10 @@
 // Walkthrough 8, simulated: three contexts, a removed session, a same-named impostor.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { AUTHOR_STD, rows, setup } from './helpers.ts';
 
 
-test('contexts stay visible after a session disappears; a same-named session gets no client handoff', (t) => {
+test('contexts stay visible after a session disappears; a same-named session gets no client handoff', async (t) => {
   const e = setup(t);
   const reviewerAsks = [{ match: 'Review request', do: [{ ask: 'Which retry budget does the client want?' }] }];
   const own = e.profile('own', { author: AUTHOR_STD, reviewer: reviewerAsks });
@@ -20,14 +19,14 @@ test('contexts stay visible after a session disappears; a same-named session get
     e.cb('delivery', 'on', client);
     e.cb('start', `${client}.1`);
   }
-  e.tickUntil(() => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 3, 60000);
+  await e.tickUntil('three open questions', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 3);
   const status = e.cb('status');
   for (const c of ['own', 'acme', 'bolt']) assert.match(status, new RegExp(`Work for ${c}`));
   assert.equal((e.cb('attention').match(/\[decision\]/g) ?? []).length, 3);
 
   // Remove the acme sessions and run Callboard from a shell pointed at another login.
   const acmeSessions = e.sessions().filter((s) => s.includes('-acme-'));
-  for (const s of acmeSessions) execFileSync('tmux', ['kill-session', '-t', `=${s}`]);
+  for (const s of acmeSessions) e.tmux('kill-session', '-t', `=${s}`);
   const r = e.cbRaw({ CLAUDE_CONFIG_DIR: own, CODEX_HOME: own, FAKE_PROFILE: own }, 'tick');
   assert.equal(r.status, 0);
   const after = e.cb('status', '--client', 'acme');
@@ -36,7 +35,7 @@ test('contexts stay visible after a session disappears; a same-named session get
 
   // A different session reuses the acme reviewer's tmux name.
   const reviewerRef = acmeSessions.find((s) => s.includes('reviewer'))!;
-  execFileSync('tmux', ['new-session', '-d', '-s', reviewerRef, 'sleep', '300']);
+  e.tmux('new-session', '-d', '-s', reviewerRef, 'sleep', '300');
   const qid = rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = 'acme.1'")[0]!.id;
   e.cb('answer', `Q${qid}`, 'Per operation.');
   for (let i = 0; i < 3; i++) e.cb('tick');

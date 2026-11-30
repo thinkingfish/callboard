@@ -54,7 +54,7 @@ function transcripts(e: Env): string {
   return readdirSync(root).flatMap((d) => readdirSync(join(root, d)).map((f) => readFileSync(join(root, d, f), 'utf8'))).join('\n');
 }
 
-test('a docs task tracking another repository converges on a comment-only change, with skills observed and declared', (t) => {
+test('a docs task tracking another repository converges on a comment-only change, with skills observed and declared', async (t) => {
   const e = setup(t);
   const { task, lib } = docsWorld(e, {
     author: [{ match: 'You are the author', do: [
@@ -73,9 +73,9 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.match(e.cb('docs', 'readers', task, '--reader', READER), /demo\.1 is written for 1 reader:\n {2}- a new user/);
   assert.match(e.cb('start', task), /started/);
 
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged'", task).length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged'", task).length > 0);
   // A docs task's author gets the convergence prompt too: it asks for the PR body, with what the docs were checked against.
-  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body' AND status = 'sent'", task).length > 0, 30000);
+  await e.tickUntil('the pr-body prompt sent', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body' AND status = 'sent'", task).length > 0);
 
   // Each session read its own detached worktree of the tracked repository, at the pinned commit.
   const wts = rows<{ path: string; rev: string }>(e, 'SELECT path, rev FROM tracked_worktrees ORDER BY path');
@@ -119,7 +119,7 @@ test('a docs task tracking another repository converges on a comment-only change
   }
 });
 
-test('a code change, a missing skill, and a changed tracked worktree are flagged, and hold the editor until the developer decides', (t) => {
+test('a code change, a missing skill, and a changed tracked worktree are flagged, and hold the editor until the developer decides', async (t) => {
   const e = setup(t);
   const converge = (body: string) => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: `${body}\nSkills invoked: technical-prose` } }];
   const { task } = docsWorld(e, {
@@ -142,7 +142,7 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
   }, [READER]);
   e.cb('start', task);
 
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'waiting-on-yao' AND reason LIKE '%converged, but%'", task).length > 0, 60000);
+  await e.tickUntil('the docs-check hold on convergence', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'waiting-on-yao' AND reason LIKE '%converged, but%'", task).length > 0);
   const att = e.cb('attention');
   assert.match(att, /\[docs-scope\] Docs · demo\.1[^]*S1 of demo\.1: a session changed a tracked repository[^]*lib worktree of the author at .*track-demo-1-author: 1 changed or untracked path: NOTES\.md/);
   assert.match(att, /\[text-only\] Docs · demo\.1[^]*changes more than documentation and comments, so the editor cannot converge past it:\n {3}src\/app\.ts: changes code, not only comments\n {5}@@ -1 \+1 @@\n {5}-export const answer = 42; \/\/ the answer\n {5}\+export const answer = 43; \/\/ the answer/);
@@ -159,10 +159,10 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
 
   // Sent back: the author invokes the skill and submits again; the editor converges, and the accepted change stays accepted.
   assert.match(e.cb('verdict', task, 'skills', 'return', '--note', 'use technical-prose on the guide'), /sent the missing skills in S1 back to the role that wrote each/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'docs-return' AND status = 'sent'", task).length > 0, 30000);
+  await e.tickUntil('the docs-return prompt sent', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'docs-return' AND status = 'sent'", task).length > 0);
   const ret = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'docs-return'")[0]!.prompt;
   assert.match(ret, /The developer sent back rounds of yours on docs\/guide that miss a skill[^]*misses technical-prose[^]*The developer's note: use technical-prose on the guide/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged' AND rounds = 2", task).length > 0, 60000);
+  await e.tickUntil('convergence at round 2', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged' AND rounds = 2", task).length > 0);
   const status = e.cb('status');
   assert.match(status, /Stage {3}review converged at round 2/);
   assert.match(status, /Skills {2}submission S2 by fake-author \(author\): observed: technical-prose/);

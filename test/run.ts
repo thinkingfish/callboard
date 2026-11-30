@@ -20,14 +20,20 @@
 //   CALLBOARD_TEST_CONCURRENCY at once (default 4; see the journal entry
 //   2026-11-29-resource-manager.md for the measurements behind it).
 //
+// While the suite runs, it writes how busy the machine is (runnable
+// processes per core) to <root>/busy every second; the tests' waits
+// (waitFor in test/helpers.ts) stretch their budgets by it. After the
+// suite it kills every tmux server the tests made (test/tmux-server.ts).
+//
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { admit, gone, runCost } from './admission.ts';
+import { killServer, testServer } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
@@ -89,7 +95,11 @@ async function stopTests(sig: NodeJS.Signals, graceMs = 15000): Promise<void> {
   if (timedOut) await a.exited;
 }
 
-/** Kills tmux sessions of the Callboard homes this run's tests made, and removes the root. */
+/**
+ * Kills the tmux servers of the Callboard homes this run's tests made, and
+ * their sessions on the default server (CALLBOARD_TEST_SHARED_TMUX=1), and
+ * removes the root.
+ */
 function sweepRun(root: string): void {
   let tags: string[] = [];
   try {
@@ -97,9 +107,43 @@ function sweepRun(root: string): void {
   } catch {
     tags = [];
   }
+  for (const t of tags) killServer(testServer(t));
   const names = (spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).stdout ?? '').split('\n');
   for (const n of names) if (n && tags.some((t) => n.startsWith(t))) spawnSync('tmux', ['kill-session', '-t', `=${n}`]);
   rmSync(root, { recursive: true, force: true });
+}
+
+/** Runnable processes per core, from /proc/stat. */
+function runnablePerCore(): number {
+  try {
+    const m = /^procs_running (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'));
+    return m ? Number(m[1]) / availableParallelism() : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+/**
+ * Reports how busy the machine is to the tests' waits (busyFactor in
+ * test/helpers.ts): every second, the runnable processes per core averaged
+ * over about five seconds, written to <root>/busy.
+ */
+function reportBusy(root: string): () => void {
+  let avg = NaN;
+  const sample = () => {
+    const r = runnablePerCore();
+    if (!Number.isFinite(r)) return;
+    avg = Number.isFinite(avg) ? avg + (r - avg) / 5 : r;
+    try {
+      writeFileSync(join(root, 'busy.tmp'), avg.toFixed(2));
+      renameSync(join(root, 'busy.tmp'), join(root, 'busy'));
+    } catch {
+      /* the root is going */
+    }
+  };
+  sample();
+  const timer = setInterval(sample, 1000);
+  return () => clearInterval(timer);
 }
 
 const named = process.argv.slice(2);
@@ -128,10 +172,12 @@ const admission = await admit({ lockDir, cost: runCost(unitFiles.length, e2eFile
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
 writeFileSync(join(root, 'runner.pid'), String(process.pid));
+const stopBusy = reportBusy(root);
 let finished = false;
 const finish = () => {
   if (finished) return;
   finished = true;
+  stopBusy();
   sweepRun(root);
   admission.release();
 };

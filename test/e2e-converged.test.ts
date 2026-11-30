@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, waitFor, type Env } from './helpers.ts';
 
 
 /** A notify command that appends kind, last argument, and CALLBOARD_NOTIFY_TEXT to a log. */
@@ -21,16 +21,9 @@ function notifier(e: Env): { cmd: string; lines: () => { kind: string; arg: stri
   };
 }
 
-/** Waits for the detached runs to land; they finish after the tick that started them. */
-function waitFor(pred: () => boolean, what: string, ms = 10000): void {
-  const end = Date.now() + ms;
-  while (!pred()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    sleep(100);
-  }
-}
+// Notify runs are detached: they land after the tick that started them, so the tests wait for them with waitFor.
 
-test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', (t) => {
+test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   // A backlog: two rejected signals. The queued task itself lists nothing.
@@ -51,7 +44,7 @@ test('notify-command pushes each new item once across restarts, never the backlo
   // A new item: pushed once, with its one-line summary but not the question's words.
   e.cb('ask', '--task', task, 'Is PRIVATE-QUESTION-7 per request or per operation?');
   e.cb('tick');
-  waitFor(() => n.lines().length === 1, 'one push');
+  await waitFor('one push', () => n.lines().length === 1, { env: e });
   const [push] = n.lines();
   assert.equal(push!.kind, 'decision');
   assert.equal(push!.arg, push!.text, 'last argument and CALLBOARD_NOTIFY_TEXT carry the same summary');
@@ -68,7 +61,7 @@ test('notify-command pushes each new item once across restarts, never the backlo
   e.cb('config', 'set', 'notify-command', "echo boom >&2; exit 3; :");
   e.cb('ask', '--task', task, 'Second question?');
   e.cb('tick');
-  waitFor(() => rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE '%exited with 3: boom%'").length === 1, 'failure event');
+  await waitFor('the failure event', () => rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE '%exited with 3: boom%'").length === 1, { env: e });
 
   // A slow command never holds up the pass, and is killed at the timeout.
   e.cb('config', 'set', 'notify-timeout', '1');
@@ -76,8 +69,9 @@ test('notify-command pushes each new item once across restarts, never the backlo
   e.cb('ask', '--task', task, 'Third question?');
   const t0 = Date.now();
   e.cb('tick');
-  assert.ok(Date.now() - t0 < 5000, `tick took ${Date.now() - t0}ms`);
-  waitFor(() => rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE '%timed out after 1s%'").length === 1, 'timeout event');
+  // Well under the command's 30 s, however slow a loaded machine makes the tick itself.
+  assert.ok(Date.now() - t0 < 20000, `tick took ${Date.now() - t0}ms`);
+  await waitFor('the timeout event', () => rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE '%timed out after 1s%'").length === 1, { env: e });
 
   // Turned off: nothing is pushed or recorded.
   assert.match(e.cb('config', 'set', 'notify-command', ''), /notify-command off/);
@@ -87,7 +81,7 @@ test('notify-command pushes each new item once across restarts, never the backlo
   assert.match(e.cb('config', 'show'), /notify-command \(off\)/);
 });
 
-test('a converged task shows [converged] until acked, and again after it reopens and converges', (t) => {
+test('a converged task shows [converged] until acked, and again after it reopens and converges', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
@@ -103,7 +97,7 @@ test('a converged task shows [converged] until acked, and again after it reopens
   assert.match(early.out, /has not converged/);
   e.cb('start', task);
 
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   const att = e.cb('attention');
   assert.match(att, /\[converged\] Initiative demo · demo\.1/);
   assert.doesNotMatch(att, /\[done\]/);
@@ -112,7 +106,7 @@ test('a converged task shows [converged] until acked, and again after it reopens
   assert.match(e.cb('attention', '--client', 'acme'), /\[converged\]/);
   assert.match(e.cb('attention', '--client', 'other'), /Nothing needs your attention/);
   e.cb('tick');
-  waitFor(() => n.lines().some((l) => l.kind === 'converged'), 'converged push');
+  await waitFor('the converged push', () => n.lines().some((l) => l.kind === 'converged'), { env: e });
   assert.match(n.lines().find((l) => l.kind === 'converged')!.text, /^\[converged\] demo\.1: Task demo\.1 "Task of demo" converged: fake-reviewer converged at round 3/);
 
   assert.match(e.cb('ack', task), /convergence at round 3 acknowledged/);
@@ -121,10 +115,10 @@ test('a converged task shows [converged] until acked, and again after it reopens
 
   // A new submission reopens the task; its next convergence is news again.
   e.cb('submit', '--task', task, '--revision', 'feat/demo', '--as', 'fake-author');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged' AND rounds = 4").length > 0, 60000);
+  await e.tickUntil('convergence at round 4', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged' AND rounds = 4").length > 0);
   assert.match(e.cb('attention'), /fake-reviewer converged at round 4 \(commit [0-9a-f]{10}\) after 1 reviewer round; no input from you\./);
   for (let i = 0; i < 3; i++) e.cb('tick');
-  waitFor(() => n.lines().filter((l) => l.kind === 'converged').length === 2, 'second converged push');
+  await waitFor('the second converged push', () => n.lines().filter((l) => l.kind === 'converged').length === 2, { env: e });
   sleep(1500);
   assert.equal(n.lines().filter((l) => l.kind === 'converged').length, 2, 'one push per convergence');
   e.cb('ack', task);
@@ -158,8 +152,9 @@ test('the notify timeout also stops processes the command left running after its
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE 'converged:x:1: notify-command timed out after 0.5s%'").length, 1);
 
   // A background child that finishes within the timeout is waited for and is not a failure.
-  const ok = runner('sleep 0.4 & :', '5');
+  // The timeout is long, so a loaded machine cannot stretch the 0.4 s child past it.
+  const ok = runner('sleep 0.4 & :', '60');
   assert.equal(ok.status, 0);
-  assert.ok(ok.ms >= 400 && ok.ms < 5000, `runner waited ${ok.ms}ms`);
+  assert.ok(ok.ms >= 400 && ok.ms < 60000, `runner waited ${ok.ms}ms`);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed'").length, 1);
 });

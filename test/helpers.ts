@@ -5,9 +5,12 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { killServer, testServer } from './tmux-server.ts';
+
+export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -34,9 +37,24 @@ export interface Env {
   cbAt: (cwd: string, ...args: string[]) => { status: number | null; out: string };
   profile: (name: string, scripts?: { author?: unknown[]; reviewer?: unknown[]; worker?: unknown[] }) => string;
   git: (...args: string[]) => string;
-  tickUntil: (pred: () => boolean, ms?: number) => void;
+  /** waitFor with a `callboard tick` on every pass (at most one every TICK_EVERY_MS): for what only a reconciliation pass makes happen. */
+  tickUntil: <T>(what: string, pred: () => T, opts?: { budget?: number }) => Promise<Exclude<T, Falsy>>;
+  /**
+   * The tmux server this test's Callboard runs sessions on (tmux -L), a
+   * server of its own that the cleanup kills; '' with
+   * CALLBOARD_TEST_SHARED_TMUX=1, which keeps the user's default server.
+   */
+  server: string;
+  /** Runs tmux on this test's server; throws when tmux fails. */
+  tmux: (...args: string[]) => string;
   sessions: () => string[];
   cleanup: () => void;
+  /**
+   * Runs fn at the start of the cleanup, before the sessions and the
+   * directory go: for a process the test started (a watcher, a console)
+   * that would otherwise write into the home after it is removed.
+   */
+  stopFirst: (fn: () => void) => void;
   /** The test clock file every Callboard process of this test reads; null outside a run of npm test. */
   clock: string | null;
   /** Rewrites the fake /proc files Callboard reads memory from (sizes in GiB, pressure in percent). */
@@ -161,6 +179,16 @@ export function setup(t: Cleanup): Env {
   }
   // Callboard under test sweeps its own temp directory, not the whole run's.
   delete env['CALLBOARD_TEST_TMP'];
+  const tag = `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
+  recordTag(tag);
+  // A tmux server of the test's own: tmux runs one command at a time per
+  // server, so tests on a shared server queue behind each other and behind
+  // the developer's sessions, and their cleanup would run there too.
+  const server = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' ? '' : testServer(tag);
+  if (server) env['CALLBOARD_TMUX_SERVER'] = server;
+  else delete env['CALLBOARD_TMUX_SERVER'];
+  const onServer = (args: string[]) => [...(server ? ['-L', server] : []), ...args];
+  const tmux = (...args: string[]) => execFileSync('tmux', onServer(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   // A session Callboard launched (an author running these tests) exports its
   // own identity; the sessions under test must not inherit it.
   for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete env[k];
@@ -178,24 +206,32 @@ export function setup(t: Cleanup): Env {
     if (r.status !== 0) throw new Error(`callboard ${args.join(' ')} exited ${r.status}: ${r.out}`);
     return r.out;
   };
-  const tag = `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
-  recordTag(tag);
   const sessions = () => {
-    const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' });
+    const r = spawnSync('tmux', onServer(['list-sessions', '-F', '#{session_name}']), { encoding: 'utf8' });
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
   const killSessions = () => {
-    for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
+    if (server) killServer(server);
+    else for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
   };
+  const first: (() => void)[] = [];
   const cleanup = track(() => {
+    for (const f of first) {
+      try {
+        f();
+      } catch {
+        /* best effort, like the rest of the cleanup */
+      }
+    }
     killSessions();
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
     killSessions();
   });
   t.after(cleanup);
-  return {
-    dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock,
+  const e: Env = {
+    dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock, server, tmux,
+    stopFirst: (fn) => void first.push(fn),
     profile(name, scripts = {}) {
       const p = join(dir, `profile-${name}`);
       mkdirSync(p, { recursive: true });
@@ -204,17 +240,11 @@ export function setup(t: Cleanup): Env {
       if (scripts.worker) writeFileSync(join(p, 'worker.script.json'), JSON.stringify(scripts.worker));
       return p;
     },
-    tickUntil(pred, ms = 30000) {
-      const end = Date.now() + ms;
-      for (;;) {
-        cb('tick');
-        if (pred()) return;
-        if (Date.now() > end) throw new Error(`condition not met within ${ms}ms\n${cb('status')}\n${cb('attention')}`);
-        sleep(500);
-      }
-    },
+    tickUntil: (what, pred, opts = {}) => waitFor(what, pred, { ...opts, env: e, tick: true }),
   };
+  return e;
 }
+
 
 function clockFile(e: Env): string {
   if (!e.clock) throw new Error('this test advances Callboard\'s clock, which Callboard reads only in a run of npm test (test/run.ts); run it as: npm test -- <file>');
@@ -251,36 +281,169 @@ export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | n
   return new Promise((r) => child.on('close', (status) => r({ status, out })));
 }
 
-/** Waits, without blocking the event loop, until pred holds. */
-export async function until(pred: () => boolean, what: string, ms = 20000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!pred()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
+type Falsy = false | 0 | '' | null | undefined;
+
+/** How long waitFor waits by default, in milliseconds of a machine that is not busy. */
+export const WAIT_BUDGET_MS = 120_000;
+/** How often waitFor checks its predicate. */
+const POLL_MS = 75;
+/** The least time between two ticks of tickUntil, from the end of one to the start of the next. */
+const TICK_EVERY_MS = 400;
+/** The most a busy machine stretches a budget: a wait ends after budget × this in real time, however busy. */
+const MAX_STRETCH = 6;
+
+/**
+ * How busy the machine is, as the number of runnable processes per core
+ * (at least 1): test/run.ts writes it to <run root>/busy every second.
+ * Outside a run, the one-minute load average per core stands in.
+ */
+export function busyFactor(): number {
+  let f = NaN;
+  const root = process.env['CALLBOARD_TEST_TMP'];
+  if (root) {
+    try {
+      f = Number(readFileSync(join(root, 'busy'), 'utf8'));
+    } catch {
+      /* the runner has not written it yet, or this is not its run */
+    }
+  }
+  if (!Number.isFinite(f)) f = loadavg()[0]! / availableParallelism();
+  return Math.min(MAX_STRETCH, Math.max(1, f));
+}
+
+/** One progress marker a fake agent wrote (test/fake-agent.ts). */
+export interface AgentEvent {
+  at: number;
+  role: string;
+  session: string;
+  event: string;
+  detail: string;
+}
+
+/** The progress markers of every fake agent run with this profile, oldest first. */
+export function agentEvents(profile: string): AgentEvent[] {
+  const dir = join(profile, 'events');
+  const out: AgentEvent[] = [];
+  let files: string[] = [];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('.log'));
+  } catch {
+    return out;
+  }
+  for (const f of files) {
+    const [, role = '', session = ''] = /^(author|reviewer|worker|unknown)-(.*)\.log$/.exec(f) ?? [];
+    let text = '';
+    try {
+      text = readFileSync(join(dir, f), 'utf8');
+    } catch {
+      continue;
+    }
+    const lines = text.split('\n');
+    // The last piece has no newline after it: empty, or a line still being written.
+    lines.pop();
+    for (const line of lines) {
+      const [at, event, detail = ''] = line.split('\t');
+      if (!at || !event) continue;
+      out.push({ at: Number(at), role, session, event, detail });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** Whether a fake agent of this profile (in this role, when given) has written a marker that matches. */
+export function agentDid(profile: string, event: string, opts: { role?: string; detail?: RegExp | string } = {}): number {
+  return agentEvents(profile).filter((x) => x.event === event && (!opts.role || x.role === opts.role)
+    && (opts.detail === undefined || (typeof opts.detail === 'string' ? x.detail === opts.detail : opts.detail.test(x.detail)))).length;
+}
+
+/** Lets a fake agent waiting at the gate `name` (a script's { gate: name } action) go on. */
+export function openGate(profile: string, name: string): void {
+  mkdirSync(join(profile, 'gates'), { recursive: true });
+  writeFileSync(join(profile, 'gates', name), '');
+}
+
+/** What a test environment's processes did last: the fake agents' markers and Callboard's events, for a wait that expired. */
+function lastSeen(e: Env): string {
+  const lines: string[] = [];
+  const t = (ms: number) => new Date(ms).toISOString().slice(11, 23);
+  let profiles: string[] = [];
+  try {
+    profiles = readdirSync(e.dir).filter((d) => d.startsWith('profile-')).map((d) => join(e.dir, d));
+  } catch {
+    /* gone */
+  }
+  const marks = profiles.flatMap((p) => agentEvents(p).map((x) => ({ ...x, profile: p.slice(p.lastIndexOf('profile-') + 8) }))).sort((a, b) => a.at - b.at).slice(-20);
+  lines.push('last fake-agent markers:', ...(marks.length ? marks.map((x) => `  ${t(x.at)} ${x.profile}/${x.role} ${x.event} ${x.detail}`) : ['  (none)']));
+  try {
+    const evs = rows<{ at: string; task_id: string | null; participant_id: string | null; kind: string; detail: string }>(e, 'SELECT * FROM events ORDER BY id DESC LIMIT 20').reverse();
+    lines.push('last Callboard events:', ...(evs.length ? evs.map((x) => `  ${x.at.slice(11, 23)} ${x.participant_id ?? x.task_id ?? '-'} ${x.kind} ${x.detail.split('\n')[0]!.slice(0, 160)}`) : ['  (none)']));
+  } catch (err) {
+    lines.push(`Callboard events: unreadable (${(err as Error).message.split('\n')[0]})`);
+  }
+  for (const cmd of ['status', 'attention']) {
+    const r = e.cbRaw({}, cmd);
+    lines.push(`callboard ${cmd}:`, r.out.trimEnd());
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Waits until pred returns a truthy value, and returns it. It checks every
+ * POLL_MS, and with tick runs `callboard tick` between checks (at most one
+ * every TICK_EVERY_MS). The budget (WAIT_BUDGET_MS by default) counts time
+ * at the rate the machine gives a process: when it is busy (busyFactor),
+ * a second counts for less, up to MAX_STRETCH times less. A wait that runs
+ * out names what it waited for and, given env, what the test's processes
+ * did last, so a failure says what did not happen.
+ */
+export async function waitFor<T>(
+  what: string, pred: () => T, opts: { budget?: number; env?: Env; tick?: boolean } = {},
+): Promise<Exclude<T, Falsy>> {
+  const budget = opts.budget ?? WAIT_BUDGET_MS;
+  const start = Date.now();
+  let counted = 0;
+  let last = start;
+  let lastTick = -Infinity;
+  let maxBusy = 1;
+  for (;;) {
+    if (opts.tick && Date.now() - lastTick >= TICK_EVERY_MS) {
+      if (!opts.env) throw new Error('waitFor: tick needs env');
+      opts.env.cb('tick');
+      lastTick = Date.now();
+    }
+    const v = pred();
+    if (v) return v as Exclude<T, Falsy>;
+    const now = Date.now();
+    const busy = busyFactor();
+    maxBusy = Math.max(maxBusy, busy);
+    counted += (now - last) / busy;
+    last = now;
+    if (counted > budget || now - start > budget * MAX_STRETCH) {
+      const head = `timed out waiting for ${what}: ${((now - start) / 1000).toFixed(1)}s, budget ${budget / 1000}s (machine busy up to ${maxBusy.toFixed(1)}× during the wait)`;
+      throw new Error(opts.env ? `${head}\n${lastSeen(opts.env)}` : head);
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
 
-/** How many times a fake agent with <role>.ignore-exit has ignored /exit. */
+/** How many times a fake agent in this role did not exit on /exit: ignored it (<role>.ignore-exit) or showed a prompt instead (<role>.exit-prompt). */
 export function exitsIgnored(profile: string, role: string): number {
-  try {
-    return readFileSync(join(profile, `${role}.exits-ignored`), 'utf8').split('\n').filter(Boolean).length;
-  } catch {
-    return 0;
-  }
+  return agentDid(profile, 'exit-ignored', { role }) + agentDid(profile, 'exit-prompt', { role });
 }
 
 /**
  * Runs a CLI command (a close) that types /exit into a fake agent that
- * ignores it, then waits out close-grace. Once the agent has ignored that
- * /exit, advances Callboard's clock past graceS instead of waiting for it.
- * `meanwhile` runs after the /exit and before the advance.
+ * ignores it, or shows a prompt instead, then waits out close-grace. Once
+ * the agent has not exited on that /exit, advances Callboard's clock past
+ * graceS instead of waiting for it. `meanwhile` runs after the /exit and
+ * before the advance.
  */
 export async function closePastGrace(
   e: Env, ignoring: { profile: string; role: string; graceS: number }, args: string[], meanwhile?: () => void | Promise<void>,
 ): Promise<{ status: number | null; out: string }> {
   const before = exitsIgnored(ignoring.profile, ignoring.role);
   const running = cbAsync(e, ...args);
-  await until(() => exitsIgnored(ignoring.profile, ignoring.role) > before, `/exit to reach the ${ignoring.role}`);
+  await waitFor(`/exit to reach the ${ignoring.role}`, () => exitsIgnored(ignoring.profile, ignoring.role) > before, { env: e });
   await meanwhile?.();
   advance(e, (ignoring.graceS + 1) * 1000);
   return running;
@@ -315,26 +478,45 @@ export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[
   }
 }
 
-/** The visible text of a tmux session, without colours. */
-export function screen(ref: string): string {
-  return spawnSync('tmux', ['capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '';
+/**
+ * Whether a fake agent's screen shows it idle at its prompt: an empty input
+ * box last, and no busy line (it keeps an input box below that while it works).
+ */
+export const atPrompt = (s: string): boolean => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
+
+/** The visible text of a tmux session of this test, without colours. */
+export function screen(e: Env, ref: string): string {
+  return spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '';
 }
 
-export function waitForScreen(ref: string, pred: (s: string) => boolean, ms = 20000): string {
-  const end = Date.now() + ms;
-  for (;;) {
-    const s = screen(ref);
-    if (pred(s)) return s;
-    if (Date.now() > end) throw new Error(`screen of ${ref} did not match within ${ms}ms:\n${s}`);
-    sleep(200);
+/** Waits until a session's screen matches, and returns that screen; a wait that runs out shows the last one. */
+export async function waitForScreen(e: Env, ref: string, what: string, pred: (s: string) => boolean): Promise<string> {
+  let last = '';
+  try {
+    return await waitFor(what, () => {
+      last = screen(e, ref);
+      return pred(last) && last;
+    }, { env: e });
+  } catch (err) {
+    throw new Error(`${(err as Error).message}\nlast screen of ${ref}:\n${last}`);
   }
 }
 
+/** The command Callboard tells the developer to open a session of this test with. */
+export function attachOf(e: Env, ref: string): string {
+  return `tmux ${e.server ? `-L ${e.server} ` : ''}attach -t '=${ref}'`;
+}
+
+/** The same, as a regular expression source, for a session name that matches refPattern. */
+export function attachPattern(e: Env, refPattern: string): string {
+  return `tmux ${e.server ? `-L ${e.server.replaceAll('.', '\\.')} ` : ''}attach -t '=${refPattern}'`;
+}
+
 /** The developer typing a prompt into a session: keystrokes, not a paste. */
-export function typeInto(ref: string, text: string): void {
-  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, '-l', text]);
+export function typeInto(e: Env, ref: string, text: string): void {
+  e.tmux('send-keys', '-t', `=${ref}:`, '-l', text);
   sleep(200);
-  execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, 'Enter']);
+  e.tmux('send-keys', '-t', `=${ref}:`, 'Enter');
 }
 
 export interface FakeGh {

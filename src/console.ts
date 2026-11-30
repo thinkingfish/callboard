@@ -22,10 +22,10 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { openDb } from './db.ts';
+import { getSetting, openDb } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardBin, callboardHome, dbPath, expandHome } from './paths.ts';
-import { SESSION_COLS, TmuxAdapter } from './adapters/tmux.ts';
+import { SESSION_COLS, TMUX_SERVER_SETTING, TmuxAdapter, tmuxServer } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
@@ -392,7 +392,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const db = openDb(dbPath());
-  const c: Ctx = { db, adapter: new TmuxAdapter(), out: () => {} };
+  const c: Ctx = { db, adapter: new TmuxAdapter(tmuxServer(getSetting(db, TMUX_SERVER_SETTING, ''))), out: () => {} };
   const saved = (!o.newToken && readSaved()) || { token: randomBytes(24).toString('base64url'), ports: readSaved()?.ports ?? {} };
   const token = saved.token;
   const portKey = o.client ?? '*';

@@ -1,0 +1,71 @@
+// The tmux server Callboard runs sessions on: CALLBOARD_TMUX_SERVER, else
+// the tmux-server setting, else the user's default server. A real tmux
+// server, of this test's own, checks that the adapter runs every command
+// there and nowhere else.
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { TmuxAdapter, tmuxServer } from '../src/adapters/tmux.ts';
+import { buildLaunch } from '../src/adapters/harness.ts';
+import { killServer } from './tmux-server.ts';
+import { tempDir } from './helpers.ts';
+
+function withEnv(t: TestContext, vars: Record<string, string | undefined>): void {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (v: Record<string, string | undefined>) => {
+    for (const [k, x] of Object.entries(v)) if (x === undefined) delete process.env[k]; else process.env[k] = x;
+  };
+  set(vars);
+  t.after(() => set(saved));
+}
+
+test('the variable names the server over the setting; neither means the default server; a path is refused', (t) => {
+  withEnv(t, { CALLBOARD_TMUX_SERVER: undefined });
+  assert.equal(tmuxServer(''), '');
+  assert.equal(tmuxServer('work'), 'work');
+  withEnv(t, { CALLBOARD_TMUX_SERVER: 'cb-test-x' });
+  assert.equal(tmuxServer('work'), 'cb-test-x');
+  // Set but empty: the default server, whatever the setting says.
+  withEnv(t, { CALLBOARD_TMUX_SERVER: '' });
+  assert.equal(tmuxServer('work'), '');
+  withEnv(t, { CALLBOARD_TMUX_SERVER: '../x' });
+  assert.throws(() => tmuxServer(''), /not a socket name/);
+});
+
+test('the attach command names the server only when it is not the default one', () => {
+  assert.equal(new TmuxAdapter().attachCommand('cb1a2b-demo-1-author-L1'), "tmux attach -t '=cb1a2b-demo-1-author-L1'");
+  assert.equal(new TmuxAdapter('cb-test-1a2b').attachCommand('cb1a2b-demo-1-author-L1'), "tmux -L cb-test-1a2b attach -t '=cb1a2b-demo-1-author-L1'");
+});
+
+const spec = {
+  launchId: 7, participantId: 't.1.author', taskId: 't.1', harness: 'fake' as const, model: '', permissionMode: '',
+  worktree: '/w', repoRoot: '/r', profile: '/p', sessionId: null, briefing: 'brief', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+};
+
+test("a session's own callboard commands get the server named in Callboard's environment, and lose a stray one otherwise", (t) => {
+  withEnv(t, { CALLBOARD_TMUX_SERVER: 'cb-test-x' });
+  const on = buildLaunch(spec);
+  assert.equal(on.env['CALLBOARD_TMUX_SERVER'], 'cb-test-x');
+  assert.ok(!on.unset.includes('CALLBOARD_TMUX_SERVER'));
+  withEnv(t, { CALLBOARD_TMUX_SERVER: undefined });
+  const off = buildLaunch(spec);
+  assert.equal(off.env['CALLBOARD_TMUX_SERVER'], undefined);
+  assert.ok(off.unset.includes('CALLBOARD_TMUX_SERVER'), 'read from the setting in the home instead');
+});
+
+test('an adapter on a named server launches, inspects, and kills there, and nothing reaches the default server', (t) => {
+  const server = `cb-test-unit-${process.pid}`;
+  t.after(() => killServer(server));
+  const dir = tempDir(t);
+  const ref = `cbunit-${process.pid}-author-L1`;
+  const a = new TmuxAdapter(server);
+  a.launch(ref, 1, { argv: ['sleep', '300'], env: {}, unset: [], cwd: dir });
+  const on = (args: string[]) => spawnSync('tmux', ['-L', server, ...args], { encoding: 'utf8' });
+  assert.match(on(['list-sessions', '-F', '#{session_name}']).stdout, new RegExp(`^${ref}$`, 'm'));
+  const dflt = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).stdout ?? '';
+  assert.doesNotMatch(dflt, new RegExp(ref), 'not on the default server');
+  assert.equal(a.inspect(ref)?.launchId, 1);
+  assert.ok(a.sessions().has(ref));
+  a.kill(ref);
+  assert.equal(a.inspect(ref), null);
+});

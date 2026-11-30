@@ -4,13 +4,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { serverRunning, serverSocket, testServer } from './tmux-server.ts';
 
 const root = process.env['CALLBOARD_TEST_TMP'];
 
-test('the suite leaves no cb-e2e-* or cb-test-* directory and no tmux session of its own behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, () => {
+test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, and no tmux server of its own behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, () => {
   const dirs = readdirSync(root!).filter((n) => /^cb-(e2e|test)-/.test(n));
-  assert.deepEqual(dirs, [], `test directories left in ${root}`);
+  // What is inside says which test, or which process that outlived it, left it.
+  const inside = (d: string) => (readdirSync(join(root!, d), { recursive: true }) as string[]).slice(0, 40).join(', ');
+  assert.deepEqual(dirs, [], `test directories left in ${root}: ${dirs.map((d) => `${d} (${inside(d)})`).join('; ')}`);
 
   let tags: string[] = [];
   try {
@@ -23,4 +27,7 @@ test('the suite leaves no cb-e2e-* or cb-test-* directory and no tmux session of
   // Sessions of a Callboard home this run made, and any cb*-demo-* session working in this run's root.
   const left = sessions.filter(([name, path]) => tags.some((t) => name.startsWith(t)) || (/^cb[0-9a-f]{4}-demo-/.test(name) && path.startsWith(root!)));
   assert.deepEqual(left.map(([name]) => name), [], 'tmux sessions left by the suite');
+  // Each test environment's own tmux server, and its socket file.
+  const servers = tags.map(testServer).filter((s) => serverRunning(s) || existsSync(serverSocket(s)));
+  assert.deepEqual(servers, [], 'tmux servers (tmux -L) left by the suite, running or as socket files');
 });

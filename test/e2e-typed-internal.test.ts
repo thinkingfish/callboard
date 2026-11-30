@@ -3,7 +3,7 @@
 // finishes. Nobody typed those, so they must not hold delivery.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Cleanup, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, agentDid, basicInitiative, openGate, rows, setup, sleep, type Cleanup, type Env } from './helpers.ts';
 
 
 interface H { id: number; status: string; hold_reason: string | null }
@@ -23,11 +23,11 @@ const TASK_NOTE = [
  * A delivery-on pair whose reviewer, still busy with its briefing when the
  * first review is due, has its harness submit `prompt` mid-turn.
  */
-function harnessSubmits(t: Cleanup, prompt: string): { e: Env; handoff: () => H; prompts: () => { nonces: string[]; internal: boolean }[] } {
+async function harnessSubmits(t: Cleanup, prompt: string): Promise<{ e: Env; handoff: () => H; prompts: () => { nonces: string[]; internal: boolean }[] }> {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
-    reviewer: [{ match: 'You are the reviewer', do: [{ sleep: 4000 }, { notify: prompt }, { sleep: 500 }] }, ...REVIEWER_STD],
+    reviewer: [{ match: 'You are the reviewer', do: [{ gate: 'briefing' }, { notify: prompt }, { gate: 'notified' }] }, ...REVIEWER_STD],
   });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -41,29 +41,31 @@ function harnessSubmits(t: Cleanup, prompt: string): { e: Env; handoff: () => H;
     });
 
   // The handoff is pending while the reviewer works on its briefing.
-  e.tickUntil(() => rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'first-review' AND status = 'pending' AND hold_reason LIKE 'waiting:%working%'").length > 0, 30000);
+  await e.tickUntil('the first review held while the reviewer works', () => rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'first-review' AND status = 'pending' AND hold_reason LIKE 'waiting:%working%'").length > 0);
   // The harness's own prompt arrives while that handoff is still pending.
-  e.tickUntil(() => prompts().length >= 2, 20000);
+  openGate(prof, 'briefing');
+  await e.tickUntil('the harness prompt recorded', () => agentDid(prof, 'prompt', { role: 'reviewer', detail: 'harness' }) && prompts().length >= 2);
   assert.equal(handoff().status, 'pending', 'the harness prompt came while the handoff was pending');
+  openGate(prof, 'notified');
   return { e, handoff, prompts };
 }
 
-test('a prompt the harness submits by itself does not hold delivery', (t) => {
-  const { e, handoff, prompts } = harnessSubmits(t, TASK_NOTE);
+test('a prompt the harness submits by itself does not hold delivery', async (t) => {
+  const { e, handoff, prompts } = await harnessSubmits(t, TASK_NOTE);
   assert.deepEqual(prompts()[1], { nonces: [], internal: true });
-  e.tickUntil(() => handoff().status === 'sent', 20000);
+  await e.tickUntil('the first review sent', () => handoff().status === 'sent');
   const held = rows<{ typed_at: string | null }>(e, "SELECT typed_at FROM participants WHERE id = 'demo.1.reviewer'")[0]!;
   assert.equal(held.typed_at, null, 'no typed-prompt hold');
   assert.doesNotMatch(e.cb('attention'), /\[typed\]/);
   assert.equal(rows(e, "SELECT 1 FROM hook_events WHERE payload LIKE '%npm run check%'").length, 0, 'the prompt text is not stored');
   // The exchange carries on to convergence.
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
 });
 
-test('typed text alongside a harness notification still holds', (t) => {
-  const { e, handoff, prompts } = harnessSubmits(t, `${TASK_NOTE}\nAlso, what changed in draft.md?`);
+test('typed text alongside a harness notification still holds', async (t) => {
+  const { e, handoff, prompts } = await harnessSubmits(t, `${TASK_NOTE}\nAlso, what changed in draft.md?`);
   assert.deepEqual(prompts()[1], { nonces: [], internal: false });
-  e.tickUntil(() => /typed into/.test(handoff().hold_reason ?? ''), 20000);
+  await e.tickUntil('the typed-prompt hold', () => /typed into/.test(handoff().hold_reason ?? ''));
   // The reviewer is idle now, and Callboard would otherwise paste.
   for (let i = 0; i < 3; i++) {
     e.cb('tick');
