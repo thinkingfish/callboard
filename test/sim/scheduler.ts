@@ -11,7 +11,8 @@
 // the same order (an event that no longer applies is skipped), then goes on
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
-import { readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { spoolDir } from '../../src/paths.ts';
 import { join } from 'node:path';
 import { type DB } from '../../src/db.ts';
 import { taskSnapshot, tick, type Ctx } from '../../src/engine.ts';
@@ -214,7 +215,8 @@ export class World implements RuntimeHost, ActorHost {
   readonly typed: Typed[] = [];
   readonly releases: { participant: string; seq: number }[] = [];
   readonly resends: { h: number; seq: number }[] = [];
-  readonly submits: { spool: string; commit: string; roundsBefore: number; seq: number }[] = [];
+  /** Each submit an author made, with the rounds in the thread when it ran, and when Callboard ingested it, the rounds then. */
+  readonly submits: { spool: string; commit: string; roundsBefore: number; seq: number; roundsAtIngest?: number }[] = [];
   readonly drafts = new Set<string>();
   typedCount = 0;
   judged = 0;
@@ -472,10 +474,15 @@ export class World implements RuntimeHost, ActorHost {
 
   apply(e: Ev): void {
     switch (e.k) {
-      case 'tick':
+      case 'tick': {
         this.knownSeq = this.seq();
+        // A pass ingests the spool first, before anything in it can change the thread.
+        const waiting = this.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
+        const rounds = waiting.length ? this.thread().length : 0;
         tick(this.ctx);
+        for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
         return;
+      }
       case 'jump':
         this.clock.advance(e.ms);
         return;

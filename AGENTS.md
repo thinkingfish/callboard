@@ -46,6 +46,13 @@ text. Change it here, not in a harness-specific copy.
   and attention. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux. `test/run.ts` is the runner behind `npm test`.
+- `test/sim/` holds the deterministic simulator: the real engine and CLI,
+  in process, against a simulated runtime, harnesses, developer, clock, and
+  `gh`, under a seeded scheduler, with invariants checked after every
+  event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
+  `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
+  `test/sim-seeds.test.ts` and `test/sim-engine.test.ts` run it in
+  `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).

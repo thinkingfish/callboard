@@ -198,7 +198,7 @@ function predictionHistory(w: World): Violation[] {
   const want = predictionKey(expected);
   if (got === want) return [];
   const diffs = rows.flatMap((r, i) => r.rounds_before === truth[i]!.roundsBefore ? []
-    : [`S${r.id} recorded with ${r.rounds_before} round(s) before it, submitted with ${truth[i]!.roundsBefore}`]);
+    : [`S${r.id} recorded with ${r.rounds_before} round(s) before it, submitted with ${truth[i]!.roundsBefore}, when Callboard read it ${seen[i]!.roundsAtIngest ?? '?'}`]);
   return [{ inv: 'prediction-history', text: `Callboard predicts ${got} (${snap.prediction.reason}), but the history as it happened gives ${want} (${expected.reason})${diffs.length ? `; ${diffs.join('; ')}` : ''}` }];
 }
 

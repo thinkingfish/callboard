@@ -17,7 +17,8 @@ export const KNOWN: Known[] = [
   {
     id: 'rounds-before-at-ingest',
     inv: 'prediction-history',
-    match: /S\d+ recorded with \d+ round\(s\) before it, submitted with \d+/,
+    // Recorded as many as the thread held when Callboard read it: that mechanism, and no other miscount.
+    match: /S\d+ recorded with (\d+) round\(s\) before it, submitted with \d+, when Callboard read it \1\b/,
     what: 'Callboard records how many rounds preceded a submission when its pass ingests the submission, not when the author submitted it. '
       + 'A reviewer round signed in between counts as before the submission, so Callboard asks for a review of a commit already reviewed, '
       + 'or of one the converged round covered. Found by the simulator on 2026-11-30; see docs/journal/2026-11-30-sim-engine.md.',
