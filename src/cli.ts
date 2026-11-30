@@ -1297,7 +1297,6 @@ function main(argv: string[]): void {
       const id = idNum(rest[0], 'Q');
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id);
       if (!qn) die(`no question Q${id}`);
-      if (process.env['CALLBOARD_PARTICIPANT']) die(`answering is the developer's: a session Callboard launched cannot ${cmd} a question`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
       const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;

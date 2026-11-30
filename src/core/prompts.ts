@@ -37,7 +37,7 @@ const PR_BODY = (t: TaskCtx) =>
   `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
   `An answer that starts with "open it" approves the body. Callboard's answer names the file that holds the approved body, which is the developer's version when they edited it: open the PR with that file's text exactly, without changes, even if your own file changed since you asked. ` +
   `Any other answer is a comment: revise the body as it says, starting from the file the answer names, and ask again the same way.\n` +
-  `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.\n`;
+  `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.\n`;
 
 /** Reports above this size are refused, by the done command and again when Callboard ingests the signal. */
 export const REPORT_LIMIT = 64 * 1024;
@@ -227,7 +227,7 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
         (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
         `An answer that starts with "open it" approves it: open the PR with ${a.body ? `the text of ${a.body}` : 'the approved body'} exactly, without changes. ` +
         `Any other answer is a comment: revise the body as it says${a.body ? `, starting from ${a.body}` : ''}, and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
-        `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.`
+        `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.`
       : `Continue the work that was waiting on this answer.`)
   );
 }

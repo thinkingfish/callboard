@@ -141,7 +141,10 @@ test('a plain question takes a comment but not an approval; an agent session can
   e.cb('tick');
   assert.match(e.cbRaw({}, 'answer', 'Q1', '--approve').out, /carries no document to approve or edit/);
   assert.match(e.cbRaw({}, 'answer', 'Q1', '--comment').out, /--comment/);
-  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'answer', 'Q1', 'per request').out, /answering is the developer's/);
+  // answer is in the developer's lane, approvals and comments included.
+  for (const a of [['per request'], ['--approve'], ['--comment', 'per request']]) {
+    assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'answer', 'Q1', ...a).out, /answer: this is the developer's action/);
+  }
   assert.equal(answer(e, 1).status, 'open');
   e.cb('answer', 'Q1', '--comment', 'per request');
   assert.deepEqual({ ...answer(e, 1) }, { status: 'answered', answer: 'per request' });
@@ -157,7 +160,7 @@ test("the author's briefing asks for approval with --kind pr-body; the answer pr
   const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
   assert.match(b, /callboard ask --task demo\.1 --kind pr-body --file <path> "PR body ready for feat\/x: /);
   assert.match(b, /open the PR with that file's text exactly, without changes, even if your own file changed since you asked/);
-  assert.match(b, /grep the PR body, the diff, and the commit messages for any customer's name/);
+  assert.match(b, /grep the PR body, the diff, and the commit messages for the name of any client the work is for/);
   assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /--kind pr-body/);
   const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body', body: '/h/v2-developer.md' });
   assert.match(a, /^\[callboard handoff H9\]\n/);

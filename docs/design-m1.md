@@ -1109,10 +1109,9 @@ empty file, and one over 64 KiB.
   `answer Q<n> --approve [--comment TEXT] [--body -]` or
   `answer Q<n> --comment TEXT [--body -]`, the edited body on stdin. The
   CLI composes the answer text (`src/core/document.ts`) and saves the
-  version in the same transaction that records the answer. `answer`
-  refuses to run in a session Callboard launched (`CALLBOARD_PARTICIPANT`
-  set), so only the developer answers; callboard.23's lanes cover the
-  other developer actions.
+  version in the same transaction that records the answer. `answer` is in
+  the developer's lane (Agent lanes, above), with all its flags, so a
+  session Callboard launched cannot approve or comment.
 - *The conversation afterwards.* Once the dialog submits, the question's
   pane becomes the asker's session pane: the screen mirror and the input
   box, as in the workstreams view, and `a` focuses the input. It keeps
@@ -1127,8 +1126,10 @@ empty file, and one over 64 KiB.
   author's own file may have changed since it asked, so an approval
   means opening the PR with that copy's text exactly, and a comment
   means revising from it and asking again. Before pushing, the author
-  greps the body, the diff, and the commit messages for a customer's
-  name.
+  greps the body, the diff, and the commit messages for the name of any
+  client the work is for. The prompts say "client", not "customer": the
+  lanes test checks that no prompt to one client's sessions contains the
+  other client's name, and its other client is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
   multi-line text box with an optional diff against an original and a
   small API (`value`, `set`, `focus`, `changed`, `diff`). Starting tasks

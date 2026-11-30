@@ -52,8 +52,8 @@ an answer; the author's briefing and answer prompt.
 
 Out: other document kinds; the change brief's PR pane (callboard.25) and
 starting tasks from the console (callboard.21), which are to reuse the
-editor; agent lanes beyond refusing `answer` from a session Callboard
-launched (callboard.23).
+editor; agent lanes, which #16 (callboard.23) added and which already
+keep `answer` in the developer's lane.
 
 ## Evidence
 
@@ -92,7 +92,8 @@ launched (callboard.23).
   which copy was approved. `test/documents.test.ts` now follows that
   case through the generated answer handoff.
 - Run: `npm run check` passed before review (100 unit and 65 end-to-end
-  tests) and after the round-1 fixes (102 unit and 65 end-to-end).
+  tests), after the round-1 fixes (102 unit and 65 end-to-end), and after
+  rebasing onto #16 (102 unit and 74 end-to-end).
 - Run: headless Chromium against a scratch Callboard home showed the
   rendered body, the dialog, the diff, and the drafts restored from
   `localStorage` after Esc. With fifteen attention items the body's pane
@@ -110,8 +111,10 @@ launched (callboard.23).
   `--comment T [--body F|-]` compose the answer text in
   `src/core/document.ts` and save the developer's version, only when the
   body changed, in the transaction that records the answer. Plain-text
-  answers work as before. `answer` and `answered` refuse to run with
-  `CALLBOARD_PARTICIPANT` set.
+  answers work as before. `answer` and `answered` are in the developer's
+  lane from #16, flags included; an earlier revision of this branch had
+  its own refusal for them, dropped when rebasing onto #16 so that one
+  message refuses them.
 - The console's `answer` action accepts the dialog's form and passes the
   body on stdin; the request limit is now 512 KiB.
 - `src/board.ts` adds each decision's question (kind, text, asker, and
@@ -122,7 +125,8 @@ launched (callboard.23).
   resolves, and is dropped when the developer leaves attention or the
   task's stage changes from what it was once the answer was recorded.
 - The author's briefing gains the PR-body approval steps and the
-  customer-name check. The answer prompt of a PR-body question names
+  client-name check (worded "client", since #16's lanes test names its
+  other client `customer`). The answer prompt of a PR-body question names
   Callboard's copy of the body the developer answered about (their
   version, or version 1 when they approved it unchanged), because the
   author's file may have changed after it asked; review round 1 found
