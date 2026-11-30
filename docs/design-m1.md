@@ -1743,9 +1743,32 @@ empty file, and one over 64 KiB.
   text. A page test feeds it hostile Markdown. The pane is wider than
   its neighbours, so the body stays readable beside many items.
 - *The dialog.* `a` on any question opens a dialog. For a PR body it
-  holds the stored copy in an editor, with a diff toggle (`d`) that
-  shows the developer's edits against the copy, and a separate comment
-  box. **Approve** answers `open it`; when the body changed, the answer
+  holds the stored copy in an editor, and a separate comment box. The
+  editor has four views, one at a time, each with a button pressed while
+  it shows: *edit* (`i`), the text box; *preview* (`p`), the text as
+  edited, unsaved edits included, rendered with the pane's Markdown
+  renderer; *diff* (`d`), the code change the body describes; and
+  *edits* (`e`), the developer's edits against the copy, offered once
+  there are some. Pressing a view's key again, or `i`, goes back to the
+  text box with its text, cursor, and draft as they were. The diff is
+  the task's change from the merge base of the commit with its base
+  branch (the local branch or origin's, whichever the commit joined
+  last) to the commit the body is for: the task's converged commit when
+  the question was asked, which Callboard records with a PR-body
+  question (`questions.commit_sha`); for a question asked before that,
+  the task's latest converged commit, and the view says so. The console
+  reads it on first use from `GET /api/diff?question=N`, which runs
+  read-only `git diff` in the task's repository (its worktrees share the
+  commits), never takes the tick lock, and refuses another client's
+  question as one that does not exist. The view names the commit, the
+  round that converged on it, and the base; lists the files with lines
+  added and removed; and shows each file's diff under its header, in a
+  section that collapses. Lockfiles and files that look generated
+  (`src/core/codediff.ts`) start collapsed. Past 1,500 lines of one file,
+  4,000 in all, or 4 MiB of output, the diff is cut off with a note
+  naming the `git diff` command that shows all of it. A commit no longer
+  in the repository, a missing base branch, or a task whose review has
+  not converged is said in place of the diff. **Approve** answers `open it`; when the body changed, the answer
   also names the developer's version (saved as version 2,
   `v2-developer.md`, marked as the developer's) and summarizes the diff
   in lines removed and added, and the author is told to use that file
@@ -1793,8 +1816,11 @@ empty file, and one over 64 KiB.
   lanes test checks that no prompt to one client's sessions contains the
   other client's name, and its other client is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
-  multi-line text box with an optional diff against an original and a
-  small API (`value`, `set`, `focus`, `changed`, `diff`). Starting tasks
+  multi-line text box with optional views besides it (its edits against
+  an original, a Markdown preview, and views a dialog adds) and a small
+  API (`value`, `set`, `focus`, `changed`, `view`, `show`, `toggle`). A
+  queued task's brief dialog shows its edits view with `e`, as the
+  approval dialog does. Starting tasks
   from the console (callboard.21) and the change brief's PR pane
   (callboard.25) are to use it.
 

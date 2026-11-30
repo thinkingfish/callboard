@@ -10,6 +10,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { AUTHOR_STD, ROOT, agentDid, basicInitiative, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
@@ -420,6 +421,83 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
   const mirror = JSON.parse((await http(c, 'GET', `/api/screen?participant=${task}.author`)).body) as { ok: boolean; text: string };
   assert.match(mirror.text, /v2-developer\.md exactly/);
   sse.close();
+});
+
+test("the approval dialog's diff: the change at the commit the body was asked for, only within --client, and what is said when there is none", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  const commitOn = (branch: string, files: Record<string, string>, message: string) => {
+    e.git('checkout', '-q', branch);
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(e.repo, f), text);
+    e.git('add', '.');
+    e.git('commit', '-qm', message);
+    const sha = e.git('rev-parse', 'HEAD');
+    e.git('checkout', '-q', 'main');
+    return sha;
+  };
+  // demo.2 changes the spec and a lockfile on feat/a; main moves on meanwhile, and the diff leaves that out.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/a', '--title', 'Task A');
+  e.git('branch', 'feat/a');
+  const asked = commitOn('feat/a', { 'spec.md': 'milestone spec, revised\n', 'package-lock.json': '{}\n' }, 'revise the spec');
+  const fork = e.git('merge-base', 'main', 'feat/a');
+  commitOn('main', { 'other.md': 'only on main\n' }, 'main moves on');
+  e.cb('assign', 'demo.2', '--role', 'reviewer', '--agent', 'rev-demo', '--harness', 'codex', '--profile', e.dir);
+  e.cb('assign', 'demo.2', '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', e.dir);
+  e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Nothing actionable.');
+  const file = join(e.dir, 'pr-body.md');
+  writeFileSync(file, '## Summary\n\nRevises the spec.\n');
+  e.cb('ask', '--task', 'demo.2', '--kind', 'pr-body', '--file', file, '--as', 'claude-author', 'PR body ready for feat/a');
+  // Another client's question, and one on a task whose review has not converged.
+  e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'feat/h', '--title', 'Hush task');
+  e.cb('ask', '--task', 'hush.1', 'Which name?');
+  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready for feat/demo');
+  e.cb('tick');
+  const qs = rows<{ id: number; task_id: string; commit_sha: string | null }>(e, 'SELECT id, task_id, commit_sha FROM questions ORDER BY id');
+  const [q1, theirs, early] = qs;
+  assert.deepEqual(qs.map((x) => [x.task_id, x.commit_sha]), [['demo.2', asked], ['hush.1', null], ['demo.1', null]], 'the converged commit is recorded with a PR-body question');
+  // After the question, the branch moves on and converges again: the body is still for the commit it was asked about.
+  const later = commitOn('feat/a', { 'later.md': 'after the question\n' }, 'after the question');
+  e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Still nothing actionable.');
+
+  const c = await startConsole(e, 'console', '--client', 'acme');
+  type Change = { ok: boolean; task: string; commit: string | null; recorded: boolean; round: number | null; base: string; mergeBase: string; missing: string | null; command: string; cut: boolean; error?: string;
+    files: { path: string; status: string; added: number; removed: number; generated: boolean; header: string[]; lines: string[] }[] };
+  const change = async (id: number) => JSON.parse((await http(c, 'GET', `/api/diff?question=${id}`)).body) as Change;
+  let d = await change(q1!.id);
+  assert.equal(d.ok, true, d.error);
+  assert.deepEqual([d.task, d.commit, d.recorded, d.round, d.base, d.mergeBase, d.missing, d.cut], ['demo.2', asked, true, 1, 'main', fork, null, false]);
+  assert.deepEqual(d.files.map((f) => [f.path, f.status, f.added, f.removed, f.generated]), [['package-lock.json', 'added', 1, 0, true], ['spec.md', 'modified', 1, 1, false]]);
+  assert.deepEqual(d.files[1]!.header.slice(0, 1), ['diff --git a/spec.md b/spec.md']);
+  assert.deepEqual(d.files[1]!.lines, ['@@ -1 +1 @@', '-milestone spec', '+milestone spec, revised']);
+  assert.equal(d.command, `git -C ${e.repo} diff ${fork.slice(0, 12)} ${asked.slice(0, 12)}`);
+
+  // A question asked before Callboard recorded the commit: the latest converged commit.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare('UPDATE questions SET commit_sha = NULL WHERE id = ?').run(q1!.id);
+  d = await change(q1!.id);
+  assert.deepEqual([d.commit, d.recorded, d.round], [later, false, 2]);
+  assert.deepEqual(d.files.map((f) => f.path), ['later.md', 'package-lock.json', 'spec.md']);
+
+  // A commit the repository no longer has is said in place of the diff.
+  const gone = 'e'.repeat(40);
+  db.prepare('UPDATE questions SET commit_sha = ? WHERE id = ?').run(gone, q1!.id);
+  db.close();
+  d = await change(q1!.id);
+  assert.equal(d.ok, true);
+  assert.equal(d.missing, `Commit ${gone.slice(0, 12)} is not in ${e.repo}, so its change cannot be shown. Its branch may have been deleted.`);
+  assert.equal(d.files, undefined);
+  // A task whose review has not converged has no reviewed commit to show.
+  assert.match((await change(early!.id)).missing!, /^The review of demo\.1 has not converged/);
+
+  // Another client's question is refused as one that does not exist.
+  for (const id of [theirs!.id, 999]) {
+    const r = await http(c, 'GET', `/api/diff?question=${id}`);
+    assert.equal(r.status, 404);
+    assert.equal((JSON.parse(r.body) as { error: string }).error, `no question Q${id} for client acme`);
+  }
+  assert.equal((await http(c, 'GET', '/api/diff?question=x')).status, 400);
 });
 
 // Needs a server of the test's own to move to; on the shared default server there is none.

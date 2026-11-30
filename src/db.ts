@@ -626,6 +626,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');
+  // The commit a pr-body question's body was asked for: the task's converged commit when it was asked. NULL before it was recorded.
+  addColumn(db, 'questions', 'commit_sha', 'TEXT');
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');

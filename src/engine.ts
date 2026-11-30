@@ -24,6 +24,7 @@ import { startWaiting } from './launch.ts';
 import { recordPass, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
@@ -458,17 +459,33 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   const doc = d['doc'] as { path?: unknown; text?: unknown } | undefined;
   if (kind && (typeof doc?.text !== 'string' || typeof doc.path !== 'string')) throw new Error(`a ${kind} question needs the file's text`);
   if (doc && typeof doc.text === 'string' && Buffer.byteLength(doc.text) > DOC_LIMIT) throw new Error(`the ${kind} file is larger than ${DOC_LIMIT} bytes`);
+  // The commit a PR body describes: the task's converged commit now, as status shows it.
+  const commit = kind === 'pr-body' ? askedCommit(c, task) : null;
   const r = tx(c.db, () => {
     const r = run(
       c.db,
-      "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind) VALUES (?, ?, ?, 'open', ?, ?)",
-      task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()), kind,
+      "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha) VALUES (?, ?, ?, 'open', ?, ?, ?)",
+      task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()), kind, commit,
     );
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
     return r;
   });
   c.out(`question Q${r.lastId} opened on ${task.id}`);
+}
+
+/**
+ * The commit a PR-body question is asked for: the converged commit when the
+ * task's review has converged, else its latest converged commit, else none.
+ * A thread that cannot be read records none.
+ */
+function askedCommit(c: Ctx, task: TaskRow): string | null {
+  try {
+    const snap = taskSnapshot(c, task);
+    return snap.prediction.next === 'converged' ? snap.prediction.round.commit : latestConverged(snap.rounds)?.commit ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------- launches

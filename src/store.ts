@@ -158,6 +158,8 @@ export interface QuestionRow {
   answered_at: string | null;
   /** null for a plain question; pr-body when it carries a PR body to approve. */
   kind: string | null;
+  /** For a pr-body question, the task's converged commit when it was asked; null for one asked before Callboard recorded it. */
+  commit_sha: string | null;
 }
 
 export interface DocumentRow {
