@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -98,7 +98,7 @@ reads what each recent launch appended to its transcript or rollout since
 the last offset, at most every 30 s per file, and stores the counts in
 `session_usage`: model, effort, tokens in context, the window when Codex
 reports it, tokens used by five-minute bucket (kept for eight days), and
-Codex's latest rate limits by limit. Lines are filtered by substring
+Codex's latest rate-limit report for each limit ID, kept whole. Lines are filtered by substring
 before they are parsed, and no text is kept. The console and the CLI read
 the table, so they never read a transcript, and the console still writes
 nothing.
@@ -135,16 +135,27 @@ each window. The tab counts running sessions.
 
 ## Outcome
 
-Open. Implemented and tested; awaiting review.
+Shipped on branch `console-agents`, which merges this entry. Every
+decision criterion above is met, by the tests below; the agents tab is
+`:6`, not the brief's `:5` (see Evidence).
 
-Verification so far: `test/agents.test.ts` (fixture transcript, rollout,
+Review (codex-reviewer, review-exchange bridge): round 1 found one defect.
+The profile pane merged Codex quota windows across reports by window, so
+a window an earlier launch reported outlived a later report of the same
+limit that dropped it (a secondary now null), and two weekly meters
+showed. Fixed in `54399d0`: each limit ID keeps its latest complete
+report. The regression uses two launches with separate rollouts, since
+one rollout's reader already replaced a limit whole; it fails on the
+earlier aggregation. Round 3 converged on `54399d0`.
+
+Verification: `test/agents.test.ts` (fixture transcript, rollout,
 and status line input; incremental reads; the status line command;
 background detection against a fake `/proc`; the view over a database with
 two clients), `test/console-page.test.ts` (the agents view, `:sort`,
 `:filter`, `:agents all`, the session pane's background text, six tabs),
 and `test/e2e-agents.test.ts` (the fake harness writes usage and starts a
 background command: `agents`, `status`, idle turns, and `--client`).
-`npm run check` passed on the submitted revision: 264 unit tests (one
+`npm run check` passed on `5bf2a06` and again on `54399d0`: 264 unit tests (one
 known-issue TODO from the simulator), 108 end-to-end tests, and the
 leftover check. The readers took 258 ms for a 41 MB Claude transcript on
 first read (measured on this machine), and read only what is appended
