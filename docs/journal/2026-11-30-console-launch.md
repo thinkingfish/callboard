@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -162,8 +162,15 @@ fixes confirmed.
 
 ## Outcome
 
-Open: submitted for agent review. Against the criteria, on the
-submitted revision:
+Shipped on branch `console-launch`, which merges it. Agent review
+converged at round 5 on `6da3d03` (codex-reviewer, no findings), after
+three findings across rounds 1 and 3, all fixed (above). The reviewer
+checked by typechecking, reading the diff, and its own CLI and HTTP
+reproductions of each finding, which pass on `6da3d03`; its requested
+test runs did not get the shared test slot, so it claims no suite pass
+of its own.
+
+Against the criteria, on `6da3d03`:
 
 - The done-when flow runs through the console's actions in
   `test/e2e-console.test.ts` ("from the repositories view: …"): a pair
@@ -181,10 +188,12 @@ submitted revision:
 - Quiet repositories and search, including `--client` leaving out another
   client's repositories, initiatives, and clients: page tests and
   `test/e2e-console.test.ts` ("with --client, the new-task form …").
-- `npm run check` passed on the final tree (measured 2026-11-30, load
-  average about 22 on 16 cores): typecheck clean, 236 unit tests and 106
-  end-to-end tests passed, and the run left nothing behind. After the round-1 fixes it passed again: 236 unit and 106
-  end-to-end tests (the fixes added assertions to existing tests).
+- `npm run check` passed on the first revision, `f38da94` (measured
+  2026-11-30, load average about 22 on 16 cores): typecheck clean, 236
+  unit tests and 106 end-to-end tests passed, and the run left nothing
+  behind. It passed the same way on `5b98a49` and on `6da3d03`, the
+  revision that converged (the fixes added assertions to existing tests,
+  so the counts are unchanged).
 
 ## Derived Documents
 
@@ -197,7 +206,10 @@ submitted revision:
 
 ## Deferred or Reopen Items
 
-- None yet.
+- Neither the developer nor a reviewer has used the new-task form, the
+  search, or the brief editor in a real browser; the page tests run its
+  script in a VM with a DOM stand-in. Layout, focus, and keyboard
+  behavior in Chrome or Firefox are unverified until someone does.
 
 ## Appendix: Skills Invoked
 
