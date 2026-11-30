@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [16]
 ---
 
 # Agent lanes: a session reads its own client, signals its own task, and takes no developer action
