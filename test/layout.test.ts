@@ -175,3 +175,45 @@ test('scrolling down, a scrollbar takes its width before the columns are chosen'
   // No scrolling, no scrollbar: six panes keep three columns.
   assert.equal(layoutPanes({ ...LAPTOP, panes: items(6), scrollbar: 2 }).label, 'grid 3×2');
 });
+
+test('capping the width keeps each pane inside its own range: a 200-column session beside its thread on 4K', () => {
+  // Round 1 of review: the cap shrank two equal tracks to 162.5 each, wrapping the mirror.
+  const l = layoutPanes({ width: 488, height: 107, panes: [{ kind: 'session', minCol: 205 }, { kind: 'thread' }] });
+  wellFormed(l);
+  assert.equal(l.width, 325);
+  // To within a cell: the mirror no narrower than 205, the thread no wider than 120.
+  const [mirror, thread] = widths(l, 488);
+  assert.ok(mirror! >= 205 && mirror! < 206, `the mirror is ${mirror} wide`);
+  assert.ok(thread! > 119 && thread! <= 120, `the thread is ${thread} wide`);
+  // Two mirrors and a thread on 4K: both mirrors at 205, the thread takes the rest.
+  const three = layoutPanes({ ...UHD, panes: [{ kind: 'session', minCol: 205 }, { kind: 'session', minCol: 205 }, { kind: 'thread' }] });
+  wellFormed(three);
+  assert.equal(three.width, null);
+  const w = widths(three, UHD.width);
+  assert.ok(w[0]! >= 205 && w[1]! >= 205 && w[2]! >= 60, String(w));
+});
+
+test('across sizes and mixes of panes, no pane is narrower than its minimum and every row fills the width', () => {
+  const kinds: PaneSpec[][] = [
+    items(5), items(7),
+    [{ kind: 'session', minCol: 205 }, { kind: 'thread' }],
+    [{ kind: 'session', minCol: 105 }, { kind: 'session', minCol: 105 }, { kind: 'thread' }],
+    [{ kind: 'item', minCol: 100 }, ...items(4)],
+    [{ kind: 'session', minCol: 85 }, ...items(3), { kind: 'item', minCol: 100 }],
+  ];
+  for (const width of [47, 120, 181, 250, 330, 488, 700]) {
+    for (const panes of kinds) {
+      for (const rule of ['auto', 'grid', 'rows'] as const) {
+        const l = layoutPanes({ width, height: 60, panes, rule });
+        wellFormed(l);
+        const area = l.width ?? width;
+        const w = widths(l, width);
+        panes.forEach((p, i) => {
+          const min = Math.min(width, Math.max(60, p.minCol ?? 0));
+          assert.ok(w[i]! >= min - 1e-9, `${rule} at ${width}: pane ${i} is ${w[i]} wide, under ${min} (${JSON.stringify(l.cells)})`);
+        });
+        assert.ok(area <= width, `${rule} at ${width}: the panes fit the area`);
+      }
+    }
+  }
+});

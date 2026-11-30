@@ -63,7 +63,7 @@ developer set).
 
 ## Evidence
 
-- `test/layout.test.ts` (10 tests). Window sizes become characters of the
+- `test/layout.test.ts` (12 tests). Window sizes become characters of the
   13px font (7.83 by 18.85 px) less the page's chrome: laptop 1440×900 is
   181×40, 4K 3840×2160 is 488×107, a 390×844 phone 47×37. Laptop: 1 pane
   `one pane` at width 120, 2 and 3 `columns`, 4 `grid 2×2`, 6 `grid 3×2`,
@@ -89,6 +89,11 @@ developer set).
   new task and an attention item each unfolding a workstream); the banner
   on a refused stream (token check returns 403), the board dimmed, a retry
   that clears it on open, and the reconnecting text when the stream drops.
+- `test/layout.test.ts`, after review round 1: the session-plus-thread
+  pair on 4K (area 325, mirror at least 205, thread at most 120), two
+  mirrors and a thread on 4K, and a sweep of 7 widths × 6 mixes × 3
+  rules in which no pane is under its minimum and every row fills the
+  width.
 - `test/console-page.test.ts`, for the zoom-out bug: after an answer the
   conversation spans its row with both other items still placed, and `k`
   and `j` move between them; with `o` on, `-` turns it off and keeps the
@@ -123,11 +128,20 @@ developer set).
   for their minimum width, packed in order into rows. The console takes
   the fewest rows, then the fewest tracks. Finer tracks than panes let a
   mix of widths share a row (a 204-character mirror and two items in 330
-  characters). Rows that fall short of the tracks share the full width in
-  proportion to their spans, over tracks that are a common multiple of
-  every row's sum. No row is wider than its panes' maxima add up to: the
-  area narrows and centres. Rows share the height at 16 lines or more;
+  characters). Then the width the panes take is fixed: the area, or, when
+  no row's maxima add up to it, the widest row's maxima, centred. Each
+  pane gets its minimum; what is left goes to panes below their maximum,
+  in proportion to their room, and after that equally, so a short row
+  stretches across the width. The tracks are the fewest that give every
+  pane its width to within a cell and never under its minimum (a track
+  per cell always does). Rows share the height at 16 lines or more;
   otherwise each gets 16 and the area scrolls.
+- **Review round 1 (P2).** The first version chose spans at the full
+  width and then capped the area, shrinking every track alike: a
+  205-column session beside its thread on 4K came out 162.5 and 162.5,
+  wrapping the mirror and widening the thread past 120. Fixed by sharing
+  the widths out at the capped width, as above: 205.3 and 119.7, over 19
+  tracks.
 - **Rules.** `columns` keeps the old side-by-side arrangement, filling the
   width; past six 60-character columns on a laptop it scrolls sideways
   instead of going narrower. `rows` stacks panes, capped at 120. `grid`

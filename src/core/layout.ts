@@ -86,8 +86,6 @@ export function layoutPanes(input: LayoutInput): Layout {
     const MIN_COL = 60;
     const MAX_COL = 120;
     const MIN_ROW = 16;
-    /** Above this many tracks, a short row gives its last pane what is left rather than share exactly. */
-    const MAX_TRACKS = 720;
 
     const rule: LayoutRule = input.rule === 'columns' || input.rule === 'rows' || input.rule === 'grid' ? input.rule : 'auto';
     const W = Math.max(1, Math.floor(input.width) || 1);
@@ -134,71 +132,107 @@ export function layoutPanes(input: LayoutInput): Layout {
     };
 
     let rows: { k: number; span: number }[][];
-    let c: number;
     if (rule === 'columns') {
-      c = n;
       rows = [shown.map((_, k) => ({ k, span: 1 }))];
     } else if (rule === 'rows') {
-      c = 1;
       rows = shown.map((_, k) => [{ k, span: 1 }]);
     } else {
-      // The fewest rows; among those, the fewest tracks. More tracks than panes
-      // only help a mix of widths, where finer tracks fit wide and narrow panes
-      // into one row.
+      // The fewest rows, packed at the fewest tracks that give them. More
+      // tracks than panes only help a mix of widths, where finer tracks fit
+      // wide and narrow panes into one row. The widths themselves are shared
+      // out below, once the width the panes take is known.
       const most = rule === 'grid' ? Math.ceil(Math.sqrt(n)) : Math.min(W, Math.max(n, 4 * n));
-      c = 1;
       rows = pack(1);
       for (let t = 2; t <= most; t++) {
         const r = pack(t);
         if (r.length < rows.length) {
           rows = r;
-          c = t;
         }
       }
     }
 
-    // A row whose spans fall short of the tracks (the last row, or one ended by
-    // a pane too wide to join it) shares the full width among its panes, in
-    // proportion to their spans. The tracks become a common multiple of every
-    // row's sum, so each row's spans add up to it exactly.
-    const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
-    let tracks = c;
-    for (const r of rows) {
-      const s = r.reduce((x, p) => x + p.span, 0);
-      const next = (tracks / gcd(tracks, s)) * s;
-      if (next > MAX_TRACKS) {
-        tracks = c;
-        break;
+    const R = rows.length;
+    const perRow = Math.max(...rows.map((r) => r.length));
+    const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+    // The width the panes take, A. Columns fill the area, or overflow it
+    // rather than go under the minimum. Otherwise no row is wider than its
+    // panes' maxima add up to: the area narrows and the panes stay readable.
+    let width: number | null = null;
+    let scroll: Layout['scroll'] = 'none';
+    let rowHeight: number | null = null;
+    let A = W;
+    if (rule === 'columns') {
+      const need = n * Math.min(W, minCol);
+      if (need > W) {
+        A = need;
+        width = need;
+        scroll = 'x';
       }
-      tracks = next;
+    } else {
+      const widest = Math.max(...rows.map((r) => sum(r.map((p) => hi[p.k]!))));
+      if (widest < W) {
+        A = widest;
+        width = widest;
+      }
+    }
+
+    // Each pane's width in A. Columns are equal. Otherwise each pane gets
+    // its minimum, then what is left goes to the panes below their maximum,
+    // in proportion to the room they have, and what is left after that (a
+    // short row stretched across the width) goes to every pane equally.
+    const want = rows.map((r) => {
+      if (rule === 'columns') return r.map(() => A / r.length);
+      const w = r.map((p) => lo[p.k]!);
+      const room = r.map((p) => hi[p.k]! - lo[p.k]!);
+      let extra = A - sum(w);
+      const roomy = sum(room);
+      if (roomy > 0 && extra > 0) {
+        const g = Math.min(extra, roomy);
+        room.forEach((x, j) => (w[j]! += (g * x) / roomy));
+        extra -= g;
+      }
+      if (extra > 0) w.forEach((_, j) => (w[j]! += extra / r.length));
+      return w;
+    });
+
+    // The fewest column tracks that give every pane its width to within a
+    // cell, and never under its minimum. A track per cell always does, so
+    // the search ends there at the latest.
+    const spansAt = (t: number): number[][] | null => {
+      const out: number[][] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const w = want[i]!;
+        const units = w.map((x) => (x * t) / A);
+        const spans = units.map((u) => Math.floor(u + 1e-9));
+        const order = units.map((u, j) => ({ j, f: u - spans[j]! })).sort((a, b) => b.f - a.f);
+        for (let left = t - sum(spans), k = 0; left > 0; left--, k++) spans[order[k % order.length]!.j]! += 1;
+        for (let j = 0; j < spans.length; j++) {
+          const got = (spans[j]! * A) / t;
+          if (spans[j]! < 1 || Math.abs(got - w[j]!) > 1 + 1e-9) return null;
+          if (rule !== 'columns' && got < lo[rows[i]![j]!.k]! - 1e-9) return null;
+        }
+        out.push(spans);
+      }
+      return out;
+    };
+    const last = Math.max(1, Math.ceil(A));
+    let tracks = 1;
+    let spans = spansAt(1);
+    while (!spans && tracks < last) spans = spansAt(++tracks);
+    if (!spans) {
+      // Unreachable with whole-cell widths; a fallback that still fills every row.
+      spans = rows.map((r) => r.map((_, j) => (j === r.length - 1 ? tracks - (r.length - 1) : 1)));
     }
     rows.forEach((r, row) => {
-      const s = r.reduce((x, p) => x + p.span, 0);
       let col = 0;
       r.forEach((p, j) => {
-        const span = j === r.length - 1 ? tracks - col : Math.max(1, Math.round((p.span * tracks) / s));
+        const span = spans![row]![j]!;
         cells[shown[p.k]!] = { col, row, span };
         col += span;
       });
     });
 
-    const R = rows.length;
-    const perRow = Math.max(...rows.map((r) => r.length));
-    let width: number | null = null;
-    let scroll: Layout['scroll'] = 'none';
-    let rowHeight: number | null = null;
-    if (rule === 'columns') {
-      // Side by side, filling the width; when that would make columns too narrow, wider than the area.
-      const need = n * Math.min(W, minCol);
-      if (need > W) {
-        width = need;
-        scroll = 'x';
-      }
-    } else {
-      // No row wider than its panes' maxima add up to: the area narrows and the panes stay readable.
-      const widest = Math.max(...rows.map((r) => r.reduce((x, p) => x + hi[p.k]!, 0)));
-      if (widest < W) width = widest;
-    }
     if (rule !== 'columns' && H / R < minRow) {
       rowHeight = minRow;
       scroll = 'y';
