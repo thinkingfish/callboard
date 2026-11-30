@@ -1,0 +1,107 @@
+---
+status: open
+opened: 2026-11-30
+updated: 2026-11-30
+---
+
+# The shadow review asks only about predictions made while delivery was off
+
+## Goal
+
+Ask the developer to judge a prediction only when judging it informs a
+decision. This is Callboard task `callboard.38`, requested by the
+developer on 2026-11-30: "Shadow tab has a bunch of marks for me to
+judge, I don't think this is that useful for initiatives where delivery
+is turned on?"
+
+Shadow review exists so the developer can trust an initiative's
+predictions before turning delivery on. Once delivery is on, Callboard
+acts on each prediction and its outcome is visible: a wrong handoff shows
+up as a hold, a `[handoff-unconfirmed]` item, or a stalled turn.
+
+Mode: single-PR. The entry opens and closes in the implementation PR.
+
+## Decision Criteria
+
+From the task brief, written before the work. The change ships when,
+with one initiative delivering and one in shadow:
+
+- the console's shadow tab and `callboard shadow review` list only the
+  shadow initiative's predictions and say how many others are hidden;
+- `--all` lists both;
+- a prediction made before delivery turned on stays listed;
+- `shadow report` still reports every marked prediction, scoped as before;
+- `npm run check` passes.
+
+## Scope
+
+In: `shadow list`, `shadow review`, the console's shadow view (both
+levels), the board's shadow counts, the `predictions` table, and
+`docs/design-m1.md` and `docs/design.html` where they describe shadow
+review.
+
+Out: `shadow report` (unchanged by design); what counts as right or
+wrong (`judge` in `src/core/shadow.ts`); the `[relay]` items, which
+already appear only with delivery off.
+
+## Evidence
+
+- Before this change, `predictions` did not record the delivery state
+  (`src/db.ts`), so the view could scope only by the initiative's
+  delivery now. That would drop predictions made in shadow mode once
+  delivery turned on, which the brief rules out.
+- `processTask` (`src/engine.ts`) already receives the initiative's
+  delivery for the pass and records the prediction before it decides
+  whether to deliver, so the recorded value is the one that pass acted
+  on.
+- `callboard delivery on|off` has logged `delivery turned on|off for
+  <initiative>` since the first commit (f17f0c4), and `initiative add`
+  always creates an initiative with delivery off. Older predictions'
+  state can therefore be recovered exactly from the event log.
+- `shadow review --all` already meant "revisit marked predictions"
+  (`src/cli.ts`, tested in `test/e2e-restart.test.ts`), which collides
+  with the brief's `--all`.
+
+## Design and Implementation
+
+- **Recorded state.** `predictions.delivery` (0 or 1) is written by
+  `recordPrediction` from the pass's delivery. `openDb` adds the column
+  to older databases and fills it in with `backfillPredictionDelivery`:
+  the latest delivery event for the task's initiative at or before the
+  prediction, or 0 when there is none. The event text is matched exactly,
+  so an initiative whose id starts with another's is not confused with
+  it.
+- **CLI.** `shadow list` and `shadow review` filter on `delivery IS NOT
+  1` unless `--all`. Each prints "Not shown: N unjudged predictions made
+  while delivery was on. To judge them too: callboard shadow <cmd>
+  --all" when it left any out. "Unjudged" means unmarked with the step
+  after it already happened, the same predicate as a card or the
+  console's "to judge", so every surface gives the same number.
+  `list --all` tags delivery-on rows. The old `review --all` became
+  `--marked`. `report` ignores delivery. A task's heading names the
+  delivery now and, when they differ, the delivery its cards were made
+  under.
+- **Board and console.** `shadowTasks` and `shadowDetail` take an
+  `every` flag. The board carries `shadow` (the default), `shadowAll`,
+  and `counts.shadowHidden`, so toggling the list of tasks needs no
+  request; a task's predictions are fetched again with `&all=1`. `A` and
+  `:shadow all` toggle. The tab count, the crumbs, each task pane, and
+  the empty view follow the toggle and name what is hidden.
+
+## Outcome
+
+Open. Implemented and submitted for review; `npm run check` result to be
+recorded here.
+
+Tests added: `test/e2e-shadow-scope.test.ts` (the brief's done-when
+scenario through the real engine), a board test in `test/board.test.ts`,
+a backfill test in `test/migration.test.ts`, and a console-page test of
+the toggle in `test/console-page.test.ts`.
+
+## Deferred or Reopen Items
+
+- None yet.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

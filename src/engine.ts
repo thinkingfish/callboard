@@ -775,15 +775,16 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   return { rounds, prediction, bridge, parts, submissions, solo };
 }
 
-function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number): void {
+/** delivery: the initiative's delivery in this pass, stored so the shadow review can ask only about shadow-mode predictions. */
+function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, delivery: boolean): void {
   // A task that has not started has no turn to predict, so nothing for the shadow review to judge.
   if (isNotStarted(p)) return;
   const key = predictionKey(p);
   const last = q.lastPrediction(c.db, task.id);
   if (last && last.key === key) return;
   const target = isTurn(p) ? p.target : null;
-  const r = run(c.db, 'INSERT INTO predictions (task_id, at, rounds, next, agent, profile, reason, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, now(), rounds, p.next, target?.agentName ?? null, target?.profile ?? null, p.reason, key);
+  const r = run(c.db, 'INSERT INTO predictions (task_id, at, rounds, next, agent, profile, reason, key, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, now(), rounds, p.next, target?.agentName ?? null, target?.profile ?? null, p.reason, key, delivery ? 1 : 0);
   c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
 }
 
@@ -1160,7 +1161,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   if (snap.prediction.next === 'converged') recordChecked(c.db, task, snap.prediction.round.n);
   reconcileSending(c, task, snap.rounds);
   trackProgress(c, task, snap.rounds);
-  recordPrediction(c, task, snap.prediction, snap.rounds.length);
+  recordPrediction(c, task, snap.prediction, snap.rounds.length, delivery);
   if (!delivery) return;
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);

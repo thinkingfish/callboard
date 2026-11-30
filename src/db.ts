@@ -358,7 +358,8 @@ CREATE TABLE IF NOT EXISTS predictions (
   mark        TEXT,                 -- right | wrong
   mark_reason TEXT,                 -- wrong-role | wrong-account | missed-pause | other
   mark_note   TEXT,
-  marked_at   TEXT
+  marked_at   TEXT,
+  delivery    INTEGER               -- the initiative's delivery when it was recorded: 0 = shadow, 1 = on
 );
 
 -- The developer's preferences (callboard pref). One value per key per layer:
@@ -615,6 +616,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'docs_checks', 'identity', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
+  addColumn(db, 'predictions', 'delivery', 'INTEGER');
+  backfillPredictionDelivery(db);
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
@@ -636,6 +639,23 @@ function backfillTemplates(db: DB): void {
     const name = r.detail ? / from template (\S+) \(/.exec(r.detail)?.[1] : undefined;
     if (name) db.prepare('UPDATE tasks SET template = ? WHERE id = ? AND template IS NULL').run(name, r.id);
   }
+}
+
+/**
+ * Predictions recorded before their delivery state was stored: the state
+ * comes from the latest delivery event for the task's initiative at or
+ * before the prediction. Every delivery on|off has logged one since the
+ * first version, and an initiative starts with delivery off, so no event
+ * before the prediction means it was off.
+ */
+function backfillPredictionDelivery(db: DB): void {
+  db.exec(`UPDATE predictions SET delivery = COALESCE((
+      SELECT CASE WHEN e.detail = 'delivery turned on for ' || t.initiative_id THEN 1 ELSE 0 END
+      FROM events e JOIN tasks t ON t.id = predictions.task_id
+      WHERE e.kind = 'delivery' AND e.at <= predictions.at
+        AND e.detail IN ('delivery turned on for ' || t.initiative_id, 'delivery turned off for ' || t.initiative_id)
+      ORDER BY e.at DESC, e.id DESC LIMIT 1), 0)
+    WHERE delivery IS NULL`);
 }
 
 /**

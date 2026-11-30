@@ -481,7 +481,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const id = u.searchParams.get('task') ?? '';
       if (!ID.test(id)) throw new HttpError(400, 'name a task, e.g. callboard.3');
       checkScope({ kind: 'task', id });
-      const detail = shadowDetail(c, id);
+      // all=1: include predictions made while delivery was on (the view's toggle).
+      const detail = shadowDetail(c, id, u.searchParams.get('all') === '1');
       if (!detail) throw new HttpError(404, `${id} has no predictions`);
       sendJson(res, 200, { ok: true, shadow: detail });
       return;

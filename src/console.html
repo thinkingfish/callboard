@@ -214,6 +214,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>Enter</td><td>Take the suggestion shown under the prediction, when there is one. Nothing is marked until you press a key.</td></tr>
       <tr><td>s</td><td>Skip to the next prediction to judge, leaving this one unmarked.</td></tr>
       <tr><td>u</td><td>Undo your last mark in this task.</td></tr>
+      <tr><td>A</td><td>Include predictions made while delivery was on, or leave them out again (also :shadow all). By default the view asks only about predictions made while delivery was off: with delivery on, a wrong prediction already shows up as a hold or a stalled turn. Works on the list of tasks too.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move between predictions. After each mark you move to the next one to judge.</td></tr>
       <tr><td>- Backspace</td><td>Back to the list of tasks.</td></tr>
     </table>
@@ -223,7 +224,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:2 :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td>:3 :repos</td><td>All repositories side by side (also :r).</td></tr>
       <tr><td>:5 :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
-      <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark.</td></tr>
+      <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -261,6 +262,8 @@ const S = {
   pending: null,
   /** The shadow view's open task; pick: the prediction in focus; ask: a wrong mark being asked for (reason, then note). */
   sh: { task: null, pick: null, ask: null, after: null, focusId: null },
+  /** The shadow view includes predictions made while delivery was on (A toggles). Off: only those made while it was off. */
+  shAll: false,
 };
 /** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
 let SH = null;
@@ -984,6 +987,24 @@ function repoPane(r) {
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
 const toJudge = (x) => x.judgeable && !x.mark;
 
+// With delivery on, a wrong prediction shows up as a hold or a stalled turn,
+// so the view asks only about predictions made while delivery was off, unless
+// you press A to include the others.
+
+/** The shadow view's tasks: those with predictions to judge made while delivery was off, or every one after A. */
+const shadowList = () => (B ? (S.shAll ? B.shadowAll : B.shadow) || [] : []);
+const shadowCount = () => shadowList().reduce((n, t) => n + t.toJudge, 0);
+/** Predictions to judge made while delivery was on, which the view leaves out until you press A. */
+const shadowHidden = () => (B && B.counts && !S.shAll ? B.counts.shadowHidden || 0 : 0);
+const hiddenText = (n) => `${plural(n, 'more prediction')} to judge ${n === 1 ? 'was' : 'were'} made while delivery was on: A includes ${n === 1 ? 'it' : 'them'}`;
+
+function toggleShadowAll() {
+  S.shAll = !S.shAll;
+  if (S.level === 0) S.focus = 0;
+  else loadShadow();
+  say(S.shAll ? 'Including predictions made while delivery was on. A again shows only those made while it was off.' : 'Showing only predictions made while delivery was off. A includes the others.');
+}
+
 function shadowCounts(t) {
   return [
     h('span', { class: t.toJudge ? 'hold' : 'dim' }, `${t.toJudge} to judge`),
@@ -1001,8 +1022,10 @@ function shadowTaskPane(t) {
       sep(),
       row('marks', shadowCounts(t)),
       t.waiting ? row('waiting', `${plural(t.waiting, 'more prediction')}: you can judge it once the step it predicts has happened`, 'dim') : '',
+      !S.shAll && t.hidden ? row('hidden', hiddenText(t.hidden), 'dim') : '',
       sep(),
-      t.delivery ? '' : h('div', { class: 'hold' }, 'Delivery is off for this workstream. Judge these before you turn it on.'),
+      t.delivery ? (S.shAll ? '' : h('div', { class: 'dim' }, 'These were made while delivery was off, before it was turned on.'))
+        : h('div', { class: 'hold' }, 'Delivery is off for this workstream. Judge these before you turn it on.'),
       h('div', { class: 'dim' }, '⏎ judges them in order, oldest first'),
     ],
     enter: () => openShadow(t.task),
@@ -1044,7 +1067,7 @@ function askRows(x) {
 function predBlock(x) {
   const pick = x.id === S.sh.pick;
   return h('div', { class: `pred${pick ? ' pick' : ''}`, data: { pred: String(x.id) }, onclick: () => { if (selecting()) return; S.sh.pick = x.id; renderPanes(); } },
-    row(`P${x.id}`, [h('span', { class: 'dim' }, `${clock(x.at)} · ${plural(x.rounds, 'round')} in the thread · `), markText(x)], '', pick ? 'fx' : ''),
+    row(`P${x.id}`, [h('span', { class: 'dim' }, `${clock(x.at)} · ${plural(x.rounds, 'round')} in the thread · ${x.delivery ? 'made while delivery was on · ' : ''}`), markText(x)], '', pick ? 'fx' : ''),
     row('predicted', x.predicted, whoTone(x.next === 'waiting-on-yao' ? 'you' : x.next)),
     x.judgeable ? row('then', x.happened ? `${x.happened.text}, ${x.happened.after} (${clock(x.happened.at)})` : 'nothing in the exchange', x.happened ? '' : 'dim') : '',
     x.carried ? row('carried', x.carried, 'dim') : '',
@@ -1063,9 +1086,10 @@ function shadowTimelinePane() {
       return [
         h('div', { class: 'dim' }, t.title),
         row('marks', shadowCounts(t)),
-        row('keys', 'y right · n wrong · ⏎ take the suggestion · s skip · u undo · j k move · - back', 'dim'),
+        !S.shAll && t.hidden ? row('hidden', hiddenText(t.hidden), 'dim') : '',
+        row('keys', 'y right · n wrong · ⏎ take the suggestion · s skip · u undo · j k move · A delivery-on too · - back', 'dim'),
         sep(),
-        SH.items.map(predBlock),
+        SH.items.length ? SH.items.map(predBlock) : h('div', { class: 'dim' }, 'Every prediction in this task was made while delivery was on.'),
       ];
     },
     act: () => say('y marks it right, n wrong, Enter takes the suggestion', 'dim'),
@@ -1116,7 +1140,7 @@ async function loadShadow(background) {
   if (!id) return;
   let j;
   try {
-    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } });
+    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}${S.shAll ? '&all=1' : ''}`, { headers: { 'X-Callboard-Token': TOKEN } });
     j = await r.json();
   } catch (e) {
     j = { ok: false, error: e.message };
@@ -1220,7 +1244,7 @@ function shadowKey(k) {
 
 function panesNow() {
   if (!B) return [];
-  if (S.mode === 'shadow') return S.level === 0 ? (B.shadow || []).map(shadowTaskPane) : [shadowTimelinePane()];
+  if (S.mode === 'shadow') return S.level === 0 ? shadowList().map(shadowTaskPane) : [shadowTimelinePane()];
   if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
     // Yours first, then the line for delegated items. A question you answered here shows
@@ -1256,7 +1280,10 @@ function emptyText() {
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
-  if (S.mode === 'shadow') return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}. You can judge a prediction once the step after it has happened.`;
+  if (S.mode === 'shadow') {
+    const n = shadowHidden();
+    return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}${S.shAll ? '' : ' among those made while delivery was off'}. You can judge a prediction once the step after it has happened.${n ? ` ${hiddenText(n)}, if you want to audit ${n === 1 ? 'it' : 'them'}.` : ''}`;
+  }
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos') return S.level === 0 ? 'No repositories: add a task with callboard task add.' : 'No open tasks in this repository.';
   return S.level === 0 ? `No active workstreams${B.client ? ` for client ${B.client}` : ''}.` : 'No open tasks in this workstream.';
@@ -1456,7 +1483,7 @@ function renderPanes() {
 function tabLabel(mode) {
   const n = VIEWS.findIndex((v) => v.mode === mode);
   const c = B && B.counts;
-  const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && c.shadow ? ` (${c.shadow})`
+  const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && shadowCount() ? ` (${shadowCount()})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
@@ -1473,7 +1500,7 @@ function renderTabs() {
   c.replaceChildren();
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
-    S.mode === 'shadow' ? ['shadow: predictions to judge, by task', S.level === 1 ? S.sh.task : null] :
+    S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? ['all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
   const parts = trail.filter(Boolean);
@@ -1981,9 +2008,18 @@ function runCommand(line) {
     case 'delegated': case 'del':
       openDelegated();
       return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
-    case 'shadow':
+    case 'shadow': {
+      if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :shadow opens the shadow view; :shadow all includes predictions made while delivery was on, or leaves them out again', 'bad');
+      if (args[0] === 'all') {
+        // In a task's predictions, stay there; from anywhere else, open the list of tasks.
+        if (S.mode !== 'shadow') { S.mode = 'shadow'; S.level = 0; S.only = false; }
+        return toggleShadowAll();
+      }
       S.mode = 'shadow'; S.level = 0; S.focus = 0; S.only = false;
-      return say(B && B.counts && B.counts.shadow ? `${plural(B.counts.shadow, 'prediction')} to judge in ${plural(B.shadow.length, 'task')}: Enter opens one` : 'No predictions to judge.');
+      const n = shadowCount();
+      const hidden = shadowHidden();
+      return say(`${n ? `${plural(n, 'prediction')} to judge in ${plural(shadowList().length, 'task')}: Enter opens one` : 'No predictions to judge.'}${hidden ? ` ${hiddenText(hidden)}.` : ''}`);
+    }
     case 'e': case 'edit': {
       if (!rest) return say('E32: no name: :e <workstream|task|repository>', 'bad');
       if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
@@ -2142,9 +2178,10 @@ function key(k) {
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
   } else if (k === '-' || k === 'Backspace') {
     if (S.mode === 'attention') attentionOut();
-    else if (S.mode === 'shadow' && S.level === 1) { S.level = 0; S.focus = Math.max(0, (B.shadow || []).findIndex((t) => t.task === S.sh.task)); S.sh.ask = null; say(''); }
+    else if (S.mode === 'shadow' && S.level === 1) { S.level = 0; S.focus = Math.max(0, shadowList().findIndex((t) => t.task === S.sh.task)); S.sh.ask = null; say(''); }
     else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
-  } else if (k === 'o') S.only = !S.only;
+  } else if (k === 'A' && S.mode === 'shadow') toggleShadowAll();
+  else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {
     S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + 1) % VIEWS.length].mode;
     S.level = 0; S.focus = 0; S.only = false; say('');
