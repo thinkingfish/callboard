@@ -4,7 +4,7 @@
 // resolve, verdict, retry, close. It merges a PR on the scripted GitHub. What
 // it knows is what Callboard shows it (attention reads the same database)
 // and what it sees on a session's screen.
-import { typedHold } from '../../src/engine.ts';
+import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
 import type { Role } from './harness.ts';
 import type { World } from './scheduler.ts';
@@ -60,8 +60,9 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
   for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", w.taskId)) {
     out.push({ w: 2, x: { act: 'answer', q: qn.id } });
   }
-  for (const h of all<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE task_id = ? AND status = 'uncertain' ORDER BY id", w.taskId)) {
-    out.push({ w: 2, x: { act: 'resolve', h: h.id } });
+  // What attention lists: an uncertain handoff, or one typed with no sign of arrival past the receipt timeout.
+  for (const h of all<HandoffRow>(w.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'sent') ORDER BY id", w.taskId)) {
+    if (h.status === 'uncertain' || receiptOverdue(w.db, h)) out.push({ w: 2, x: { act: 'resolve', h: h.id } });
   }
   // What status shows: the prediction Callboard recorded last.
   const shown = one<{ next: string; key: string }>(w.db, 'SELECT next, key FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', w.taskId);
@@ -117,8 +118,8 @@ export function devAct(w: World, a: DevAct): void {
       return;
     }
     case 'resolve': {
-      // The developer looks at the session: a prompt sitting in its input box is submitted by hand;
-      // a session that took the prompt was delivered to; anything else is sent again.
+      // As attention says, the developer looks at the session: a prompt sitting in its input box is
+      // submitted by hand; a session that took the prompt was delivered to; anything else is sent again.
       const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = ?', a.h)!;
       const to = q.participant(w.db, h.to_participant) as ParticipantRow;
       const actor = to.adapter_ref ? w.runtime.actor(to.adapter_ref) : undefined;

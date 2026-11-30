@@ -33,10 +33,13 @@ const steps = (who: 'author' | 'reviewer', n: number): Entry[] => Array.from({ l
  * pass: after the settle wait and the paste's wait, right after the Enter),
  * the reviewer takes the prompt, signs round 1 with findings, and stops; its
  * prompt hook and its Stop hook reach the spool. Only then does Callboard
- * stamp the handoff sent and record its own "delivered" event, after the
- * reviewer's Stop. Ordered by time, the reviewer's last event is that
- * delivery, so Callboard holds it working for good: when the author answers
- * round 1, the re-review request waits on a reviewer that is idle.
+ * record the delivery.
+ *
+ * Before callboard.31, Callboard stamped its own "delivered" event at that
+ * moment, after the reviewer's Stop: ordered by time, the reviewer's last
+ * event was the delivery, so Callboard held it working for good, and the
+ * re-review request waited on an idle reviewer. Since, the event is stamped
+ * when typing began, and the exchange goes on to the close.
  */
 export const HANDOFF_RACE: Scenario = {
   name: 'handoff race: the reviewer replies before Callboard records the delivery',

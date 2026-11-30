@@ -23,22 +23,16 @@ test('a run is the same run every time: the same seed gives the same events and 
   assert.deepEqual(c.kinds, a.kinds);
 });
 
-test('the handoff race: the reviewer replies before Callboard records the delivery, which is stamped after its Stop', () => {
+test('the handoff race: the reviewer replies before Callboard records the delivery, and the exchange goes on', () => {
   const r = runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log });
   assert.equal(r.failure, null, r.failure?.message);
-  // The reviewer's whole turn happened inside the delivering pass, right after the Enter.
+  // The interleaving happened: the reviewer's whole turn ran inside the delivering pass, right after the Enter.
   assert.deepEqual(r.log.find((x) => x.e.k === 'tick')?.during, [[2, Array.from({ length: 4 }, () => ({ k: 'actor', who: 'reviewer' }))]]);
-  assert.match(r.stuck ?? '', /claude-reviewer is idle at its prompt .* its last event is delivered-H1 at \S+, after the session's own Stop at \S+$/);
-  const [, delivered, stop] = /delivered-H1 at (\S+), after the session's own Stop at (\S+)$/.exec(r.stuck!)!;
-  assert.ok(stop! < delivered!, `the reviewer's Stop (${stop}) precedes Callboard's record of the delivery (${delivered})`);
-  // The same every time.
-  assert.deepEqual(runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log }).log, r.log);
-});
-
-test('the handoff race: the exchange goes on after the reviewer replied early', { todo: 'callboard.31 decides delivery by events in order' }, () => {
-  const r = runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log });
+  // Until callboard.31, Callboard's record of the delivery ordered after the reviewer's Stop, and held it working for good.
   assert.equal(r.stuck, null);
   assert.equal(r.outcome, 'closed', r.why);
+  // The same every time.
+  assert.deepEqual(runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log }).log, r.log);
 });
 
 const regressions = (() => {
