@@ -272,7 +272,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 <section id="turns">
   <div class="col">
     <h2>Whose turn it is</h2>
-    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out. A solo task (below) has its own three answers: the worker, finished, or waiting on you.</p>
+    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out. A task that has not started gets neither a turn nor a hold: it is queued or planned (see <a href="#sessions">Sessions and tasks</a>). A solo task (below) has its own three answers: the worker, finished, or waiting on you.</p>
   </div>
   <figure>
     <div class="diagram">
@@ -305,7 +305,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <text class="tl" x="678" y="261">reviewer round without a verdict</text>
         <text class="tl" x="678" y="282">round signed by the wrong agent</text>
         <text class="tl" x="678" y="303">5 reviewer rounds, no convergence</text>
-        <text class="tl" x="678" y="324">role with nobody assigned</text>
+        <text class="tl" x="678" y="324">started task missing a role</text>
         <text class="tl" x="678" y="345">author round after convergence</text>
 
         <line class="edge" x1="210" y1="92" x2="328" y2="92" marker-end="url(#t-arrow)"/>
@@ -342,7 +342,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <tr><td>No verdict</td><td><code>callboard verdict &lt;task&gt; &lt;round&gt; converged|findings</code>. Callboard never reads the round's prose to guess.</td></tr>
           <tr><td>Signature mismatch</td><td>The round's <code>agent</code> or <code>role</code> does not match the assignment, including a name that belongs to the other role. Fix the assignment or the round.</td></tr>
           <tr><td>Round cap</td><td><code>callboard cap &lt;task&gt; &lt;n&gt;</code>. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
-          <tr><td>Missing role</td><td><code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere.</td></tr>
+          <tr><td>Missing role</td><td>A task that has started lacks a role it needs, such as a submission with no reviewer. <code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere. A task that has not started is queued or planned, not held.</td></tr>
           <tr><td>After convergence</td><td>A new <code>callboard submit</code> from the author.</td></tr>
         </tbody>
       </table>
@@ -532,6 +532,14 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>the source task has started fewer than <code>derive-limit</code> derived tasks (default 2).</li>
   </ul>
   <p>Otherwise the handoff waits in <code>attention</code>. <code>callboard derive accept D&lt;n&gt; --add-scope owner</code> starts it and lets the next one from that owner start by itself.</p>
+  <h3>Queued and planned tasks</h3>
+  <p>A task can wait its turn, for example behind another task that changes the same files. Neither state asks you anything:</p>
+  <ul>
+    <li><b>Queued.</b> No roles planned and nothing on the task yet. <code>status</code> shows <code>queued</code> and the command to start it: <code>callboard plan &lt;task&gt;</code>, then <code>callboard start &lt;task&gt;</code>. A task added before this state existed reads as queued.</li>
+    <li><b>Planned.</b> Roles planned, no session ever started. <code>status</code> shows "planned, not started" with <code>callboard start &lt;task&gt;</code>, not "the author is working".</li>
+    <li><b>Waiting for another task.</b> <code>callboard task add … --after &lt;task&gt;</code>, or later <code>callboard task after &lt;task&gt; &lt;other&gt;</code> (<code>--clear</code> to undo). <code>status</code> shows "queued after callboard.16". When every task it waits for has closed, or merged into its base as your local refs show it, <code>attention</code> lists it as <code>[ready]</code> with the command to start it. That is the one point where you are needed. Callboard never starts it by itself.</li>
+  </ul>
+  <p>Queued and planned predictions are not recorded, so the shadow review never asks about them. A task that has started and then lacks a role still holds as <em>missing role</em>.</p>
   <h3>Templates and solo tasks</h3>
   <p>A task's shape comes from the template it is planned with. A template declares its roles: <code>pair</code> (built in) has an author and a reviewer, and <code>solo</code> (built in) has one worker. <code>callboard template set &lt;name&gt; --worker &lt;harness&gt;</code> saves another solo template, and <code>callboard template list</code> shows each template's roles and harnesses. Derived tasks are planned from <code>derive-template</code>, which may be <code>solo</code>.</p>
   <p>A solo task is a chore with nothing to review, such as rebuilding skills-mcp from <code>origin/main</code> and installing it. <code>callboard plan &lt;task&gt; --template solo</code> plans the worker in its own worktree, <code>.callboard-worktrees/&lt;branch&gt;-worker</code>. It needs no review bridge and creates no thread. Planning, starting, profiles, launch confirmation, the delivery checks, the typed-prompt hold, idle turns, and <code>close</code> work as for any task. Once a session has started, the task keeps its shape: re-planning it with a pair template is refused.</p>
@@ -582,7 +590,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </figure>
   <div class="col">
     <ul>
-      <li><b>Three modes.</b> Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. Attention lists everything that needs you. Repositories show, per repository, its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub.</li>
+      <li><b>Three modes.</b> Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. A queued or planned task is listed dimmed, with what it waits for. Attention lists everything that needs you, a queued task only once it is <code>[ready]</code>. Repositories show, per repository, its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub.</li>
       <li><b>One view model.</b> <code>src/board.ts</code> holds the view data and no HTML. Its lines come from the code behind <code>status</code> and <code>attention</code>, so the views agree, and a later tmux-pane board will render the same data as text.</li>
       <li><b>Your actions are the CLI's.</b> <code>:answer</code>, <code>:answered</code>, <code>:verdict</code>, <code>:cap</code>, <code>:ack</code>, <code>:release</code>, <code>:delivery on|off</code>, and <code>:close</code> run the <code>callboard</code> command of the same name; the last two ask first. <code>a</code> on an attention item puts its command on the command line. Agents' signals are not available.</li>
       <li><b>Typing holds.</b> <code>i</code> types into a session Callboard launched, through the same bracketed paste Callboard uses. The text carries no Callboard nonce, so the typed-prompt hold engages, exactly as if you had typed in tmux.</li>
@@ -600,6 +608,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>each round's number, agent, role, verdict, commit, and sha256 hash;</li>
     <li>handoffs, with trigger, round, commit, the exact prompt sent, and the sent, read, and acted-on times;</li>
     <li>questions, predictions and your marks, derived-task proposals, and timestamped events;</li>
+    <li>which tasks each task waits for;</li>
     <li>acknowledged convergences, solo workers' reports and their acknowledgement, and which attention items were already pushed;</li>
     <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree.</li>
   </ul>

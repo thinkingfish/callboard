@@ -1,0 +1,133 @@
+// Queued and planned tasks in the views, against a real repository: the
+// console's task states, a started task missing its reviewer still holding,
+// and [ready] once the task waited for has merged into its base.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, now } from '../src/db.ts';
+import { q, run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { buildBoard } from '../src/board.ts';
+import { attention, statusText } from '../src/view.ts';
+import { addAfter, mergedInto } from '../src/queue.ts';
+import { ROOT } from './helpers.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'cb-queue-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const repo = join(dir, 'repo');
+const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+mkdirSync(repo);
+git('init', '-q', '-b', 'main');
+git('config', 'user.email', 't@example.invalid');
+git('config', 'user.name', 'T');
+git('commit', '-q', '--allow-empty', '-m', 'init');
+execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
+
+const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'` } as unknown as TmuxAdapter;
+const db = openDb(join(dir, 'callboard.db'));
+const c: Ctx = { db, adapter, out: () => {} };
+run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', 'acme', dir);
+run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'cb', 'Callboard', 'acme', 'goal', now());
+const task = (id: string, branch: string) =>
+  run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, 'cb', repo, branch, 'main', `title ${id}`, now());
+const participant = (id: string, role: string, status: string) =>
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, ?, ?, 'fake', ?, ?, ?, ?)`,
+    id, id.split('.').slice(0, 2).join('.'), role, repo, `fake-${role}`, dir, status);
+const launch = (participantId: string) =>
+  run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES (?, 'confirmed', 'ref', ?)", participantId, now());
+const itemsFor = (id: string) => attention(c).filter((i) => i.task === id).map((i) => i.kind);
+const boardTask = (id: string) => buildBoard(c).tasks.find((t) => t.id === id)!;
+
+// cb.16 resource-manager is under review; cb.17 changes the same file and waits for it.
+task('cb.16', 'resource-manager');
+participant('cb.16.author', 'author', 'running');
+participant('cb.16.reviewer', 'reviewer', 'running');
+launch('cb.16.author');
+launch('cb.16.reviewer');
+git('checkout', '-q', '-b', 'resource-manager');
+git('commit', '-q', '--allow-empty', '-m', 'resource manager');
+const tip = git('rev-parse', 'HEAD');
+git('checkout', '-q', 'main');
+run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('cb.16', 'HEAD', ?, '[]', 0, ?)", tip, now());
+task('cb.17', 'console-copy');
+addAfter(db, 'cb.17', 'cb.16');
+
+test('a queued task is queued and dimmed in the console, with no attention item while it waits', () => {
+  assert.deepEqual(itemsFor('cb.17'), []);
+  const t = boardTask('cb.17');
+  assert.deepEqual([t.state, t.who, t.stage], ['queued', 'queued', 'queued after cb.16']);
+  assert.match(t.start!, /^waits for cb\.16 to close or merge/);
+  assert.equal(boardTask('cb.16').start, null, 'a started task has no Start line');
+});
+
+test('a planned task that has not started is planned in the console, not working', () => {
+  participant('cb.17.author', 'author', 'planned');
+  participant('cb.17.reviewer', 'reviewer', 'planned');
+  const t = boardTask('cb.17');
+  assert.deepEqual([t.state, t.who, t.stage], ['planned', 'planned', 'planned after cb.16, not started']);
+  assert.deepEqual(t.sessions.map((s) => s.waiting), ['planned, not started', 'planned, not started']);
+  assert.doesNotMatch(statusText(c), /cb\.17[\s\S]*is working/);
+  assert.deepEqual(itemsFor('cb.17'), []);
+});
+
+test('an empty branch, or work not yet in main, is not merged', () => {
+  task('cb.18', 'never-started');
+  assert.equal(mergedInto(db, q.task(db, 'cb.18')!), null, 'no work recorded: an empty branch is in its base from the start');
+  assert.equal(mergedInto(db, q.task(db, 'cb.16')!), null);
+});
+
+test('once the task waited for merges into its base, the waiting task is [ready]', () => {
+  git('merge', '-q', '--no-ff', '-m', 'Merge resource-manager', 'resource-manager');
+  assert.equal(mergedInto(db, q.task(db, 'cb.16')!), 'merged into main');
+  const ready = attention(c).find((i) => i.task === 'cb.17')!;
+  assert.equal(ready.kind, 'ready');
+  assert.equal(ready.text, 'Task cb.17 "title cb.17" can start now: cb.16 merged into main. It is planned, not started; Callboard does not start it by itself.');
+  assert.equal(ready.action, 'callboard start cb.17');
+  // The workstreams view keeps it dimmed; [ready] is the attention view's.
+  const t = boardTask('cb.17');
+  assert.deepEqual([t.state, t.stage, t.start], ['planned', 'planned after cb.16 (merged into main), not started', 'ready: callboard start cb.17']);
+});
+
+test('a started task missing its reviewer still holds', () => {
+  // cb.17's author started and submitted; nobody is planned to review it.
+  launch('cb.17.author');
+  run(db, "UPDATE participants SET status = 'running' WHERE id = 'cb.17.author'");
+  run(db, "DELETE FROM participants WHERE id = 'cb.17.reviewer'");
+  run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('cb.17', 'HEAD', ?, '[]', 0, ?)", tip, now());
+  assert.deepEqual(itemsFor('cb.17'), ['hold-missing-role'], 'and no [ready] once it has started');
+  assert.equal(boardTask('cb.17').state, 'you');
+  assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on Yao \(missing-role\): revision HEAD is submitted but no reviewer is assigned/);
+});
+
+test('with the branch gone, the newest recorded revision decides whether the task merged', () => {
+  const round1 = (taskId: string, commit: string) =>
+    run(db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, seen_at) VALUES (?, 1, 'fake-author', 'author', NULL, ?, 'h1', ?)", taskId, commit, now());
+  const submit = (taskId: string, commit: string) =>
+    run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES (?, 'HEAD', ?, '[]', 1, ?)", taskId, commit, now());
+  const commitOn = (from: string, msg: string) => {
+    git('checkout', '-q', '--detach', from);
+    git('commit', '-q', '--allow-empty', '-m', msg);
+    const sha = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'main');
+    return sha;
+  };
+  // Round 1 at A; the amended B, submitted after it, is what merged. A never did.
+  task('cb.20', 'amended');
+  const a = commitOn('main', 'first try');
+  const b = commitOn('main', 'amended');
+  round1('cb.20', a);
+  submit('cb.20', b);
+  git('merge', '-q', '--ff-only', b);
+  assert.equal(mergedInto(db, q.task(db, 'cb.20')!), 'merged into main', 'the later submission, not the earlier round');
+
+  // The other way round: round 1 at a merged commit, and a newer submission that is not merged.
+  task('cb.21', 'resubmitted');
+  const c = commitOn('main', 'not merged');
+  round1('cb.21', b);
+  submit('cb.21', c);
+  assert.equal(mergedInto(db, q.task(db, 'cb.21')!), null, 'the newer submission is not in main');
+});

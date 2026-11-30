@@ -40,6 +40,9 @@ test('a report finishes a solo task, whatever its outcome; a missing worker is t
   assert.ok(nogo.next === 'finished' && nogo.report.outcome === 'no-go');
   assert.equal(predictionKey(nogo), 'finished|R3');
   assert.match(nogo.reason, /the worker reported no-go with report R3/);
+  // A planned worker whose session has not started is planned, not working.
+  assert.equal(predict({ ...base, started: false }).next, 'planned');
+  assert.equal(predict({ ...base, started: true }).next, 'worker');
   const none = predict({ ...base, worker: null });
   assert.ok(none.next === 'waiting-on-yao' && none.why === 'missing-role');
   assert.match(none.reason, /no worker/);

@@ -85,7 +85,7 @@ function loadPage(): Page {
   const selection: Page['selection'] = { isCollapsed: true, anchorNode: null, focusNode: null };
   const document = {
     getSelection: () => selection,
-    getElementById: (id: string) => (byId[id] ??= new El()), createElement: () => new El(), createTextNode: () => new Node(),
+    getElementById: (id: string) => (byId[id] ??= new El()), createElement: () => new El(), createTextNode: (t: string) => Object.assign(new El(), { textContent: String(t) }),
     querySelector: () => null, querySelectorAll: () => [], addEventListener: (t: string, fn: (e: unknown) => void) => doc.addEventListener(t, fn), activeElement: null, visibilityState: 'hidden',
   };
   const ctx = vm.createContext({
@@ -246,4 +246,24 @@ test('a selection in a pane survives the click that ends it and a board event, u
   assert.deepEqual(p.panes(), focused);
   p.doc.fire('mouseup');
   assert.notEqual(p.panes()[0], focused[0]);
+});
+
+test('the workstreams view shows queued and planned tasks dimmed, with what they wait for', () => {
+  const p = loadPage();
+  const waiting = (id: string, state: string, stage: string) => ({ ...taskView(id), state, who: state, stage, next: `nobody yet: the task is ${state}`, sessions: [] });
+  const board = {
+    ...BOARD,
+    streams: [{ ...BOARD.streams[0]!, tasks: ['demo.1', 'demo.3', 'demo.4'] }],
+    tasks: [taskView('demo.1'), waiting('demo.3', 'queued', 'queued after demo.1'), waiting('demo.4', 'planned', 'planned, not started')],
+    attention: [],
+  };
+  p.run(`B = ${JSON.stringify(board)};`);
+  const text = (e: El): string => e.textContent + e.children.map(text).join('');
+  const rows = (p.run('streamPane(B.streams[0]).body().flat(Infinity)') as El[]).filter((e) => e && e.className === 'row');
+  const shown = rows.map((r) => ({ key: text(r.children[0]!), keyTone: r.children[0]!.className, value: text(r.children[1]!), tone: r.children[1]!.className }));
+  assert.deepEqual(JSON.parse(JSON.stringify(shown.slice(-3))), [
+    { key: '● 1', keyTone: 'k go', value: '', tone: 'v ' },
+    { key: '○ 3', keyTone: 'k dim', value: 'queued after demo.1', tone: 'v dim' },
+    { key: '○ 4', keyTone: 'k dim', value: 'planned, not started', tone: 'v dim' },
+  ]);
 });

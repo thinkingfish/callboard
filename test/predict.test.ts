@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeRounds, predict, type Assigned } from '../src/core/predict.ts';
+import { exchangeRounds, predict, predictionKey, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 
 const author: Assigned = { participantId: 't.author', agentName: 'claude-author', profile: '/p/claude', harness: 'claude' };
@@ -179,4 +179,36 @@ test('an exchange starts after the convergence the task reopened from, and a cat
   // Round 3 converged on c2 while the branch was at c9: not accepted, so the catch-up in round 4 is the same exchange.
   const c = [r[0]!, r[1]!, round(3, 'reviewer', { verdict: 'converged', commit: 'c9' }), round(4, 'reviewer', { verdict: 'converged', commit: 'c9' })];
   assert.deepEqual(exchangeRounds(c, subs.slice(0, 1), c[3]!).map((x) => x.n), [1, 2, 3, 4]);
+});
+
+test('a task with no roles and nothing on it is queued: no turn and no hold', () => {
+  const p = predict({ ...base, author: null, reviewer: null, rounds: [] });
+  assert.deepEqual([p.next, predictionKey(p)], ['queued', 'queued']);
+  // Whatever the caller says about sessions: none can have started without a role.
+  assert.equal(predict({ ...base, author: null, reviewer: null, rounds: [], started: false }).next, 'queued');
+});
+
+test('a task whose roles are planned and whose sessions have not started is planned, not working', () => {
+  const p = predict({ ...base, rounds: [], started: false });
+  assert.deepEqual([p.next, predictionKey(p)], ['planned', 'planned']);
+  // One role planned alone is still planned: nothing has started.
+  assert.equal(predict({ ...base, reviewer: null, rounds: [], started: false }).next, 'planned');
+  // Once a session has started, the author is working.
+  const started = predict({ ...base, rounds: [], started: true });
+  assert.ok(started.next === 'author' && started.trigger === null);
+});
+
+test('a task that has started and lacks a role it needs still holds', () => {
+  const sub = { id: 1, revision: 'r', commit: 'r', roundsBefore: 0 };
+  // A submission with no reviewer, even with no participant left at all.
+  for (const author of [base.author, null]) {
+    const p = predict({ ...base, author, reviewer: null, rounds: [], submission: sub, started: false });
+    assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role', JSON.stringify(p));
+  }
+  // An author round that needs a reviewer nobody planned.
+  const r = predict({ ...base, reviewer: null, rounds: [round(1, 'author')], started: false });
+  assert.ok(r.next === 'waiting-on-yao' && r.why === 'missing-role');
+  // The reviewer started, the author was never planned.
+  const a = predict({ ...base, author: null, rounds: [], started: true });
+  assert.ok(a.next === 'waiting-on-yao' && a.why === 'missing-role');
 });

@@ -48,6 +48,13 @@ export interface PredictInput {
   /** Open human questions on this task. */
   openQuestions: { id: number; text: string }[];
   cap?: number;
+  /**
+   * Whether any session has started for this task: a launch was ever
+   * requested for one of its participants, or one is an external session.
+   * A task whose assigned participants are all planned and none started is
+   * planned, not working. Callers that do not say are treated as started.
+   */
+  started?: boolean;
 }
 
 export type HoldWhy =
@@ -77,7 +84,16 @@ export type Prediction =
   | Turn
   | { next: 'converged'; round: Round; reason: string }
   | { next: 'finished'; report: ReportRef; reason: string }
-  | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string };
+  | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string }
+  /** No roles planned and nothing happened yet: the task waits its turn. */
+  | { next: 'queued'; reason: string }
+  /** Roles planned, no session started, nothing happened yet. */
+  | { next: 'planned'; reason: string };
+
+/** A task that has not started: queued (no roles) or planned (roles, no session). */
+export function isNotStarted(p: Prediction): p is Extract<Prediction, { next: 'queued' | 'planned' }> {
+  return p.next === 'queued' || p.next === 'planned';
+}
 
 /** Some participant has the turn: an author, a reviewer, or a solo task's worker. */
 export function isTurn(p: Prediction): p is Turn {
@@ -169,6 +185,7 @@ function predictSolo(input: PredictInput): Prediction {
     const q = input.openQuestions[0]!;
     return hold('question', null, `question Q${q.id} is open: ${q.text}`);
   }
+  if (!input.report && input.worker && input.started === false) return { next: 'planned', reason: 'the worker is planned and no session has started' };
   if (input.report) {
     const how = input.report.outcome === 'no-go' ? 'reported no-go' : 'signalled done';
     return { next: 'finished', report: input.report, reason: `the worker ${how} with report R${input.report.id}` };
@@ -188,6 +205,13 @@ function predictSolo(input: PredictInput): Prediction {
 export function predict(input: PredictInput): Prediction {
   if (input.solo) return predictSolo(input);
   const { rounds, author, reviewer, submission } = input;
+  // Nothing has happened on the task yet: it waits its turn, and nobody
+  // needs to decide anything. A role missing after the task started (a
+  // submission with no reviewer, say) is still a hold, below.
+  if (rounds.length === 0 && !submission && input.openQuestions.length === 0) {
+    if (!author && !reviewer) return { next: 'queued', reason: 'no roles are planned and nothing has happened yet' };
+    if (input.started === false) return { next: 'planned', reason: 'its roles are planned and no session has started' };
+  }
   const cap = input.cap ?? REVIEWER_ROUND_CAP;
   const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
   // The cap holds every reviewer turn until the developer raises it, whatever
@@ -310,5 +334,6 @@ export function predictionKey(p: Prediction): string {
   if (isTurn(p)) return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
   if (p.next === 'converged') return `converged|${p.round.n}`;
   if (p.next === 'finished') return `finished|R${p.report.id}`;
+  if (isNotStarted(p)) return p.next;
   return `yao|${p.why}|${p.round?.n ?? 0}`;
 }

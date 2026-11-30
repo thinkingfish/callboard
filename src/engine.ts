@@ -11,7 +11,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
-import { isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask } from './prefs.ts';
@@ -604,8 +604,18 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
   }
 }
 
+/**
+ * Whether any session has started for the task: one of its participants is
+ * past planned, or a launch was ever requested for one (a reopened task's
+ * roles are planned again, but it has started before).
+ */
+export function hasStarted(db: DB, parts: ParticipantRow[]): boolean {
+  return parts.some((p) => p.status !== 'planned' || !!q.latestLaunch(db, p.id));
+}
+
 export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean } {
   const parts = q.participantsOf(c.db, task.id);
+  const started = hasStarted(c.db, parts);
   const solo = parts.some((p) => p.role === 'worker');
   if (solo) {
     // No review, so no bridge or thread is read.
@@ -613,7 +623,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     const prediction = predict({
       solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
       rounds: [], author: null, reviewer: null, submission: null,
-      openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
+      openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })), started,
     });
     return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo };
   }
@@ -635,11 +645,14 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     submissions,
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
     cap: task.cap ?? undefined,
+    started,
   });
   return { rounds, prediction, bridge, parts, submissions, solo };
 }
 
 function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number): void {
+  // A task that has not started has no turn to predict, so nothing for the shadow review to judge.
+  if (isNotStarted(p)) return;
   const key = predictionKey(p);
   const last = q.lastPrediction(c.db, task.id);
   if (last && last.key === key) return;
@@ -656,6 +669,8 @@ export function describePrediction(p: Prediction): string {
   }
   if (p.next === 'converged') return `nobody, the review has converged: ${p.reason}`;
   if (p.next === 'finished') return `nobody, the solo task is finished: ${p.reason}`;
+  if (p.next === 'queued') return 'nobody yet: the task is queued, with no roles planned';
+  if (p.next === 'planned') return 'nobody yet: the task is planned, not started';
   return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
 }
 

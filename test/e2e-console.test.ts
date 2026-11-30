@@ -299,10 +299,12 @@ test('watch --console serves the console from the watcher, which holds the tick 
   const c = await startConsole(e, 'watch', '--interval', '1', '--console');
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as Board;
   assert.deepEqual(board.streams.map((s) => s.id), ['demo']);
-  // The watcher's passes go on while it serves: a prediction is recorded.
+  // The watcher's passes go on while it serves: a signal is taken in. (A
+  // queued task records no prediction, so that is no evidence.)
+  e.cb('ask', '--task', 'demo.1', 'Is the watcher ticking?');
   const end = Date.now() + 15_000;
-  while (!rows(e, 'SELECT 1 FROM predictions').length && Date.now() < end) await sleep(200);
-  assert.ok(rows(e, 'SELECT 1 FROM predictions').length > 0, 'the watcher ticked');
+  while (!rows(e, 'SELECT 1 FROM questions').length && Date.now() < end) await sleep(200);
+  assert.ok(rows(e, 'SELECT 1 FROM questions').length > 0, 'the watcher ticked');
   assert.equal(readFileSync(join(e.home, 'tick.lock'), 'utf8'), String(c.proc.pid), 'the watcher holds the lock; its console takes none of its own');
   c.proc.kill();
 });

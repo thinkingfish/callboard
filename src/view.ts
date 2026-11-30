@@ -9,7 +9,8 @@ import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { closeInProgress, leftoverSessions } from './close.ts';
-import { exchangeRounds, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 
 export function ago(iso: string | null): string {
@@ -58,6 +59,7 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
   }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
+  if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
@@ -124,10 +126,13 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       // A template without a reviewer reads no bridge, so none is shown.
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
       out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
-      out.push(`    Stage   ${stage(snap.rounds, snap.prediction, snap.solo)}`);
+      const waits = notStartedLines(c.db, t.id, snap.prediction);
+      out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
-      if (snap.parts.length === 0) out.push('    (no participants assigned)');
-      else {
+      if (waits) out.push(`    Start   ${waits.start}`);
+      if (snap.parts.length === 0) {
+        if (!waits) out.push('    (no participants assigned)');
+      } else {
         for (const role of snap.solo ? (['worker'] as const) : (['author', 'reviewer'] as const)) {
           if (!snap.parts.some((p) => p.role === role)) out.push(`    ${role.padEnd(8)} (none: callboard plan ${t.id} --role ${role}, or callboard assign)`);
         }
@@ -401,6 +406,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
         items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
       }
+      const ready = readyItem(c.db, t, p);
+      if (ready) items.push(ready);
       if (p.next === 'converged') {
         const item = convergedItem(c, t, p.round, snap.rounds, snap.submissions);
         if (item) items.push(item);
