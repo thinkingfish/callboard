@@ -1615,11 +1615,14 @@ day). `test/admission.ts` decides:
   share of time doing I/O from `/proc/diskstats`, `MemAvailable`, and PSI
   `some avg10` for memory. The first check measures over 2 s, later ones
   over the 10 s since the previous check.
-- **What a run adds.** A run measures, every 10 s while no other run is in
-  progress, the CPU and disk use above what it found at admission and how
-  far available memory fell. When it runs to its end it logs the 80th
-  percentile of the CPU and disk figures and the largest memory figure,
-  if it measured at least three such windows. A run stopped by a signal
+- **What a run adds.** A run admitted with no other run in progress, at
+  either end of its admission window, measures every 10 s the CPU and disk
+  use above what it found at admission and how far available memory fell,
+  keeping only windows with no other run in progress at their start or
+  end. When it runs to its end it logs the 80th percentile of the CPU and
+  disk figures and the largest memory figure, if it kept at least three
+  windows. A run admitted beside another learns nothing, even if it ends
+  alone: its baseline holds the other run's use. A run stopped by a signal
   logs nothing. The projection for a run is, per resource, the median over
   the last five runs that measured it, per unit of cost, times this run's
   cost. A run's cost is its end-to-end concurrency plus half its unit

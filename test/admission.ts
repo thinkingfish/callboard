@@ -7,9 +7,12 @@
 //   /proc/diskstats), MemAvailable, and memory pressure (PSI some avg10),
 //   all through src/resources.ts. The first check measures over FIRST_MS,
 //   later ones over the time since the previous check (CHECK_MS).
-// - Footprint: what one run adds to each. Every run measures, while no
+// - Footprint: what one run adds to each. A run admitted with no other run
+//   in progress (at either end of its admission window) measures, while no
 //   other run is in progress, the CPU and disk use above what it found at
 //   admission and how far available memory fell, and logs it when it ends.
+//   A run admitted beside another learns nothing: its baseline holds the
+//   other run's use.
 //   The projection for a run is the median of the last HISTORY runs that
 //   measured it, per unit of cost, times this run's cost. A run's cost is
 //   its end-to-end concurrency plus half its unit concurrency, as far as it
@@ -401,22 +404,30 @@ export function added(baseline: Usage, windows: readonly Usage[]): { cpu: number
   };
 }
 
+/** Other runs in progress, read without sweeping. */
+const othersNow = (lockDir: string, footprint: Footprint) => inProgress(lockDir, footprint, false).filter((r) => r.pid !== process.pid).length;
+
 /**
  * Measures the machine every `every` ms while the run goes, keeping the
- * windows in which no other run was in progress: only those show what this
- * run adds. Returns what stops it, which hands back the windows the first
- * time it is called.
+ * windows in which no other run was in progress at their start or their
+ * end: only those show what this run adds. (A run that starts and ends
+ * within one window goes unseen.) `alone` is whether the run was alone at
+ * admission, where the first window starts. Returns what stops it, which
+ * hands back the windows the first time it is called.
  */
-function measureRun(lockDir: string, footprint: Footprint, every: number): () => { windows: Usage[]; shared: number } | null {
+function measureRun(lockDir: string, footprint: Footprint, every: number, alone: boolean): () => { windows: Usage[]; shared: number } | null {
   let prev = takeSample();
+  let aloneBefore = alone;
   const windows: Usage[] = [];
   let shared = 0;
   const timer = setInterval(() => {
     const s = takeSample();
     const w = usage(prev, s);
     prev = s;
-    if (inProgress(lockDir, footprint, false).some((r) => r.pid !== process.pid)) shared++;
-    else windows.push(w);
+    const aloneNow = othersNow(lockDir, footprint) === 0;
+    if (aloneBefore && aloneNow) windows.push(w);
+    else shared++;
+    aloneBefore = aloneNow;
   }, every);
   timer.unref();
   let stopped = false;
@@ -454,6 +465,9 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const asked = Date.now();
   let said = '';
   let saidAt = 0;
+  // Whether another run was in progress where the current window started: a
+  // window with a run at either end is no baseline to learn from.
+  let othersBefore = othersNow(o.lockDir, footprint);
   let before = takeSample();
   await new Promise((r) => setTimeout(r, Math.min(FIRST_MS, every)));
   for (;;) {
@@ -465,6 +479,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       const u = usage(before, now);
       before = now;
       const others = inProgress(o.lockDir, footprint, true);
+      const clean = othersBefore === 0 && others.length === 0;
+      othersBefore = others.length;
       v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
@@ -479,7 +495,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
             `projected-from=${learnedFrom ? `${learnedFrom}-runs` : 'default'}`, `waited=${Math.round(waited / 1000)}s`, `by=${v.alone ? 'alone' : 'room'}`,
           ]);
           if (said) o.say(`admitted after waiting ${fmtWait(waited)}: ${v.summary}`);
-          const stop = measureRun(o.lockDir, footprint, every);
+          const stop = measureRun(o.lockDir, footprint, every, others.length === 0);
           let freed = false;
           return {
             release: () => {
@@ -492,10 +508,11 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
             finished: () => {
               const r = stop();
               if (!r) return;
-              const a = added(u, r.windows);
+              // A baseline that held another run's use would make this run's look smaller.
+              const a = clean ? added(u, r.windows) : { cpu: null, memory: null, disk: null };
               append(o.lockDir, [
                 'finished', `pid=${process.pid}`, `took=${Math.round((Date.now() - now.at) / 1000)}s`, `cost=${num(o.cost)}`,
-                `alone-windows=${r.windows.length}`, `shared-windows=${r.shared}`,
+                `baseline=${clean ? 'alone' : 'shared'}`, `alone-windows=${r.windows.length}`, `shared-windows=${r.shared}`,
                 `added-cpu=${known(a.cpu, (n) => n.toFixed(2))}`, `added-memory=${known(a.memory, gib)}`, `added-disk=${known(a.disk, (n) => `${n.toFixed(1)}%`)}`,
               ]);
             },

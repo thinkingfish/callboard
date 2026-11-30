@@ -230,9 +230,35 @@ test('a run that ends logs what it added, and the next run projects from it', as
   assert.equal(await a.exited, 0);
   m.set({ cpu: 0.5, available: 24 });
   const done = logLines(dir).find((l) => / finished /.test(l))!;
-  assert.match(done, new RegExp(`^\\S+ finished pid=${a.child.pid} took=\\d+s cost=0\\.5 alone-windows=\\d+ shared-windows=0 added-cpu=(3\\.[5-9]|4\\.[0-4])\\d added-memory=1\\.00GiB added-disk=0\\.\\d%$`));
+  assert.match(done, new RegExp(`^\\S+ finished pid=${a.child.pid} took=\\d+s cost=0\\.5 baseline=alone alone-windows=\\d+ shared-windows=0 added-cpu=(3\\.[5-9]|4\\.[0-4])\\d added-memory=1\\.00GiB added-disk=0\\.\\d%$`));
 
   const b = runner(t, dir, 'b', m.env);
   await until('the next test runs', () => b.testPid() !== null);
   assert.match(logLines(dir).at(-1)!, / projected-cpu=(3\.[5-9]|4\.[0-4]) projected-memory=1\.00GiB projected-disk=0% projected-from=1-runs /);
+});
+
+test('a run admitted beside another learns nothing, even when it ends alone; the other learns from its own alone windows', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  await until('the first test runs', () => a.testPid() !== null);
+  m.set({ cpu: 4.5 }); // what A adds: 4 cores
+  await new Promise((r) => setTimeout(r, 1500));
+  const b = runner(t, dir, 'b', m.env);
+  await until('the second test runs', () => b.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=4\\.\\d/16 .* in-progress=1 `), "B's baseline holds A's use");
+  a.release();
+  assert.equal(await a.exited, 0);
+  await new Promise((r) => setTimeout(r, 1500)); // B alone, at the same 4.5 cores
+  b.release();
+  assert.equal(await b.exited, 0);
+  m.set({ cpu: 0.5 });
+
+  const finished = (pid: number) => logLines(dir).find((l) => l.includes(` finished pid=${pid} `))!;
+  assert.match(finished(a.child.pid!), / baseline=alone alone-windows=\d+ shared-windows=[1-9]\d* added-cpu=(3\.[5-9]|4\.[0-4])\d /);
+  assert.match(finished(b.child.pid!), / baseline=shared alone-windows=\d+ shared-windows=\d+ added-cpu=unknown added-memory=unknown added-disk=unknown$/);
+
+  const c = runner(t, dir, 'c', m.env);
+  await until('the third test runs', () => c.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, / projected-cpu=(3\.[5-9]|4\.[0-4]) .* projected-from=1-runs /, 'projected from A alone');
 });

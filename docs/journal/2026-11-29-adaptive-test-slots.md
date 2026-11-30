@@ -103,6 +103,16 @@ which judges sessions, not test runs.
   ```
 
   The learned 4.34 cores agrees with the calibration above.
+- **Two suites at once on the real machine** (the author's `npm run check`
+  after review round 1, 21:10 local): with another suite in progress and
+  5.5 cores busy, the run was projected at 4.3 cores from the one learned
+  run and started after 2 s; 123 unit and 74 end-to-end tests and the
+  leftover check passed, in 190 s. It learned nothing, as designed:
+
+  ```
+  2026-11-30T05:10:51.330Z admitted pid=21452 cpu=5.5/16 disk=nvme0n1:6% available=21.95GiB pressure=0.00 in-progress=1 cost=8 projected-cpu=4.3 projected-memory=0.56GiB projected-disk=3% projected-from=1-runs waited=2s by=room
+  2026-11-30T05:14:01.770Z finished pid=21452 took=190s cost=8 baseline=shared alone-windows=0 shared-windows=19 added-cpu=unknown added-memory=unknown added-disk=unknown
+  ```
 
 ## Design and Implementation
 
@@ -130,7 +140,18 @@ CPU and disk use the test sets.
 - **Footprint.** Each run measures, in 10 s windows while no other run is
   in progress, CPU and disk use above its admission window and the fall
   in available memory, and logs the 80th percentile (CPU, disk) and the
-  largest fall (memory) when it ends with at least three such windows. A
+  largest fall (memory) when it ends with at least three such windows. Only a run admitted with no
+  other run in progress, at either end of its admission window, learns;
+  and a window counts only with no other run at its start or end. Review
+  round 1 (codex-reviewer) found that the first revision let a run
+  admitted beside another learn from a baseline holding the other's use:
+  in the reviewer's two-process reproduction, B was admitted at 4.5 busy
+  cores beside A, ran alone at 4.5 after A ended, and logged
+  `added-cpu=0.04` while A logged `added-cpu=4.05`. Such near-zero history
+  would shrink later projections and raise the automatic cap. Fixed; the
+  `finished` line now says `baseline=alone` or `baseline=shared`, and
+  `test/runner.test.ts` covers the case (without the fix, B logs
+  `added-cpu=0.00` and the test fails). A
   run stopped by a signal logs nothing. The projection is the median per
   unit of cost over the last five runs, times this run's cost, so one
   full suite's history also sizes a one-file run. Default per unit of
