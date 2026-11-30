@@ -82,16 +82,20 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
 }
 
 /**
- * What one commit itself introduces, as a diff. For a merge, that is what
- * its resolution changed against the automatic merge of its parents
+ * What one commit itself introduces, as a diff. For a merge of two parents,
+ * that is what its resolution changed against the automatic merge
  * (--remerge-diff, git 2.36 and later), so content both parents already had
- * is not counted again. A git without it gets the diff against the first
- * parent, which also counts what the merge brought in.
+ * is not counted again. git skips --remerge-diff for an octopus merge (more
+ * than two parents) and still exits 0, so such a merge, and any merge on a git
+ * without it, gets the diff against its first parent instead: that also
+ * counts what the merge brought in, which over-reports but misses nothing.
  */
-function commitDiff(repo: string, sha: string, merge: boolean): string {
+function commitDiff(repo: string, sha: string, parents: number): string {
   const flags = ['--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M'];
-  if (!merge) return git(repo, ['show', ...flags, sha]) ?? '';
-  return git(repo, ['show', '--remerge-diff', ...flags, sha]) ?? git(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha]) ?? '';
+  if (parents < 2) return git(repo, ['show', ...flags, sha]) ?? '';
+  const firstParent = () => git(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha]) ?? '';
+  if (parents > 2) return firstParent();
+  return git(repo, ['show', '--remerge-diff', ...flags, sha]) ?? firstParent();
 }
 
 /**
@@ -103,10 +107,11 @@ export function scanBranch(repo: string, base: string, commit: string, branch: s
   const fork = forkPoint(repo, base, commit);
   const range = fork ? `${fork}..${commit}` : commit;
   const hits: Hit[] = [];
-  const merges = new Set((git(repo, ['rev-list', '--merges', range]) ?? '').split('\n').filter(Boolean));
-  for (const sha of (git(repo, ['rev-list', range]) ?? '').split('\n').filter(Boolean).reverse()) {
-    const diff = commitDiff(repo, sha, merges.has(sha));
-    hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha.slice(0, 7)}` })));
+  // Each line is a commit followed by its parents.
+  for (const line of (git(repo, ['rev-list', '--parents', range]) ?? '').split('\n').filter(Boolean).reverse()) {
+    const [sha, ...parents] = line.split(' ');
+    const diff = commitDiff(repo, sha!, parents.length);
+    hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
   }
   const log = git(repo, ['log', '--format=%H%x00%B%x01', range]) ?? '';
   hits.push(...scanMessages(log, names));

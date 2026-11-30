@@ -60,8 +60,9 @@ once callboard.24 lands), and `ask --kind pr-body` (callboard.26).
 ## Evidence
 
 Run (by the author, in this worktree): `npm run check` passed on the
-first submission (87 unit, 69 end-to-end tests) and again after review
-round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s). The new end-to-end tests, with the fake
+first submission (87 unit, 69 end-to-end tests) again after review
+round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s),
+and after round 3. The new end-to-end tests, with the fake
 harness and a fake `gh` (`test/fake-gh.ts`):
 
 - `test/e2e-followup.test.ts`: a task converges; the author closes the
@@ -154,6 +155,14 @@ kinds.
    Zanzibar.md"). Paths, file labels, remotes, and the branch in
    `[private-name]`, the `private` prompt, events, and `private-check`
    output are now redacted to `<private>`.
+
+**Review round 3** (codex-reviewer, one finding, fixed): `git show
+--remerge-diff` skips an octopus merge with "diff: warning: Skipping
+remerge-diff for octopus merges." and exits 0, so the first-parent
+fallback never ran and a name added only in a three-parent merge was
+missed. Reproduced by the author with git 2.53. The diff is now chosen by
+parent count: `--remerge-diff` for two parents, the first-parent diff for
+more. The unit test adds a three-parent merge whose new file holds a name.
 
 ## Outcome
 

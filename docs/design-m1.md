@@ -947,9 +947,11 @@ client layer only. For a task, the global and client lists are joined.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the fork point (a push publishes every
 commit, so a name a later commit removed still counts), the commit
-messages, and the branch name. A merge commit counts for what its
-resolution added (`git show --remerge-diff`; the diff against its first
-parent on a git older than 2.36), not for what its parents already had. The check applies when the origin is
+messages, and the branch name. A merge of two parents counts for what its
+resolution added (`git show --remerge-diff`), not for what its parents
+already had. git skips that for an octopus merge, and still exits 0, so
+an octopus merge, and any merge on a git older than 2.36, counts for its
+whole diff against its first parent: it may report more, never less. The check applies when the origin is
 public according to `gh repo view`, cached for an hour, or when
 Callboard cannot tell. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`

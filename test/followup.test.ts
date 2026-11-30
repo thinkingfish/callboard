@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { placesSummary, redact, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
 import { scanBranch } from '../src/privacy.ts';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readPoll } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
@@ -111,7 +113,7 @@ test('each prompt names the next command, and the push approval follows the push
 test('a merge commit is scanned for what its resolution added, not for what its parents already had', (t) => {
   const repo = tempDir(t);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const write = (f: string, text: string) => execFileSync('sh', ['-c', `printf '%s' "$1" > "$2"`, 'sh', text, f], { cwd: repo });
+  const write = (f: string, text: string) => writeFileSync(join(repo, f), text);
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.invalid');
   git('config', 'user.name', 'T');
@@ -134,4 +136,20 @@ test('a merge commit is scanned for what its resolution added, not for what its 
   git('commit', '-qm', 'Merge main');
   const merge = git('rev-parse', '--short=7', 'HEAD');
   assert.deepEqual(scanBranch(repo, 'main', git('rev-parse', 'HEAD'), 'feat', ['Zanzibar']).map((h) => h.place), [`resolution:1 in commit ${merge}`]);
+
+  // An octopus merge, which --remerge-diff skips while exiting 0: its first-parent diff is scanned instead.
+  for (const side of ['side1', 'side2']) {
+    git('checkout', '-q', '-b', side, 'main');
+    write(side, `${side}\n`);
+    git('add', '.');
+    git('commit', '-qm', side);
+  }
+  git('checkout', '-q', 'feat');
+  execFileSync('git', ['merge', '-q', '--no-ff', '--no-commit', 'side1', 'side2'], { cwd: repo, stdio: 'ignore' });
+  write('octopus', 'also Zanzibar\n');
+  git('add', '.');
+  git('commit', '-qm', 'Merge the sides');
+  assert.equal(git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length, 4, 'three parents');
+  const octopus = git('rev-parse', '--short=7', 'HEAD');
+  assert.deepEqual(scanBranch(repo, 'main', git('rev-parse', 'HEAD'), 'feat', ['Zanzibar']).map((h) => h.place).filter((p) => p.endsWith(octopus)), [`octopus:1 in commit ${octopus}`]);
 });
