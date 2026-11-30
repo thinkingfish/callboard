@@ -836,12 +836,12 @@ test('after you answer, - returns from the conversation to the list, first turni
 
 // ---------------------------------------------------------------- numbered views and the shadow view
 
-const shadowTask = (task: string, o: Record<string, unknown> = {}) => ({ task, title: `Title of ${task}`, initiative: 'demo', delivery: false, closed: false, toJudge: 2, right: 0, wrong: 0, waiting: 1, ...o });
+const shadowTask = (task: string, o: Record<string, unknown> = {}) => ({ task, title: `Title of ${task}`, initiative: 'demo', delivery: false, closed: false, toJudge: 2, right: 0, wrong: 0, waiting: 1, hidden: 0, ...o });
 const predItem = (id: number, o: Record<string, unknown> = {}) => ({
   id, at: '2026-11-29T10:00:00Z', rounds: 1, next: 'reviewer', predicted: `fake-reviewer (reviewer, profile ~/.codex): P${id}'s reason`, judgeable: true,
   happened: { label: 'r2', text: 'round 2 by fake-reviewer (findings)', at: '2026-11-29T10:04:00Z', after: '4 min later' }, carried: null,
   suggestion: { mark: 'right', reason: null, text: 'right: round 2 by fake-reviewer (findings), 4 min later' }, none: null,
-  mark: null, markReason: null, markNote: null, markedAt: null, ...o,
+  mark: null, markReason: null, markNote: null, markedAt: null, delivery: false, ...o,
 });
 const REASONS = ['wrong-role', 'wrong-account', 'missed-pause', 'other'].map((name) => ({ name, help: `help for ${name}` }));
 
@@ -865,7 +865,7 @@ test(':1 to :5 open the numbered views, Tab cycles through all five, and bare di
   assert.equal(p.run('S.mode'), 'shadow');
   assert.equal(p.run('S.msg'), 'No predictions to judge.');
   p.run("render();");
-  assert.match(p.byId('panes').text, /No predictions to judge\. You can judge a prediction once the step after it has happened\./);
+  assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\.$/);
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':5');");
@@ -895,6 +895,84 @@ test('the shadow view lists tasks with predictions to judge, shadow mode first a
   assert.match(panes[1]!.text, /1 more prediction: you can judge it once the step it predicts has happened/);
   assert.doesNotMatch(panes[0]!.text, /Delivery is off/);
   assert.equal(p.run("S.focus = 1; focusedTask()"), 'demo.1');
+});
+
+test('the shadow view leaves out predictions made while delivery was on, says how many, and A includes them', async () => {
+  const p = withShadow({ task: shadowTask('demo.1', { hidden: 1 }), items: [predItem(1)], reasons: REASONS });
+  // demo.1 switched to delivery on: two from before the switch, one after. live.1 always delivered.
+  const scoped = [shadowTask('demo.1', { delivery: true, hidden: 1 })];
+  const every = [shadowTask('demo.1', { delivery: true, toJudge: 3 }), shadowTask('live.1', { initiative: 'live', delivery: true, toJudge: 3 })];
+  p.run(`B.shadow = ${JSON.stringify(scoped)}; B.shadowAll = ${JSON.stringify(every)}; B.counts.shadow = 2; B.counts.shadowHidden = 4;`);
+  p.run("runCommand(':shadow'); render();");
+  assert.equal(p.run('S.msg'), '2 predictions to judge in 1 task: Enter opens one 4 more predictions to judge were made while delivery was on: A includes them.');
+  assert.equal(p.run("tabLabel('shadow').text"), '4 shadow (2)');
+  assert.match(p.byId('crumbs').text, /made while delivery was off$/);
+  let panes = p.panes();
+  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1']);
+  assert.match(panes[0]!.text, /hidden1 more prediction to judge was made while delivery was on: A includes it/);
+  assert.match(panes[0]!.text, /These were made while delivery was off, before it was turned on\./);
+  // A: both tasks, every count, and the timeline asks the server for all of them.
+  p.run("key('A'); render();");
+  assert.match(String(p.run('S.msg')), /^Including predictions made while delivery was on\./);
+  assert.equal(p.run("tabLabel('shadow').text"), '4 shadow (6)');
+  panes = p.panes();
+  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1', 'shadow:live.1']);
+  assert.doesNotMatch(panes[0]!.text, /hidden|These were made/);
+  p.run("S.focus = 0; key('Enter');");
+  await settle(); await settle();
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')), ['/api/shadow?task=demo.1&all=1']);
+  // A again in the timeline: only those made while delivery was off.
+  p.run("key('A');");
+  await settle(); await settle();
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')).at(-1), '/api/shadow?task=demo.1');
+  assert.equal(p.run('S.shAll'), false);
+  assert.match(p.panes()[0]!.text, /hidden1 more prediction to judge was made while delivery was on: A includes it/);
+  // Nothing left from shadow mode: the empty view says what it left out.
+  p.run("key('-'); B.shadow = []; B.counts.shadow = 0; render();");
+  assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\. 4 more predictions to judge were made while delivery was on: A includes them, if you want to audit them\./);
+  p.run("runCommand(':shadow all'); render();");
+  assert.equal(p.run('S.shAll'), true);
+  assert.equal(p.panes().length, 2);
+  p.run("runCommand(':shadow some');");
+  assert.match(String(p.run('S.msg')), /^E488: :shadow opens the shadow view; :shadow all includes/);
+});
+
+test('a timeline answer for the other delivery filter, or older than one shown, never replaces what the view shows', async () => {
+  // Each fetch waits until the test answers it, so answers can arrive out of order.
+  const asked: { url: string; answer: (items: unknown[]) => void }[] = [];
+  const p = loadPage({
+    fetch: (url) => new Promise((resolve) => asked.push({
+      url, answer: (items) => resolve({ json: () => Promise.resolve({ ok: true, shadow: { task: shadowTask('demo.1'), items, reasons: REASONS } }) }),
+    })),
+  });
+  p.run(`B = ${JSON.stringify({ ...BOARD, shadow: [shadowTask('demo.1')], shadowAll: [shadowTask('demo.1')], counts: { ...BOARD.counts, shadow: 2, shadowHidden: 1 } })};`);
+  const shown = () => JSON.parse(String(p.run('JSON.stringify(SH ? SH.items.map((x) => x.id) : null)'))) as number[] | null;
+  const scoped = [predItem(1), predItem(2)];
+  const every = [...scoped, predItem(3, { delivery: true })];
+  p.run("runCommand(':shadow all'); key('Enter');");
+  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1']);
+  // A: back to delivery off while the all=1 read is still out. The old timeline goes at once.
+  p.run("key('A');");
+  assert.equal(shown(), null);
+  assert.match(p.panes()[0]!.text, /reading its predictions…/);
+  assert.equal(p.run("shadowKey('y')"), true);
+  assert.equal(p.sent.length, 0, 'nothing to judge while the new filter is read');
+  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1', '/api/shadow?task=demo.1']);
+  // The scoped answer arrives first, then the older all=1 one: the second is dropped.
+  asked[1]!.answer(scoped);
+  await settle(); await settle();
+  assert.deepEqual(shown(), [1, 2]);
+  asked[0]!.answer(every);
+  await settle(); await settle();
+  assert.deepEqual(shown(), [1, 2], 'the all=1 answer came for the other filter');
+  assert.doesNotMatch(p.panes()[0]!.text, /made while delivery was on ·/);
+  // Same filter, out of order: a background read asked later and answered first wins over the earlier one.
+  p.run('loadShadow(); loadShadow(true);');
+  asked[3]!.answer([predItem(1, { mark: 'right', markedAt: '2026-11-29T11:00:00Z' }), predItem(2)]);
+  await settle(); await settle();
+  asked[2]!.answer(scoped);
+  await settle(); await settle();
+  assert.equal(p.run('SH.items[0].mark'), 'right', 'the earlier read answered last is dropped');
 });
 
 test('Enter opens a task: its predictions in order with what happened next; y, n with a reason, and Enter on a suggestion mark them', async () => {

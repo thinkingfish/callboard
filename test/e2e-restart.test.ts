@@ -166,8 +166,8 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.match(second.out, /No answer for P6; stopping\. Answer with:\n  callboard shadow mark P6 right/);
   e.cbIn('y\ny\n', {}, 'shadow', 'review');
   assert.match(e.cb('shadow', 'review'), /No unmarked predictions/);
-  // --all revisits marked ones.
-  assert.match(e.cbIn('s\ns\ny\nq\n', {}, 'shadow', 'review', '--all').out, /marked     wrong \(wrong-account\): other profile[\s\S]*P3 marked right/);
+  // --marked revisits marked ones.
+  assert.match(e.cbIn('s\ns\ny\nq\n', {}, 'shadow', 'review', '--marked').out, /marked     wrong \(wrong-account\): other profile[\s\S]*P3 marked right/);
   const report = e.cb('shadow', 'report');
   assert.match(report, /demo\.1: 7 predictions, 7 right, 0 wrong, 0 unmarked; 1 pause prediction\(s\); converged/);
   assert.match(e.cbRaw({}, 'shadow', 'mark', 'P1', 'wrong').out, /needs --reason/);
@@ -183,7 +183,7 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.match(e.cb('shadow', 'list', 'demo.1'), /demo\.1/);
   // other.1's only prediction is current: nothing has happened yet to judge it by.
   const pend = e.cb('shadow', 'review', '--client', 'bolt');
-  assert.match(pend, /Nothing to review yet\.\nNot asked yet, because the predicted step has not happened: P\d+ \(other\.1\)/);
+  assert.match(pend, /Nothing to review yet among predictions made while delivery was off\.\nNot asked yet, because the predicted step has not happened: P\d+ \(other\.1\)/);
   assert.doesNotMatch(pend, /Was that who/);
   assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
   assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);

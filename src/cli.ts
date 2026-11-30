@@ -212,17 +212,24 @@ Views
   docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
   docs helped <task> yes|partly|no [--note TEXT]
                                         your read of a converged docs task: did it help the readers it names?
-  shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
+  shadow list [task] [--client C] [--all]
+                                        predictions made while delivery was off, with their marks;
+                                        --all adds those made while it was on
+  shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
   shadow unmark P<id>                   take a mark back
-  shadow review [task | --task T] [--client C] [--all] [--next]
+  shadow review [task | --task T] [--client C] [--all] [--marked] [--next]
                                         judge unmarked predictions one task at a time, oldest
                                         task first, [y/n/s/q], once the step after each one has
                                         happened; each card shows what happened next and a
                                         suggested mark; --next prints one card and the commands
-                                        that answer it. The console's shadow view (:4) does the same
+                                        that answer it. Only predictions made while delivery was
+                                        off, so you can trust them before you turn it on; --all
+                                        adds those made while it was on; --marked revisits marked
+                                        ones. The console's shadow view (:4) does the same
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
-  shadow report [task] [--client C]
+  shadow report [task] [--client C]     every prediction's tally and the wrong ones, whatever
+                                        the delivery when it was made
 
 Resources
   resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
@@ -2013,23 +2020,41 @@ function main(argv: string[]): void {
     }
     case 'shadow': {
       const [sub] = rest;
-      // list and report take an optional task and --client, so one client's
-      // predictions can be read without printing another's.
-      const scoped = (unmarkedOnly = false): PredictionRow[] => {
-        const a = args(rest.slice(1), { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } });
-        const task = a.values.task ?? a.positionals[0];
+      // list, review, and report take an optional task and --client, so one
+      // client's predictions can be read without printing another's. list and
+      // review show only predictions made while delivery was off, unless --all:
+      // with delivery on, a wrong prediction shows up as a hold or a stalled
+      // turn, so judging it tells you nothing new. report counts every one.
+      const scopeOpts = { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' } } as const;
+      const scoped = (o: { client?: string; task?: string; delivered: 'hide' | 'only' | 'any'; unmarkedOnly?: boolean }): PredictionRow[] => {
         const where: string[] = [];
         const params: string[] = [];
-        if (task) { where.push('p.task_id = ?'); params.push(task); }
-        if (a.values.client) { where.push('i.client = ?'); params.push(a.values.client); }
-        if (unmarkedOnly && !a.values.all) where.push('p.mark IS NULL');
+        if (o.task) { where.push('p.task_id = ?'); params.push(o.task); }
+        if (o.client) { where.push('i.client = ?'); params.push(o.client); }
+        if (o.delivered === 'hide') where.push('p.delivery IS NOT 1');
+        if (o.delivered === 'only') where.push('p.delivery = 1');
+        if (o.unmarkedOnly) where.push('p.mark IS NULL');
         return all<PredictionRow>(db, `SELECT p.* FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
           ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.created_at, t.id, p.id`, ...params);
       };
+      // A prediction is judged by what happened next, so a task's current
+      // prediction waits until a later one replaces it. Converged is final.
+      const decided = (p: PredictionRow) => p.next === 'converged' || p.next === 'finished' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
+      // What --all would add for you to judge, and how to see it.
+      const hiddenNote = (o: { client?: string; task?: string }, cmd: string): string => {
+        const n = scoped({ ...o, delivered: 'only', unmarkedOnly: true }).filter(decided).length;
+        return n ? `Not shown: ${plural(n, 'unjudged prediction')} made while delivery was on. To judge ${n === 1 ? 'it' : 'them'} too: callboard shadow ${cmd} --all` : '';
+      };
       const x = rest[1];
       if (sub === 'list') {
-        const rows = scoped();
-        for (const p of rows) say(`P${p.id} ${p.at} ${p.task_id} r${p.rounds} → ${p.next}${p.agent ? ` ${p.agent} @ ${p.profile}` : ''}: ${p.reason}  [${p.mark ?? 'unmarked'}${p.mark_reason ? `: ${p.mark_reason}` : ''}]`);
+        const a = args(rest.slice(1), scopeOpts);
+        const o = { client: a.values.client, task: a.values.task ?? a.positionals[0] };
+        const rows = scoped({ ...o, delivered: a.values.all ? 'any' : 'hide' });
+        for (const p of rows) say(`P${p.id} ${p.at} ${p.task_id} r${p.rounds} → ${p.next}${p.agent ? ` ${p.agent} @ ${p.profile}` : ''}: ${p.reason}  [${p.mark ?? 'unmarked'}${p.mark_reason ? `: ${p.mark_reason}` : ''}]${a.values.all && p.delivery === 1 ? '  (delivery on)' : ''}`);
+        if (a.values.all) return;
+        if (!rows.length) say('No predictions made while delivery was off.');
+        const note = hiddenNote(o, 'list');
+        if (note) say(note);
         return;
       }
       if (sub === 'mark') {
@@ -2054,32 +2079,35 @@ function main(argv: string[]): void {
         return;
       }
       if (sub === 'review') {
-        const flags = args(rest.slice(1), { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } }).values;
-        // A prediction is judged by what happened next, so a task's current
-        // prediction waits until a later one replaces it. Converged is final.
-        const candidates = scoped(true);
-        const decided = (p: PredictionRow) => p.next === 'converged' || p.next === 'finished' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
+        const a = args(rest.slice(1), { ...scopeOpts, marked: { type: 'boolean' }, next: { type: 'boolean' } });
+        const flags = a.values;
+        const o = { client: flags.client, task: flags.task ?? a.positionals[0] };
+        const candidates = scoped({ ...o, delivered: flags.all ? 'any' : 'hide', unmarkedOnly: !flags.marked });
         const preds = candidates.filter(decided);
         const pending = candidates.filter((p) => !decided(p));
         const pendingNote = pending.length
           ? `Not asked yet, because the predicted step has not happened: ${pending.map((p) => `P${p.id} (${p.task_id})`).join(', ')}.`
           : '';
+        const hidden = flags.all ? '' : hiddenNote(o, 'review');
+        const notes = () => { for (const n of [pendingNote, hidden]) if (n) say(n); };
         if (!preds.length) {
-          say(flags.all || pending.length ? 'Nothing to review yet.' : 'No unmarked predictions. Use --all to revisit marked ones.');
-          if (pendingNote) say(pendingNote);
+          const made = flags.all ? '' : ' made while delivery was off';
+          say(flags.marked || pending.length ? `Nothing to review yet${flags.all ? '' : ' among predictions made while delivery was off'}.` : `No unmarked predictions${made}. Use --marked to revisit marked ones.`);
+          notes();
           return;
         }
+        const group = (task: string) => preds.filter((p) => p.task_id === task);
         if (flags.next) {
-          say(`\n${taskHeading(db, preds[0]!.task_id, preds.filter((p) => p.task_id === preds[0]!.task_id).length)}`);
+          say(`\n${taskHeading(db, preds[0]!.task_id, group(preds[0]!.task_id))}`);
           say(reviewCard(db, preds[0]!, `1 of ${preds.length}`));
           say(`\n${answerHelp(preds[0]!.id)}`);
           if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
-          if (pendingNote) say(pendingNote);
+          notes();
           return;
         }
         const r = reviewLoop(db, preds, { read: stdinLines(), write: (t) => process.stdout.write(t) });
         say(`\nMarked ${r.right + r.wrong} (${r.right} right, ${r.wrong} wrong), skipped ${r.skipped}${r.stopped ? ', stopped early' : ''}.`);
-        if (pendingNote) say(pendingNote);
+        notes();
         const tasks = [...new Set(preds.map((p) => p.task_id))];
         reportLines(all<PredictionRow>(db, `SELECT * FROM predictions WHERE task_id IN (${tasks.map(() => '?').join(', ')}) ORDER BY task_id, id`, ...tasks)).forEach((l) => say(l));
         return;
@@ -2116,7 +2144,8 @@ function main(argv: string[]): void {
         return;
       }
       if (sub === 'report') {
-        reportLines(scoped()).forEach((l) => say(l));
+        const a = args(rest.slice(1), { client: scopeOpts.client, task: scopeOpts.task });
+        reportLines(scoped({ client: a.values.client, task: a.values.task ?? a.positionals[0], delivered: 'any' })).forEach((l) => say(l));
         return;
       }
       die('usage: shadow list|mark|unmark|review|prompt|relayed|report');

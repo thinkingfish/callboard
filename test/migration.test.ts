@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { addColumn, openDb, type DB } from '../src/db.ts';
-import { testRoot } from './helpers.ts';
+import { tempDir, testRoot } from './helpers.ts';
 
 // A connection whose schema check is stale: it reports the column missing,
 // as when another process adds it between this process's check and ALTER.
@@ -81,6 +81,33 @@ test('openDb fills in the template of a task planned before it was stored', () =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('openDb fills in the delivery a prediction was made under, from the delivery events before it', (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, 'callboard.db');
+  const db = openDb(path);
+  db.exec("INSERT INTO clients (name) VALUES ('acme')");
+  for (const id of ['i', 'ii']) {
+    db.prepare("INSERT INTO initiatives (id, name, client, created_at) VALUES (?, 'I', 'acme', 't0')").run(id);
+    db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, ?, '/r', ?, 't0')").run(`${id}.1`, id, id);
+  }
+  const ev = db.prepare("INSERT INTO events (at, kind, detail) VALUES (?, 'delivery', ?)");
+  ev.run('t2', 'delivery turned on for i');
+  ev.run('t4', 'delivery turned off for i');
+  // Another initiative's switch, whose name starts with i's, is not i's.
+  ev.run('t1', 'delivery turned on for ii');
+  const pred = db.prepare("INSERT INTO predictions (task_id, at, rounds, next, reason, key) VALUES (?, ?, 0, 'author', 'r', ?)");
+  for (const at of ['t1', 't2', 't3', 't5']) pred.run('i.1', at, at);
+  pred.run('ii.1', 't0', 'before');
+  pred.run('ii.1', 't3', 'after');
+  // One the engine recorded with its delivery: left as it is.
+  db.prepare("INSERT INTO predictions (task_id, at, rounds, next, reason, key, delivery) VALUES ('i.1', 't6', 0, 'author', 'r', 'kept', 1)").run();
+  db.close();
+  const again = openDb(path);
+  const got = (again.prepare('SELECT task_id, at, delivery FROM predictions ORDER BY id').all() as { task_id: string; at: string; delivery: number }[]).map((r) => `${r.task_id}@${r.at}:${r.delivery}`);
+  assert.deepEqual(got, ['i.1@t1:0', 'i.1@t2:1', 'i.1@t3:1', 'i.1@t5:0', 'ii.1@t0:0', 'ii.1@t3:1', 'i.1@t6:1']);
+  again.close();
 });
 
 /** Every table's columns and explicit indexes, independent of column order. */

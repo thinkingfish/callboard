@@ -1025,6 +1025,48 @@ The suggestion is never saved by itself: `y`, `n`, or taking the
 suggestion is the judgment. A task's current prediction gets no card
 until its step happens. `callboard shadow unmark P<id>` takes a mark
 back, and `shadow mark ... --reason other` needs `--note`.
+`--marked` revisits predictions you have already marked.
+
+### Only predictions made while delivery was off (requested by Yao on 2026-11-30)
+
+You judge predictions so that you can trust an initiative's predictions
+before you turn its delivery on. Once delivery is on, Callboard acts on
+each prediction and you see the result: a wrong one shows up as a hold,
+a `[handoff-unconfirmed]` item, or a stalled turn. So the shadow review,
+`shadow list`, and the console's shadow view ask only about predictions
+made while delivery was off.
+
+- **Recorded with the prediction.** Each row in `predictions` stores
+  the initiative's delivery when it was made (`delivery`, 0 or 1),
+  taken from the same pass that decides whether to deliver. The view
+  scopes by that, not by the initiative's delivery now, so predictions
+  made in shadow mode stay to judge after delivery turns on, and
+  predictions made with delivery on stay hidden if it is turned off
+  again. A database from before this change fills the column in when
+  it opens, from the latest `delivery turned on|off for <initiative>`
+  event at or before each prediction. Every `delivery` command has
+  logged one since the first version, and an initiative starts with
+  delivery off, so a prediction with no earlier event was made with
+  delivery off.
+- **What is hidden is counted.** Each view counts the predictions it
+  leaves out that are still to judge (unmarked, with their step
+  happened), and says how to include them: "Not shown: 2 unjudged
+  predictions made while delivery was on. To judge them too: callboard
+  shadow review --all". The empty review and the console's empty view
+  say they cover only predictions made while delivery was off.
+- **Opting in.** `shadow list --all` and `shadow review --all` include
+  every prediction; `list --all` tags those made with delivery on. In
+  the console, `A` (or `:shadow all`) toggles the same, in the list of
+  tasks and in a task's predictions; `GET /api/shadow?task=T&all=1`
+  returns them all. The board carries both lists (`shadow`,
+  `shadowAll`) and `counts.shadowHidden`, so the toggle in the list of
+  tasks needs no extra request. `--marked` took over the old meaning of
+  `review --all`.
+- **Reports are unchanged.** `shadow report` counts every prediction
+  and lists every wrong one, whatever the delivery when it was made.
+- **Headings.** A task's heading in the review names the delivery now
+  and, when it differs, the delivery the cards were made under: "(made
+  while delivery was off; it is on now)".
 
 ## Idle turns
 
@@ -1418,7 +1460,10 @@ move focus between panes:
 - *Shadow*: one pane per task with predictions to judge, with its counts
   (to judge, right, wrong) and its delivery mode; tasks whose workstream
   has delivery off come first, since those are the ones to judge before
-  turning delivery on. `Enter` lists the task's predictions in order, each
+  turning delivery on. Only predictions made while delivery was off are
+  listed; each pane and the empty view count the others, and `A`
+  includes them ("Only predictions made while delivery was off" above).
+  `Enter` lists the task's predictions in order, each
   with what it predicted, what happened next and when, the handoff or
   relay that carried the turn, and the suggestion ("Judging predictions"
   above). The list comes from `GET /api/shadow?task=T`, scoped like every

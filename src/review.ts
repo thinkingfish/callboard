@@ -196,10 +196,15 @@ export function unmark(db: DB, id: number): void {
 }
 
 /** The line that opens a task's group of cards: one exchange, judged in order. */
-export function taskHeading(db: DB, taskId: string, n: number): string {
+export function taskHeading(db: DB, taskId: string, preds: PredictionRow[]): string {
   const t = q.task(db, taskId);
   const ini = t ? q.initiative(db, t.initiative_id) : undefined;
-  const mode = ini ? (ini.delivery === 1 ? 'delivery on' : 'shadow mode, delivery off') : '';
+  const n = preds.length;
+  // The delivery now, and when it differs, the delivery each card was made under.
+  const madeOn = preds.filter((p) => p.delivery === 1).length;
+  let mode = ini ? (ini.delivery === 1 ? 'delivery on' : 'shadow mode, delivery off') : '';
+  if (ini?.delivery === 1 && madeOn < n) mode = madeOn ? `delivery on now; ${n - madeOn} made while it was off` : 'made while delivery was off; it is on now';
+  else if (ini && ini.delivery !== 1 && madeOn) mode += `; ${madeOn} made while it was on`;
   return `=== ${taskId}${t?.title ? ` "${t.title}"` : ''}: ${n} prediction${n === 1 ? '' : 's'} to judge, in order${mode ? ` (${mode})` : ''} ===`;
 }
 
@@ -231,7 +236,7 @@ export function reviewLoop(db: DB, preds: PredictionRow[], io: ReviewIO): { righ
   for (const [i, p] of preds.entries()) {
     if (p.task_id !== task) {
       task = p.task_id;
-      io.write(`\n${taskHeading(db, task, preds.filter((x) => x.task_id === task).length)}\n`);
+      io.write(`\n${taskHeading(db, task, preds.filter((x) => x.task_id === task))}\n`);
     }
     io.write(`${card(db, p, `${i + 1} of ${preds.length}`)}\n`);
     let a: string | null;

@@ -250,6 +250,8 @@ export interface PredictionRow {
   mark_reason: string | null;
   mark_note: string | null;
   marked_at: string | null;
+  /** The initiative's delivery when it was recorded: 0 = shadow, 1 = on. */
+  delivery: number | null;
 }
 
 export function all<T>(db: DB, sql: string, ...params: (string | number | null)[]): T[] {
