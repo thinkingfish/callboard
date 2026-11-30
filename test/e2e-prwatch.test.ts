@@ -78,7 +78,7 @@ test('failing checks prompt once per head; review activity goes to the developer
   assert.match(e.cb('status'), /changes requested/);
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(followUps(e, one).length, before, 'nothing is sent to the author');
-  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pr', 'seen', one).out, /developer's acknowledgement/);
+  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pr', 'seen', one).out, /pr seen: this is the developer's action/);
   e.cb('pr', 'seen', one);
   assert.doesNotMatch(e.cb('attention'), /pr-review/);
 });

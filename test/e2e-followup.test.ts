@@ -110,7 +110,7 @@ test('privacy.names holds the push of a public repository until the name is gone
   });
   const task = basicInitiative(e, { profileDir: prof });
   assert.match(e.cbRaw({}, 'pref', 'set', '--initiative', 'demo', 'privacy.names', 'Zanzibar').out, /set only on a global or client layer/);
-  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pref', 'set', 'privacy.names', 'Zanzibar').out, /cannot change them/);
+  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pref', 'set', 'privacy.names', 'Zanzibar').out, /pref set: this is the developer's action/);
   assert.match(e.cb('pref', 'set', 'privacy.names', 'Zanzibar, Atlantis'), /privacy\.names set on global: 2 names/);
   assert.match(e.cb('pref', 'show'), /privacy\.names\s+Zanzibar  \(global\)\n\s+Atlantis\n/);
   assert.doesNotMatch(e.cb('pref', 'show', '--client', 'acme'), /Zanzibar/);
@@ -128,6 +128,12 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.match(scoped, /\[private-name\]/);
   assert.doesNotMatch(scoped, /Zanzibar/);
   assert.doesNotMatch(e.cb('attention', '--client', 'other'), /private-name/);
+  // An agent's own views are scoped to its client (agent lanes): the item, never the name.
+  const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
+  const own = e.cbRaw(agent, 'attention');
+  assert.match(own.out, /\[private-name\]/);
+  assert.doesNotMatch(own.out, /Zanzibar|Atlantis/);
+  assert.doesNotMatch(e.cbRaw(agent, 'pref', 'show', '--for', 'demo.1').out, /Zanzibar|Atlantis/);
   assert.doesNotMatch(e.cb('log', task), /Zanzibar/);
   const held = followUps(e, task).find((h) => h.kind === 'private')!;
   assert.match(held.prompt, /Do not push it, and do not open a PR: the branch holds a name the developer marked private, and github\.com\/acme\/demo is public\./);

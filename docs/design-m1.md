@@ -511,7 +511,10 @@ checks them:
   every client with a task there. `docs show <task>` scopes itself too:
   another client's task is refused with the same message as one that does
   not exist, so its tracked repositories and pins never show. `docs
-  readers` and `docs helped` are the developer's. Some commands only read but are not
+  readers` and `docs helped` are the developer's. `private-check` reads
+  too, for the session's own task only, which it checks itself: it opens
+  the database read-only, and the scoped reads above open it to write,
+  which a sandbox may refuse. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `client list`, and `config show`. They count as the developer's.
 - **Links to another client's work.** A task can wait for a task of
@@ -520,7 +523,7 @@ checks them:
   client" and says only whether it is done. Its ID and how it ended
   appear only in the developer's full view. Derived tasks cannot cross
   clients, because a derived task joins its source's initiative.
-- **Signals.** `submit`, `ask`, `done`, and `derive` must name the
+- **Signals.** `submit`, `ask`, `done`, `derive`, and `pr --task` must name the
   session's own task (`CALLBOARD_TASK`). The CLI checks this when the
   command runs, and ingest checks it again against the participant the
   spool records. A signal whose environment names the wrong task passes
@@ -529,7 +532,8 @@ checks them:
   still exits 0 so the harness never fails, and ingest refuses one that
   gets through.
 - **Developer actions** are every other command, including `console`,
-  `watch`, `tick`, `cleanup`, `start --force`, and `pref set`. Each is refused with
+  `watch`, `tick`, `cleanup`, `start --force`, `pref set` (so only the
+  developer sets `privacy.names`), `pr seen`, and `private-name dismiss`. Each is refused with
   `<command>: this is the developer's action; raise it with callboard ask --task <task> "<what you need and why>" instead`.
 - **Refusals are recorded.** Each refusal writes a `refused` entry to the
   spool, which a sandboxed agent can write. The next pass logs it as a

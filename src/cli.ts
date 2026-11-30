@@ -646,10 +646,16 @@ export const LANES: Record<string, LaneEntry> = {
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   tick: DEV,
   watch: DEV,
+  // pr --task T --url U records the author's own task's PR, like submit; pr seen is the developer's acknowledgement.
+  pr: { subs: { seen: DEV }, other: SIGNAL },
+  // Changes nothing and opens the database read-only, so a sandboxed author can run it; laneGate's
+  // scoped reads open the database to write, so it checks itself that --task is the session's own.
+  'private-check': { lane: 'read', scope: 'none' },
+  'private-name': DEV,
 };
 
-/** The four signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+/** The signals that name a task, which must be the session's own. */
+const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -890,6 +896,10 @@ function main(argv: string[]): void {
   if (cmd === 'private-check') {
     const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
     if (!a.values.task) die('usage: private-check --task T [--file PATH]...');
+    const caller = resolveCaller();
+    if (caller.kind === 'agent' && a.values.task !== caller.task) {
+      refuseAgent(caller, argv, 'read', `private-check: a session checks only its own task, ${caller.task}; run it again with --task ${caller.task}`);
+    }
     let rdb: DB;
     try {
       rdb = openDbReadOnly(dbPath());
@@ -1654,8 +1664,7 @@ function main(argv: string[]): void {
       die('usage: handoff show|list|resolve');
     }
     case 'pr': {
-      // pr seen <task>; the agent signal pr --task is handled above.
-      if (process.env['CALLBOARD_PARTICIPANT']) die('pr seen is the developer\'s acknowledgement; a session Callboard launched cannot give it');
+      // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
       const t = q.task(db, rest[1] ?? '');
       if (rest[0] !== 'seen' || !t) die('usage: pr seen <task>');
       const pr = q.pr(db, t.id);
@@ -1666,7 +1675,6 @@ function main(argv: string[]): void {
       return;
     }
     case 'private-name': {
-      if (process.env['CALLBOARD_PARTICIPANT']) die('only the developer decides that a private name may be published');
       const t = q.task(db, rest[1] ?? '');
       if (rest[0] !== 'dismiss' || !t) die('usage: private-name dismiss <task>');
       const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
