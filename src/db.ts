@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS derivations (
   resolved_at    TEXT
 );
 
+-- A task that waits its turn behind other tasks (task add --after, task
+-- after). When every task it waits for has closed or merged, attention
+-- raises [ready]. Callboard never starts it by itself.
+CREATE TABLE IF NOT EXISTS task_after (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  after   TEXT NOT NULL REFERENCES tasks(id),
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, after)
+);
+
 -- The developer's verdict for a reviewer round that carries none.
 CREATE TABLE IF NOT EXISTS verdict_overrides (
   task_id TEXT NOT NULL REFERENCES tasks(id),

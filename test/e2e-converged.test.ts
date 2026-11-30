@@ -36,12 +36,13 @@ test('notify-command pushes each new item once across restarts, never the backlo
   const e = setup();
   envs.push(e);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  // A backlog: a rejected signal, and the task's missing roles.
+  // A backlog: two rejected signals. The queued task itself lists nothing.
   e.cb('submit', '--task', 'nosuch.1', '--revision', 'HEAD');
+  e.cb('submit', '--task', 'nosuch.2', '--revision', 'HEAD');
   e.cb('tick');
   const backlog = e.cb('attention');
-  assert.match(backlog, /\[signal-rejected\]/);
-  assert.match(backlog, /\[hold-missing-role\]/);
+  assert.equal(backlog.match(/\[signal-rejected\]/g)?.length, 2);
+  assert.doesNotMatch(backlog, /demo\.1/);
 
   const n = notifier(e);
   assert.match(e.cb('config', 'set', 'notify-command', n.cmd), /2 item\(s\) listed now were recorded as already notified/);

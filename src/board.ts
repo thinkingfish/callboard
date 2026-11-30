@@ -16,7 +16,8 @@ import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHa
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { bridgeVersion, OBSERVER } from './core/thread.ts';
-import type { Prediction } from './core/predict.ts';
+import { isNotStarted, type Prediction } from './core/predict.ts';
+import { notStartedLines } from './queue.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -38,9 +39,10 @@ export interface StreamView {
  * developer (an attention item). idle: the turn holder has gone quiet.
  * converged and finished: the agents are done. no-go: a solo task's worker
  * could not do the chore. planned: roles planned, no session started yet.
- * unplanned: no roles yet. error: the thread cannot be read.
+ * queued: no roles planned and nothing happened yet. error: the thread
+ * cannot be read.
  */
-export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'unplanned' | 'error';
+export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'queued' | 'error';
 
 export interface SessionView {
   /** Participant ID, e.g. callboard.3.author. */
@@ -91,6 +93,8 @@ export interface TaskView {
   stage: string;
   /** describePrediction, as status prints after "Next". */
   next: string;
+  /** For a queued or planned task, how it starts, as status prints after "Start"; null once it has started. */
+  start: string | null;
   /** Who moves next: author, reviewer, worker, you, converged, finished, no-go, or nobody. */
   who: string;
   state: TaskState;
@@ -294,14 +298,14 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
   return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.at ?? '').localeCompare(b.r.at ?? '') || a.i - b.i).map((x) => x.r);
 }
 
-function taskState(p: Prediction | null, error: boolean, parts: ParticipantRow[], items: AttentionView[]): TaskState {
+function taskState(p: Prediction | null, error: boolean, items: AttentionView[]): TaskState {
   if (error || !p) return 'error';
-  if (!parts.length) return 'unplanned';
   const end = ended(p);
   if (end) return end;
-  if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && !news(i.kind))) return 'you';
+  // [ready] is the attention view's to show; the task itself stays dimmed until it starts.
+  if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && !news(i.kind) && i.kind !== 'ready')) return 'you';
+  if (isNotStarted(p)) return p.next;
   if (items.some((i) => i.idle)) return 'idle';
-  if (parts.every((x) => x.status === 'planned')) return 'planned';
   return 'live';
 }
 
@@ -320,18 +324,20 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[]): 
   } catch (e) {
     const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
     return {
-      ...base, bridge: 0, stage: error, next: error, who: 'nobody', state: 'error', error,
+      ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', error,
       sessions: parts.map((p) => sessionView(c, p, null, questions, pending)), thread: [],
     };
   }
   const mine = items.filter((i) => i.task === t.id);
+  const waits = notStartedLines(c.db, t.id, snap.prediction);
   return {
     ...base,
     bridge: snap.bridge,
-    stage: stage(snap.rounds, snap.prediction, snap.solo),
+    stage: waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo),
     next: describePrediction(snap.prediction),
+    start: waits?.start ?? null,
     who: whoNext(snap.prediction),
-    state: taskState(snap.prediction, false, parts, mine),
+    state: taskState(snap.prediction, false, mine),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending)),
     thread: threadRows(c, t, snap.rounds),
     error: null,

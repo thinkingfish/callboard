@@ -24,6 +24,7 @@ import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIME
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
+import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -40,7 +41,11 @@ Setup
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
-  task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F]
+  task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
+                                        a new task is queued until you plan and start it. --after: it waits for
+                                        TASK; attention lists it as [ready] once TASK closes or merges
+  task after <task> <other>             make a task wait for another
+  task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
                                         a pair template: an author and a reviewer exchange review rounds
   template set <name> --worker H [--worker-model M] [--worker-permission P]
@@ -533,9 +538,22 @@ function main(argv: string[]): void {
     }
     case 'task': {
       const [sub, ini] = rest;
-      if (sub !== 'add' || !ini || !q.initiative(db, ini)) die('usage: task add <initiative> --repo PATH --branch B');
-      const a = args(rest.slice(2), { repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' } });
+      if (sub === 'after') {
+        const a = args(rest.slice(1), { clear: { type: 'boolean' } });
+        const [id, other, ...extra] = a.positionals;
+        if (!id || extra.length || (!a.values.clear && !other)) die('usage: task after <task> <other> | task after <task> --clear [<other>]');
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(a.values.clear ? clearAfter(db, id, other ?? null) : addAfter(db, id, other!));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub !== 'add' || !ini || !q.initiative(db, ini)) die('usage: task add <initiative> --repo PATH --branch B | task after <task> <other>');
+      const a = args(rest.slice(2), { repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' }, after: { type: 'string', multiple: true } });
       if (!a.values.repo || !a.values.branch) die('task add needs --repo and --branch');
+      for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
       const repo = repoRoot(resolve(a.values.repo));
       const n = (one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ?', ini)?.n ?? 0) + 1;
       const id = `${ini}.${n}`;
@@ -544,10 +562,15 @@ function main(argv: string[]): void {
         run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
           id, ini, repo, a.values.branch!, a.values.base ?? 'main', a.values.title ?? '', a.values.origin ?? '', brief, now());
         run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
+        for (const x of a.values.after ?? []) addAfter(db, id, x);
       });
       const v = bridgeVersion(repo);
       // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
       say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+      const after = afterOf(db, id);
+      say(after.length
+        ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
+        : `${id} is queued; start it when you choose: callboard plan ${id}, then callboard start ${id}`);
       return;
     }
     case 'template': {
@@ -773,7 +796,10 @@ function main(argv: string[]): void {
       const task = rest[0];
       if (!task || !q.task(db, task)) die('usage: start <task> [--role author|reviewer]');
       const a = args(rest.slice(1), { role: { type: 'string' } });
-      for (const r of startTask(db, c.adapter, task, roleOpt(a.values.role))) say(`${r.participant}: ${r.outcome}`);
+      const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
+      const results = startTask(db, c.adapter, task, roleOpt(a.values.role));
+      for (const r of results) say(`${r.participant}: ${r.outcome}`);
+      if (open.length && results.some((r) => r.outcome.startsWith('started'))) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
       return;
     }
     case 'retry': {

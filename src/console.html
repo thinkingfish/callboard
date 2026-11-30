@@ -207,9 +207,11 @@ const heading = (t) => h('div', { class: 'h' }, t);
 const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
 const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
 const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
-const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', unplanned: '○', error: '✗' };
-const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', unplanned: 'dim', error: 'bad' };
-const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : w === 'converged' || w === 'finished' || w === 'nobody' ? 'dim' : 'fx');
+const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', error: '✗' };
+const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', queued: 'dim', error: 'bad' };
+const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : ['converged', 'finished', 'nobody', 'queued', 'planned'].includes(w) ? 'dim' : 'fx');
+// A task waiting its turn: shown dimmed, with what it waits for.
+const waiting = (t) => t.state === 'queued' || t.state === 'planned';
 const sessTone = (s) => (s.external ? 'dim' : s.typed ? 'hold' : s.status !== 'running' ? (s.status === 'failed' || s.status === 'offline' ? 'bad' : 'dim') : s.state === 'permission' ? 'hold' : s.state === 'working' ? 'go' : '');
 const sessState = (s) => (s.external ? 'external' : s.status === 'running' ? s.state : s.status);
 function clock(iso) {
@@ -233,6 +235,7 @@ function taskPane(t) {
       sep(),
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
+      t.start ? row('start', t.start, 'dim') : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       t.sessions.length ? t.sessions.map((s) => row(s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
       t.thread.length ? [sep(), taskRows(t)] : [],
@@ -315,7 +318,8 @@ function streamPane(s) {
       sep(),
       s.tasks.length ? s.tasks.map((id) => {
         const t = task(id);
-        return t ? row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [h('span', { class: whoTone(t.who) }, t.next)], '', STATE_TONE[t.state]) : '';
+        if (!t) return '';
+        return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, waiting(t) ? t.stage : [h('span', { class: whoTone(t.who) }, t.next)], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
       }) : h('div', { class: 'dim' }, 'no open tasks'),
     ],
     enter: () => { S.stream = s.id; S.level = 1; S.focus = 0; },

@@ -219,8 +219,9 @@ predictions.
   that role, and `callboard start <task> --role reviewer` launches only
   it. A role recorded with `callboard assign` is an external session:
   `plan` shows it as external, and `start` and `retry` refuse to launch
-  it. A task with no author at all predicts "waiting on Yao
-  (missing-role)", and status shows the empty slot.
+  it. A task that has started with no author predicts "waiting on Yao
+  (missing-role)", and status shows the empty slot. A task that has not
+  started is queued or planned instead (below).
 - **Sessions are not shared (decided with Yao).** A session Callboard
   launches serves exactly one task and role. Sessions are reused by
   people for other work, so one session must not carry prompts for two
@@ -237,6 +238,58 @@ predictions.
   template with its roles and harnesses.
 - **Tasks.** A task is one branch and, when it is reviewed, its thread.
   Task IDs are `<initiative>.<n>`.
+
+## Queued and planned tasks (reported by Yao on 2026-11-29)
+
+A task can wait its turn, for example behind another task that changes the
+same files. Before this change, a task added with `task add` and never
+planned showed "waiting on Yao (missing-role)" and an attention item asking
+for a decision nobody needed to make, and a planned task that never started
+showed "the author is working" with no session running.
+
+- **Queued.** A task with no roles and nothing on it (no round, no
+  submission, no open question). `predict()` returns `queued`: no turn, no
+  hold, and no attention item. `status` shows `Stage queued`, `Next nobody
+  yet: the task is queued, with no roles planned`, and a `Start` line with
+  the command: `callboard plan <task>, then callboard start <task>`. Tasks
+  added before this change with no participants read as queued; nothing
+  is migrated.
+- **Planned.** A task whose roles are planned and none has started: no
+  participant is past `planned`, and none ever had a launch (a reopened
+  task's roles are planned again, but it has started). `predict()`
+  returns `planned`; status shows "planned, not started" with
+  `callboard start <task>`, and each session says "planned, not
+  started". `predict()` stays pure: the caller passes `started`.
+- **Missing role.** Stays for a task that has started and lacks a role it
+  needs: a submission with no reviewer, an author round with no reviewer,
+  or a started reviewer with no author. A round or submission on the
+  thread counts as started, whatever the participants say.
+- **No turn to judge.** Queued and planned predictions are not recorded,
+  so the shadow review never asks about them.
+- **Waiting for another task.** `callboard task add … --after <task>`
+  (repeatable) and `callboard task after <task> <other>` make a task wait;
+  `callboard task after <task> --clear [<other>]` stops it waiting for one
+  task or all. A loop (each waiting for the other) is refused. Status
+  shows "queued after callboard.16" or "planned after callboard.16, not
+  started", with each done task's state in parentheses.
+- **`[ready]`.** When every task a queued or planned task waits for is
+  done, attention raises `[ready]`: the task can start now, with
+  `callboard start <task>`, or `callboard plan` first when it has no plan.
+  This is the one point where the developer is needed, so notify-command
+  pushes it. A task that waits for nothing raises none; it starts when the
+  developer chooses. Callboard never starts a task by itself; an
+  auto-start preference can come later.
+- **Done.** A task waited for is done when it is closed (any outcome), or
+  when its work is merged into its base as the repository's refs show it:
+  the branch tip (or, with the branch gone, its last round's or
+  submission's commit) is an ancestor of the local base branch or of
+  `origin/<base>`. So a merge counts once it is pulled or fetched;
+  Callboard does not fetch. Only a task with work recorded (a submission,
+  a round, or a report) can have merged, since an empty branch is in its
+  base from the start. A squash merge leaves no ancestry; it counts once
+  the task is closed.
+- **`start`** does not refuse a task whose dependencies are open; it notes
+  which ones are.
 
 ## Derived tasks (decided with Yao)
 
@@ -687,7 +740,10 @@ test checks that it does not.
 
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
   `Enter` again to a task's sessions (author and reviewer, or the worker)
-  and its thread, side by side.
+  and its thread, side by side. A queued or planned task is listed
+  dimmed, with its stage ("queued after callboard.16"), and its task
+  pane carries status's `Start` line. Its `[ready]` item shows in the
+  attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item, idle turns included. `Enter` opens the
   item's task.
 - *Repositories*: one pane per repository Callboard works in. Each shows
@@ -780,6 +836,7 @@ SQLite holds:
 - handoffs: trigger, round, commit, round hash, exact prompt, and the
   sent, read, and acted-on times
 - questions, predictions and your marks, and timestamped events
+- which tasks each task waits for (`task_after`)
 - acknowledged convergences (task and round), solo workers' reports and
   whether you acknowledged them, and the keys of attention items already
   pushed through notify-command
