@@ -215,8 +215,8 @@ export function notesOf(db: DB, taskId: string): NoteRow[] {
 }
 
 /** A delegate is about to type into a session: the hold that typing causes is the delegate's. */
-export function claimTyping(db: DB, p: ParticipantRow, agent: string): void {
-  run(db, 'INSERT INTO typing_claims (participant_id, agent, at) VALUES (?, ?, ?)', p.id, agent, now());
+export function claimTyping(db: DB, p: ParticipantRow, agent: string, at = now()): void {
+  run(db, 'INSERT INTO typing_claims (participant_id, agent, at) VALUES (?, ?, ?)', p.id, agent, at);
   logEvent(db, 'typing-claim', `${agent} is about to type into ${p.agent_name} (${p.id}) under delegation (own-holds)`, { task: p.task_id, participant: p.id });
 }
 

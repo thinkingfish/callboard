@@ -12,7 +12,7 @@
 // reads: attention lists it within minutes ([stopped], stoppedItems).
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
-import { type HandoffRow, type ParticipantRow, all, one, q, run } from './store.ts';
+import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
 import { type Ctx, eventState, signalSince, stateOfEvent, typedHold } from './engine.ts';
 import { readSpool } from './spool.ts';
 import { composerDraft } from './adapters/tmux.ts';
@@ -108,6 +108,27 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   return !!h && !NOTHING_OWED.has(h.kind);
 }
 
+/**
+ * When a prompt reached the session, which a signal answering it comes
+ * after. A handoff's delivered record is stamped when typing began. Claude's
+ * prompt hook fires when the prompt is submitted. Codex reports a turn's
+ * prompts only when the turn ends, after the agent has usually signalled,
+ * so its prompt came after the turn before it ended, or after the launch.
+ */
+function promptStart(db: DB, p: ParticipantRow, launch: LaunchRow, prompt: Prompt): string {
+  const s = prompt.speaker;
+  if (s.who === 'callboard' && s.kind === 'handoff') {
+    const d = one<{ at: string }>(db, 'SELECT at FROM hook_events WHERE spool_name = ?', `delivered-H${s.id}`);
+    if (d && d.at < prompt.at) return d.at;
+  }
+  if (p.harness !== 'codex' || prompt.spool.startsWith('delivered-') || prompt.spool.startsWith('said-')) return prompt.at;
+  const before = one<{ at: string }>(db,
+    `SELECT at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND (at < ? OR (at = ? AND spool_name < ?))
+     ORDER BY at DESC, spool_name DESC LIMIT 1`,
+    launch.id, prompt.at, prompt.at, prompt.spool);
+  return before?.at ?? launch.started_at ?? launch.requested_at;
+}
+
 /** A signal the participant sent at or after since: a submission, question, report, PR, derivation, or review round. */
 function signalled(db: DB, p: ParticipantRow, since: string): string | null {
   const s = signalSince(db, p, since);
@@ -142,7 +163,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
   const owed = prompts.find((x) => x.speaker.who === 'callboard');
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
-  if (signalled(c.db, p, owed.at)) return null;
+  if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
@@ -223,7 +244,6 @@ export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { i
   if (!settled.info || settled.info.tag !== p.adapter_tag || settled.info.launchId !== launch.id) return { refuse: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (!settled.idle) return { refuse: `${p.agent_name}: ${settled.why}; say it once the session is idle with an empty input box` };
 
-  claimTyping(c.db, p, agent);
   const at = now();
   const id = run(c.db, 'INSERT INTO says (participant_id, launch_id, agent, text, at) VALUES (?, ?, ?, ?, ?)', p.id, launch.id, agent, text.trim(), at).lastId;
   const res = c.adapter.deliver(p.adapter_ref, sayText(agent, text, id));
@@ -233,6 +253,9 @@ export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { i
   }
   const hook = `said-M${id}`;
   tx(c.db, () => {
+    // Claimed only once tmux took the text, as of when typing began: a failed attempt claims nothing,
+    // so typing the developer does afterwards stays the developer's.
+    claimTyping(c.db, p, agent, at);
     // Stamped when typing began, as a handoff's delivered record is: the session's prompt hook and Stop come after it.
     run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'said', NULL, ?)",
       hook, at, launch.id, p.id, JSON.stringify({ nonces: [sayNonce(id)] }));

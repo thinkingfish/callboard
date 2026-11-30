@@ -299,3 +299,39 @@ test('no stopped item for the reviewer\'s ready, after a prompt that ends with s
   minutes(w, 5);
   assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
 });
+
+test('a signal sent during a Codex turn answers its prompt, though Codex reports the prompt only when the turn ends', (t) => {
+  const w = world(t);
+  // The briefing: the author submits during its first turn, which ends a minute later.
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.author', ?)", 'a'.repeat(40), new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 3);
+  assert.deepEqual(stopped(w), [], 'the submission during the turn answers the briefing');
+
+  // A handoff, stamped when Callboard began typing it: a question asked during the turn answers it.
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (8, 'demo.1', 'round:2', 'findings', 'demo.1.author', 'feat/demo', 2, 2, '', 'sent', '2026-01-01')");
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H8', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H8]\"]}')", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  run(w.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('demo.1', 'demo.1.author', 'Which finding first?', 'answered', ?)", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  turnEnds(['[callboard handoff H8]\nclaude-reviewer signed review round 2 ...']);
+  tick(w.c);
+  minutes(w, 3);
+  assert.deepEqual(stopped(w), [], 'the question during the turn answers the handoff');
+});
+
+test('a say that tmux did not take claims nothing: the developer\'s typing after it stays the developer\'s', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  w.c.adapter.deliver = () => ({ accepted: false, detail: 'paste failed' });
+  assert.match((say(w.c, author(w.db), 'claude-lead', 'Hello') as { refuse: string }).refuse, /tmux did not take the text: paste failed/);
+  assert.equal(one(w.db, 'SELECT 1 FROM typing_claims'), undefined);
+  minutes(w, 1);
+  turnEnds(['Developer question']);
+  tick(w.c);
+  assert.ok(typedHold(w.db, author(w.db)));
+  assert.equal(holdCausedBy(w.db, author(w.db)), null);
+});

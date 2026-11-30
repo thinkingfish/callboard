@@ -90,6 +90,17 @@ prompt, or the developer's typing); reading the agent's reply text.
   predicted turn, yet it owes a submit or an ask. A signal is a
   submission, question, report, PR, derivation, or a round seen since
   the owed prompt.
+- **When the owed prompt arrived (review round 1).** A signal counts from
+  when the owed prompt reached the session, not from the record that
+  reports it: a handoff's `delivered` record (stamped when typing began),
+  Claude's prompt hook, or, for Codex, which reports a turn's prompts only
+  when the turn ends, the end of its previous turn (or the launch). Before
+  this, a Codex agent that submitted during its turn was listed as stopped
+  (`promptStart`).
+- **A failed say claims nothing (review round 1).** `say` claims the hold
+  only once tmux took the text, as of when typing began. Before, a claim
+  made before a failed paste gave the developer's typing in the next ten
+  minutes to the delegate.
 - **The item.** `stoppedItem` (`src/view.ts`) lists `[stopped]` after
   `stopped-after` minutes, counted from the first idle event after the last
   prompt (Claude's later `idle_prompt` notification does not move it).
@@ -125,7 +136,9 @@ prompt, or the developer's typing); reading the agent's reply text.
 
 ## Evidence
 
-- Run: `npm test -- test/speakers.test.ts`: 7 pass. Covers criteria 1–3
+- Run: `npm test -- test/speakers.test.ts`: 9 pass, including the review
+  round 1 reproductions (a submission during a Codex turn; a failed say).
+  Earlier: 7 pass. Covers criteria 1–3
   in process, with Codex's notify through the real hook command.
 - Run: `npm test -- test/e2e-say.test.ts`: 1 pass. It covers a fake-harness
   worker that ends its turn with a question; `[stopped]` after 2.5
