@@ -116,8 +116,9 @@ in one `VIEWS` list that numbers the tabs, `:N`, and the `Tab` cycle.
 
 ## Outcome
 
-Shipped on branch `console-shadow-review`, which merges it, based on
-`main` at `be63a19`. Opened as #25 (`console-shadow-review` into `main`). Agent review converged at round 3 on `6a7a509`.
+Shipped on branch `console-shadow-review`, which merges it, rebased onto
+`main` at `ae9f1c2` (#24, which dropped the journal index this entry
+first had a row in). Opened as #25 (`console-shadow-review` into `main`). Agent review converged at round 3 on `6a7a509`.
 Round 1 raised two P2 findings in the page, both fixed in `6a7a509`:
 `j`, `k`, and `s` moved focus to a prediction scrolled out of view, and a
 background refresh of the open timeline scrolled the pane and replaced
