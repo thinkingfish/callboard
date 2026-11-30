@@ -509,6 +509,8 @@ test('from the repositories view: a pair task is added, planned, and started, an
   assert.deepEqual([named.name, named.where, named.suggested], ['adds-the-form', null, true]);
   e.git('branch', 'taken');
   assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=taken`)).where, 'here');
+  // demo.1 is queued on feat/demo, which git does not have yet: still not free.
+  assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=feat/demo`)).where, "as demo.1's branch");
   assert.equal((await getJson<{ valid: boolean }>(c, `/api/branch?repo=${q(e.repo)}&name=${q('bad..name')}`)).valid, false);
 
   // Add and plan, then Start now.
@@ -543,6 +545,9 @@ test('from the repositories view: a pair task is added, planned, and started, an
   // Discard: a task no session has worked on goes; a flag the action list does not know is refused before anything runs.
   await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=throwaway', '--brief=x']);
   assert.match((await action(c, 'task', ['discard', 'demo.4'])).output!, /demo\.4 discarded/);
+  // A suggestion skips a branch a queued task holds before git has it.
+  e.cb('task', 'add', 'demo', '--title', 'Queued before this');
+  assert.equal((await getJson<{ name: string }>(c, `/api/branch?repo=${q(e.repo)}&title=${q('Queued before this one')}&initiative=demo`)).name, 'queued-before-this-2');
   const bad = await action(c, 'task', ['add', 'demo', '--repo', e.repo]);
   assert.equal(bad.status, 400);
   assert.match(bad.error!, /task add takes --repo=, --branch=/);
@@ -585,6 +590,19 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   const repo = await action(c, 'task', ['add', 'demo', `--repo=${theirs}`, '--branch=x', '--brief=x']);
   assert.equal(repo.status, 404);
   assert.match(repo.error!, /^no repository .*theirs for client acme$/);
+  // The same repository by a subdirectory, or by a linked worktree: task add would record its root, so it is refused the same way.
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=T', ...a], { cwd, stdio: 'pipe' });
+  execFileSync('mkdir', ['-p', join(theirs, 'sub')]);
+  git(theirs, 'commit', '-q', '--allow-empty', '-m', 'init');
+  const linked = join(e.dir, 'theirs-linked');
+  git(theirs, 'worktree', 'add', '-q', '-b', 'side', linked);
+  for (const p of [join(theirs, 'sub'), linked]) {
+    const r = await action(c, 'task', ['add', 'demo', `--repo=${p}`, '--branch=x', '--brief=x']);
+    assert.equal(r.status, 404, p);
+    const tr = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, `--track=${p}`, '--branch=x', '--brief=x']);
+    assert.equal(tr.status, 404, `--track ${p}`);
+    assert.equal((await http(c, 'GET', `/api/branch?repo=${encodeURIComponent(p)}&name=x`)).status, 404, `/api/branch ${p}`);
+  }
   const track = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, `--track=${theirs}`, '--branch=x', '--brief=x']);
   assert.equal(track.status, 404);
   assert.equal((await action(c, 'initiative', ['add', 'mine', '--client=globex', '--name=Mine'])).error, 'no client globex for client acme');

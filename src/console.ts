@@ -32,7 +32,8 @@ import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
 import { parseTrack } from './core/docs.ts';
-import { branchFor, branchUseAsync, branchWhere, defaultBranch, freeBranchAsync, nextTaskId, validBranch } from './tasks.ts';
+import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, nextTaskId, validBranch } from './tasks.ts';
+import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
 import { bridgeVersion } from './core/thread.ts';
@@ -511,12 +512,25 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
-  /** Refuses a repository another client's initiatives use, as one that does not exist. */
+  /**
+   * Refuses a repository another client's initiatives use, as one that does
+   * not exist. The repository is the one the CLI records: a subdirectory or
+   * a linked worktree is its repository's root (repoRoot), as task add and
+   * --track resolve it.
+   */
   const checkRepo = (path: string) => {
     const abs = resolve(expandHome(path));
-    const hit = repoAt(db, abs, []) ?? { initiatives: [] };
-    if (!repoInScope(hit, o.client)) throw new HttpError(404, `no repository ${abs} for client ${o.client}`);
-    return abs;
+    let root = abs;
+    try {
+      root = repoRoot(abs);
+    } catch {
+      /* not a git repository: the CLI refuses it, and the path stands for itself */
+    }
+    for (const p of new Set([abs, root])) {
+      const hit = repoAt(db, p, []) ?? { initiatives: [] };
+      if (!repoInScope(hit, o.client)) throw new HttpError(404, `no repository ${abs} for client ${o.client}`);
+    }
+    return root;
   };
 
   // ---------------------------------------------------------- repository search
@@ -630,7 +644,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       let suggested = false;
       if (!name) {
         const id = ini && ID.test(ini) ? nextTaskId(db, ini) : 'task';
-        name = await freeBranchAsync(repo, branchFor(u.searchParams.get('title') ?? '', id));
+        name = await freeBranchAsync(db, repo, branchFor(u.searchParams.get('title') ?? '', id));
         suggested = true;
       }
       if (!validBranch(repo, name)) {
@@ -638,7 +652,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         return;
       }
       const use = await branchUseAsync(repo, name);
-      sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchWhere(use), remoteChecked: use.remoteChecked });
+      sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchTaken(db, repo, name, use), remoteChecked: use.remoteChecked });
       return;
     }
     if (route === 'GET /api/screen') {

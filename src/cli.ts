@@ -41,7 +41,7 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
-import { branchFor, branchUse, branchWhere, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
+import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -1387,12 +1387,16 @@ export function main(argv: string[], given: CliIo = {}): void {
       let named = '';
       if (branch === undefined) {
         try {
-          branch = freeBranch(repo, branchFor(title, id));
+          branch = freeBranch(db, repo, branchFor(title, id));
         } catch (e) {
           die((e as Error).message);
         }
         const wanted = branchFor(title, id);
-        named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchWhere(branchUse(repo, wanted)) ?? 'in the repository'})`;
+        named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+      } else {
+        // A named branch may be continued, but by one task at a time.
+        const holder = branchTask(db, repo, branch);
+        if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
       }
       tx(db, () => {
         run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',

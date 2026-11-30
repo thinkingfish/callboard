@@ -119,12 +119,12 @@ export async function branchUseAsync(repo: string, name: string): Promise<Branch
 }
 
 /** freeBranch, asking origin without blocking. */
-export async function freeBranchAsync(repo: string, name: string): Promise<string> {
+export async function freeBranchAsync(db: DB, repo: string, name: string): Promise<string> {
   for (let i = 1; i < 100; i++) {
     const b = i === 1 ? name : `${name}-${i}`;
-    if (!branchWhere(await branchUseAsync(repo, b))) return b;
+    if (!branchTask(db, repo, b) && !branchWhere(await branchUseAsync(repo, b))) return b;
   }
-  throw new Error(`${name} and ${name}-2 to ${name}-99 all exist in ${repo}; name another branch`);
+  throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name another branch`);
 }
 
 /** Where a branch already is, as text: "here and on origin", "on origin", or null when it is free. */
@@ -132,13 +132,28 @@ export function branchWhere(u: BranchUse): string | null {
   return u.local && u.remote ? 'here and on origin' : u.local ? 'here' : u.remote ? 'on origin' : null;
 }
 
-/** name, or name-2, name-3, ...: the first that exists neither locally nor on origin. */
-export function freeBranch(repo: string, name: string): string {
+/**
+ * The task that has this branch in this repository, open or closed, or null.
+ * A queued task holds its branch before git has it, and one task per branch
+ * is all the tasks table takes.
+ */
+export function branchTask(db: DB, repo: string, name: string): string | null {
+  return one<{ id: string }>(db, 'SELECT id FROM tasks WHERE repo = ? AND branch = ?', repo, name)?.id ?? null;
+}
+
+/** Why a new task cannot have this branch, after "already exists": "here", "on origin", "as demo.3's branch"; null when it can. */
+export function branchTaken(db: DB, repo: string, name: string, u: BranchUse): string | null {
+  const task = branchTask(db, repo, name);
+  return task ? `as ${task}'s branch` : branchWhere(u);
+}
+
+/** name, or name-2, name-3, ...: the first that no task has and that exists neither locally nor on origin. */
+export function freeBranch(db: DB, repo: string, name: string): string {
   for (let i = 1; i < 100; i++) {
     const b = i === 1 ? name : `${name}-${i}`;
-    if (!branchWhere(branchUse(repo, b))) return b;
+    if (!branchTask(db, repo, b) && !branchWhere(branchUse(repo, b))) return b;
   }
-  throw new Error(`${name} and ${name}-2 to ${name}-99 all exist in ${repo}; pass --branch`);
+  throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; pass --branch`);
 }
 
 /** The repository's default branch: origin's HEAD, else main or master if present, else the checked-out branch, else main. */

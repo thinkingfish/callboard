@@ -56,13 +56,24 @@ test('task add without --branch names a new branch from the title, or the task I
   e.git('branch', 'adds-the-form-2');
   assert.match(e.cb('task', 'add', 'demo', '--title', 'Adds the form again'), /\(branch adds-the-form-3 /);
 
+  // A queued task holds its branch before git has it: the next one gets a suffix, not a clash.
+  assert.match(e.cb('task', 'add', 'demo', '--title', 'Adds a feature'), /\(branch adds-a-feature \(new, named from the title\);/);
+  assert.match(e.cb('task', 'add', 'demo', '--title', 'Adds a feature again'), /\(branch adds-a-feature-2 \(new: adds-a-feature already exists as demo\.6's branch\);/);
+  // Closed, and its branch deleted: still that task's.
+  e.cb('close', 'demo.6', '--abandon', '--reason', 'superseded');
+  assert.match(e.cb('task', 'add', 'demo', '--title', 'Adds a feature once more'), /\(branch adds-a-feature-3 /);
+  // A named branch another task has is refused with the task, not a database error.
+  const held = e.cbRaw({}, 'task', 'add', 'demo', '--branch', 'adds-a-feature');
+  assert.equal(held.status, 2);
+  assert.match(held.out, /demo\.6 already has branch adds-a-feature in .*; name another branch, or leave out --branch for a new one/);
+
   // --branch keeps today's behavior: an existing branch is continued, and plan says so.
   e.cb('task', 'add', 'demo', '--branch', 'adds-the-form', '--title', 'Continues the form');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
-  assert.match(e.cb('plan', 'demo.6', '--template', 'fakepair'), /Branch adds-the-form in .*: exists here, so the session continues it/);
+  assert.match(e.cb('plan', 'demo.9', '--template', 'fakepair'), /Branch adds-the-form in .*: exists here, so the session continues it/);
   assert.match(e.cb('plan', 'demo.1', '--template', 'fakepair'), /Branch mentions-journal-entries in .*: new, made from main when the session starts/);
   e.cb('task', 'add', 'demo', '--branch', 'fixes-the-gate', '--title', 'Continues the gate');
-  assert.match(e.cb('plan', 'demo.7', '--template', 'fakepair'), /Branch fixes-the-gate in .*: exists on origin only\. The session would start a new branch from main; to continue origin's, first run: git -C .* fetch origin fixes-the-gate:fixes-the-gate/);
+  assert.match(e.cb('plan', 'demo.10', '--template', 'fakepair'), /Branch fixes-the-gate in .*: exists on origin only\. The session would start a new branch from main; to continue origin's, first run: git -C .* fetch origin fixes-the-gate:fixes-the-gate/);
 });
 
 test('a missing initiative or task is named, with the active initiatives, rather than folded into the usage line', (t) => {

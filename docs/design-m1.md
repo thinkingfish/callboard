@@ -348,11 +348,14 @@ changed only with SQL, and so could a title.
 - **The branch.** Without `--branch`, the task gets a new branch named
   from the first three words of its title (`Mentions journal entries
   only to…` → `mentions-journal-entries`), or from its ID (`hub-3`) when
-  it has none. A name that exists here or on origin gets `-2`, `-3`, and
-  so on: an omitted `--branch` always means new work. Origin is asked
+  it has none. A name that exists here or on origin, or that another
+  task has (a queued task holds its branch before git has it, and a
+  closed task keeps its), gets `-2`, `-3`, and so on: an omitted
+  `--branch` always means new work. Origin is asked
   with `git ls-remote`, prompts disabled; when it cannot be asked, its
   fetched branches stand in. A named `--branch` is used as given, and an
-  existing branch is continued, as before. `task add` prints the branch
+  existing branch is continued, as before, unless another task has it,
+  which is refused naming that task. `task add` prints the branch
   it chose, and `plan` prints whether the branch is new (made from the
   base when the session starts), exists here (continued), or exists on
   origin only, in which case the session would start a new branch from
@@ -434,8 +437,10 @@ template writes to the first and tracks the rest, and another template
 adds one task in each, from each one's default branch. Under `--client`
 the search keeps that client's repositories and the ones no initiative
 uses; a repository another client's initiatives use is left out, and
-every action naming one (`--repo`, `--track`) is refused as if it did
-not exist.
+every action naming one (`--repo`, `--track`, and the branch check) is
+refused as if it did not exist. The check uses the repository the CLI
+records, its root (`repoRoot`), so a subdirectory or a linked worktree of
+another client's repository is refused too.
 
 ## Derived tasks (decided with Yao)
 

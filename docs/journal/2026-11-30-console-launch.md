@@ -133,6 +133,23 @@ its brief while it can change.
 console, drops the profile; the console's session pane title shows the
 harness and state.
 
+**Review round 1** (codex-reviewer, findings, on `f38da94`):
+
+1. *P1, fixed.* The console's repository check looked up the path as
+   given, while `task add` and `--track` record the repository's root,
+   so a subdirectory or a linked worktree of another client's repository
+   passed `--client` and the task was added there. `checkRepo` now checks
+   the root (`repoRoot`) as well as the path; the scope test covers a
+   subdirectory and a linked worktree for `--repo`, `--track`, and
+   `/api/branch`.
+2. *P2, fixed.* The free-branch check read git refs only, but a queued
+   task holds its branch in the tasks table before git has it, so a
+   second task titled alike failed on `UNIQUE (repo, branch)`.
+   `branchTask` now counts any task's branch, open or closed, in
+   `freeBranch`, its async form, and `/api/branch` ("already exists as
+   demo.6's branch"); a named `--branch` another task has is refused
+   naming the task instead of the database error.
+
 ## Outcome
 
 Open: submitted for agent review. Against the criteria, on the
@@ -156,7 +173,8 @@ submitted revision:
   `test/e2e-console.test.ts` ("with --client, the new-task form …").
 - `npm run check` passed on the final tree (measured 2026-11-30, load
   average about 22 on 16 cores): typecheck clean, 236 unit tests and 106
-  end-to-end tests passed, and the run left nothing behind.
+  end-to-end tests passed, and the run left nothing behind. After the round-1 fixes it passed again: 236 unit and 106
+  end-to-end tests (the fixes added assertions to existing tests).
 
 ## Derived Documents
 
