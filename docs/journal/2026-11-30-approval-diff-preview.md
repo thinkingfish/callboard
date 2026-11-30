@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [38]
 ---
 
 # Show the code change and the rendered body in the PR-body approval dialog
