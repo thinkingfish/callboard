@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [17]
 ---
 
 # Read, edit, and approve a PR body in a console dialog

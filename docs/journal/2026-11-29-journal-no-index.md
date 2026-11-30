@@ -1,0 +1,108 @@
+---
+status: open
+opened: 2026-11-29
+updated: 2026-11-29
+---
+
+# Drop the journal's index table, and list entries with `callboard journal`
+
+## Goal
+
+Stop concurrent PRs from conflicting on `docs/journal/README.md`. Every PR
+added or changed a row in its index table, so any two open PRs conflicted
+there even when their code did not. On 2026-11-29 that cost a rebase or
+merge, a catch-up review, and a fresh test run after nearly every merge; #23's
+code merged cleanly with `main`, but its index row conflicted.
+
+The developer decided on 2026-11-29 to drop the table. Entries are already
+named by date, and each entry's frontmatter holds its status, so the table
+repeated what the files say. Sequence numbers were ruled out: two concurrent
+branches would take the same number.
+
+## Decision Criteria
+
+From the task, written before the work:
+
+1. `docs/journal/README.md` has no table.
+2. `callboard journal` lists every entry with its status.
+3. No prompt or convention mentions an index row.
+4. A test checks that two branches adding journal entries no longer
+   conflict.
+
+## Scope
+
+- In: the README, `callboard journal [--status S] [--repo PATH]` with a read
+  lane, the journal convention in `AGENTS.md`, and the two prompts in
+  `src/core/prompts.ts` that told authors to update the README row.
+- Out: the engineering-journal skill in skills-mcp. It gains a no-index mode
+  in a separate task; until then `AGENTS.md` says this repository keeps no
+  index table, which overrides the skill's index steps.
+- Merge order: after the open PRs #21, #22, and #23, which each edit the
+  table. Merged first, their rows go with the rest of the table.
+
+## Evidence
+
+- The table held one row per entry, 22 rows as of `36073d6`, with a PR number
+  in its Result column. Four entries named their PR only there or in prose:
+  `2026-11-29-agent-lanes.md` (#16), `2026-11-29-resource-manager.md` (#15),
+  `2026-11-29-decision-dialog.md` (#17), and `2026-11-29-convergence-prompt.md`
+  (#19). The other 18 carried `prs:` in their frontmatter.
+- `test/journal.test.ts` reproduces the conflict: two branches that each
+  append a row to a table README conflict in `docs/journal/README.md` on the
+  second merge, and two branches that each add only an entry file merge
+  cleanly.
+
+## Design and Implementation
+
+- **The README** describes the journal, the `YYYY-MM-DD-<slug>.md` naming
+  (the directory sorted by name is the chronological index), the frontmatter
+  as the only source of status, and how to list entries.
+- **`callboard journal`** (`src/journal.ts`) reads every file in
+  `docs/journal/` named `YYYY-MM-DD-<slug>.md`, sorted by name, and prints
+  its `opened` date, `status`, `prs`, and first heading as a table. It never
+  writes a file. `--status` filters on `open`, `shipped`, `no-go`, or the
+  skill's `superseded`; `--repo` names another checkout, and the journal is
+  found under that checkout's git top level, so the command works from any
+  subdirectory. An entry with no status, an unknown status, or no `opened`
+  date shows `?` where the field is missing, is named on stderr, and makes
+  the command exit 1.
+- **The PR column reads only `prs:` frontmatter.** A PR number in the body
+  is not used: `2026-11-29-convergence-prompt.md` names #7 and #19 in prose,
+  and only #19 is its own. The four entries without `prs:` gained it, from
+  the numbers the table gave them, so no PR number is lost with the table.
+  The PR-number prompt now tells the author to add the number to `prs:`.
+- **Lane:** `journal` is a read with `scope: 'none'`. It reads a
+  repository's files, never Callboard's database, so it shows no client's
+  data, and it runs before the database is opened, so it needs no Callboard
+  home.
+- **Convention:** `AGENTS.md` says "Close the entry (`shipped` or `no-go`)"
+  and that this repository keeps no index table, which overrides the skill's
+  index steps.
+- **Prompts:** the journal-close prompt no longer asks for a README row, and
+  the PR-number prompt names the entry's `prs:` frontmatter. A test in
+  `test/followup.test.ts` checks that neither mentions a README, an index, or
+  a row.
+
+## Outcome
+
+Open. Implemented on `journal-no-index`; under review.
+
+## Derived Documents
+
+None.
+
+## Deferred or Reopen Items
+
+- The engineering-journal skill's no-index mode (skills-mcp), a separate
+  task. When it ships, the override line in `AGENTS.md` can name the mode
+  instead.
+- When #21, #22, and #23 merge before this branch, check that each of their
+  entries carries `prs:`, since the rows that named their PRs go with the
+  table.
+- `src/followup.ts` keeps its own `entryStatus` reader for the convergence
+  prompts; `src/journal.ts` has a second frontmatter reader. They agree on
+  `status:`; merging them was left out to keep this change small.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — opened this entry, without an index row.
