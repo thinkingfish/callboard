@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -127,7 +127,23 @@ with Claude Code 2.1.332 and Codex 0.172.0, the versions installed here.
 
 ## Outcome
 
-Open: implemented, not yet reviewed.
+Shipped on branch `close-exit-prompt`. When Claude Code asks to confirm
+`/exit` because background work is running, `callboard close` presses
+`1` (Exit and stop tasks), records what the exit stopped, and the session
+ends within the grace period. Any other screen is left alone, and a
+session left running quotes its screen in the output and in
+`[close-left]`. Codex 0.172.0 asks nothing, so it needed no change.
+
+- **Review result.** Converged at round 1 on 5141131 with no findings or
+  open questions. The reviewer read every changed file and the close,
+  tmux, and fake-harness paths around them. They ran the typecheck,
+  `test/harness.test.ts`, and `git diff --check`, all passing. The
+  end-to-end tests did not run in their round: each attempt waited for
+  the shared test slot and was interrupted before it started. They did
+  not repeat the live Claude Code and Codex probes. As residual risk,
+  they named that recognition depends on the dialog's exact wording and
+  layout, so a changed or truncated dialog is not answered and times out
+  visibly.
 
 ## Derived Documents
 
