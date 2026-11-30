@@ -44,7 +44,83 @@ once, solo and docs templates, and fixing what the simulator found.
 
 ## Evidence
 
-(Filled in below as the runs finish.)
+All figures measured on 2026-11-30, on the shared development machine
+with a load average of 20 to 27 from other agents' work.
+
+### Seeds explored
+
+`npm run sim -- --seeds 2000 --from 1 --jobs 6 --no-shrink`, at commit
+`bd4dd46` with the regression's metadata since edited: 2,000 seeds in
+1,651 s, six processes at once.
+
+- **No invariant failure other than one known issue.** 56 seeds failed
+  invariant 6, all with the same mechanism (below). Re-run at the final
+  pattern, all 56 match it.
+- **1,826 seeds closed** (the developer closed the task: at convergence,
+  or after the PR merged), 55 converged and were left open, 63 stalled.
+- **What the runs exercised**, in how many of the 2,000 each happened:
+  typed prompts 832 (holds released 795), questions 1,933, uncertain
+  handoffs 458 (resolved by the developer 456), unconfirmed launches 260,
+  hooks held in flight 868, hooks lost 72, prompt hooks landing after the
+  reply 93, an Enter taken as a newline 314, late submits 532, Claude's
+  exit dialog 332, crashes 58, rounds without a verdict 154, PRs merged
+  1,534.
+
+A seed runs in 1 to 25 s, depending on how far it gets and on the load;
+most of that is the bridge (`git review-feedback` is a bash script, about
+26 ms a call). The simulator reads the thread again only when the
+bridge's files changed.
+
+### The invariants catch what they claim to
+
+Each invariant was checked against Callboard with one safeguard removed,
+in a scratch copy, on seeds 4, 7, and 30 (and more for invariant 1):
+
+| Change to Callboard | Caught as |
+| --- | --- |
+| `deliverable()` ignores the typed hold | invariant 1, on 3 of 5 seeds (the other 2 typed no prompt at a delivery) |
+| a delivered handoff goes back to pending | invariant 2, on 3 of 3 |
+| a handoff goes to the other participant | invariant 3, on 3 of 3 |
+| a submission's rounds-before counted one high | invariant 6, on 3 of 3, not taken for the known issue |
+
+### Found
+
+1. **Invariant 6: a submission's place in the thread is taken when
+   Callboard reads it** (`rounds-before-at-ingest`). `ingestSubmit`
+   records `rounds_before` as the thread's length when the pass ingests
+   the submission, not when the author ran `callboard submit`. The minimal
+   run (`test/sim/regressions/prediction-history-seed10.json`, 17 events
+   shrunk from 27): the author signs round 2 and then submits; a pass
+   between the two sends the re-review on round 2; the reviewer converges
+   in round 3; the next pass reads the submission as coming after round 3
+   and sends the converged commit for review again. 56 of 2,000 seeds.
+   Kept as a known issue with a todo regression.
+2. **The handoff race (`callboard.31`).** After the adapter's Enter,
+   the agent takes the prompt, acts, and reports its turn's end before
+   Callboard reads the clock to stamp the delivery. Callboard's
+   `delivered` event then orders after the agent's `Stop` (or Codex's
+   `agent-turn-complete`), so the session reads as working for good and
+   nothing is delivered to it again. 195 of 2,000 seeds had a session
+   stuck that way; 391 closes were refused for it, and the simulated
+   developer closed with `--force`. Reproduced as the named scenario
+   `HANDOFF_RACE` (`test/sim/scenarios.ts`).
+3. **A lost `Stop` hook** leaves its session working for good, for the
+   same reason: Callboard's state for a session comes from its hooks
+   only.
+4. **A Codex session whose briefing notify was lost** is confirmed later
+   from its rollout, but has no event, so its state stays unknown and
+   nothing is delivered to it.
+5. **A session that crashes mid-turn** keeps the handoff it took: the
+   handoff stays sent, `callboard retry` relaunches the role with only its
+   briefing, and nothing sends that turn again.
+
+The 63 stalls break down by cause: a session held working or in an
+unknown state (the handoff race, lost hooks) 37, a crash mid-turn 24, and
+the reviewer cap 2, which the simulated developer never raises.
+
+Items 3 to 5 are progress failures, not violations of invariants 1, 2,
+3, or 6. They are recorded here for step 3 of the design, which adds the
+progress invariants.
 
 ## Design and Implementation
 
@@ -141,9 +217,53 @@ version reaches:
 
 ## Outcome
 
-Open.
+Open: in review. Against the criteria:
+
+1. Met. 2,000 seeds; in 1,835 of them at least one actor misbehaves, in
+   943 both (counted from `configFor`).
+2. Met. Invariants 1, 2, 3, and 6 are checked after every event and hold
+   in every seed except the 56 that hit one known issue, kept as a todo
+   regression;
+   `test/sim-seeds.test.ts` runs seven seeds chosen for coverage in
+   `npm test`.
+3. Met. `HANDOFF_RACE` reproduces it, the same way on every run
+   (`test/sim-engine.test.ts`); its "the exchange goes on" test is a todo
+   for `callboard.31`.
+4. Met. No dependency was added; passes are whole; `src/engine.ts`
+   changed by two lines (the wait after a delivery, and its import).
+
+Verification: `CALLBOARD_TEST_SLOTS=2 CALLBOARD_TEST_CONCURRENCY=2 npm run
+check` on 2026-11-30, load average about 20: typecheck clean; unit files
+201 passed, 2 todo (the two above); end-to-end 89 passed, 2 failed
+(`e2e-docs`, `e2e-followup`), each with a handoff marked uncertain because
+the fake agent had not taken the paste within the 1.2 s check. Both passed
+when run again alone (load average 10). Neither advances the test clock,
+so the 1.2 s wait, now `sleepSync`, was real time in both versions.
 
 ## Deferred or Reopen Items
+
+- **Fix `rounds-before-at-ingest`** (`test/sim/known.ts`): `callboard
+  submit` could count the thread's rounds when it runs, in the author's
+  checkout, and send the count in the spool entry; ingest would record
+  that instead of the thread's length at the pass. Then remove the known
+  entry; its regression runs as a plain test.
+- **The handoff race** is `callboard.31`'s to fix. The scenario's second
+  test is a todo until then, and should pass as written once the
+  delivery's own event no longer orders after the reply it caused.
+- **A lost `Stop` hook** leaves its session working for good: Callboard
+  never looks at the screen to undo a `working` state. Callboard's design
+  treats hooks as the evidence, so this wants a decision, not just a fix.
+- **A session that crashes mid-turn** keeps the handoff it took: the
+  handoff stays sent, its relaunch receives only the briefing, and nothing
+  sends that turn again. Progress invariant 8 would catch it.
+- **Step 3 of the design**: invariants 4, 5, 7, and the progress
+  invariants 8 to 10; several tasks and clients; solo and docs templates;
+  a second Callboard process (close beside the watcher).
+- **Interleaving inside a pass**, at the three places listed under "Where
+  it interleaves".
+- **Bridge timestamps**: the bridge stamps a round's `written:` with the
+  real `date`, not the virtual clock. Only docs tasks read it
+  (`src/docs.ts`), and the simulator runs none yet.
 
 ## Appendix: Skills Invoked
 
