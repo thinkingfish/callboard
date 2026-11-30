@@ -26,6 +26,11 @@
 //   resources.max-pressure. A run always starts when no other is in
 //   progress. CALLBOARD_TEST_SLOTS, when set, is the most runs at once;
 //   unset, the most is floor(cores / projected CPU).
+// - First come, first served: a waiting run holds a ticket,
+//   callboard-test-wait-<pid>.ticket, with its arrival time, locked like a
+//   run's lock file, and only the earliest live waiter may be admitted. A
+//   dead waiter's ticket is skipped and removed. Runners from before this
+//   one take their slot without a ticket.
 // - Each admitted run holds a lock file, callboard-test-run-<pid>.lock under
 //   $XDG_RUNTIME_DIR, with flock(1) for the whole run. The lock is held by a
 //   `cat` reading the runner's pipe, so it goes when the runner exits,
@@ -184,8 +189,12 @@ export function project(history: readonly Learned[], cost: number): { footprint:
   };
 }
 
-/** Whether a run with this footprint may start now, given the machine and the runs in progress. Unknown figures never hold a run. */
-export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: Rules, now: number): Verdict {
+/**
+ * Whether a run with this footprint may start now, given the machine, the
+ * runs in progress, and how many runs that arrived earlier are still
+ * waiting (`ahead`). Unknown figures never hold a run.
+ */
+export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: Rules, now: number, ahead = 0): Verdict {
   const recent = inProgress.filter((x) => now - x.started < SETTLE_MS);
   const sum = (k: keyof Footprint) => recent.reduce((s, x) => s + x.footprint[k], 0);
   const lately = (what: string) => (recent.length ? `, plus ${what} for ${recent.length === 1 ? 'a run' : `${recent.length} runs`} started in the last ${SETTLE_MS / 1000} s` : '');
@@ -212,6 +221,8 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
     reasons.push(`memory pressure ${num(u.pressure)}% (a run starts at ${num(r.maxPressure)}% or less; resources.max-pressure)`);
   }
   const summary = `${cpu}, ${runs(inProgress.length)}`;
+  // First come, first served: an earlier waiter goes first, even onto an empty machine.
+  if (ahead > 0) return { ok: false, alone: false, reasons: [...reasons, `${ahead} earlier run${ahead === 1 ? '' : 's'} waiting first`], cpuHolds, summary };
   const held = cpuHolds || reasons.length > 0;
   if (!inProgress.length) return { ok: true, alone: held, reasons, cpuHolds, summary };
   return { ok: !held, alone: false, reasons, cpuHolds, summary };
@@ -359,6 +370,40 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
   return out;
 }
 
+export interface Waiter {
+  pid: number;
+  /** ms since the epoch. */
+  arrived: number;
+}
+
+/**
+ * The runs waiting to be admitted: ticket files whose lock is held. A
+ * ticket whose lock is free is a dead waiter's: it is skipped, and with
+ * `sweep` (an admission check, holding the admission lock) removed.
+ */
+export function waiters(lockDir: string, sweep: boolean): Waiter[] {
+  const out: Waiter[] = [];
+  for (const name of readdirSync(lockDir)) {
+    if (!/^callboard-test-wait-\d+\.ticket$/.test(name)) continue;
+    const file = join(lockDir, name);
+    if (!held(file)) {
+      if (sweep) rmSync(file, { force: true });
+      continue;
+    }
+    let w: Partial<Waiter> = {};
+    try {
+      w = JSON.parse(readFileSync(file, 'utf8')) as Partial<Waiter>;
+    } catch {
+      w = {};
+    }
+    out.push({ pid: Number(w.pid) || 0, arrived: Number(w.arrived) || 0 });
+  }
+  return out;
+}
+
+/** Whether waiter a arrived before b; the pid breaks a tie. */
+export const before = (a: Waiter, b: Waiter) => a.arrived < b.arrived || (a.arrived === b.arrived && a.pid < b.pid);
+
 /**
  * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
  * may get EPERM for a live process outside its sandbox, and taking that for
@@ -463,30 +508,46 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const rules = { ...machineRules(), capSet: o.slots !== null };
   const { footprint, runs: learnedFrom } = project(history(o.lockDir), o.cost);
   const asked = Date.now();
+  // A ticket marks this run's place in line until it is admitted, held like
+  // a run's lock, so a waiter that dies leaves a ticket the others skip.
+  const me: Waiter = { pid: process.pid, arrived: asked };
+  const ticketFile = join(o.lockDir, `callboard-test-wait-${process.pid}.ticket`);
+  writeFileSync(ticketFile, JSON.stringify(me));
+  const ticket = await hold(ticketFile, false);
+  if (!ticket) return pidLock(o.lockDir, o.say);
+  const leaveLine = () => {
+    ticket.release();
+    rmSync(ticketFile, { force: true });
+  };
   let said = '';
   let saidAt = 0;
   // Whether another run was in progress where the current window started: a
   // window with a run at either end is no baseline to learn from.
   let othersBefore = othersNow(o.lockDir, footprint);
-  let before = takeSample();
+  let sampled = takeSample();
   await new Promise((r) => setTimeout(r, Math.min(FIRST_MS, every)));
   for (;;) {
     const gate = await hold(join(o.lockDir, 'callboard-test-admit.lock'), true);
-    if (!gate) return pidLock(o.lockDir, o.say);
+    if (!gate) {
+      leaveLine();
+      return pidLock(o.lockDir, o.say);
+    }
     let v: Verdict;
     try {
       const now = takeSample();
-      const u = usage(before, now);
-      before = now;
+      const u = usage(sampled, now);
+      sampled = now;
       const others = inProgress(o.lockDir, footprint, true);
       const clean = othersBefore === 0 && others.length === 0;
       othersBefore = others.length;
-      v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at);
+      const ahead = waiters(o.lockDir, true).filter((w) => w.pid !== process.pid && before(w, me)).length;
+      v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, ahead);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
         writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint }));
         const mine = await hold(file, false);
         if (mine) {
+          leaveLine(); // its run lock is held, so it is never in neither
           const waited = now.at - asked;
           append(o.lockDir, [
             'admitted', `pid=${process.pid}`, `cpu=${known(u.cpu, (n) => n.toFixed(1))}/${u.cores}`, `disk=${known(u.disk, (n) => `${u.device}:${n.toFixed(0)}%`)}`,

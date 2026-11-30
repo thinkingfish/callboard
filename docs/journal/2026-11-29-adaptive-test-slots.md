@@ -115,6 +115,29 @@ which judges sessions, not test runs.
   2026-11-30T05:14:01.770Z finished pid=21452 took=190s cost=8 baseline=shared alone-windows=0 shared-windows=19 added-cpu=unknown added-memory=unknown added-disk=unknown
   ```
 
+- **Overlapping suites fail timing-dependent end-to-end tests,** measured
+  by the author after rebasing onto `36073d6` (#20). `npm run check` ran
+  beside two other suites (one admitted 30 s after it at 6.6 busy cores):
+  143 unit tests passed, 8 of 82 end-to-end tests failed on timeouts
+  ("condition not met within 30000ms"; handoffs left "sitting unsubmitted"
+  in a fake agent's input box), and the suite took 345 s against about
+  190 s alone. The same 7 files then ran side by side, main at `36073d6`
+  and this branch, each with its own lock directory so neither waited:
+  main failed 4 of 26, this branch 5 of 26, mostly the same tests
+  (`e2e-docs`, `e2e-prwatch`, `e2e-solo`, plus one each of `e2e-followup`,
+  privacy, and the sweep), with the load average at 17. Main alone, run
+  just before, passed 26 of 26. So the failures come from overlap, not
+  from this change's code; but the busy-CPU projection (4.3 cores per
+  suite) admits exactly that overlap. Reported to the lead and the
+  developer; see Outcome.
+- **Starvation on the old single slot,** reported by the lead: at 22:12
+  four suites were queued on the old runner's slot, and one had waited 31
+  minutes while later runs took it first, at load 6 on 16 cores. The old
+  runner retries flock with no order. The author's own rerun with
+  `CALLBOARD_TEST_SLOTS=1` waited 35 minutes for the same reason (old
+  runners kept taking the slot, which this runner counts as a run in
+  progress) and was stopped.
+
 ## Design and Implementation
 
 The developer's answer to the disagreement above (Q13, 2026-11-29): "load
@@ -171,9 +194,14 @@ CPU and disk use the test sets.
   before its lock. A held `callboard-test-slot-<n>.lock` of the older
   runner counts as a run in progress; an older runner does not see the
   new runs.
-- The admission lock is held only for a check, not while waiting, so a
-  later run may start before an earlier waiting one when it is smaller.
-  No queue order is kept.
+- **First come, first served** (asked by the lead after the starvation
+  above). A waiting run holds `callboard-test-wait-<pid>.ticket` with its
+  arrival time, locked like a run's lock file; only the earliest live
+  waiter may start, even onto an empty machine, and the others say "1
+  earlier run waiting first". A dead waiter's ticket is skipped and
+  removed. The first revision kept no order: the admission lock was held
+  only for a check, so a later, smaller run could go first. Runners from
+  before this change still take their slot without a ticket.
 - `resources.max-pressure` and `resources.min-available` are read from the
   developer's database with `node:sqlite` in read-only mode, global layer
   only; opening it with `openDb` would migrate it to this branch's schema.

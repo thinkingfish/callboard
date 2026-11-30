@@ -262,3 +262,40 @@ test('a run admitted beside another learns nothing, even when it ends alone; the
   await until('the third test runs', () => c.testPid() !== null);
   assert.match(logLines(dir).at(-1)!, / projected-cpu=(3\.[5-9]|4\.[0-4]) .* projected-from=1-runs /, 'projected from A alone');
 });
+
+test('first come, first served: an earlier waiter starts before a later one that checks more often', async (t) => {
+  const dir = tempDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', { ...env, CALLBOARD_TEST_CHECK_MS: '3000' }); // checks rarely
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env); // checks every 200 ms
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  a.release();
+  assert.equal(await a.exited, 0);
+  await until('the second runs', () => b.testPid() !== null, 30_000);
+  assert.equal(c.testPid(), null, 'the later waiter did not go first');
+  const order = logLines(dir).filter((l) => / admitted /.test(l)).map((l) => Number(/ pid=(\d+) /.exec(l)![1]));
+  assert.deepEqual(order, [a.child.pid, b.child.pid]);
+  b.release();
+  await until('the third runs', () => c.testPid() !== null);
+});
+
+test("a waiter killed with kill -9 loses its place, and the next waiter's ticket counts", async (t) => {
+  const dir = tempDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env);
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  b.child.kill('SIGKILL');
+  await b.exited;
+  a.release();
+  assert.equal(await a.exited, 0);
+  await until('the third runs', () => c.testPid() !== null);
+  assert.equal(b.testPid(), null);
+  assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
+});

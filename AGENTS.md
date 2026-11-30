@@ -22,7 +22,8 @@ text. Change it here, not in a harness-specific copy.
   end-to-end tests use a fake harness and never start Claude or Codex.
   A run starts when the machine has room for it: it waits, and says why,
   while CPU, disk, or memory use, with what earlier runs added, would not
-  take one more run, and starts at once when no other run is in progress
+  take one more run, starts in the order runs arrived, and starts at once
+  when no other run is in progress or waiting
   (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
   at once; admissions and what each run added are logged to
   `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once

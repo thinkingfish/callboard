@@ -2,7 +2,7 @@
 // test gives it: no machine is measured here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { added, capFor, DEFAULT, gone, high, judge, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
+import { added, before, capFor, DEFAULT, gone, high, judge, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -136,4 +136,14 @@ test('a run is gone only when no process has its pid, not when signalling it is 
   assert.equal(gone(1), false, 'init refuses the signal (EPERM), and is alive');
   assert.equal(gone(2 ** 22 + 1), true, 'above the largest pid Linux hands out');
   assert.equal(gone(0), true);
+});
+
+test('first come, first served: a run waits while an earlier one waits, even on an empty machine', () => {
+  const v = judge(idle, [], suite, rules, NOW, 2);
+  assert.equal(v.ok, false);
+  assert.equal(waitingLine(v, 10_000), 'waiting for the machine: CPU 0.5 of 16 cores busy, 0 runs in progress, 2 earlier runs waiting first; next check in 10 s');
+  assert.equal(judge(idle, [], suite, rules, NOW, 0).ok, true);
+  assert.equal(before({ pid: 9, arrived: 1 }, { pid: 1, arrived: 2 }), true);
+  assert.equal(before({ pid: 1, arrived: 2 }, { pid: 9, arrived: 2 }), true, 'the pid breaks a tie');
+  assert.equal(before({ pid: 9, arrived: 2 }, { pid: 1, arrived: 2 }), false);
 });

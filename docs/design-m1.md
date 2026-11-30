@@ -1638,6 +1638,15 @@ day). `test/admission.ts` decides:
   `CALLBOARD_TEST_SLOTS` when set, `floor(cores / projected CPU)`
   otherwise. An unknown figure never holds a run, and a run always starts
   when no other is in progress, so a busy machine still makes progress.
+- **First come, first served.** A waiting run holds a ticket,
+  `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
+  arrival time, locked with flock(1) like a run's lock file. Only the
+  earliest live waiter may start; the others wait behind it, even on an
+  empty machine, and say "1 earlier run waiting first". A ticket whose
+  lock is free is a dead waiter's: it is skipped and removed. Asked on
+  2026-11-29 after a run waited 31 minutes on the old single slot while
+  later runs took it first. Runners from before this change take their
+  slot without a ticket, so they can still go out of turn.
 
 The two preferences are read from the global layer of the developer's
 Callboard database, read-only (a runner on another branch must not
