@@ -116,6 +116,9 @@ test/e2e-converged.test.ts`, both files passed: 14 of 14 and 3 of 3,
 and the leftover check passed. Every other test passed in the full run,
 including the four new or changed shadow tests.
 
+`npm run check` on 5d65d90 (the round 1 fix) passed in full: 229 unit
+tests, 96 end-to-end tests, and the leftover check.
+
 Tests added: `test/e2e-shadow-scope.test.ts` (the brief's done-when
 scenario through the real engine), a board test in `test/board.test.ts`,
 a backfill test in `test/migration.test.ts`, and a console-page test of
