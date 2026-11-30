@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -125,7 +125,35 @@ Choices made here that the brief left open or worded differently:
 
 ## Outcome
 
-Open: implemented on branch `docs-template`, under review.
+Shipped on branch `docs-template`: the `docs` template (Codex author,
+Claude editor), docs tasks with readers and tracked repositories, the
+`[docs-scope]`, `[text-only]`, and `[skills]` checks with `callboard
+verdict <task> text-only|skills accept|return`, the recorded "checked
+against" revisions, and `callboard docs readers|show|helped`. Rebased onto
+agent lanes (#16): `docs show` is a read scoped to the session's client,
+and the other docs commands are the developer's.
+
+Every stage-1 criterion above is met:
+
+- `test/e2e-docs.test.ts` launches a docs task with the fake harness in
+  both roles (the template itself names Codex and Claude; `plan` shows
+  them), checks that the briefings carry the charter, the readers, the
+  tracked worktree, and each role's skills, and that the task tracks a
+  repository other than its target. A comment-only change converges, with
+  one skill observed and one declared.
+- The same file shows a code change held as `[text-only]` until accepted,
+  a missing `always` skill holding the editor's convergence until sent
+  back and fixed, and a changed tracked worktree raising `[docs-scope]`.
+- `test/docs.test.ts` covers the lexer, the text-only check (with and
+  without `typescript`), carried-over acceptances, templates, the
+  briefing, and the hold.
+- The codex-reviewer review converged at round 5, after two rounds of
+  findings (round 1: four; round 3: one), all fixed.
+- `npm run check` passed on the rebased branch.
+
+Not verified: live Claude and Codex sessions recording skills (the
+rollout format was checked against local Codex 0.172 rollouts; the
+Claude hook path only with the fake harness).
 
 ## Derived Documents
 
