@@ -141,6 +141,9 @@ export interface HandoffRow {
   sent_at: string | null;
   read_at: string | null;
   acted_at: string | null;
+  /** When Callboard first had evidence the recipient received it, and that evidence. */
+  received_at: string | null;
+  receipt: string | null;
 }
 
 export interface QuestionRow {

@@ -177,10 +177,47 @@ predictions.
   live or unresolved.
 - **Delivery.** Callboard marks a handoff `sending` before it pastes. A
   `sending` handoff found by a later pass means delivery was interrupted.
-  Callboard checks the evidence: a signed next round, the recipient's read
-  position, the nonce echoed by a hook, or the nonce in the transcript or
-  rollout. If none settles it, the handoff becomes `uncertain` and waits
-  for `callboard handoff resolve`.
+  Callboard checks the evidence (below). If none settles it, the handoff
+  becomes `uncertain` and attention lists it, because resending could
+  deliver it twice. Evidence that turns up in a later pass still settles
+  it: the handoff is sent, and the attention item goes. Otherwise
+  `callboard handoff resolve H<n> --delivered|--resend` settles it.
+- **Receipt (callboard.31).** Whether a handoff arrived is decided by
+  events, whatever order they come in, never by how long ago it was typed.
+  After the paste and Enter, the handoff is `sent`. Each pass then looks
+  for evidence that the recipient received it, and records the first it
+  finds as the receipt (`received_at`, and `receipt` in words):
+  1. the recipient signed a round after the handoff was created;
+  2. its read position passed the handoff's round;
+  3. it sent a submission, question, report, or PR after Callboard began
+     typing (each compared by the time its sender wrote it, not when a
+     pass read it). The recipient was idle when the prompt was typed, so
+     anything it sends after that answers a prompt;
+  4. a hook of the session it was typed into reported a prompt carrying
+     the handoff's nonce;
+  5. the nonce is in the session's transcript or rollout.
+
+  Under load an agent can answer before its prompt hook is read, so a
+  reply alone is the receipt, and a hook that arrives later changes
+  nothing. A sent handoff with no evidence after the receipt timeout (60 s
+  by default, `callboard config set receipt-timeout`) is listed in
+  attention as `[handoff-unconfirmed]`, and status says so on the
+  recipient's line. The handoff stays sent. Evidence that comes later
+  still counts and clears the item, however late it is. Otherwise the
+  developer looks at the session: if the prompt sits in the input box,
+  pressing Enter there sends it and its hook clears the item.
+  `callboard handoff resolve H<n> --delivered` records that it arrived;
+  `--resend` makes it pending again and stops the recipient looking busy
+  from that send. Before callboard.31, Callboard read the screen 1.2 s
+  after Enter and marked the handoff `uncertain` if the prompt still
+  showed in the input box. A busy session can still show a submitted
+  prompt there (the fake agent shows its last prompt above its status
+  line), so under load handoffs that had arrived were held for the
+  developer, and never released when the agent answered.
+- **Ordering the send.** The `delivered` event that makes the recipient
+  look busy is stamped when Callboard began typing, before the paste. Every
+  hook the session sends about that prompt, its `Stop` included, comes
+  after that, however long Callboard took to record the send.
 - **Startup window.** 60 s by default, changeable with
   `callboard config set launch-timeout`. After that, the launch shows as
   unconfirmed. Callboard keeps reconciling it from the harness's records
@@ -1255,9 +1292,12 @@ for the task, in three steps.
    - It is clean: no uncommitted or untracked changes. Ignored files go
      with it, as they do with `git worktree remove`.
    - Its checked-out commit is in the task branch's upstream (pushed) or
-     merged into the task's base. A reviewer's detached HEAD is judged by
-     its own commit, which is what removal would lose. A squash merge does
-     not count, so such a worktree is kept.
+     merged into the task's base: the local branch, `origin/<base>`, or
+     origin's default branch (`origin/HEAD`). A local base that has not
+     been pulled for days does not keep a worktree whose commit is already
+     upstream. A reviewer's detached HEAD is judged by its own commit,
+     which is what removal would lose. A squash merge does not count, so
+     such a worktree is kept.
 
    Otherwise the worktree stays, and the output says why. The branch is
    never deleted.
@@ -1903,8 +1943,8 @@ is the real one plus the offset in milliseconds in that file, read on every
 call, so the CLI, the watcher, the console, and the hooks of the sessions
 Callboard launched (which get the variable in their environment) all move
 together. A test calls `advance(e, ms)` instead of waiting out close-grace,
-idle-after, launch-timeout, the watcher-health limit, the sweep interval,
-or a PR poll's backoff; a wait on the clock (close waiting out its grace,
+idle-after, launch-timeout, receipt-timeout, the watcher-health limit, the
+sweep interval, or a PR poll's backoff; a wait on the clock (close waiting out its grace,
 `watch` between passes, the tick-lock wait) polls it in short real steps,
 so an advance ends it at once. The variable is ignored, with a warning,
 unless `CALLBOARD_HOME` is inside `CALLBOARD_TEST_TMP` or a `cb-run-*`

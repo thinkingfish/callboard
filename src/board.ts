@@ -10,8 +10,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
-import { type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
@@ -366,11 +366,11 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const text = `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
     rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });
   }
-  for (const h of all<{ id: number; kind: string; to_participant: string; status: string; hold_reason: string | null; created_at: string; sent_at: string | null }>(c.db,
-    'SELECT id, kind, to_participant, status, hold_reason, created_at, sent_at FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
     const to = q.participant(c.db, h.to_participant);
-    const tone: Tone = h.status === 'sent' ? 'go' : h.status === 'cancelled' ? 'dim' : h.status === 'uncertain' ? 'bad' : 'hold';
-    const when = h.sent_at ? `, sent ${ago(h.sent_at)}` : h.hold_reason && h.status !== 'sent' ? `: ${h.hold_reason}` : '';
+    const overdue = receiptOverdue(c.db, h);
+    const tone: Tone = overdue ? 'hold' : h.status === 'sent' ? 'go' : h.status === 'cancelled' ? 'dim' : h.status === 'uncertain' ? 'bad' : 'hold';
+    const when = h.sent_at ? `, sent ${ago(h.sent_at)}${overdue ? ', no sign yet that it arrived' : ''}` : h.hold_reason && h.status !== 'sent' ? `: ${h.hold_reason}` : '';
     rows.push({ label: `H${h.id}`, text: `${h.kind} → ${to?.agent_name ?? h.to_participant}, ${h.status}${when}`, tone, at: h.created_at });
   }
   for (const r of rounds) {

@@ -220,6 +220,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
   sent_at        TEXT,
   read_at        TEXT,
   acted_at       TEXT,
+  received_at    TEXT,              -- first evidence the recipient received it (a prompt hook, a reply, a read)
+  receipt        TEXT,              -- that evidence, in words
   UNIQUE (task_id, trigger_key)
 );
 
@@ -612,6 +614,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
+  addColumn(db, 'handoffs', 'received_at', 'TEXT');
+  addColumn(db, 'handoffs', 'receipt', 'TEXT');
   addColumn(db, 'docs_checks', 'identity', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
@@ -621,6 +625,8 @@ export function openDb(path: string): DB {
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
   // Convergences seen before Callboard prompted authors after them were followed up by hand.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
+  // Handoffs sent before Callboard recorded receipts are not checked for one.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
   return db;
 }
 

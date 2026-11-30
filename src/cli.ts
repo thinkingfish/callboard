@@ -80,6 +80,7 @@ Setup
                                         docs: Codex writes, Claude edits (shown as the editor), with the
                                         writing and diagram skills and the text-only check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
+  config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -1405,6 +1406,11 @@ function main(argv: string[]): void {
         say(`launch timeout ${value}s`);
         return;
       }
+      if (sub === 'set' && key === 'receipt-timeout' && value && Number(value) > 0) {
+        setSetting(db, 'receipt_timeout_s', String(Number(value)));
+        say(`attention lists a prompt typed into a session ${value}s ago with no sign it arrived`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-limit' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
         setSetting(db, 'derive_limit', value);
         say(`each task may start ${value} derived task(s) without asking`);
@@ -1451,7 +1457,7 @@ function main(argv: string[]): void {
         return;
       }
       if (sub === 'show') {
-        say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
+        say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
@@ -1460,7 +1466,7 @@ function main(argv: string[]): void {
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -1815,7 +1821,7 @@ function main(argv: string[]): void {
         const rows = all<HandoffRow>(db, `SELECT * FROM handoffs ${target ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(target ? [target] : []));
         for (const h of rows) {
           const to = q.participant(db, h.to_participant);
-          say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
+          say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} received=${h.received_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
         }
         return;
       }
@@ -1826,7 +1832,8 @@ function main(argv: string[]): void {
         const to = q.participant(db, h.to_participant)!;
         say(`H${h.id} ${h.kind} for task ${h.task_id} → ${to.agent_name} (${to.role}, ${to.harness}, ${to.profile}, ${to.adapter_ref ?? 'no session'})`);
         say(`trigger ${h.trigger_key} · branch ${h.branch}${h.round !== null ? ` · round ${h.round}` : ''} · commit ${h.commit_sha ?? '-'} · round hash ${h.round_hash?.slice(0, 16) ?? '-'}`);
-        say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
+        say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · received ${h.received_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
+        if (h.receipt) say(`receipt: ${h.receipt}`);
         if (h.hold_reason) say(`note: ${h.hold_reason}`);
         say('----- exact prompt text -----');
         say(handoffText(h));
@@ -1835,10 +1842,21 @@ function main(argv: string[]): void {
       }
       if (sub === 'resolve') {
         const a = args(rest.slice(2), { delivered: { type: 'boolean' }, resend: { type: 'boolean' } });
-        if (h.status !== 'uncertain') die(`H${id} is ${h.status}, not uncertain`);
+        // Uncertain (Callboard stopped while typing it), or typed with no evidence yet that it arrived.
+        const unconfirmed = h.status === 'sent' && !h.received_at;
+        if (h.status !== 'uncertain' && !unconfirmed) {
+          die(h.status === 'sent' ? `H${id} was received (${h.receipt ?? 'before Callboard recorded receipts'}); nothing to resolve` : `H${id} is ${h.status}, not uncertain or unconfirmed`);
+        }
         if (!!a.values.delivered === !!a.values.resend) die('pass exactly one of --delivered or --resend');
-        if (a.values.delivered) run(db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sending_at, ?), hold_reason = 'marked delivered by the developer' WHERE id = ?", now(), id);
-        else run(db, "UPDATE handoffs SET status = 'pending', hold_reason = 'resend approved by the developer' WHERE id = ?", id);
+        if (a.values.delivered) {
+          run(db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, sending_at, ?), hold_reason = 'marked delivered by the developer', received_at = ?, receipt = 'marked delivered by the developer' WHERE id = ?", now(), now(), id);
+        } else {
+          tx(db, () => {
+            run(db, "UPDATE handoffs SET status = 'pending', hold_reason = 'resend approved by the developer', sent_at = NULL WHERE id = ?", id);
+            // The send it replaces no longer makes the recipient look busy, so the resend can go once it is idle.
+            run(db, 'DELETE FROM hook_events WHERE spool_name = ?', `delivered-H${id}`);
+          });
+        }
         logEvent(db, 'handoff-resolved', `H${id} resolved by the developer: ${a.values.delivered ? 'delivered' : 'resend'}`, { task: h.task_id });
         say(`H${id} ${a.values.delivered ? 'marked delivered' : 'will be resent when the recipient is idle'}`);
         return;
