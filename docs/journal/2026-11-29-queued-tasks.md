@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -128,7 +128,14 @@ small: the dependency logic lives in a new module, `src/queue.ts`.
 
 ## Outcome
 
-Open: implemented and under review.
+Shipped on branch `queued-tasks`: the `queued` and `planned` predictions,
+with no hold and no attention item, and `missing-role` kept for a started
+task that lacks a role; `task add --after`, `task after`, and `[ready]`
+once every task waited for has closed or merged; and queued and planned
+tasks dimmed in the console's workstreams view. Agent review converged at
+round 3 on 40304f8, after one finding (the merge check's fallback with the
+branch gone) was fixed in round 2. No real queued task has been through
+`[ready]` yet.
 
 ## Derived Documents
 
