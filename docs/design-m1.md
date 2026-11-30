@@ -39,7 +39,7 @@ Where it stands:
   from the skill only after the installed `skills-mcp` is rebuilt from
   main. Callboard's prompts and `AGENTS.md` tell agents to pass it either
   way.
-- **Agrippa.** Upgraded to format 3 at your request. Until `skills-mcp` is
+- **Customer.** Upgraded to format 3 at your request. Until `skills-mcp` is
   rebuilt, the prompts you relay there need to ask reviewers for
   `--verdict`, or each reviewer round predicts "waiting on Yao: no
   verdict".
@@ -630,7 +630,7 @@ up from the working directory to a directory that holds `SCHEMA.md` or a
 - iop's client layer sets `lanes.paths` to `~/workspace/knowledge-iop`
   (read-only, unless iop's agents write vault notes) and `lanes.env` to
   `IOP_VAULT_PATH=~/workspace/knowledge-iop`.
-- In Agrippa's lane the vault directory is absent and `IOP_VAULT_PATH`
+- In Customer's lane the vault directory is absent and `IOP_VAULT_PATH`
   is unset, so the vault tools report "no vault found". Walking up finds
   nothing of iop's either, because no iop path is bound there.
 - The walk accepts any ancestor with a `briefs` directory, and
@@ -642,7 +642,7 @@ up from the working directory to a directory that holds `SCHEMA.md` or a
 lane binds, with its mode and source (system, repository, profile,
 shared, or client), and the names (not the values) of the environment
 variables it sets. `status` shows one line per client, for example
-`Lane     namespaced: 9 paths, 2 shared (callboard lanes show agrippa)`,
+`Lane     namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
 and the console's client header shows the same with the list
 expandable. The `plan` preview prints the bwrap command line.
 
@@ -673,7 +673,7 @@ prompts already carry what a turn needs.
   lane. It needs node, the Callboard checkout (read-only), and C's spool
   (read-write), and it opens no database. Ingest reads each client's
   spool directory and knows the client from the directory, so a signal in
-  Agrippa's spool that names an iop task is rejected whatever it says.
+  Customer's spool that names an iop task is rejected whatever it says.
 - **The harnesses' own sandboxes.** Measured on 2026-11-29 on this
   machine (kernel 7.0.0-44, bwrap 0.11.1,
   `kernel.apparmor_restrict_unprivileged_userns = 1`): a bwrap inside a
@@ -702,9 +702,9 @@ prompts already carry what a turn needs.
      needs a profile, a tmux server, and spool group access for each
      user.
 
-### Tests before Agrippa's sessions run this way
+### Tests before Customer's sessions run this way
 
-1. **Nothing leaks.** From inside an Agrippa lane, a scripted shell
+1. **Nothing leaks.** From inside a Customer lane, a scripted shell
    fails to read each of these: `$CALLBOARD_HOME/callboard.db`, another
    client's repository, worktree, and profile, `~/.ssh`,
    `~/.config/gh`, `/proc/<pid>/environ` of an outside process, and the

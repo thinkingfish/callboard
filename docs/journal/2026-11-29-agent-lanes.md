@@ -13,7 +13,7 @@ a session Callboard launched sees only that session's client, sends
 signals only for its own task, and takes no developer action. Decided
 with the developer on 2026-11-29: "I'm not too worried about callboard
 seeing multiple profiles, as long as the agents doing work stay in their
-lanes." Agrippa, a customer, is about to move to automatic delivery, so
+lanes." Customer is about to move to automatic delivery, so
 this came first. This is Callboard task `callboard.23`.
 
 Before this change, every launched session carried `CALLBOARD_PARTICIPANT`,
@@ -55,9 +55,9 @@ task. The change stays in command dispatch, because callboard.16
 - **Tests.** `test/e2e-lanes.test.ts`:
   - Every command `main()` dispatches has a lane, and every lane names a
     dispatched command.
-  - With two clients (iop and agrippa, each with its own repository,
+  - With two clients (iop and customer, each with its own repository,
     profile, preferences, question, derived task, and refusals), every
-    read from an iop session runs, and none prints an agrippa
+    read from an iop session runs, and none prints a customer
     identifier. The test fails if a read lane is added without being
     exercised. `--client` naming another client, or one that does not
     exist, is refused with the same message. So are `pref show --for`
@@ -76,15 +76,15 @@ task. The change stays in command dispatch, because callboard.16
     client's. Dismissing it takes two new refusals to raise it again.
   - A session whose participant is unknown, or whose task is closed,
     reads nothing and may still signal.
-  - A full exchange with delivery on runs next to agrippa's work, and no
-    briefing or handoff prompt the iop sessions received names agrippa.
+  - A full exchange with delivery on runs next to customer's work, and no
+    briefing or handoff prompt the iop sessions received names customer.
 - **Review finding, round 1 (P2, at fe088b2): a task waiting for
   another client's task named it.** After the rebase onto #14, a
-  developer can make an iop task wait for an agrippa task
+  developer can make an iop task wait for a customer task
   (`task after`). From the iop session, `status` printed
-  `planned after agrwork.1` and `waits for agrwork.1 to close or merge`,
-  and after the agrippa task closed, `attention` printed
-  `agrwork.1 closed as abandoned`. `--client` filtered the task list
+  `planned after custwork.1` and `waits for custwork.1 to close or merge`,
+  and after the customer task closed, `attention` printed
+  `custwork.1 closed as abandoned`. `--client` filtered the task list
   but not the tasks a listed task waits for. Fixed: `waited` in
   `src/queue.ts` takes the view's client, and names a task of another
   client only as "a task of another client", done or not. `status`,
@@ -207,7 +207,7 @@ lane is the filesystem boundary, and lists the alternatives.
 ## Deferred or Reopen Items
 
 - Build namespaced lanes (the proposal in `docs/design-m1.md`), with its
-  leak tests, before Agrippa's sessions rely on more than this check.
+  leak tests, before Customer's sessions rely on more than this check.
 - `notify-command` pushes an item once per key. A repeated-refusal item
   raised again after a dismissal keeps its key, so it is not pushed again.
 

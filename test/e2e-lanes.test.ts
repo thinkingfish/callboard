@@ -1,7 +1,7 @@
 // Agent lanes: a session Callboard launched reads only its own client, sends
 // signals only for its own task, and takes no developer action. The same
 // commands from the developer's shell behave as before. Two clients, iop and
-// agrippa; the fake harness in tmux for the prompts test.
+// customer; the fake harness in tmux for the prompts test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -11,7 +11,7 @@ import { LANES, laneOf } from '../src/cli.ts';
 import { AUTHOR_STD, REVIEWER_STD, ROOT, rows, setup, type Cleanup, type Env } from './helpers.ts';
 
 const IOP = { CALLBOARD_PARTICIPANT: 'iopwork.1.author', CALLBOARD_TASK: 'iopwork.1', CALLBOARD_LAUNCH: '1' };
-const AGR = { CALLBOARD_PARTICIPANT: 'agrwork.1.author', CALLBOARD_TASK: 'agrwork.1', CALLBOARD_LAUNCH: '2' };
+const CUST = { CALLBOARD_PARTICIPANT: 'custwork.1.author', CALLBOARD_TASK: 'custwork.1', CALLBOARD_LAUNCH: '2' };
 const REFUSED = /this is the developer's action; raise it with callboard ask --task iopwork\.1/;
 
 /** Every command name main() dispatches on, read from its source. */
@@ -47,68 +47,68 @@ test('every command main() dispatches has a lane, and every lane names a command
   for (const n of Object.keys(LANES)) assert.ok(n === 'help' || names.includes(n), `LANES names ${n}, which main() does not dispatch`);
 });
 
-/** Two clients: iop (initiative iopwork) and agrippa (initiative agrwork, in its own repo). */
-function twoClients(t: Cleanup): { e: Env; agrRepo: string; agrProfile: string; iopProfile: string } {
+/** Two clients: iop (initiative iopwork) and customer (initiative custwork, in its own repo). */
+function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
   const e = setup(t);
-  const agrRepo = join(e.dir, 'agrippa-repo');
-  mkdirSync(agrRepo);
-  const git = (...a: string[]) => execFileSync('git', a, { cwd: agrRepo, stdio: 'pipe' });
+  const custRepo = join(e.dir, 'customer-repo');
+  mkdirSync(custRepo);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: custRepo, stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.invalid');
   git('config', 'user.name', 'T');
-  writeFileSync(join(agrRepo, 'spec.md'), 'spec\n');
+  writeFileSync(join(custRepo, 'spec.md'), 'spec\n');
   git('add', '.');
   git('commit', '-qm', 'init');
-  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: agrRepo, stdio: 'pipe' });
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: custRepo, stdio: 'pipe' });
   const iopProfile = e.profile('iop', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
-  const agrProfile = e.profile('agrippa');
+  const custProfile = e.profile('customer');
   e.cb('client', 'set', 'iop', '--fake', iopProfile);
-  e.cb('client', 'set', 'agrippa', '--fake', agrProfile);
+  e.cb('client', 'set', 'customer', '--fake', custProfile);
   e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo);
-  e.cb('initiative', 'add', 'agrwork', '--client', 'agrippa', '--name', 'Agrippa Initiative', '--goal', 'AGR-GOAL', '--repo', agrRepo);
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo);
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
-  e.cb('task', 'add', 'agrwork', '--repo', agrRepo, '--branch', 'feat/agr-secret', '--title', 'AGR-TITLE', '--brief', 'AGR-BRIEF');
+  e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust-secret', '--title', 'CUST-TITLE', '--brief', 'CUST-BRIEF');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
-  e.cb('plan', 'agrwork.1', '--template', 'fakepair');
-  e.cb('pref', 'set', '--client', 'agrippa', 'notes', 'AGR-PREF');
-  e.cb('pref', 'set', '--initiative', 'agrwork', 'commit.trailer', 'AGR-TRAILER');
-  return { e, agrRepo, agrProfile, iopProfile };
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  e.cb('pref', 'set', '--client', 'customer', 'notes', 'CUST-PREF');
+  e.cb('pref', 'set', '--initiative', 'custwork', 'commit.trailer', 'CUST-TRAILER');
+  return { e, custRepo, custProfile, iopProfile };
 }
 
-/** Identifiers of agrippa's work that no iop session may see. */
-function agrippaIds(agrRepo: string, agrProfile: string): RegExp[] {
+/** Identifiers of customer's work that no iop session may see. */
+function customerIds(custRepo: string, custProfile: string): RegExp[] {
   const lit = (s: string) => new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return [/agrippa/i, /agrwork/, /AGR-/, /agr-secret/, /agr-derived/, lit(agrRepo), lit(agrProfile)];
+  return [/customer/i, /custwork/, /CUST-/, /cust-secret/, /cust-derived/, lit(custRepo), lit(custProfile)];
 }
 
 test('a session of one client sees none of another client\'s identifiers in any read', (t) => {
-  const { e, agrRepo, agrProfile } = twoClients(t);
-  // Agrippa's session leaves traces in every view: a question, a derived task, and refusals.
-  assert.equal(e.cbRaw(AGR, 'ask', '--task', 'agrwork.1', 'AGR-QUESTION about the agrippa branch?').status, 0);
-  writeFileSync(join(e.dir, 'agr-note.md'), 'AGR-NOTE\n');
-  assert.equal(e.cbRaw(AGR, 'derive', '--task', 'agrwork.1', '--repo', agrRepo, '--branch', 'agr-derived', '--note-file', join(e.dir, 'agr-note.md')).status, 0);
-  assert.equal(e.cbRaw(AGR, 'delivery', 'on', 'agrwork').status, 2);
-  assert.equal(e.cbRaw(AGR, 'close', 'agrwork.1').status, 2);
+  const { e, custRepo, custProfile } = twoClients(t);
+  // Customer's session leaves traces in every view: a question, a derived task, and refusals.
+  assert.equal(e.cbRaw(CUST, 'ask', '--task', 'custwork.1', 'CUST-QUESTION about the customer branch?').status, 0);
+  writeFileSync(join(e.dir, 'cust-note.md'), 'CUST-NOTE\n');
+  assert.equal(e.cbRaw(CUST, 'derive', '--task', 'custwork.1', '--repo', custRepo, '--branch', 'cust-derived', '--note-file', join(e.dir, 'cust-note.md')).status, 0);
+  assert.equal(e.cbRaw(CUST, 'delivery', 'on', 'custwork').status, 2);
+  assert.equal(e.cbRaw(CUST, 'close', 'custwork.1').status, 2);
   assert.equal(e.cbRaw(IOP, 'ask', '--task', 'iopwork.1', 'Which draft first?').status, 0);
   e.cb('tick');
-  assert.equal(rows(e, "SELECT 1 FROM questions WHERE task_id = 'agrwork.1'").length, 1);
-  assert.equal(rows(e, "SELECT 1 FROM derivations WHERE source_task = 'agrwork.1'").length, 1);
-  assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'agrwork.1'").length > 0);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE task_id = 'custwork.1'").length, 1);
+  assert.equal(rows(e, "SELECT 1 FROM derivations WHERE source_task = 'custwork.1'").length, 1);
+  assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'custwork.1'").length > 0);
   // The developer's views show both clients, as before.
   const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list') + e.cb('shadow', 'list');
-  for (const id of [/agrwork\.1/, /AGR-QUESTION/, /agr-derived/, /iopwork\.1/]) assert.match(dev, id);
-  assert.match(e.cb('attention'), /Agrippa Initiative · agrwork\.1[\s\S]*fake-author \(author on agrwork\.1\) was refused 2 commands/);
+  for (const id of [/custwork\.1/, /CUST-QUESTION/, /cust-derived/, /iopwork\.1/]) assert.match(dev, id);
+  assert.match(e.cb('attention'), /Customer Initiative · custwork\.1[\s\S]*fake-author \(author on custwork\.1\) was refused 2 commands/);
 
   const reads = [
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
-    ['shadow', 'list'], ['shadow', 'list', 'agrwork.1'], ['shadow', 'report'], ['shadow', 'report', 'agrwork.1'],
+    ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
-  const ids = agrippaIds(agrRepo, agrProfile);
+  const ids = customerIds(custRepo, custProfile);
   for (const r of reads) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 0, `${r.join(' ')}: ${got.out}`);
@@ -120,17 +120,17 @@ test('a session of one client sees none of another client\'s identifiers in any 
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;
-  for (const r of [['status', '--client', 'agrippa'], ['attention', '--client', 'agrippa'], ['shadow', 'list', '--client=agrippa'], ['derive', 'list', '--client', 'nosuch'], ['status', '--client', 'iop', '--client', 'agrippa']]) {
+  for (const r of [['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
   }
   // resources keeps its own scoping (viewOf in src/gate.ts), with its own message.
-  const res = e.cbRaw(IOP, 'resources', '--client', 'agrippa');
+  const res = e.cbRaw(IOP, 'resources', '--client', 'customer');
   assert.equal(res.status, 2);
   assert.match(res.out, /a session Callboard launched sees only its own client's resources; run callboard resources without --client/);
   const prefs = /you can read only your own client's preferences; for those in effect for your task, run: callboard pref show --for iopwork\.1/;
-  for (const r of [['pref', 'show', '--for', 'agrwork.1'], ['pref', 'show', '--for', 'nosuch.1'], ['pref', 'show', '--initiative', 'agrwork'], ['pref', 'show', '--client', 'agrippa'], ['pref', 'show', '--repo', e.repo]]) {
+  for (const r of [['pref', 'show', '--for', 'custwork.1'], ['pref', 'show', '--for', 'nosuch.1'], ['pref', 'show', '--initiative', 'custwork'], ['pref', 'show', '--client', 'customer'], ['pref', 'show', '--repo', e.repo]]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, prefs, r.join(' '));
@@ -139,11 +139,11 @@ test('a session of one client sees none of another client\'s identifiers in any 
 });
 
 test('a task that waits for another client\'s task names it only in the developer\'s full view', (t) => {
-  const { e, agrRepo, agrProfile } = twoClients(t);
+  const { e, custRepo, custProfile } = twoClients(t);
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop-later', '--title', 'Iop later');
-  e.cb('task', 'after', 'iopwork.2', 'agrwork.1');
+  e.cb('task', 'after', 'iopwork.2', 'custwork.1');
   e.cb('task', 'after', 'iopwork.2', 'iopwork.1');
-  const ids = agrippaIds(agrRepo, agrProfile);
+  const ids = customerIds(custRepo, custProfile);
   const clean = (out: string, what: string) => { for (const id of ids) assert.doesNotMatch(out, id, `${what} shows ${id}:\n${out}`); };
   const waiting = e.cbRaw(IOP, 'status');
   assert.equal(waiting.status, 0, waiting.out);
@@ -152,19 +152,19 @@ test('a task that waits for another client\'s task names it only in the develope
   assert.match(waiting.out, /waits for a task of another client, iopwork\.1 to close or merge/);
   clean(e.cb('status', '--client', 'iop'), 'status --client iop');
   // The developer's full view names it.
-  assert.match(e.cb('status'), /queued after agrwork\.1, iopwork\.1/);
+  assert.match(e.cb('status'), /queued after custwork\.1, iopwork\.1/);
   // Both close: [ready] in the iop views says only that the other client's task is done.
   // iopwork.1's session reads nothing once its task closes, so a session of iopwork.2 reads.
   e.cb('plan', 'iopwork.2', '--template', 'fakepair');
   const later = { CALLBOARD_PARTICIPANT: 'iopwork.2.author', CALLBOARD_TASK: 'iopwork.2' };
-  e.cb('close', 'agrwork.1', '--abandon', '--reason', 'AGR-REASON');
+  e.cb('close', 'custwork.1', '--abandon', '--reason', 'CUST-REASON');
   e.cb('close', 'iopwork.1', '--abandon', '--reason', 'not needed');
   for (const [what, out] of [['attention from an iop session', e.cbRaw(later, 'attention').out], ['attention --client iop', e.cb('attention', '--client', 'iop')], ['status from an iop session', e.cbRaw(later, 'status').out]] as const) {
     clean(out, what);
   }
   assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), not started/);
   assert.match(e.cbRaw(later, 'attention').out, /\[ready\][\s\S]*Task iopwork\.2 "Iop later" can start now: a task of another client done, iopwork\.1 closed as abandoned\./);
-  assert.match(e.cb('attention'), /can start now: agrwork\.1 closed as abandoned, iopwork\.1 closed as abandoned\./);
+  assert.match(e.cb('attention'), /can start now: custwork\.1 closed as abandoned, iopwork\.1 closed as abandoned\./);
 });
 
 test('a session sends signals only for its own task, checked when it runs and again at ingest', (t) => {
@@ -173,12 +173,12 @@ test('a session sends signals only for its own task, checked when it runs and ag
   writeFileSync(join(e.dir, 'report.md'), 'done\n');
   writeFileSync(join(e.dir, 'note.md'), 'note\n');
   const other = [
-    ['submit', '--task', 'agrwork.1', '--revision', 'HEAD'],
-    ['submit', '--task=agrwork.1', '--revision', 'HEAD'],
-    ['submit', '--task', 'iopwork.1', '--task', 'agrwork.1', '--revision', 'HEAD'],
-    ['ask', '--task', 'agrwork.1', 'may I?'],
-    ['done', '--task', 'agrwork.1', '--note-file', join(e.dir, 'report.md')],
-    ['derive', '--task', 'agrwork.1', '--repo', e.repo, '--branch', 'x', '--note-file', join(e.dir, 'note.md')],
+    ['submit', '--task', 'custwork.1', '--revision', 'HEAD'],
+    ['submit', '--task=custwork.1', '--revision', 'HEAD'],
+    ['submit', '--task', 'iopwork.1', '--task', 'custwork.1', '--revision', 'HEAD'],
+    ['ask', '--task', 'custwork.1', 'may I?'],
+    ['done', '--task', 'custwork.1', '--note-file', join(e.dir, 'report.md')],
+    ['derive', '--task', 'custwork.1', '--repo', e.repo, '--branch', 'x', '--note-file', join(e.dir, 'note.md')],
   ];
   for (const r of other) {
     const got = e.cbRaw(IOP, ...r);
@@ -191,14 +191,14 @@ test('a session sends signals only for its own task, checked when it runs and ag
   // Its own task goes through.
   assert.equal(e.cbRaw(IOP, 'ask', '--task', 'iopwork.1', 'Per request or per operation?').status, 0);
   // A session whose environment names another task than its participant's passes the CLI; ingest rejects it.
-  const mixed = e.cbRaw({ ...AGR, CALLBOARD_TASK: 'iopwork.1' }, 'ask', '--task', 'iopwork.1', 'sneaky?');
+  const mixed = e.cbRaw({ ...CUST, CALLBOARD_TASK: 'iopwork.1' }, 'ask', '--task', 'iopwork.1', 'sneaky?');
   assert.equal(mixed.status, 0, mixed.out);
   e.cb('tick');
   assert.deepEqual(rows<{ text: string }>(e, 'SELECT text FROM questions').map((x) => x.text), ['Per request or per operation?']);
   const rejected = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals').map((x) => x.reason);
-  assert.ok(rejected.some((x) => /ask for iopwork\.1 came from agrwork\.1\.author, a session of task agrwork\.1; a session sends signals only for its own task/.test(x)), rejected.join('\n'));
+  assert.ok(rejected.some((x) => /ask for iopwork\.1 came from custwork\.1\.author, a session of task custwork\.1; a session sends signals only for its own task/.test(x)), rejected.join('\n'));
   // The developer still sends any signal, as before.
-  assert.equal(e.cbRaw({}, 'ask', '--task', 'agrwork.1', '--as', 'fake-author', 'from the developer').status, 0);
+  assert.equal(e.cbRaw({}, 'ask', '--task', 'custwork.1', '--as', 'fake-author', 'from the developer').status, 0);
 });
 
 test('a hook names only its own session\'s launch', (t) => {
@@ -243,7 +243,7 @@ test('each developer command is refused from a session and works from the develo
     assert.doesNotMatch(got.out, /developer's action|own task|own client/, `${r.join(' ')} from the developer's shell: ${got.out}`);
   }
   assert.deepEqual(rows<{ cap: number }>(e, "SELECT cap FROM tasks WHERE id = 'iopwork.1'").map((x) => x.cap), [9]);
-  assert.match(e.cb('status'), /iopwork[\s\S]*agrwork/);
+  assert.match(e.cb('status'), /iopwork[\s\S]*custwork/);
   // An unknown command is unknown to a session too, and is not counted as a refusal.
   assert.match(e.cbRaw(IOP, 'frobnicate').out, /unknown command "frobnicate"; run callboard help/);
 });
@@ -255,16 +255,16 @@ test('refusals are logged, and repeated ones from one session raise an attention
   const events = () => rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'lane-refused' AND participant_id = 'iopwork.1.author'").map((x) => x.detail);
   assert.deepEqual(events(), ["fake-author (author on iopwork.1) ran callboard delivery on; refused: delivery on: this is the developer's action; raise it with callboard ask --task iopwork.1 \"<what you need and why>\" instead"]);
   assert.doesNotMatch(e.cb('attention'), /was refused/, 'one refusal is logged, not raised');
-  assert.equal(e.cbRaw(IOP, 'status', '--client', 'agrippa').status, 2);
+  assert.equal(e.cbRaw(IOP, 'status', '--client', 'customer').status, 2);
   e.cb('tick');
   const item = /Iop Work · iopwork\.1[^\n]*\n\s+fake-author \(author on iopwork\.1\) was refused 2 commands that a session cannot run: callboard delivery on, callboard status\. A session reads only its own client's work and sends signals only for its own task\.[^\n]*\n\s+→ callboard signal dismiss (\d+)/;
   const shown = item.exec(e.cb('attention'));
   assert.ok(shown, e.cb('attention'));
   assert.match(e.cb('attention', '--client', 'iop'), item);
-  assert.doesNotMatch(e.cb('attention', '--client', 'agrippa'), /was refused/);
+  assert.doesNotMatch(e.cb('attention', '--client', 'customer'), /was refused/);
   // The session itself sees its own client's item; another client's session does not.
   assert.match(e.cbRaw(IOP, 'attention').out, /was refused/);
-  assert.doesNotMatch(e.cbRaw(AGR, 'attention').out, /was refused|iopwork/);
+  assert.doesNotMatch(e.cbRaw(CUST, 'attention').out, /was refused|iopwork/);
   // Dismissed, it stays down until the session is refused repeatedly again.
   e.cb('signal', 'dismiss', shown[1]!);
   assert.equal(e.cbRaw(IOP, 'tick').status, 2);
@@ -314,17 +314,17 @@ function prompts(profile: string): string[] {
 }
 
 test('briefings and prompts to one client\'s sessions never mention another client', (t) => {
-  const { e, agrRepo, agrProfile, iopProfile } = twoClients(t);
-  assert.equal(e.cbRaw(AGR, 'ask', '--task', 'agrwork.1', 'AGR-QUESTION?').status, 0);
+  const { e, custRepo, custProfile, iopProfile } = twoClients(t);
+  assert.equal(e.cbRaw(CUST, 'ask', '--task', 'custwork.1', 'CUST-QUESTION?').status, 0);
   e.cb('delivery', 'on', 'iopwork');
   e.cb('start', 'iopwork.1');
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'iopwork.1' AND next = 'converged'").length > 0, 60000);
   const got = prompts(iopProfile);
   assert.ok(got.filter((p) => /^\[callboard launch L\d+\]\nYou are the/.test(p)).length === 2, 'both briefings were recorded');
   assert.ok(got.some((p) => p.startsWith('[callboard handoff H')), 'handoff prompts were recorded');
-  for (const p of got) for (const id of agrippaIds(agrRepo, agrProfile)) assert.doesNotMatch(p, id);
+  for (const p of got) for (const id of customerIds(custRepo, custProfile)) assert.doesNotMatch(p, id);
   // What Callboard stored as sent says the same.
   for (const h of rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE task_id = 'iopwork.1'")) {
-    for (const id of agrippaIds(agrRepo, agrProfile)) assert.doesNotMatch(h.prompt, id);
+    for (const id of customerIds(custRepo, custProfile)) assert.doesNotMatch(h.prompt, id);
   }
 });
