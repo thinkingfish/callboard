@@ -84,7 +84,15 @@ launched (callboard.23).
   body; version 2 is saved; and the author's session shows
   `Answer: open it. Use the body at <home>/documents/Q1/v2-developer.md exactly`,
   which the console's screen mirror also returns.
-- Run: `npm run check` passed (100 unit and 65 end-to-end tests).
+- Review round 1 (codex-reviewer) found three defects, each now covered
+  by a test: a conversation zoomed with `o` was never polled; two
+  questions with the same body shared one rendered element, so one pane
+  went blank (the page tests' DOM stand-in now moves a node on append,
+  as a browser does); and an unchanged approval did not tell the author
+  which copy was approved. `test/documents.test.ts` now follows that
+  case through the generated answer handoff.
+- Run: `npm run check` passed before review (100 unit and 65 end-to-end
+  tests) and after the round-1 fixes (102 unit and 65 end-to-end).
 - Run: headless Chromium against a scratch Callboard home showed the
   rendered body, the dialog, the diff, and the drafts restored from
   `localStorage` after Esc. With fifteen attention items the body's pane
@@ -114,8 +122,11 @@ launched (callboard.23).
   resolves, and is dropped when the developer leaves attention or the
   task's stage changes from what it was once the answer was recorded.
 - The author's briefing gains the PR-body approval steps and the
-  customer-name check; the answer prompt of a PR-body question repeats
-  what an approval and a comment mean.
+  customer-name check. The answer prompt of a PR-body question names
+  Callboard's copy of the body the developer answered about (their
+  version, or version 1 when they approved it unchanged), because the
+  author's file may have changed after it asked; review round 1 found
+  that an unchanged approval named no copy at all.
 
 ## Outcome
 

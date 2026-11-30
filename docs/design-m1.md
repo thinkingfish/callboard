@@ -1121,10 +1121,13 @@ empty file, and one over 64 KiB.
   The pane stays until the developer leaves the attention view or the
   task's stage changes from what it was once the answer was recorded.
 - *The author's side.* The author's briefing says how to ask for the
-  approval and what an answer means, and the answer prompt for a
-  PR-body question repeats it: use the developer's version exactly when
-  the answer names one, otherwise revise and ask again; before pushing,
-  grep the body, the diff, and the commit messages for a customer's
+  approval and what an answer means. The answer prompt for a PR-body
+  question names Callboard's copy of the body the developer answered
+  about: their version when they edited it, otherwise version 1. The
+  author's own file may have changed since it asked, so an approval
+  means opening the PR with that copy's text exactly, and a comment
+  means revising from it and asking again. Before pushing, the author
+  greps the body, the diff, and the commit messages for a customer's
   name.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
   multi-line text box with an optional diff against an original and a

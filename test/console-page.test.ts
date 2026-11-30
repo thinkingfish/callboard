@@ -25,6 +25,8 @@ class El extends Node {
   append(...kids: unknown[]): void {
     for (const k of kids) {
       if (!(k instanceof El)) continue;
+      // As in a browser, a node has one parent: appending it elsewhere moves it.
+      if (k.parent) k.parent.children.splice(k.parent.children.indexOf(k), 1);
       k.parent = this;
       this.children.push(k);
       // A pane body's content is what it was drawn with; a redraw draws a new body.
@@ -97,25 +99,29 @@ interface Page {
   doc: El;
   panes: () => El[];
   byId: (id: string) => El;
+  /** URLs the page fetched. */
+  fetched: string[];
 }
 
 /** Loads the page script; actions are captured instead of posted, and answered by reply. */
-function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output?: string; error?: string } } = {}): Page {
+function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output?: string; error?: string }; visible?: boolean } = {}): Page {
   El.content = {};
   const html = readFileSync(PAGE_PATH, 'utf8');
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
   const byId: Record<string, El> = {};
+  const fetched: string[] = [];
   const doc = new El();
   const selection: Page['selection'] = { isCollapsed: true, anchorNode: null, focusNode: null };
   const document = {
     getSelection: () => selection,
     getElementById: (id: string) => (byId[id] ??= new El()), createElement: (tag: string) => Object.assign(new El(), { tagName: tag.toUpperCase() }),
     createTextNode: (t: string) => Object.assign(new El(), { tagName: '#text', textContent: String(t) }),
-    querySelector: () => null, querySelectorAll: () => [], addEventListener: (t: string, fn: (e: unknown) => void) => doc.addEventListener(t, fn), activeElement: null, visibilityState: 'hidden',
+    querySelector: () => null, querySelectorAll: () => [], addEventListener: (t: string, fn: (e: unknown) => void) => doc.addEventListener(t, fn), activeElement: null, visibilityState: o.visible ? 'visible' : 'hidden',
   };
   const ctx = vm.createContext({
     document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: '' },
-    setInterval: () => 0, EventSource: class {}, fetch: () => Promise.reject(new Error('no network in tests')), console,
+    setInterval: () => 0, EventSource: class {}, console,
+    fetch: (url: string) => { fetched.push(String(url)); return Promise.reject(new Error('no network in tests')); },
   });
   // Browser storage, which the page must manage without: a store, one that throws, or none.
   if (o.storage === 'throws') {
@@ -129,7 +135,7 @@ function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
   vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), sent, selection, doc, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
+  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -404,6 +410,13 @@ test("a PR-body question's pane shows its summary, its task, the path as a detai
   assert.deepEqual(md.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['What', 'Why']);
 });
 
+test('two questions with the same body each show it', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [prItem(7, 'pr-body'), prItem(9, 'pr-body')] })}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((pane) => pane.all().filter((e) => e.className === 'md').length), [1, 1]);
+  assert.deepEqual(p.panes().map((pane) => pane.all().filter((e) => e.tagName === 'H2').length), [2, 2]);
+});
+
 test('a opens the dialog; Approve answers "open it", and with your edits sends your body', async () => {
   const p = withQuestions();
   p.run("key('a');");
@@ -542,6 +555,15 @@ test("after you answer, the pane becomes the asker's session until you leave att
   // The task moves to another stage: the pane goes.
   p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'agent review: 3 round(s), 2 by the reviewer' }, BOARD.tasks[1]] })});`);
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'att:decision:Q8']);
+
+  // Zoomed to that pane alone, its screen is still read.
+  const p3 = withQuestions({ visible: true });
+  p3.run("key('a');");
+  button(p3, 'Approve')!.fire('click');
+  await settle();
+  p3.fetched.length = 0;
+  p3.run("key('o'); pollScreens();");
+  assert.deepEqual(p3.fetched, ['/api/screen?participant=demo.1.author']);
 
   // Leaving the attention view ends it too.
   const p2 = withQuestions();

@@ -156,14 +156,35 @@ test("the author's briefing asks for approval with --kind pr-body; the answer pr
   const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [] };
   const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
   assert.match(b, /callboard ask --task demo\.1 --kind pr-body --file <path> "PR body ready for feat\/x: /);
-  assert.match(b, /names a file with the developer's version of the body, open the PR with that file's text exactly/);
+  assert.match(b, /open the PR with that file's text exactly, without changes, even if your own file changed since you asked/);
   assert.match(b, /grep the PR body, the diff, and the commit messages for any customer's name/);
   assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /--kind pr-body/);
-  const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body' });
+  const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body', body: '/h/v2-developer.md' });
   assert.match(a, /^\[callboard handoff H9\]\n/);
-  assert.match(a, /use that file's text exactly, without changes/);
+  assert.match(a, /open the PR with the text of \/h\/v2-developer\.md exactly, without changes/);
   assert.match(a, /grep the PR body, the diff, and the commit messages/);
   assert.match(answerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'a' }), /Continue the work that was waiting on this answer\.$/);
+});
+
+test("approving the copy unchanged tells the author to use Callboard's copy, not its file, which changed since", (t) => {
+  const e = init(t);
+  e.cb('assign', 'demo.1', '--role', 'author', '--agent', 'fake-author', '--harness', 'fake', '--profile', e.profile('acme'));
+  const file = join(e.dir, 'pr.md');
+  writeFileSync(file, BODY);
+  e.cb('ask', '--task', 'demo.1', '--as', 'fake-author', '--kind', 'pr-body', '--file', file, 'PR body ready');
+  e.cb('tick');
+  writeFileSync(file, 'the author kept editing\n');
+  const [v1] = docs(e, 1);
+  e.cb('answer', 'Q1', '--approve');
+  assert.equal(answer(e, 1).answer, 'open it');
+  // Callboard writes the answer's prompt when it delivers; the session is never started, so nothing is sent.
+  e.cb('delivery', 'on', 'demo');
+  e.cb('tick');
+  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'");
+  assert.ok(h, 'the answer handoff');
+  assert.match(h!.prompt, /Answer: open it\n/);
+  assert.ok(h!.prompt.includes(`The body the developer answered about is Callboard's copy at ${v1!.path}; your own file may differ from it.`), h!.prompt);
+  assert.ok(h!.prompt.includes(`open the PR with the text of ${v1!.path} exactly, without changes`));
 });
 
 test('the line diff and the answer text', () => {

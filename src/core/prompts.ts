@@ -35,8 +35,8 @@ const PR_BODY = (t: TaskCtx) =>
   `When the review converges, ask the developer to approve the PR body before you open the PR. Write the body to a file and run:\n` +
   `  callboard ask --task ${t.taskId} --kind pr-body --file <path> "PR body ready for ${t.branch}: <one line on the change>"\n` +
   `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
-  `An answer that starts with "open it" approves the body. When it names a file with the developer's version of the body, open the PR with that file's text exactly, without changes. ` +
-  `Any other answer is a comment: revise the body as it says, starting from the developer's version when it names one, and ask again the same way.\n` +
+  `An answer that starts with "open it" approves the body. Callboard's answer names the file that holds the approved body, which is the developer's version when they edited it: open the PR with that file's text exactly, without changes, even if your own file changed since you asked. ` +
+  `Any other answer is a comment: revise the body as it says, starting from the file the answer names, and ask again the same way.\n` +
   `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.\n`;
 
 /** Reports above this size are refused, by the done command and again when Callboard ingests the signal. */
@@ -210,16 +210,23 @@ export function findingsPrompt(
   );
 }
 
-export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null }): string {
+/**
+ * body: for a PR-body question, Callboard's copy of the body the developer
+ * answered about: their edited version when they changed it, otherwise the
+ * copy kept when the question was raised. The asker's own file may have
+ * changed since, so the PR uses this one.
+ */
+export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
     (a.kind === 'pr-body'
-      ? `This question asked the developer to approve a PR body. An answer that starts with "open it" approves it: open the PR with the approved body, ` +
-        `and when the answer names the developer's version of the body, use that file's text exactly, without changes. ` +
-        `Any other answer is a comment: revise the body as it says and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
+      ? `This question asked the developer to approve a PR body. ` +
+        (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
+        `An answer that starts with "open it" approves it: open the PR with ${a.body ? `the text of ${a.body}` : 'the approved body'} exactly, without changes. ` +
+        `Any other answer is a comment: revise the body as it says${a.body ? `, starting from ${a.body}` : ''}, and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
         `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.`
       : `Continue the work that was waiting on this answer.`)
   );

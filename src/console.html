@@ -496,15 +496,10 @@ const MD = (() => {
     return out;
   }
 
-  // The same document draws the same way on every board update: keep the last few.
-  const cache = new Map();
+  // Each call builds new elements: one element can sit in only one pane, so
+  // two questions with the same body each need their own.
   function render(text) {
-    const src = String(text || '');
-    if (cache.has(src)) return cache.get(src);
-    const el = h('div', { class: 'md' }, blocks(src.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0));
-    cache.set(src, el);
-    if (cache.size > 8) cache.delete(cache.keys().next().value);
-    return el;
+    return h('div', { class: 'md' }, blocks(String(text || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0));
   }
   return { render };
 })();
@@ -1561,7 +1556,8 @@ function pollScreens() {
   let ids = [];
   if (S.mode === 'attention') {
     // The sessions shown where you answered a question.
-    ids = panesNow().filter((p) => p.convo && p.session && p.session.canType && (!S.only || p === panesNow()[S.focus])).map((p) => p.session.id);
+    // Pane objects are built anew on each call, so compare places, not objects.
+    ids = panesNow().filter((p, i) => p.convo && p.session && p.session.canType && (!S.only || i === S.focus)).map((p) => p.session.id);
   } else if (S.level === 2) {
     const t = task(S.task);
     if (!t) return;
