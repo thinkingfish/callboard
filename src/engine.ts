@@ -842,6 +842,18 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   if (existing) {
+    // The prediction moved away and came back (the developer lowered the cap
+    // and raised it again, or changed a verdict back), so deliverPending
+    // cancelled it as superseded. It was pending when cancelled, never sent,
+    // so it goes back to pending and is still delivered at most once.
+    if (existing.status === 'cancelled' && existing.hold_reason?.startsWith('superseded:')) {
+      const target = q.participant(c.db, existing.to_participant)!;
+      const hold = p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null;
+      run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, commit_sha = ?, prompt = ? WHERE id = ?",
+        hold, p.submission?.commit ?? p.round?.commit ?? null, composePrompt(c, task, p, target, existing.id, rounds), existing.id);
+      logEvent(c.db, 'handoff-revived', `H${existing.id} is pending again: its turn (${p.trigger}) is current again`, { task: task.id, participant: target.id });
+      return;
+    }
     // The submission it was held for has arrived: carry its commit and inputs.
     if (existing.status === 'pending' && existing.hold_reason === NEEDS_SUBMISSION && p.submission) {
       const target = q.participant(c.db, existing.to_participant)!;

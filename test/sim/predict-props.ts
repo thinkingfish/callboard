@@ -135,8 +135,9 @@ function reviewState(input: PredictInput): { accepted: Set<number>; unconverged:
  * The events after which a superseded trigger may come back: the
  * developer's own decisions. "start review:findings cap-1 cap+1" and
  * "start review:none verdict:findings verdict:converged verdict:findings"
- * bring round:1 back; the engine finds its handoff cancelled and prompts
- * nobody. Recorded in docs/journal/2026-11-29-sim-core.md.
+ * bring round:1 back. The engine then puts the cancelled, never-sent
+ * handoff back to pending (ensureHandoff; test/handoff-revive.test.ts).
+ * Before that fix, nobody was prompted.
  */
 const DEVELOPER_RETURNS = new Set<Ev['kind']>(['cap', 'verdict']);
 
@@ -240,7 +241,7 @@ export const PROPERTIES: readonly Property[] = [
   },
   {
     name: 'trigger-single-use',
-    why: 'The engine makes one handoff per trigger and cancels a pending one the prediction moved away from (except while a question pauses it); a trigger that comes back after that finds its handoff cancelled, and nobody is prompted.',
+    why: 'A trigger names one event to answer: once the prediction moves away from it (except while a question pauses it), only a developer reversing a decision brings it back, and the engine then revives its unsent handoff.',
     check: ({ node, preds, p }) => {
       const k = trigger(p);
       if (!k) return null;
