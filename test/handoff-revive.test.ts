@@ -1,9 +1,10 @@
-// A turn whose pending handoff was cancelled when the prediction moved away
-// can become current again after a developer's decision: the cap lowered and
-// raised again, or a verdict changed and changed back. The pure-core
-// enumeration (test/sim-predict.test.ts, trigger-single-use) found both.
-// The handoff was never sent, so it goes back to pending; it is still
-// delivered at most once.
+// A handoff cancelled when the prediction moved away from its trigger can be
+// current again after a developer's decision: the cap lowered and raised
+// again, or a verdict changed and changed back. The pure-core enumeration
+// (test/sim-predict.test.ts, trigger-single-use) found both for review
+// turns; review found the same for the follow-up after convergence. The
+// handoff was never sent, so it goes back to pending; it is still delivered
+// at most once, and a handoff that was sent stays sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -100,4 +101,33 @@ test('changing a verdict and changing it back puts the cancelled handoff back to
   verdict('findings');
   tick(c);
   assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'round:1', status: 'pending' }, { id: 2, trigger_key: 'converged:1', status: 'cancelled' }]);
+});
+
+test('changing a verdict to converged, away, and back puts the cancelled convergence follow-up back to pending', (t) => {
+  const { c, note } = world(t);
+  note('-m', 'Looks fine, I think.');
+  tick(c);
+  const verdict = (v: string) => run(c.db, "INSERT OR REPLACE INTO verdict_overrides (task_id, n, verdict, at) VALUES ('demo.1', 1, ?, '2026-01-01T00:00:01Z')", v);
+  verdict('converged');
+  tick(c);
+  assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'converged:1', status: 'pending' }]);
+  verdict('findings');
+  tick(c);
+  assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'converged:1', status: 'cancelled' }, { id: 2, trigger_key: 'round:1', status: 'pending' }]);
+  verdict('converged');
+  tick(c);
+  assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'converged:1', status: 'pending' }, { id: 2, trigger_key: 'round:1', status: 'cancelled' }]);
+});
+
+test('a handoff that was sent is never put back to pending', (t) => {
+  const { c, note } = world(t);
+  note('--verdict', 'findings', '-m', 'Findings\n\n1. a.txt:1 bad');
+  tick(c);
+  // As if delivered: sent, then the prediction moves away and comes back.
+  run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = '2026-01-01T00:00:02Z' WHERE id = 1");
+  run(c.db, "UPDATE tasks SET cap = 1 WHERE id = 'demo.1'");
+  tick(c);
+  run(c.db, "UPDATE tasks SET cap = 2 WHERE id = 'demo.1'");
+  tick(c);
+  assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'round:1', status: 'sent' }]);
 });

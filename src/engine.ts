@@ -837,21 +837,35 @@ function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | 
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
 
+/**
+ * A handoff deliverPending cancelled because the prediction moved away from
+ * its trigger. Only a pending handoff is cancelled that way, so it was never
+ * sent.
+ */
+function superseded(h: HandoffRow): boolean {
+  return h.status === 'cancelled' && !!h.hold_reason?.startsWith('superseded:');
+}
+
+/**
+ * Puts a superseded handoff back to pending when its trigger is current
+ * again: the developer lowered the cap and raised it again, or changed a
+ * verdict and changed it back. It was never sent, so it is still delivered
+ * at most once. Its prompt is composed anew, under its own id.
+ */
+function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commit: string | null, prompt: string): void {
+  run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, commit_sha = ?, prompt = ? WHERE id = ?", hold, commit, prompt, h.id);
+  logEvent(c.db, 'handoff-revived', `H${h.id} is pending again: ${h.trigger_key} is current again`, { task: task.id, participant: h.to_participant });
+}
+
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   if (existing) {
-    // The prediction moved away and came back (the developer lowered the cap
-    // and raised it again, or changed a verdict back), so deliverPending
-    // cancelled it as superseded. It was pending when cancelled, never sent,
-    // so it goes back to pending and is still delivered at most once.
-    if (existing.status === 'cancelled' && existing.hold_reason?.startsWith('superseded:')) {
+    if (superseded(existing)) {
       const target = q.participant(c.db, existing.to_participant)!;
-      const hold = p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null;
-      run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, commit_sha = ?, prompt = ? WHERE id = ?",
-        hold, p.submission?.commit ?? p.round?.commit ?? null, composePrompt(c, task, p, target, existing.id, rounds), existing.id);
-      logEvent(c.db, 'handoff-revived', `H${existing.id} is pending again: its turn (${p.trigger}) is current again`, { task: task.id, participant: target.id });
+      revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null,
+        p.submission?.commit ?? p.round?.commit ?? null, composePrompt(c, task, p, target, existing.id, rounds));
       return;
     }
     // The submission it was held for has arrived: carry its commit and inputs.
@@ -908,7 +922,11 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
 function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
-  if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
+  const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
+  if (existing) {
+    if (superseded(existing)) revive(c, task, existing, null, commit, compose(existing.id));
+    return;
+  }
   tx(c.db, () => {
     // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
     const r = run(c.db,
