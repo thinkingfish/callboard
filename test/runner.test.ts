@@ -1,12 +1,13 @@
 // test/run.ts, the runner behind npm test: a signal sent to its pid alone
 // must stop its test processes before it removes the run's directory and
-// releases its machine-wide slot.
-import { test } from 'node:test';
+// releases its place; and runs start when the machine has room, judged from
+// fake /proc files, not the machine this suite runs on.
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, tempDir } from './helpers.ts';
+import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
 const alive = (pid: number) => {
   try {
@@ -17,29 +18,221 @@ const alive = (pid: number) => {
   }
 };
 
-test('a runner sent SIGTERM stops its tests, then removes its directory and frees its slot', async (t) => {
-  const dir = tempDir(t);
-  const probe = join(dir, 'probe');
+async function until(what: string, ok: () => boolean, ms = 30_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) assert.fail(`timed out waiting until ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
+ * A fake machine of 16 cores and one disk: /proc/stat and /proc/diskstats
+ * counters that advance with the CPU and disk use the test sets, as the
+ * kernel's would, and pressure and available memory files.
+ */
+function machine(t: TestContext, dir: string) {
+  const f = { stat: join(dir, 'stat'), diskstats: join(dir, 'diskstats'), pressure: join(dir, 'pressure'), meminfo: join(dir, 'meminfo') };
+  const use = { cpu: 0.5, disk: 2 };
+  let busy = 0;
+  let total = 0;
+  let io = 0;
+  let last = Date.now();
+  const put = (path: string, text: string) => {
+    writeFileSync(`${path}.new`, text);
+    renameSync(`${path}.new`, path);
+  };
+  const tick = () => {
+    const now = Date.now();
+    const s = (now - last) / 1000;
+    last = now;
+    total += 16 * 100 * s;
+    busy += use.cpu * 100 * s;
+    io += (use.disk / 100) * s * 1000;
+    const idle = Math.round(total) - Math.round(busy);
+    put(f.stat, [`cpu  ${Math.round(busy)} 0 0 ${idle} 0 0 0 0 0 0`, ...Array.from({ length: 16 }, (_, i) => `cpu${i} 0 0 0 0 0 0 0 0 0 0`), ''].join('\n'));
+    put(f.diskstats, ` 259       0 nvme0n1 1 0 0 0 0 0 0 0 0 ${Math.round(io)} 0\n`);
+  };
+  tick();
+  const timer = setInterval(tick, 50);
+  t.after(() => clearInterval(timer));
+  const set = (m: { cpu?: number; disk?: number; pressure?: number; available?: number }) => {
+    if (m.cpu !== undefined) use.cpu = m.cpu;
+    if (m.disk !== undefined) use.disk = m.disk;
+    if (m.pressure !== undefined) put(f.pressure, pressureFile(m.pressure));
+    if (m.available !== undefined) put(f.meminfo, meminfo({ available: m.available }));
+  };
+  set({ pressure: 0, available: 24 });
+  return { set, env: { CALLBOARD_STAT: f.stat, CALLBOARD_DISKSTATS: f.diskstats, CALLBOARD_PRESSURE: f.pressure, CALLBOARD_MEMINFO: f.meminfo } };
+}
+
+interface Runner {
+  child: ChildProcess;
+  exited: Promise<number | null>;
+  stderr: () => string;
+  /** The pid of its test process, once it runs. */
+  testPid: () => number | null;
+  /** Lets its test pass, so the run ends. */
+  release: () => void;
+}
+
+/**
+ * Starts a runner on the fixture that keeps running, with its own temp root,
+ * lock directory, and Callboard home (so no developer preference applies).
+ */
+function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv): Runner {
+  const probe = join(dir, `probe-${name}`);
   mkdirSync(probe);
-  // Its own temp root and its own semaphore, apart from the run this test is part of.
-  const runner = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', 'still-running.ts')], {
-    env: { ...process.env, CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, RUNNER_PROBE: probe }, stdio: 'ignore',
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', 'still-running.ts')], {
+    env: { ...process.env, CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', RUNNER_PROBE: probe, ...env },
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
-  const exited = new Promise<number | null>((ok) => runner.on('exit', (code) => ok(code)));
-  t.after(() => runner.kill('SIGKILL'));
-  const pidFile = join(probe, 'pid');
-  const end = Date.now() + 30_000;
-  while (!existsSync(pidFile) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-  const testPid = Number(readFileSync(pidFile, 'utf8'));
+  let err = '';
+  child.stderr!.on('data', (d: Buffer) => (err += d.toString()));
+  const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  const testPid = () => (existsSync(join(probe, 'pid')) ? Number(readFileSync(join(probe, 'pid'), 'utf8')) || null : null);
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 20_000))]);
+    // A runner killed outright leaves its tests running, in their own process group.
+    const pid = testPid();
+    if (pid && alive(pid)) {
+      try {
+        const pgrp = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ')[2]);
+        process.kill(-pgrp, 'SIGKILL');
+      } catch {
+        process.kill(pid, 'SIGKILL');
+      }
+    }
+  });
+  return { child, exited, stderr: () => err, testPid, release: () => writeFileSync(join(probe, 'release'), '') };
+}
+
+const logLines = (dir: string) => {
+  try {
+    return readFileSync(join(dir, 'callboard-test-runs.log'), 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+test('a runner sent SIGTERM stops its tests, then removes its directory and frees its place', async (t) => {
+  const dir = tempDir(t);
+  const r = runner(t, dir, 'a', machine(t, dir).env);
+  await until('the test runs', () => r.testPid() !== null);
+  const testPid = r.testPid()!;
   assert.ok(alive(testPid), 'the test is running');
   const root = readdirSync(dir).find((n) => n.startsWith('cb-run-'))!;
-  assert.ok(existsSync(join(dir, root, 'cb-test-still-running')));
-  assert.equal(spawnSync('flock', ['-n', join(dir, 'callboard-test-slot-1.lock'), 'true']).status, 1, 'the run holds its slot');
+  assert.ok(existsSync(join(dir, root, 'still-running.stamp')));
+  const lock = join(dir, `callboard-test-run-${r.child.pid}.lock`);
+  assert.equal(spawnSync('flock', ['-n', lock, 'true']).status, 1, 'the run holds its place');
 
-  runner.kill('SIGTERM'); // this pid only, not a terminal's process group
-  assert.equal(await exited, 130);
+  r.child.kill('SIGTERM'); // this pid only, not a terminal's process group
+  assert.equal(await r.exited, 130);
   assert.ok(!alive(testPid), 'the test process was stopped');
-  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((res) => setTimeout(res, 500));
   assert.ok(!existsSync(join(dir, root)), 'the run directory is gone and not recreated');
-  assert.equal(spawnSync('flock', ['-n', join(dir, 'callboard-test-slot-1.lock'), 'true']).status, 0, 'the slot is free');
+  assert.ok(!existsSync(lock), 'its place is freed');
+  assert.doesNotMatch(logLines(dir).join('\n'), / finished /, 'a run that was stopped teaches nothing');
+});
+
+test('two runs started at once on an idle machine both run, and each admission is logged', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  const b = runner(t, dir, 'b', m.env);
+  await until('both tests run', () => a.testPid() !== null && b.testPid() !== null);
+  assert.doesNotMatch(a.stderr() + b.stderr(), /waiting/);
+  const log = logLines(dir);
+  assert.equal(log.length, 2);
+  for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room$/);
+  assert.match(log[1]!, / in-progress=1 /);
+});
+
+test('a run waits while the CPU is busy, says why, and starts when it eases', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  await until('the first test runs', () => a.testPid() !== null);
+  m.set({ cpu: 14 });
+  const b = runner(t, dir, 'b', m.env);
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /^waiting for the machine: CPU 1[34]\.\d of 16 cores busy(, plus 0\.5 for a run started in the last 20 s)? \(this run adds about 0\.5, and starts while the total stays within 12\.8\), 1 run in progress; next check in 0\.2 s$/m);
+  assert.equal(b.testPid(), null, 'it has not started');
+  m.set({ cpu: 2 });
+  await until('the second runs', () => b.testPid() !== null);
+  // The window it was admitted on may straddle the drop.
+  assert.match(b.stderr(), /^admitted after waiting [\d.]+ s: CPU \d+\.\d of 16 cores busy.*, 1 run in progress$/m);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=\\d+\\.\\d/16 .* in-progress=1 .* by=room$`));
+});
+
+test('a run waits while the disk is busy, and starts when it eases', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  await until('the first test runs', () => a.testPid() !== null);
+  m.set({ disk: 95 });
+  const b = runner(t, dir, 'b', m.env);
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /, 1 run in progress, disk nvme0n1 busy (8\d|9\d|100)% of the time.* \(this run adds about 1%, and starts while the total stays within 80%\); next check/);
+  m.set({ disk: 5 });
+  await until('the second runs', () => b.testPid() !== null);
+});
+
+test('a run waits under memory pressure, and starts when it eases', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  await until('the first test runs', () => a.testPid() !== null);
+  m.set({ pressure: 35 });
+  const b = runner(t, dir, 'b', m.env);
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /memory pressure 35% \(a run starts at 20% or less; resources\.max-pressure\)/);
+  m.set({ pressure: 1 });
+  await until('the second runs', () => b.testPid() !== null);
+});
+
+test('a run starts when no other is in progress, however busy the machine', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  m.set({ cpu: 16, disk: 100, pressure: 80, available: 1 });
+  const a = runner(t, dir, 'a', m.env);
+  await until('the test runs', () => a.testPid() !== null);
+  assert.match(logLines(dir)[0]!, / cpu=1[56]\.\d\/16 .* in-progress=0 .* by=alone$/);
+});
+
+test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
+  const dir = tempDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /1 run in progress, at most 1 at once \(CALLBOARD_TEST_SLOTS\)/);
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(b.testPid(), null, 'the cap holds it');
+
+  a.child.kill('SIGKILL');
+  await a.exited;
+  await until('the second runs', () => b.testPid() !== null);
+  assert.ok(!existsSync(join(dir, `callboard-test-run-${a.child.pid}.lock`)), "the killed run's lock file was removed");
+});
+
+test('a run that ends logs what it added, and the next run projects from it', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  await until('the first test runs', () => a.testPid() !== null);
+  m.set({ cpu: 4.5, available: 23 }); // what the run adds: 4 cores and 1 GiB
+  await new Promise((r) => setTimeout(r, 1500));
+  a.release();
+  assert.equal(await a.exited, 0);
+  m.set({ cpu: 0.5, available: 24 });
+  const done = logLines(dir).find((l) => / finished /.test(l))!;
+  assert.match(done, new RegExp(`^\\S+ finished pid=${a.child.pid} took=\\d+s cost=0\\.5 alone-windows=\\d+ shared-windows=0 added-cpu=(3\\.[5-9]|4\\.[0-4])\\d added-memory=1\\.00GiB added-disk=0\\.\\d%$`));
+
+  const b = runner(t, dir, 'b', m.env);
+  await until('the next test runs', () => b.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, / projected-cpu=(3\.[5-9]|4\.[0-4]) projected-memory=1\.00GiB projected-disk=0% projected-from=1-runs /);
 });

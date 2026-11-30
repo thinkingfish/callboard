@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseMeminfo, parseMounts, parsePressure, processTable, procPaths, readMemory, treeRss } from '../src/resources.ts';
+import { parseDiskstats, parseMeminfo, parseMounts, parsePressure, parseStat, processTable, procPaths, readCpu, readDisks, readMemory, treeRss } from '../src/resources.ts';
 import { formatBytes, parseBytes, resolvePrefs } from '../src/core/prefs.ts';
 import { launchGate, thresholds } from '../src/gate.ts';
 import { openDb, now } from '../src/db.ts';
@@ -40,6 +40,30 @@ test('injected files are read; a missing one makes the figure unknown, never zer
   assert.match(none.unknown!, /cannot read MemAvailable/);
   assert.equal(procPaths({ CALLBOARD_MEMINFO: '/x' }).meminfo, '/x');
   assert.equal(procPaths({}).meminfo, '/proc/meminfo');
+});
+
+test('CPU and disk counters read from injected files, whole disks only', (t) => {
+  const dir = tempDir(t);
+  const stat = 'cpu  100 5 20 800 50 0 5 0 0 0\ncpu0 50 2 10 400 25 0 2 0 0 0\ncpu1 50 3 10 400 25 0 3 0 0 0\nintr 1 2 3\n';
+  assert.deepEqual(parseStat(stat), { busy: 130, total: 980, cpus: 2 }, 'idle and iowait are not busy');
+  assert.equal(parseStat('intr 1 2\n'), null);
+  const disks = parseDiskstats([
+    ' 259       0 nvme0n1 100 0 0 0 0 0 0 0 0 897326 0',
+    ' 259       1 nvme0n1p1 1 0 0 0 0 0 0 0 0 5 0',
+    '   8       0 sda 1 0 0 0 0 0 0 0 0 42 0',
+    '   7       0 loop0 1 0 0 0 0 0 0 0 0 9 0',
+    ' 253       0 dm-0 1 0 0 0 0 0 0 0 0 9 0',
+  ].join('\n'));
+  assert.deepEqual([...disks], [['nvme0n1', 897326], ['sda', 42]]);
+  const paths = { ...procPaths({}), stat: join(dir, 'stat'), diskstats: join(dir, 'diskstats') };
+  writeFileSync(paths.stat, stat);
+  writeFileSync(paths.diskstats, ' 8 0 sda 1 0 0 0 0 0 0 0 0 42 0\n');
+  assert.equal(readCpu(paths)!.busy, 130);
+  assert.equal(readDisks(paths)!.get('sda'), 42);
+  assert.equal(readCpu({ ...paths, stat: join(dir, 'missing') }), null, 'unknown, never zero');
+  assert.equal(readDisks({ ...paths, diskstats: join(dir, 'missing') }), null);
+  assert.equal(procPaths({ CALLBOARD_STAT: '/x' }).stat, '/x');
+  assert.equal(procPaths({}).diskstats, '/proc/diskstats');
 });
 
 test('a process tree\'s resident memory is the sum over its descendants', (t) => {

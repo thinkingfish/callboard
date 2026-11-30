@@ -1,0 +1,185 @@
+---
+status: open
+opened: 2026-11-29
+updated: 2026-11-29
+---
+
+# Admit test runs by what the machine can take
+
+## Goal
+
+Let `npm test` runs start when the machine has room for them, instead of
+waiting for one fixed machine-wide slot. This is Callboard task
+`callboard.28`, decided by the developer on 2026-11-29: "test slots should
+be inferred from machine usage". Lifecycle mode: single-PR.
+
+What happened, as the task brief reports it (not observed by the author):
+`test/run.ts` (#15) took one of `CALLBOARD_TEST_SLOTS` slots, default 1.
+That ended load averages of 28–50 on 16 cores from three suites each
+running 15 files at once. With four tasks in progress, every author,
+reviewer, and lead check then waited in one queue: at 20:27,
+`callboard.27`'s author had waited 15 minutes for a slot while the machine
+sat at load 5–7. A run takes 3–5 minutes.
+
+## Decision Criteria
+
+From the task brief, written before the work (kept outside the
+repository; copied here). Done when:
+
+- With two suites started at once on an idle machine, both run at once.
+- With the load already near the threshold, the second waits and says why.
+- The log shows each admission.
+
+The admission rule the brief gives: a run costs its end-to-end concurrency
+plus half its unit concurrency (8 cores with the defaults); it starts when
+load plus that cost stays at or below about 75% of the cores, memory
+pressure is below `resources.max-pressure`, and available memory less
+about 1.5 GiB per run stays above `resources.min-available`; a run
+admitted in the last 20 s counts with its expected cost; and one run always
+starts when no other is in progress. `CALLBOARD_TEST_SLOTS`, when set, is
+the most runs at once; unset, `floor(cores / cost)`.
+
+## Scope
+
+In: `test/admission.ts` (new), `test/run.ts`, `src/resources.ts` (load and
+core count, injectable), the runner's tests, `AGENTS.md` Commands, and
+`docs/design-m1.md` ("Memory and cleanup"). Out: Callboard's launch gate,
+which judges sessions, not test runs.
+
+## Evidence
+
+- **The brief's 75% share and its first done-when criterion disagree on
+  this machine** (derived from the rule): 16 cores give a limit of 12. Two
+  full suites started at once: 0 load + 8 for the first (under 20 s old) +
+  8 = 16, so the second waits. The machine idles near load 7 from agent
+  sessions (7.39 read from `/proc/loadavg` at the start of this task), so
+  7 + 8 = 15 also holds a second suite beside a running one; the 20:27
+  case (load 5–7) would still wait. Raised with the developer; see Outcome.
+- **A full suite's load, measured by the author** with the 1-minute load
+  average sampled every 3 s during one `npm test` of this branch on the
+  shared machine: from 6.6 when it started to 15.4–16.4 in the end-to-end
+  phase, about +9. An older runner from another worktree started its own
+  suite about three minutes in, so part of the rise is that run's unit
+  phase. The brief's 8 cores per run is not refuted.
+- **What a full suite adds in CPU and disk use**, measured by the author
+  on main (the runner before this change, so the run was alone) with
+  `/proc/stat` and `/proc/diskstats` sampled every 2 s: busy cores were
+  2.0–4.2 in the 30 s before the suite started, then a mean of 5.0 (80th
+  percentile 6.5) in the unit phase and 7.7 (80th percentile 9.8, max
+  12.9) in the end-to-end phase, which took 180 s; 115 unit and 76
+  end-to-end tests passed. Derived: a suite adds about 5 cores on average
+  and 6–7 at its sustained high, so the default of 8 errs toward waiting.
+  The busiest disk (`nvme0n1`) stayed at 1–14% busy, median 5–6%, before
+  and during the suite: the tests' files are on tmpfs. The default of 20%
+  per suite is conservative there too. The 1-minute load average moved
+  only from 6.0 to 8.7 in that run.
+- **An overlapping run removed a live run's directory.** In that same run,
+  8 end-to-end tests failed with `ENOENT: no such file or directory,
+  mkdtemp '/tmp/cb-run-JD9Ly7/cb-e2e-XXXXXX'` or `unable to open database
+  file`: the run's root was removed mid-run. The runner admitted alongside
+  it, at about 20:39, was the older runner in a Codex session
+  (`pane-geometry-reviewer`), whose leftover sweep removes a `cb-run-*`
+  root when `process.kill(runner pid, 0)` throws for any reason. The
+  author's runner was alive. Inferred, not verified: Codex's sandbox
+  refuses the signal to a process outside it (`EPERM`), which the sweep
+  took for a dead run. With one fixed slot the sweep never met a live
+  run; with runs overlapping it does. Fixed here: only `ESRCH` means gone
+  (`gone()` in `test/admission.ts`, tested with pid 1, which refuses the
+  signal and is alive). Runners on branches without this fix can still
+  sweep a live run's root until they take it.
+
+- **`npm run check` on this branch** (the author, 2026-11-29 21:01
+  local): typecheck clean; 122 unit and 74 end-to-end tests passed and the
+  leftover check passed; the suite took 180 s. It first waited 2 min 32 s
+  while another worktree's suite ran, printing "waiting for the machine:
+  CPU 8.9 of 16 cores busy (this run adds about 8, and starts while the
+  total stays within 12.8), 1 run in progress; next check in 10 s" and
+  then "admitted after waiting 2 min 32 s: CPU 4.0 of 16 cores busy, 0
+  runs in progress". Its log lines, as written:
+
+  ```
+  2026-11-30T05:01:12.132Z admitted pid=3773439 cpu=4.0/16 disk=nvme0n1:3% available=22.26GiB pressure=0.00 in-progress=0 cost=8 projected-cpu=8.0 projected-memory=1.50GiB projected-disk=20% projected-from=default waited=152s by=room
+  2026-11-30T05:04:11.914Z finished pid=3773439 took=180s cost=8 alone-windows=16 shared-windows=1 added-cpu=4.34 added-memory=0.56GiB added-disk=3.0%
+  ```
+
+  The learned 4.34 cores agrees with the calibration above.
+
+## Design and Implementation
+
+The developer's answer to the disagreement above (Q13, 2026-11-29): "load
+is not a good metric to use. Projected CPU, memory, and diskIO
+utilization are better metrics." The lead added suggestions, which the
+design follows: utilization from `/proc/stat` and `/proc/diskstats`
+deltas, a ceiling per resource, and the footprint learned from earlier
+runs, with a conservative default before there is history. The load-based
+rule of the first draft is gone.
+
+`test/admission.ts` holds the rule (`judge()`, pure), the projection
+(`project()`), what a run added (`added()`), and the waiting loop
+(`admit()`), tested on given figures in `test/admission.test.ts`.
+`src/resources.ts` gains `readCpu()` (`/proc/stat`, or `CALLBOARD_STAT`)
+and `readDisks()` (`/proc/diskstats`, or `CALLBOARD_DISKSTATS`). The
+runner tests drive a fake 16-core machine whose counters advance at the
+CPU and disk use the test sets.
+
+- **Ceilings.** Busy CPU within 80% of the cores, the busiest whole disk
+  within 80% of its time, available memory at or above
+  `resources.min-available`, memory pressure at or below
+  `resources.max-pressure`. Chosen by the author; the log is there to
+  revisit them.
+- **Footprint.** Each run measures, in 10 s windows while no other run is
+  in progress, CPU and disk use above its admission window and the fall
+  in available memory, and logs the 80th percentile (CPU, disk) and the
+  largest fall (memory) when it ends with at least three such windows. A
+  run stopped by a signal logs nothing. The projection is the median per
+  unit of cost over the last five runs, times this run's cost, so one
+  full suite's history also sizes a one-file run. Default per unit of
+  cost: 1 core, 192 MiB, 2.5% of the disk (a full suite: 8 cores, 1.5
+  GiB, 20%).
+- **Noise.** Other agents' CPU use moves between about 4 and 12 busy
+  cores within 20 s on this machine (measured by the author, 2 s windows,
+  no test run going), and the admission window is 2 s. One run's figure
+  is noisy; the median of five is the defense. The 80th percentile biases
+  each run's figure upward, which errs toward waiting.
+- Each admitted run holds `callboard-test-run-<pid>.lock` with flock(1),
+  kept by a `cat` reading the runner's pipe, as #15's slots were, so
+  `kill -9` frees the place. The file holds the run's start and
+  projection. Only an admission check, under `callboard-test-admit.lock`,
+  removes a file whose lock is free: a run being registered has its file
+  before its lock. A held `callboard-test-slot-<n>.lock` of the older
+  runner counts as a run in progress; an older runner does not see the
+  new runs.
+- The admission lock is held only for a check, not while waiting, so a
+  later run may start before an earlier waiting one when it is smaller.
+  No queue order is kept.
+- `resources.max-pressure` and `resources.min-available` are read from the
+  developer's database with `node:sqlite` in read-only mode, global layer
+  only; opening it with `openDb` would migrate it to this branch's schema.
+- Messages say what holds the run and what lets it start, at the first
+  check, when the reason changes, and once a minute.
+
+## Outcome
+
+Open. The brief's first done-when criterion now depends on what a full
+suite is measured to add: two suites start together on an idle 16-core
+machine when the projection fits twice within 12.8 busy cores, which the
+default of 8 does not. What the round tests instead: two runs started
+together on an idle fake machine both start; with the CPU, the disk, or
+memory pressure near its ceiling a second run waits and says why, and
+starts once it eases; a run that ends logs what it added and the next run
+projects from it; the cap; a run alone; and `kill -9`.
+
+## Derived Documents
+
+- `docs/design-m1.md`, "Memory and cleanup": Test admission.
+- `AGENTS.md`, Commands.
+
+## Deferred or Reopen Items
+
+- Whether the thresholds are right after a day of use, from
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — opened this entry, and updated it for the
+  developer's answer.

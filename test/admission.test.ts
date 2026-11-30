@@ -1,0 +1,139 @@
+// The admission rule behind npm test (test/admission.ts), on figures the
+// test gives it: no machine is measured here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { added, capFor, DEFAULT, gone, high, judge, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
+
+const GiB = 1024 ** 3;
+const NOW = 1_000_000_000;
+const idle: Usage = { cores: 16, cpu: 0.5, disk: 2, device: 'nvme0n1', available: 24 * GiB, pressure: 0 };
+const rules: Rules = { cap: 2, capSet: false, maxPressure: 20, minAvailable: 4 * GiB };
+const suite: Footprint = { cpu: 6, memory: 1.5 * GiB, disk: 10 };
+const running = (agoMs: number, footprint = suite): Run => ({ pid: 1, started: NOW - agoMs, footprint });
+const settled = [running(5 * 60_000)];
+
+test('utilization is the change in the counters between two samples', () => {
+  const a: Sample = { at: 0, cpu: { busy: 1000, total: 16_000, cpus: 16 }, disks: new Map([['sda', 0], ['nvme0n1', 500]]), available: null, pressure: null };
+  const b: Sample = { at: 2000, cpu: { busy: 1800, total: 19_200, cpus: 16 }, disks: new Map([['sda', 100], ['nvme0n1', 1500]]), available: 8 * GiB, pressure: 1 };
+  const u = usage(a, b);
+  assert.equal(u.cpu, 4, '800 of 3200 ticks busy on 16 CPUs is 4 cores');
+  assert.equal(u.disk, 50, 'the busiest disk: 1000 ms of I/O in 2000 ms');
+  assert.equal(u.device, 'nvme0n1');
+  assert.equal(u.available, 8 * GiB);
+  assert.equal(usage(b, b).cpu, null, 'no time passed: unknown, never zero');
+  assert.equal(usage({ ...a, cpu: null, disks: null }, b).disk, null);
+});
+
+test('a run is sized by its concurrency, and the cap by its projected CPU', () => {
+  assert.equal(runCost(30, 20, 8, 4), 8, 'the full suite with the defaults');
+  assert.equal(runCost(1, 0, 8, 4), 0.5, 'one unit file');
+  assert.equal(runCost(0, 2, 8, 4), 2, 'two end-to-end files');
+  assert.equal(capFor(null, 16, 6), 2, 'unset: cores / projected CPU');
+  assert.equal(capFor(null, 4, 8), 1, 'never below one');
+  assert.equal(capFor(3, 16, 6), 3, 'CALLBOARD_TEST_SLOTS');
+});
+
+test('the projection is the median of the last five runs that measured it, per unit of cost, and the default before any', () => {
+  assert.deepEqual(project([], 8).footprint, { cpu: 8, memory: 1.5 * GiB, disk: 20 });
+  assert.equal(project([], 8).runs, 0);
+  const h = [
+    { cost: 8, cpu: 40, memory: 1 * GiB, disk: 4 }, // dropped: older than the last five
+    { cost: 8, cpu: 4, memory: 1 * GiB, disk: null },
+    { cost: 8, cpu: 6, memory: 2 * GiB, disk: 8 },
+    { cost: 8, cpu: 5, memory: null, disk: 8 },
+    { cost: 4, cpu: 2, memory: 1 * GiB, disk: 2 },
+    { cost: 8, cpu: 12, memory: 1 * GiB, disk: 16 },
+  ];
+  const p = project(h, 8);
+  assert.equal(p.footprint.cpu, 5, 'median of 4, 6, 5, 4 (2 for cost 4), 12');
+  assert.equal(p.footprint.memory, 1 * GiB);
+  assert.equal(p.footprint.disk, 8);
+  assert.equal(project(h, 0.5).footprint.cpu, 5 / 16, 'scaled to a one-file run');
+  assert.equal(project([{ cost: 8, cpu: null, memory: null, disk: null }], 8).footprint.cpu, DEFAULT.cpu * 8);
+});
+
+test('an idle machine admits a run at once', () => {
+  const v = judge(idle, [], suite, rules, NOW);
+  assert.equal(v.ok, true);
+  assert.equal(v.alone, false);
+  assert.equal(v.summary, 'CPU 0.5 of 16 cores busy, 0 runs in progress');
+});
+
+test('two suites started together on an idle machine both start when what a suite adds fits twice', () => {
+  const first = [running(1_000)];
+  assert.equal(judge(idle, first, suite, rules, NOW).ok, true, '0.5 + 6 + 6 is within 12.8');
+  const big = { ...suite, cpu: 8 };
+  const v = judge(idle, [running(1_000, big)], big, rules, NOW);
+  assert.equal(v.ok, false, 'the default of 8 cores does not fit twice');
+  assert.equal(waitingLine(v, 10_000),
+    'waiting for the machine: CPU 0.5 of 16 cores busy, plus 8 for a run started in the last 20 s (this run adds about 8, and starts while the total stays within 12.8), 1 run in progress; next check in 10 s');
+});
+
+test('CPU, disk, memory, and pressure each hold a run, and say what lets it start', () => {
+  const hot = judge({ ...idle, cpu: 11.2 }, settled, suite, rules, NOW);
+  assert.equal(hot.ok, false);
+  assert.equal(waitingLine(hot, 10_000),
+    'waiting for the machine: CPU 11.2 of 16 cores busy (this run adds about 6, and starts while the total stays within 12.8), 1 run in progress; next check in 10 s');
+  assert.equal(judge({ ...idle, cpu: 6.8 }, settled, suite, rules, NOW).ok, true, '6.8 + 6 is within 12.8');
+
+  const disk = judge({ ...idle, disk: 75 }, settled, suite, rules, NOW);
+  assert.deepEqual(disk.reasons, ['disk nvme0n1 busy 75% of the time (this run adds about 10%, and starts while the total stays within 80%)']);
+  assert.equal(judge({ ...idle, disk: 70 }, settled, suite, rules, NOW).ok, true);
+
+  const short = judge({ ...idle, available: 5 * GiB }, settled, suite, rules, NOW);
+  assert.deepEqual(short.reasons, ['5 GiB of memory available (this run needs about 1.5 GiB above 4 GiB; resources.min-available)']);
+  assert.equal(judge({ ...idle, available: 5.5 * GiB }, settled, suite, rules, NOW).ok, true);
+
+  const pressed = judge({ ...idle, pressure: 25 }, settled, suite, rules, NOW);
+  assert.deepEqual(pressed.reasons, ['memory pressure 25% (a run starts at 20% or less; resources.max-pressure)']);
+  assert.equal(judge({ ...idle, pressure: 20 }, settled, suite, rules, NOW).ok, true, 'at the threshold is fine');
+});
+
+test('a run admitted in the last 20 s counts with its projection, since the measurement does not show it yet', () => {
+  assert.equal(judge({ ...idle, cpu: 4 }, [running(5_000)], suite, rules, NOW).ok, false, '4 + 6 + 6 passes 12.8');
+  assert.equal(judge({ ...idle, cpu: 4 }, [running(SETTLE_MS)], suite, rules, NOW).ok, true, 'once settled, the measurement counts');
+  const mem = judge({ ...idle, available: 6 * GiB }, [running(5_000)], suite, rules, NOW);
+  assert.match(mem.reasons[0]!, /^6 GiB of memory available, plus 1\.5 GiB for a run started in the last 20 s \(this run needs about 1\.5 GiB above 4 GiB/);
+});
+
+test('a run always starts when no other is in progress', () => {
+  const v = judge({ ...idle, cpu: 15, disk: 100, pressure: 90, available: 1 * GiB }, [], suite, rules, NOW);
+  assert.equal(v.ok, true);
+  assert.equal(v.alone, true);
+});
+
+test('the cap holds however idle the machine', () => {
+  const two = [running(60_000), running(60_000)];
+  const tiny = { cpu: 0.3, memory: 0, disk: 0 };
+  const v = judge(idle, two, tiny, rules, NOW);
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.reasons, ['at most 2 at once on 16 cores (set CALLBOARD_TEST_SLOTS to change it)']);
+  assert.deepEqual(judge(idle, two, tiny, { ...rules, capSet: true }, NOW).reasons, ['at most 2 at once (CALLBOARD_TEST_SLOTS)']);
+  assert.equal(judge(idle, two, tiny, { ...rules, cap: 3 }, NOW).ok, true);
+});
+
+test('unknown figures never hold a run', () => {
+  const v = judge({ cores: 16, cpu: null, disk: null, device: null, available: null, pressure: null }, settled, suite, rules, NOW);
+  assert.equal(v.ok, true);
+  assert.equal(v.summary, 'CPU use unknown on 16 cores, 1 run in progress');
+});
+
+test('what a run added: its sustained CPU and disk above admission, and the most memory it took', () => {
+  assert.equal(high([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 8);
+  assert.equal(high([-2, -1, -3]), 0, 'never below zero');
+  const base: Usage = { ...idle, cpu: 2, disk: 4, available: 20 * GiB };
+  const w = (cpu: number, disk: number, availableGiB: number): Usage => ({ ...idle, cpu, disk, available: availableGiB * GiB });
+  const a = added(base, [w(5, 6, 19), w(8, 14, 18.5), w(7, 4, 19.5), w(2, 4, 20)]);
+  assert.equal(a.cpu, 6, 'the 80th percentile (nearest rank) of 3, 6, 5, 0');
+  assert.equal(a.disk, 10);
+  assert.equal(a.memory, 1.5 * GiB);
+  assert.deepEqual(added(base, [w(5, 6, 19), w(8, 14, 18.5)]), { cpu: null, memory: null, disk: null }, 'too few windows to learn from');
+  assert.equal(added({ ...base, cpu: null }, [w(5, 6, 19), w(8, 14, 18.5), w(7, 4, 19.5)]).cpu, null);
+});
+
+test('a run is gone only when no process has its pid, not when signalling it is refused', { skip: process.getuid?.() === 0 && 'root may signal any process' }, () => {
+  assert.equal(gone(process.pid), false);
+  assert.equal(gone(1), false, 'init refuses the signal (EPERM), and is alive');
+  assert.equal(gone(2 ** 22 + 1), true, 'above the largest pid Linux hands out');
+  assert.equal(gone(0), true);
+});
