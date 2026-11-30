@@ -142,6 +142,9 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   const next = e.cb('shadow', 'review', '--next');
   assert.match(next, /P1  demo\.1 .*\n  recorded .*\n  predicted  author claude-author under .*\n  because .*\n  then       P2 after \d+s: reviewer codex-reviewer/);
   assert.match(next, /callboard shadow mark P1 right\n.*callboard shadow mark P1 wrong --reason wrong-role\|wrong-account\|missed-pause\|other/);
+  // What happened next, and the suggestion it gives.
+  assert.match(next, /^\n=== demo\.1 "Task of demo": 7 predictions to judge, in order \(shadow mode, delivery off\) ===\n/);
+  assert.match(next, /\n  happened   submission S1 by claude-author, \d+s later\n  suggests   right: submission S1 by claude-author, \d+s later\n/);
   assert.match(next, /6 more after this one/);
   const first = e.cbIn('y\nyes\nn\n9\n2\nother profile\n\nq\n', {}, 'shadow', 'review');
   assert.equal(first.status, 0, first.out);
@@ -156,8 +159,10 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
     { mark: null, mark_reason: null, mark_note: null },
   ]);
   // Unmarked only by default; running out of input stops with the commands.
-  const second = e.cbIn('y\ny\n', {}, 'shadow', 'review', 'demo.1');
-  assert.match(second.out, /^\nP4 /);
+  const second = e.cbIn('y\ny\n', {}, 'shadow', 'review', '--task', 'demo.1');
+  assert.match(second.out, /^\n=== demo\.1 "Task of demo": 4 predictions to judge, in order \(shadow mode, delivery off\) ===\n\nP4 /);
+  // The pause P4 predicted was right: your answer came next.
+  assert.match(second.out, /P4 [^\n]*\n(?:  .*\n)*  happened   your answer to Q1 \(in the terminal\), \d+s later\n  suggests   right: the next event was your answer to Q1/);
   assert.match(second.out, /No answer for P6; stopping\. Answer with:\n  callboard shadow mark P6 right/);
   e.cbIn('y\ny\n', {}, 'shadow', 'review');
   assert.match(e.cb('shadow', 'review'), /No unmarked predictions/);
@@ -182,6 +187,43 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.doesNotMatch(pend, /Was that who/);
   assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
   assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
+});
+
+test('the shadow review groups cards by task, oldest task first, and --task reviews one', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task');
+  for (const task of ['demo.1', 'demo.2']) {
+    e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', prof);
+    e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'codex', '--profile', prof);
+  }
+  // Interleaved: demo.2 moves first, then demo.1.
+  e.cb('tick');
+  e.git('checkout', '-qb', 'feat/two');
+  e.git('commit', '-q', '--allow-empty', '-m', 'two');
+  e.cb('submit', '--task', 'demo.2', '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'one');
+  e.cb('submit', '--task', 'demo.1', '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  const out = e.cbIn('s\ns\n', {}, 'shadow', 'review').out;
+  const one = out.indexOf('=== demo.1 "Task of demo": 1 prediction to judge');
+  const two = out.indexOf('=== demo.2 "Second task": 1 prediction to judge');
+  assert.ok(one >= 0 && two > one, out);
+  assert.match(out.slice(one, two), /P\d+  demo\.1 [\s\S]*happened   submission S2 by claude-author/);
+  assert.match(out.slice(two), /P\d+  demo\.2 [\s\S]*happened   submission S1 by claude-author[\s\S]*suggests   right: submission S1/);
+  const only = e.cb('shadow', 'review', '--task', 'demo.2', '--next');
+  assert.match(only, /=== demo\.2 /);
+  assert.doesNotMatch(only, /demo\.1/);
+  assert.match(only, /^Not asked yet, because the predicted step has not happened: P\d+ \(demo\.2\)/m);
+  // A wrong mark for another reason needs a note; unmark takes a mark back.
+  const p = rows<{ id: number }>(e, "SELECT id FROM predictions WHERE task_id = 'demo.2' ORDER BY id")[0]!.id;
+  assert.match(e.cbRaw({}, 'shadow', 'mark', `P${p}`, 'wrong', '--reason', 'other').out, /needs --note/);
+  e.cb('shadow', 'mark', `P${p}`, 'wrong', '--reason', 'missed-pause');
+  assert.match(e.cb('shadow', 'unmark', `P${p}`), new RegExp(`P${p} unmarked \\(was wrong, missed-pause\\)`));
+  assert.equal(rows<{ mark: string | null }>(e, 'SELECT mark FROM predictions WHERE id = ?', p)[0]!.mark, null);
 });
 
 test('a question names its own task: an asker from another task is rejected', (t) => {

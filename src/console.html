@@ -81,6 +81,9 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .held { margin-top: 6px; color: var(--hold); }
 button.small { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
 .screen { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
+.pred { padding: 4px 6px; border-left: 2px solid transparent; }
+.pred + .pred { margin-top: 4px; }
+.pred.pick { border-left-color: var(--focus); background: var(--sel); }
 a { color: var(--focus); }
 
 .status { display: flex; flex-wrap: wrap; background: var(--sel); }
@@ -165,6 +168,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <button class="tab" role="tab" data-mode="streams">workstreams</button>
     <button class="tab" role="tab" data-mode="attention">attention</button>
     <button class="tab" role="tab" data-mode="repos">repositories</button>
+    <button class="tab" role="tab" data-mode="shadow">shadow</button>
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
@@ -196,17 +200,28 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle workstreams → attention → repositories.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: workstreams → attention → repositories → shadow. :1 to :4 jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
+    <h2 style="margin-top:12px">Judging predictions (:4 shadow, then Enter on a task)</h2>
+    <table>
+      <tr><td>y</td><td>Callboard predicted right: that party acted next, under that account.</td></tr>
+      <tr><td>n</td><td>It predicted wrong: press the number of the reason, then type a note (optional, except for other) and press Enter. Esc cancels.</td></tr>
+      <tr><td>Enter</td><td>Take the suggestion shown under the prediction, when there is one. Nothing is marked until you press a key.</td></tr>
+      <tr><td>s</td><td>Skip to the next prediction to judge, leaving this one unmarked.</td></tr>
+      <tr><td>u</td><td>Undo your last mark in this task.</td></tr>
+      <tr><td>j k ↓ ↑</td><td>Move between predictions. After each mark you move to the next one to judge.</td></tr>
+      <tr><td>- Backspace</td><td>Back to the list of tasks.</td></tr>
+    </table>
     <h2 style="margin-top:12px">Commands</h2>
     <table>
-      <tr><td>:attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td>:streams</td><td>All workstreams side by side (also :ws).</td></tr>
-      <tr><td>:repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td>:1 :streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td>:2 :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
+      <tr><td>:3 :repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -243,7 +258,19 @@ const S = {
   pending: null,
   // The Delegated group in attention: collapsed until opened.
   delegatedOpen: false,
+  /** The shadow view's open task; pick: the prediction in focus; ask: a wrong mark being asked for (reason, then note). */
+  sh: { task: null, pick: null, ask: null, after: null, focusId: null },
 };
+/** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
+let SH = null;
+
+/** The views, numbered in this order on the tabs and by :1, :2, and so on. A new view goes at the end. */
+const VIEWS = [
+  { mode: 'streams', label: 'workstreams' },
+  { mode: 'attention', label: 'attention' },
+  { mode: 'repos', label: 'repositories' },
+  { mode: 'shadow', label: 'shadow' },
+];
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
 const screenCols = {};
@@ -906,8 +933,251 @@ function repoPane(r) {
   };
 }
 
+// ---------------------------------------------------------------- shadow
+// Level 0 lists the tasks with predictions to judge; Enter opens one, whose
+// predictions come from /api/shadow as a timeline. A mark runs callboard
+// shadow mark through the server, like any other action.
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
+const toJudge = (x) => x.judgeable && !x.mark;
+
+function shadowCounts(t) {
+  return [
+    h('span', { class: t.toJudge ? 'hold' : 'dim' }, `${t.toJudge} to judge`),
+    h('span', { class: 'dim' }, ' · '), h('span', { class: t.right ? 'go' : 'dim' }, `${t.right} right`),
+    h('span', { class: 'dim' }, ' · '), h('span', { class: t.wrong ? 'bad' : 'dim' }, `${t.wrong} wrong`),
+  ];
+}
+
+function shadowTaskPane(t) {
+  return {
+    key: `shadow:${t.task}`, kind: 'task', shadow: t, title: t.task,
+    tag: `${t.initiative} · ${t.delivery ? 'delivery ON' : 'delivery off: shadow mode'}${t.closed ? ' · closed' : ''}`,
+    body: () => [
+      h('div', { class: 'dim' }, t.title),
+      sep(),
+      row('marks', shadowCounts(t)),
+      t.waiting ? row('waiting', `${plural(t.waiting, 'more prediction')}: you can judge it once the step it predicts has happened`, 'dim') : '',
+      sep(),
+      t.delivery ? '' : h('div', { class: 'hold' }, 'Delivery is off for this workstream. Judge these before you turn it on.'),
+      h('div', { class: 'dim' }, '⏎ judges them in order, oldest first'),
+    ],
+    enter: () => openShadow(t.task),
+    act: () => openShadow(t.task),
+  };
+}
+
+function markText(x) {
+  if (x.mark === 'right') return h('span', { class: 'go' }, 'right');
+  if (x.mark === 'wrong') return h('span', { class: 'bad' }, `wrong${x.markReason ? ` (${x.markReason})` : ''}${x.markNote ? `: ${x.markNote}` : ''}`);
+  return x.judgeable ? h('span', { class: 'hold' }, 'to judge') : h('span', { class: 'dim' }, 'waiting: the step it predicts has not happened yet');
+}
+
+function askRows(x) {
+  const a = S.sh.ask;
+  if (!a || a.id !== x.id) return '';
+  if (a.step === 'reason') {
+    return [
+      h('div', { class: 'fx', style: 'margin-top:6px' }, `What was wrong with P${x.id}? Press its number (Esc cancels):`),
+      SH.reasons.map((r, i) => row(String(i + 1), [h('b', null, r.name), h('span', { class: 'dim' }, `: ${r.help}`)])),
+    ];
+  }
+  const other = a.reason === 'other';
+  const input = h('input', {
+    class: 'shadow-note', data: { say: `note:${x.id}` }, autocomplete: 'off', spellcheck: 'false',
+    placeholder: other ? 'what was wrong (needed for other); Enter saves, Esc cancels' : 'a note, if you want one; Enter saves, Esc cancels',
+    oninput: (e) => { a.note = e.target.value; },
+    onkeydown: (e) => { if (e.key === 'Escape') { S.sh.ask = null; say('not marked'); render(); } },
+    onfocus: () => { S.insert = true; renderStatus(); },
+    onblur: () => { S.insert = false; renderStatus(); },
+  });
+  input.value = a.note || '';
+  return [
+    h('div', { class: 'fx', style: 'margin-top:6px' }, `P${x.id} wrong (${a.reason}). ${other ? 'Say what was wrong:' : 'Add a note, or press Enter for none:'}`),
+    h('form', { class: 'say', onsubmit: (e) => { e.preventDefault(); finishWrong(); } }, input),
+  ];
+}
+
+function predBlock(x) {
+  const pick = x.id === S.sh.pick;
+  return h('div', { class: `pred${pick ? ' pick' : ''}`, data: { pred: String(x.id) }, onclick: () => { if (selecting()) return; S.sh.pick = x.id; renderPanes(); } },
+    row(`P${x.id}`, [h('span', { class: 'dim' }, `${clock(x.at)} · ${plural(x.rounds, 'round')} in the thread · `), markText(x)], '', pick ? 'fx' : ''),
+    row('predicted', x.predicted, whoTone(x.next === 'waiting-on-yao' ? 'you' : x.next)),
+    x.judgeable ? row('then', x.happened ? `${x.happened.text}, ${x.happened.after} (${clock(x.happened.at)})` : 'nothing in the exchange', x.happened ? '' : 'dim') : '',
+    x.carried ? row('carried', x.carried, 'dim') : '',
+    x.judgeable ? row('suggests', x.suggestion ? x.suggestion.text : x.none, x.suggestion ? (x.suggestion.mark === 'right' ? 'go' : 'bad') : 'dim') : '',
+    pick ? askRows(x) : '');
+}
+
+function shadowTimelinePane() {
+  const t = SH && SH.task.task === S.sh.task ? SH.task : null;
+  return {
+    key: `shadow-timeline:${S.sh.task}`, kind: 'thread', title: `${S.sh.task} · predictions in order`,
+    tag: t ? `${t.initiative} · ${t.delivery ? 'delivery ON' : 'delivery off: shadow mode'}` : '',
+    minCol: 100,
+    body: () => {
+      if (!t) return h('div', { class: 'dim' }, 'reading its predictions…');
+      return [
+        h('div', { class: 'dim' }, t.title),
+        row('marks', shadowCounts(t)),
+        row('keys', 'y right · n wrong · ⏎ take the suggestion · s skip · u undo · j k move · - back', 'dim'),
+        sep(),
+        SH.items.map(predBlock),
+      ];
+    },
+    act: () => say('y marks it right, n wrong, Enter takes the suggestion', 'dim'),
+  };
+}
+
+function openShadow(id) {
+  S.mode = 'shadow';
+  S.level = 1;
+  S.focus = 0;
+  S.only = false;
+  if (S.sh.task !== id) { SH = null; S.sh = { task: id, pick: null, ask: null, after: null, focusId: null }; }
+  S.sh.ask = null;
+  loadShadow();
+}
+
+/** Puts focus on the prediction asked for: after a mark the next one to judge, after an undo the one undone. */
+function placePick() {
+  const items = SH.items;
+  const at = (id) => items.findIndex((x) => x.id === id);
+  let i = -1;
+  if (S.sh.focusId !== null) i = at(S.sh.focusId);
+  else if (S.sh.after !== null) {
+    i = items.findIndex((x) => x.id > S.sh.after && toJudge(x));
+    if (i < 0) i = items.findIndex(toJudge);
+    if (i < 0) i = at(S.sh.after);
+  } else if (S.sh.pick !== null) i = at(S.sh.pick);
+  if (i < 0) i = items.findIndex(toJudge);
+  if (i < 0) i = items.length - 1;
+  S.sh.focusId = null;
+  S.sh.after = null;
+  S.sh.pick = i >= 0 ? items[i].id : null;
+}
+
+/** Scrolls the prediction in focus into view: after you open a task, move, mark, or undo, never on a background refresh. */
+function revealPick() {
+  const pick = $('panes').querySelector('.pick');
+  if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * Reads the open task's predictions again. background: a board push, not
+ * something you did. It then keeps where you were reading, and while you
+ * select text in the pane it waits, as a board redraw does (holds).
+ */
+async function loadShadow(background) {
+  const id = S.sh.task;
+  if (!id) return;
+  let j;
+  try {
+    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } });
+    j = await r.json();
+  } catch (e) {
+    j = { ok: false, error: e.message };
+  }
+  if (S.sh.task !== id || S.mode !== 'shadow' || S.level !== 1) return;
+  if (!j.ok) {
+    if (!background) say(`E: cannot read ${id}'s predictions: ${j.error}`, 'bad');
+  } else {
+    SH = j.shadow;
+    placePick();
+  }
+  if (background) {
+    renderTabs();
+    if (holds($('panes'))) heldBoard = true;
+    else renderPanes();
+    renderStatus();
+    return;
+  }
+  render();
+  revealPick();
+}
+
+const picked = () => (SH ? SH.items.find((x) => x.id === S.sh.pick) || null : null);
+
+async function shadowMark(x, verdict, reason, note) {
+  S.sh.ask = null;
+  S.sh.after = x.id;
+  const r = await runAction('shadow', ['mark', `P${x.id}`, verdict, ...(reason ? [`--reason=${reason}`] : []), ...(note ? [`--note=${note}`] : [])]);
+  if (!r || !r.ok) S.sh.after = null;
+  await loadShadow();
+}
+
+function finishWrong() {
+  const a = S.sh.ask;
+  const x = picked();
+  if (!a || !x || a.id !== x.id) return;
+  const note = (a.note || '').trim();
+  if (a.reason === 'other' && !note) { say('other needs a note: say what was wrong, or press Esc', 'bad'); renderCmd(); return; }
+  return shadowMark(x, 'wrong', a.reason, note);
+}
+
+/** A key at the second level of the shadow view; false for one it leaves to the other views. */
+function shadowKey(k) {
+  const x = picked();
+  const a = S.sh.ask;
+  if (a && a.step === 'reason') {
+    if (k === 'Escape') { S.sh.ask = null; say('not marked'); return true; }
+    const r = /^[1-9]$/.test(k) && SH.reasons[Number(k) - 1];
+    if (!r) { say(`press 1 to ${SH.reasons.length} for the reason, or Esc`, 'bad'); return true; }
+    S.sh.ask = { id: a.id, step: 'note', reason: r.name, note: '' };
+    say('');
+    return true;
+  }
+  if (a && a.step === 'note') {
+    // Focus left the note box: Esc cancels, any other key goes back to it.
+    if (k === 'Escape') { S.sh.ask = null; say('not marked'); }
+    return true;
+  }
+  if (!SH || !x) return ['y', 'n', 's', 'u', 'Enter'].includes(k) ? (say('no predictions to judge here yet', 'dim'), true) : false;
+  const items = SH.items;
+  const i = items.indexOf(x);
+  const judgeOk = () => {
+    if (x.judgeable) return true;
+    say(`P${x.id} is the task's current prediction: you can judge it once the step it predicts has happened`, 'dim');
+    return false;
+  };
+  switch (k) {
+    case 'j': case 'ArrowDown':
+      if (i < items.length - 1) S.sh.pick = items[i + 1].id; else say('this is the last prediction', 'dim');
+      return true;
+    case 'k': case 'ArrowUp':
+      if (i > 0) S.sh.pick = items[i - 1].id; else say('this is the first prediction', 'dim');
+      return true;
+    case 'y':
+      if (judgeOk()) shadowMark(x, 'right', null, null);
+      return true;
+    case 'n':
+      if (judgeOk()) { S.sh.ask = { id: x.id, step: 'reason' }; say(''); }
+      return true;
+    case 'Enter':
+      if (!judgeOk()) return true;
+      if (!x.suggestion) { say(`${x.none}. Press y or n.`, 'dim'); return true; }
+      shadowMark(x, x.suggestion.mark, x.suggestion.reason, null);
+      return true;
+    case 's': {
+      const n = items.findIndex((y, j) => j > i && toJudge(y));
+      if (n >= 0) { S.sh.pick = items[n].id; say(`P${x.id} skipped`, 'dim'); } else say('nothing left to judge after this one', 'dim');
+      return true;
+    }
+    case 'u': {
+      const last = items.filter((y) => y.mark && y.markedAt).sort((p, q) => (p.markedAt < q.markedAt ? 1 : p.markedAt > q.markedAt ? -1 : q.id - p.id))[0];
+      if (!last) { say('no mark to undo in this task', 'dim'); return true; }
+      S.sh.focusId = last.id;
+      runAction('shadow', ['unmark', `P${last.id}`]).then(() => loadShadow());
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
 function panesNow() {
   if (!B) return [];
+  if (S.mode === 'shadow') return S.level === 0 ? (B.shadow || []).map(shadowTaskPane) : [shadowTimelinePane()];
   if (S.mode === 'attention') {
     // Yours first, then the Delegated group (and its items when open). A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
@@ -941,6 +1211,7 @@ function emptyText() {
   if (!B) return 'connecting to Callboard…';
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
+  if (S.mode === 'shadow') return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}. You can judge a prediction once the step after it has happened.`;
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos') return S.level === 0 ? 'No repositories: add a task with callboard task add.' : 'No open tasks in this repository.';
   return S.level === 0 ? `No active workstreams${B.client ? ` for client ${B.client}` : ''}.` : 'No open tasks in this workstream.';
@@ -1139,13 +1410,14 @@ function renderPanes() {
 function renderTabs() {
   for (const t of document.querySelectorAll('.tab')) {
     t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
-    const n = { streams: '1', attention: '2', repos: '3' }[t.dataset.mode];
-    const label = { streams: 'workstreams', attention: 'attention', repos: 'repositories' }[t.dataset.mode];
-    t.textContent = `${n} ${label}${t.dataset.mode === 'attention' && B && B.counts ? ` (${B.counts.attention + B.counts.idle})` : ''}`;
+    const n = VIEWS.findIndex((v) => v.mode === t.dataset.mode);
+    const count = !B || !B.counts ? '' : t.dataset.mode === 'attention' ? ` (${B.counts.attention + B.counts.idle})` : t.dataset.mode === 'shadow' && B.counts.shadow ? ` (${B.counts.shadow})` : '';
+    t.textContent = `${n + 1} ${VIEWS[n].label}${count}`;
   }
   const c = $('crumbs');
   c.replaceChildren();
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
+    S.mode === 'shadow' ? ['shadow: predictions to judge, by task', S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? ['all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
   const parts = trail.filter(Boolean);
@@ -1155,7 +1427,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level] : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
     h('span', { class: `mode ${mode.toLowerCase()}` }, mode),
@@ -1197,7 +1469,7 @@ function renderCmd() {
   const kids = [];
   if (S.confirm) kids.push(h('span', { class: 'hold' }, `${S.confirm.text} (y/n)`));
   else if (S.msg) kids.push(h('span', { class: S.tone }, S.msg));
-  else kids.push(h('span', { class: 'dim' }, 'try :attention, :repos, :e <task> · ? for keys'));
+  else kids.push(h('span', { class: 'dim' }, 'try :2 for attention, :4 for shadow, :e <task> · ? for keys'));
   if (S.out) kids.push(h('pre', null, S.out));
   el.replaceChildren(...kids);
 }
@@ -1548,7 +1820,7 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'release', 'delivery', 'close'];
 
 function focusedPane() {
@@ -1562,6 +1834,11 @@ function focusedItem() {
   return p && p.item ? p.item : null;
 }
 function focusedTask() {
+  if (S.mode === 'shadow') {
+    if (S.level === 1) return S.sh.task;
+    const p = focusedPane();
+    return p && p.shadow ? p.shadow.task : null;
+  }
   if (S.mode === 'attention') {
     const p = focusedPane();
     if (p && p.convo) return p.convo.task;
@@ -1630,6 +1907,12 @@ function runCommand(line) {
   say('');
   if (!cmd) return;
   const need = (what) => say(`E471: name the ${what}, or focus one first`, 'bad');
+  // :1, :2, ... open the view with that number on the tabs.
+  if (/^\d+$/.test(cmd)) {
+    const v = VIEWS[Number(cmd) - 1];
+    if (!v || args.length) return say(`E492: :1 to :${VIEWS.length} open a view: ${VIEWS.map((x, i) => `${i + 1} ${x.label}`).join(', ')}`, 'bad');
+    return runCommand(v.mode);
+  }
   switch (cmd) {
     case 'attention': case 'att':
       S.mode = 'attention'; S.focus = 0; S.only = false;
@@ -1638,6 +1921,9 @@ function runCommand(line) {
       S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; return;
     case 'repos': case 'r':
       S.mode = 'repos'; S.level = 0; S.focus = 0; S.only = false; return;
+    case 'shadow':
+      S.mode = 'shadow'; S.level = 0; S.focus = 0; S.only = false;
+      return say(B && B.counts && B.counts.shadow ? `${plural(B.counts.shadow, 'prediction')} to judge in ${plural(B.shadow.length, 'task')}: Enter opens one` : 'No predictions to judge.');
     case 'e': case 'edit': {
       if (!rest) return say('E32: no name: :e <workstream|task|repository>', 'bad');
       if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
@@ -1769,6 +2055,13 @@ function key(k) {
     return;
   }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
+  if (S.mode === 'shadow' && S.level === 1 && $('help').hidden && shadowKey(k)) {
+    render();
+    revealPick();
+    const note = document.querySelector('.shadow-note');
+    if (note) note.focus();
+    return;
+  }
   if (k === 'Escape') { $('help').hidden = true; say(''); }
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
@@ -1783,10 +2076,11 @@ function key(k) {
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
   } else if (k === '-' || k === 'Backspace') {
     if (S.mode === 'attention') attentionOut();
+    else if (S.mode === 'shadow' && S.level === 1) { S.level = 0; S.focus = Math.max(0, (B.shadow || []).findIndex((t) => t.task === S.sh.task)); S.sh.ask = null; say(''); }
     else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
   } else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {
-    S.mode = { streams: 'attention', attention: 'repos', repos: 'streams' }[S.mode];
+    S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + 1) % VIEWS.length].mode;
     S.level = 0; S.focus = 0; S.only = false; say('');
   } else if (k === 'a') {
     const f = ps[S.focus];
@@ -1980,6 +2274,8 @@ function applyBoard(board) {
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
   if (open.length !== P.open.length) { P.open = open; savePrefs(); }
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
+  // The open task's predictions may have changed: a new one, or a mark made elsewhere.
+  if (S.mode === 'shadow' && S.level === 1) loadShadow(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
   renderTabs();

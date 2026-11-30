@@ -916,6 +916,42 @@ turn, so an acknowledgement never covers a turn you have not seen. A first revie
 on `shadow relayed`. With delivery on, Callboard's own handoffs replace
 these items.
 
+## Judging predictions (requested by Yao on 2026-11-29)
+
+You judge a prediction by what happened next in its exchange, so you
+review one exchange at a time, in order. `callboard shadow review` groups
+its cards by task, oldest task first, under a heading that names the task
+and whether its workstream has delivery on; `--task T` (or the task as an
+argument) reviews one. The console's shadow view (`:4`, below) does the
+same with keys.
+
+Each card shows the evidence and a suggested mark, both from one pure
+function, `judge` in `src/core/shadow.ts`:
+
+- **What happened next.** The first event in the exchange after the
+  prediction and no later than the prediction that replaced it: a round
+  (placed by its number, after the prediction's rounds), a submission, a
+  question, your answer to one, a worker's report, or your own action on
+  the task (a verdict, a cap, a docs decision, typing into a session, a
+  release, an ack, a close). Callboard's handoff, or your relay in shadow
+  mode, is shown beside it as what carried the turn; it is not the next
+  event, since it only passes the turn on.
+- **The suggestion.** Right when the predicted party acted next: the
+  predicted agent in its role, or you after a pause, or nothing (or only
+  you) after convergence. Wrong, `missed-pause`, when an agent was
+  predicted and the next event was an answer, verdict, cap, or docs
+  decision of yours. Wrong, `wrong-role`, when the other role acted, or an
+  agent acted while the prediction said the exchange waited on you.
+  Otherwise there is no suggestion, and the card says why: the role's
+  agent had another name, the next event was your typing or a close,
+  nothing happened before the next prediction, or a round followed
+  convergence.
+
+The suggestion is never saved by itself: `y`, `n`, or taking the
+suggestion is the judgment. A task's current prediction gets no card
+until its step happens. `callboard shadow unmark P<id>` takes a mark
+back, and `shadow mark ... --reason other` needs `--note`.
+
 ## Idle turns
 
 `callboard attention` ends with a separate list of turns that have gone
@@ -1265,7 +1301,10 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Three modes, cycled with `Tab`:
+**Modes and levels.** Four views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 repositories`, `4 shadow`), opened with `:1` to `:4` and
+cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
+move focus between panes:
 
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
   `Enter` again to a task's sessions (author and reviewer, or the worker)
@@ -1287,6 +1326,19 @@ test checks that it does not.
   GitHub, and otherwise a line that says why there are none. The console
   never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams.
+- *Shadow*: one pane per task with predictions to judge, with its counts
+  (to judge, right, wrong) and its delivery mode; tasks whose workstream
+  has delivery off come first, since those are the ones to judge before
+  turning delivery on. `Enter` lists the task's predictions in order, each
+  with what it predicted, what happened next and when, the handoff or
+  relay that carried the turn, and the suggestion ("Judging predictions"
+  above). The list comes from `GET /api/shadow?task=T`, scoped like every
+  other request. There, `y` marks right; `n` asks for the reason by number
+  and then a note (optional, except for `other`); `Enter` takes the
+  suggestion; `s` skips; `u` undoes the task's latest mark; `j`/`k` move.
+  After each mark, focus moves to the next prediction to judge. A mark
+  runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
+  console's action list, so agents cannot send one.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1302,8 +1354,8 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:attention` (`:att`), `:streams` (`:ws`), `:repos`
-(`:r`), `:e <workstream|task|repository>` with Tab completion, `:only`,
+Command mode (`:`): `:1` to `:4`, `:streams` (`:ws`), `:attention`
+(`:att`), `:repos` (`:r`), `:shadow`, `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1315,7 +1367,8 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:release`, `:delivery on|off`, `:close`, and
+`:cap`, `:ack`, `:release`, `:delivery on|off`, `:close`, the shadow
+view's marks (`shadow mark` and `shadow unmark`, sent by its keys), and
 `:start <task> --role <role> --force` (only to start a launch that waits
 for memory) each run the `callboard` command of the same name as a child
 process, so they share

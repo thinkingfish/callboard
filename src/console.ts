@@ -28,7 +28,8 @@ import { callboardBin, callboardHome, dbPath } from './paths.ts';
 import { SESSION_COLS, TmuxAdapter } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
 import { judgePrompts } from './adapters/harness.ts';
-import { type PrSection, buildBoard, githubRepo, parsePrs } from './board.ts';
+import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
+import { WRONG_REASONS } from './core/shadow.ts';
 import type { Ctx } from './engine.ts';
 import { type ParticipantRow, one, q } from './store.ts';
 
@@ -123,7 +124,7 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question'; id: number } | { kind: 'task' | 'participant' | 'initiative'; id: string };
+type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative'; id: string };
 /** input: what the command reads on stdin. */
 const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target; input?: string }> = {
   answer: (a) => {
@@ -189,6 +190,31 @@ const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target;
       throw new HttpError(400, 'usage: :start <task> --role <role> --force (to start a launch that waits for memory)');
     }
     return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
+  },
+  // A mark on a shadow prediction, as callboard shadow mark takes it, or taking one back.
+  shadow: (a) => {
+    const [sub, pid, verdict, ...flags] = a;
+    const m = /^P(\d+)$/.exec(pid ?? '');
+    const usage = 'usage: :shadow mark P<id> right | :shadow mark P<id> wrong --reason=<reason> [--note=<text>] | :shadow unmark P<id>';
+    if (!m) throw new HttpError(400, usage);
+    const target: Target = { kind: 'prediction', id: Number(m[1]) };
+    if (sub === 'unmark' && a.length === 2) return { argv: ['shadow', 'unmark', pid!], target };
+    if (sub !== 'mark' || (verdict !== 'right' && verdict !== 'wrong')) throw new HttpError(400, usage);
+    let reason: string | null = null;
+    let note: string | null = null;
+    for (const f of flags) {
+      if (f.startsWith('--reason=') && reason === null) reason = f.slice('--reason='.length);
+      else if (f.startsWith('--note=') && note === null) note = f.slice('--note='.length);
+      else throw new HttpError(400, usage);
+    }
+    const reasons: readonly string[] = WRONG_REASONS;
+    if (verdict === 'right' && reason !== null) throw new HttpError(400, 'a right mark takes no reason');
+    if (verdict === 'wrong' && (reason === null || !reasons.includes(reason))) throw new HttpError(400, `a wrong mark needs --reason=${reasons.join('|')}`);
+    if (reason === 'other' && !note?.trim()) throw new HttpError(400, 'a wrong mark for another reason needs a note that says what was wrong');
+    return {
+      argv: ['shadow', 'mark', pid!, verdict, ...(reason ? [`--reason=${reason}`] : []), ...(note?.trim() ? [`--note=${note.trim()}`] : [])],
+      target,
+    };
   },
   close: (a) => {
     const [task, ...flags] = a;
@@ -355,6 +381,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const clientOf = (t: Target): string | null => {
     const row = t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
+      : t.kind === 'prediction'
+        ? one<{ client: string }>(db, 'SELECT i.client FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
       : t.kind === 'task'
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
@@ -366,7 +394,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
@@ -431,6 +459,16 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       streams.add(res);
       req.on('close', () => streams.delete(res));
       res.write(`event: board\ndata: ${current()}\n\n`);
+      return;
+    }
+    if (route === 'GET /api/shadow') {
+      // One task's predictions, each with what happened next and a suggestion: the shadow view's second level.
+      const id = u.searchParams.get('task') ?? '';
+      if (!ID.test(id)) throw new HttpError(400, 'name a task, e.g. callboard.3');
+      checkScope({ kind: 'task', id });
+      const detail = shadowDetail(c, id);
+      if (!detail) throw new HttpError(404, `${id} has no predictions`);
+      sendJson(res, 200, { ok: true, shadow: detail });
       return;
     }
     if (route === 'GET /api/screen') {
