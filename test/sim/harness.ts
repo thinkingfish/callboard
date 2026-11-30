@@ -1,0 +1,495 @@
+// Simulated harness sessions: Claude-like and Codex-like actors that live in
+// the simulated runtime's sessions. Each is a small state machine: a prompt
+// submitted at its input box starts a turn, which fires the harness's hooks
+// through the real `callboard hook` entry point and does what the prompt
+// asks through the real bridge (git review-note), git, and CLI signals
+// (callboard submit, ask, pr). Each step of a session is one scheduler
+// event, so the scheduler decides how a session's work interleaves with
+// Callboard's passes and with the developer.
+//
+// Misbehavior is configured per actor: a hook held in flight (delivered
+// later, out of order) or lost, a prompt left unsubmitted in the input box,
+// a prompt the TUI submits late, Claude Code's exit dialog, a crash, a
+// question to the developer, and a reviewer round without a verdict.
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { extractNonces, pathSlug } from '../../src/adapters/harness.ts';
+import type { LaunchCommand } from '../../src/adapters/types.ts';
+import type { Round } from '../../src/core/thread.ts';
+import type { Rng } from './rng.ts';
+import type { Caller, CliResult, SimClock } from './world.ts';
+
+export type HarnessKind = 'claude' | 'codex';
+export type Role = 'author' | 'reviewer';
+
+export interface Misbehavior {
+  /**
+   * Chance a hook is slow to reach the spool; the scheduler delivers it
+   * later. Claude Code waits for its hooks, so a Claude-like session takes no
+   * step until it lands. Codex runs notify without waiting, so a Codex-like
+   * session goes on, and a later turn's notify can land first.
+   */
+  hookDelay: number;
+  /**
+   * Chance a Claude-like session's prompt hook lands only after the session
+   * has acted on the prompt (its round, its Stop): a harness that does not
+   * wait for that hook, which Claude Code 2.1.332 does.
+   */
+  replyBeforeHook: number;
+  /** Chance a hook never reaches the spool. */
+  hookLoss: number;
+  /** Chance the Enter after a paste is taken as a newline: the prompt stays in the input box. */
+  unsubmitted: number;
+  /** Chance the TUI takes the Enter but submits the prompt only at its next step. */
+  slowSubmit: number;
+  /** Claude Code's "Background work is running" confirmation on the first /exit (Claude-like only). */
+  exitDialog: boolean;
+  /** Chance, at each step, that the session dies. */
+  crash: number;
+  /** Chance the actor asks the developer a question before its first piece of work. */
+  ask: number;
+  /** Chance a reviewer round carries no verdict. */
+  noVerdict: number;
+}
+
+export const WELL_BEHAVED: Misbehavior = {
+  hookDelay: 0, replyBeforeHook: 0, hookLoss: 0, unsubmitted: 0, slowSubmit: 0, exitDialog: false, crash: 0, ask: 0, noVerdict: 0,
+};
+
+/** What a session's actor reports to the world, for the invariants and the developer. */
+export type Fact =
+  | { k: 'received'; ref: string; launchId: number; handoff: number | null; typed: number | null }
+  | { k: 'hook'; ref: string; launchId: number; event: string; typed: number[]; lost: boolean }
+  | { k: 'submit'; spool: string; commit: string; roundsBefore: number };
+
+/** What an actor needs from the world. */
+export interface ActorHost {
+  clock: SimClock;
+  rng(label: string): Rng;
+  count(what: string): void;
+  cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult;
+  git(cwd: string, args: string[]): string;
+  thread(): Round[];
+  ghCreate(branch: string, head: string): string;
+  ghPush(branch: string, head: string): void;
+  fact(f: Fact): void;
+  /** Records a prompt someone typed (no Callboard nonce); returns its id. */
+  newTyped(ref: string, launchId: number, participant: string, text: string): number;
+  findingsRounds: number;
+}
+
+type Step =
+  | { a: 'start' }
+  | { a: 'begin'; text: string; typed: number | null }
+  | { a: 'submit-input' }
+  | { a: 'commit'; file: string; text: string; msg: string }
+  | { a: 'submit' }
+  | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
+  | { a: 'checkout'; rev: string }
+  | { a: 'ask'; text: string; file?: string }
+  | { a: 'push' }
+  | { a: 'open-pr' }
+  | { a: 'say'; text: string }
+  | { a: 'stop' }
+  | { a: 'exit' };
+
+interface Hook {
+  event: string;
+  payload: Record<string, unknown>;
+  typed: number[];
+  /** The harness waits for it before its next step. */
+  awaited: boolean;
+}
+
+const EXIT_DIALOG = [
+  'Background work is running',
+  'The following will stop when you exit:',
+  'shell · Wait for the check to finish',
+  '❯ 1. Exit and stop tasks',
+  '  2. Stay',
+  'Enter to confirm · Esc to cancel',
+];
+
+export class Actor {
+  readonly kind: HarnessKind;
+  readonly ref: string;
+  readonly launchId: number;
+  readonly caller: Caller;
+  readonly cwd: string;
+  readonly profile: string;
+  readonly sessionId: string;
+  readonly mis: Misbehavior;
+  alive = true;
+  exitStatus: number | null = null;
+  input = '';
+  /** The exit dialog is showing. */
+  dialog = false;
+  private exitConfirmed = false;
+  private inTurn = false;
+  readonly queue: Step[] = [];
+  readonly inflight: Hook[] = [];
+  private readonly log: string[] = [];
+  private readonly rng: Rng;
+  private readonly host: ActorHost;
+  private readonly transcript: string;
+  private turnPrompts: string[] = [];
+  private turnTyped: number[] = [];
+  // What the agent knows, from its briefing.
+  role: Role | null = null;
+  private name = '';
+  private branch = '';
+  private base = 'main';
+  private task = '';
+  private asked = false;
+  /** Work put off until the developer answers this actor's question. */
+  private pending: Step[] | null = null;
+  /** Handoffs whose prompt this session took. */
+  readonly received = new Set<number>();
+
+  constructor(host: ActorHost, ref: string, launchId: number, cmd: LaunchCommand, mis: Misbehavior) {
+    this.host = host;
+    this.ref = ref;
+    this.launchId = launchId;
+    this.kind = cmd.argv[0] === 'codex' ? 'codex' : 'claude';
+    this.caller = { participant: cmd.env['CALLBOARD_PARTICIPANT']!, task: cmd.env['CALLBOARD_TASK']!, launch: cmd.env['CALLBOARD_LAUNCH']! };
+    this.cwd = cmd.cwd;
+    this.profile = cmd.env[this.kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'] ?? '';
+    this.mis = mis;
+    this.rng = host.rng(`actor-L${launchId}`);
+    const sid = cmd.argv[cmd.argv.indexOf('--session-id') + 1];
+    // Codex picks its own thread id; the simulator's is fixed by the launch, so runs repeat.
+    this.sessionId = this.kind === 'claude' && sid ? sid : `00000000-0000-4000-8000-${String(launchId).padStart(12, '0')}`;
+    this.transcript = this.kind === 'claude'
+      ? join(this.profile, 'projects', pathSlug(this.cwd), `${this.sessionId}.jsonl`)
+      : join(this.profile, 'sessions', ...ymd(host.clock.t), `rollout-${new Date(host.clock.t).toISOString().slice(0, 19).replaceAll(':', '-')}-${this.sessionId}.jsonl`);
+    this.queue.push({ a: 'start' });
+    const briefing = cmd.argv[cmd.argv.length - 1]!;
+    this.queue.push({ a: 'begin', text: briefing, typed: null });
+  }
+
+  get busy(): boolean {
+    return this.inTurn || this.queue.some((s) => s.a === 'begin');
+  }
+
+  /** The TUI took an Enter and has yet to submit what its input box shows. */
+  get submitting(): boolean {
+    return this.queue.some((s) => s.a === 'submit-input');
+  }
+
+  /** Whether the session has a step to take: not while Claude Code waits for a hook of its own. */
+  get ready(): boolean {
+    return this.alive && this.queue.length > 0 && !this.dialog && !this.inflight.some((h) => h.awaited);
+  }
+
+  // ------------------------------------------------------------ terminal
+
+  render(): string {
+    const lines = [this.kind === 'claude' ? ` Claude Code (sim) · session ${this.sessionId}` : ` Codex (sim) · thread ${this.sessionId}`, '', ...this.log.slice(-20), ''];
+    if (!this.alive) {
+      lines.push(`Pane is dead (status ${this.exitStatus ?? 0})`);
+      return lines.join('\n');
+    }
+    if (this.dialog) {
+      lines.push(...EXIT_DIALOG);
+      return lines.join('\n');
+    }
+    if (this.busy) lines.push(this.kind === 'claude' ? '✻ Working… (esc to interrupt)' : '• Working (2s • esc to interrupt)');
+    const [first, ...rest] = this.input.split('\n');
+    lines.push(`${this.kind === 'claude' ? '❯' : '›'} ${first ?? ''}`);
+    for (const l of rest) lines.push(`  ${l}`);
+    return lines.join('\n');
+  }
+
+  paste(text: string): void {
+    if (this.alive && !this.dialog) this.input += text;
+  }
+
+  /** A keystroke: Enter, or literal text. */
+  key(k: string): void {
+    if (!this.alive) return;
+    if (this.dialog) {
+      if (k === '1' || k === 'Enter') {
+        this.dialog = false;
+        this.exitConfirmed = true;
+        this.log.push('(exit: Exit and stop tasks)');
+        this.queue.unshift({ a: 'exit' });
+      }
+      return;
+    }
+    if (k !== 'Enter') {
+      this.input += k;
+      return;
+    }
+    if (!this.input.trim()) return;
+    if (this.rng.chance(this.mis.unsubmitted)) {
+      this.host.count('enter-as-newline');
+      this.input += '\n';
+      return;
+    }
+    if (this.rng.chance(this.mis.slowSubmit)) {
+      this.host.count('slow-submit');
+      if (!this.queue.some((s) => s.a === 'submit-input')) this.queue.unshift({ a: 'submit-input' });
+      return;
+    }
+    this.submitInput();
+  }
+
+  clearInput(): void {
+    this.input = '';
+  }
+
+  kill(): void {
+    this.alive = false;
+    this.queue.length = 0;
+  }
+
+  // ------------------------------------------------------------ steps
+
+  /** Takes the session's next step. */
+  step(): void {
+    if (!this.ready) return;
+    if (this.rng.chance(this.mis.crash)) {
+      this.host.count('crash');
+      this.die(1, 'crashed');
+      return;
+    }
+    const s = this.queue.shift()!;
+    // A step that throws is a fault in the simulator or in what it drives (git, the bridge), not a
+    // modeled misbehavior: it fails the run. Misbehavior is the configured kind only.
+    try {
+      this.take(s);
+    } catch (e) {
+      throw new Error(`${this.ref}: step ${s.a} threw: ${(e as Error).message}`, { cause: e });
+    }
+  }
+
+  /** Delivers the oldest hook held in flight for event, if any. */
+  deliverHook(event: string): boolean {
+    const i = this.inflight.findIndex((h) => h.event === event);
+    if (i < 0) return false;
+    const [h] = this.inflight.splice(i, 1);
+    this.send(h!);
+    return true;
+  }
+
+  private take(s: Step): void {
+    switch (s.a) {
+      case 'start':
+        mkdirSync(dirname(this.transcript), { recursive: true });
+        writeFileSync(this.transcript, '');
+        if (this.kind === 'claude') this.fire('SessionStart', { source: 'startup' });
+        return;
+      case 'submit-input':
+        if (this.input.trim()) this.submitInput();
+        return;
+      case 'begin': {
+        this.inTurn = true;
+        appendFileSync(this.transcript, `${JSON.stringify({ type: 'user', prompt: s.text })}\n`);
+        if (this.kind === 'claude') this.fire('UserPromptSubmit', { prompt: s.text }, s.typed === null ? [] : [s.typed]);
+        else {
+          this.turnPrompts.push(s.text);
+          if (s.typed !== null) this.turnTyped.push(s.typed);
+        }
+        this.queue.unshift(...this.plan(s.text), { a: 'stop' });
+        return;
+      }
+      case 'stop':
+        this.inTurn = false;
+        if (this.kind === 'claude') this.fire('Stop', {});
+        else {
+          this.fire('agent-turn-complete', { 'input-messages': this.turnPrompts, 'last-assistant-message': 'done' }, this.turnTyped);
+          this.turnPrompts = [];
+          this.turnTyped = [];
+        }
+        return;
+      case 'exit':
+        if (this.kind === 'claude') this.fire('SessionEnd', { reason: 'prompt_input_exit' });
+        this.die(0, 'bye');
+        return;
+      case 'commit': {
+        writeFileSync(join(this.cwd, s.file), s.text);
+        this.host.git(this.cwd, ['add', s.file]);
+        this.host.git(this.cwd, ['commit', '-qm', s.msg]);
+        this.log.push(`● committed ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
+        return;
+      }
+      case 'submit': {
+        const commit = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
+        const roundsBefore = this.host.thread().length;
+        const r = this.cli(['submit', '--task', this.task, '--revision', 'HEAD', '--input', 'spec.md']);
+        const spool = /\(([^()]+\.json)\)/.exec(r.out)?.[1];
+        if (r.code === 0 && spool) this.host.fact({ k: 'submit', spool, commit, roundsBefore });
+        this.log.push(`● callboard submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
+        return;
+      }
+      case 'note': {
+        const args = ['review-note', '--as', this.name, '--role', s.role, '--branch', this.branch, '-m', s.body];
+        if (s.verdict) args.push('--verdict', s.verdict);
+        if (s.repliesTo !== undefined) args.push('--replies-to', String(s.repliesTo));
+        this.log.push(`● ${this.host.git(this.cwd, args).split('\n')[0]}`);
+        return;
+      }
+      case 'checkout':
+        this.host.git(this.cwd, ['checkout', '-q', '--detach', s.rev]);
+        return;
+      case 'ask': {
+        if (s.file) {
+          mkdirSync(dirname(s.file), { recursive: true });
+          writeFileSync(s.file, `## Summary\n\nThe change on ${this.branch}.\n`);
+        }
+        const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--file', s.file] : []), s.text]);
+        this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
+        return;
+      }
+      case 'push': {
+        const head = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
+        // Stands in for git push: the remote-tracking ref moves, as a real push moves it.
+        this.host.git(this.cwd, ['update-ref', `refs/remotes/origin/${this.branch}`, head]);
+        this.host.ghPush(this.branch, head);
+        this.log.push(`● pushed ${head.slice(0, 7)}`);
+        return;
+      }
+      case 'open-pr': {
+        const url = this.host.ghCreate(this.branch, this.host.git(this.cwd, ['rev-parse', 'HEAD']));
+        const r = this.cli(['pr', '--task', this.task, '--url', url]);
+        this.log.push(`● ${url}: ${r.code === 0 ? 'recorded' : r.out.trim().split('\n')[0]}`);
+        return;
+      }
+      case 'say':
+        this.log.push(`● ${s.text}`);
+        return;
+    }
+  }
+
+  private cli(argv: string[]): CliResult {
+    return this.host.cli(argv, { cwd: this.cwd, caller: this.caller });
+  }
+
+  private submitInput(): void {
+    const text = this.input;
+    this.input = '';
+    if (/^\/(exit|quit)$/.test(text.trim())) {
+      if (this.kind === 'claude' && this.mis.exitDialog && !this.exitConfirmed) {
+        this.host.count('exit-dialog');
+        this.dialog = true;
+      }
+      else this.queue.unshift({ a: 'exit' });
+      return;
+    }
+    const handoff = /\[callboard handoff H(\d+)\]/.exec(text);
+    const typed = extractNonces(text).length === 0 ? this.host.newTyped(this.ref, this.launchId, this.caller.participant, text) : null;
+    if (handoff) this.received.add(Number(handoff[1]));
+    this.host.fact({ k: 'received', ref: this.ref, launchId: this.launchId, handoff: handoff ? Number(handoff[1]) : null, typed });
+    this.log.push(`> ${text.split('\n')[0]}${text.includes('\n') ? ` [+${text.split('\n').length - 1} lines]` : ''}`);
+    this.queue.push({ a: 'begin', text, typed });
+  }
+
+  private die(status: number, why: string): void {
+    this.log.push(`(${why})`);
+    this.alive = false;
+    this.exitStatus = status;
+    this.inTurn = false;
+    this.queue.length = 0;
+  }
+
+  // ------------------------------------------------------------ hooks
+
+  private fire(event: string, extra: Record<string, unknown>, typed: number[] = []): void {
+    const payload = this.kind === 'claude'
+      ? { hook_event_name: event, session_id: this.sessionId, transcript_path: this.transcript, ...extra }
+      : { type: event, 'thread-id': this.sessionId, 'turn-id': `t${this.host.clock.t}`, cwd: this.cwd, ...extra };
+    if (this.rng.chance(this.mis.hookLoss)) {
+      this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event, typed, lost: true });
+      return;
+    }
+    const h = { event, payload, typed, awaited: this.kind === 'claude' };
+    if (this.kind === 'claude' && event === 'UserPromptSubmit' && this.rng.chance(this.mis.replyBeforeHook)) {
+      this.host.count('reply-before-hook');
+      this.inflight.push({ ...h, awaited: false });
+      return;
+    }
+    if (this.rng.chance(this.mis.hookDelay)) {
+      this.host.count('hook-held');
+      this.inflight.push(h);
+      return;
+    }
+    this.send(h);
+  }
+
+  /** Runs the hook command the harness was configured with: callboard hook, in-process. */
+  private send(h: Hook): void {
+    const launch = ['--launch', String(this.launchId)];
+    if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd: this.cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
+    else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd: this.cwd, caller: this.caller });
+    this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event: h.event, typed: h.typed, lost: false });
+  }
+
+  // ------------------------------------------------------------ the agent
+
+  /** What the agent does with a prompt, as steps. */
+  private plan(text: string): Step[] {
+    const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);
+    if (me) {
+      this.role = me[1] as Role;
+      this.task = me[2]!;
+      this.name = /Your review-exchange name is ([\w.-]+)\./.exec(text)?.[1] ?? '';
+      const b = /Branch: (\S+) \(base (\S+)\)/.exec(text);
+      this.branch = b?.[1] ?? '';
+      this.base = b?.[2] ?? 'main';
+      if (this.role === 'reviewer') return [{ a: 'say', text: 'ready' }];
+      // A relaunched author finds its draft already committed.
+      if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
+      return this.maybeAsk([
+        { a: 'commit', file: 'draft.md', text: 'draft v1\n', msg: 'Draft the change' },
+        { a: 'submit' },
+      ]);
+    }
+    if (!this.role) return [{ a: 'say', text: 'no task yet' }];
+    if (/answered your question Q\d+/.test(text) && this.pending) {
+      const p = this.pending;
+      this.pending = null;
+      return p;
+    }
+    if (this.role === 'reviewer') {
+      const rev = /git checkout --detach ([0-9a-f]{7,})/.exec(text)?.[1];
+      if (!rev) return [{ a: 'say', text: 'ok' }];
+      const findings = this.host.thread().filter((r) => r.role === 'reviewer' && r.verdict === 'findings').length;
+      const verdict = findings < this.host.findingsRounds ? 'findings' : 'converged';
+      const body = verdict === 'findings' ? `Findings\n1. draft.md:1 needs work (${findings + 1})` : 'Nothing actionable.';
+      return this.maybeAsk([
+        { a: 'checkout', rev },
+        { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
+      ]);
+    }
+    const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
+    if (findings) {
+      const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
+      return [
+        { a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Address round ${findings[1]}` },
+        { a: 'note', role: 'author', verdict: null, body: '1. fixed', repliesTo: Number(findings[1]) },
+        ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
+      ];
+    }
+    const body = /--kind pr-body --file (\S+) "(.*)"/.exec(text);
+    if (body && /draft the PR body/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];
+    if (/answered your PR-body question/.test(text)) {
+      return /\nAnswer: open it/.test(text) ? [{ a: 'push' }, { a: 'open-pr' }] : [{ a: 'say', text: 'revising' }];
+    }
+    if (/the reviewed commits now go to it/.test(text)) return [{ a: 'push' }];
+    return [{ a: 'say', text: 'ok' }];
+  }
+
+  /** Before its first piece of work, the agent may ask the developer, and put the work off until the answer. */
+  private maybeAsk(work: Step[]): Step[] {
+    if (this.asked || !this.rng.chance(this.mis.ask)) return work;
+    this.asked = true;
+    this.pending = work;
+    return [{ a: 'ask', text: `Should ${this.role === 'author' ? 'the draft' : 'the review'} cover retries per request or per operation?` }];
+  }
+}
+
+/** The date directories Codex files a rollout under, in local time. */
+function ymd(ms: number): string[] {
+  const d = new Date(ms);
+  return [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')];
+}

@@ -9,6 +9,10 @@
 // hooks of the sessions Callboard launched all see the same time. The
 // variable is ignored, with a warning, unless CALLBOARD_HOME is inside a test
 // run's temp root, so it can never move a real home's clock.
+//
+// The deterministic simulator (test/sim/) runs Callboard in its own process
+// and replaces the clock outright with useClockSource: time then moves only
+// when the simulator moves it, and a wait hands control to the simulator.
 import { readFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
@@ -20,6 +24,20 @@ function insideTestRoot(home: string): boolean {
   const root = process.env['CALLBOARD_TEST_TMP'];
   if (root && h.startsWith(resolve(root) + sep)) return true;
   return h.split(sep).slice(0, -1).some((part) => /^cb-run-/.test(part));
+}
+
+/** A clock that replaces the real one in this process. */
+export interface ClockSource {
+  nowMs(): number;
+  /** A wait of ms on this clock; returns when the wait is over. */
+  sleep(ms: number): void;
+}
+
+let source: ClockSource | null = null;
+
+/** Replaces Callboard's clock in this process, or puts the real one back with null. For the simulator only. */
+export function useClockSource(s: ClockSource | null): void {
+  source = s;
 }
 
 let decided: { key: string; path: string | null } | null = null;
@@ -54,6 +72,7 @@ export function offsetMs(): number {
 
 /** Milliseconds since the epoch, on Callboard's clock. */
 export function nowMs(): number {
+  if (source) return source.nowMs();
   return Date.now() + offsetMs();
 }
 
@@ -73,6 +92,7 @@ const STEP_MS = 50;
  * as the clock has been advanced past the end.
  */
 export function sleepSync(ms: number): void {
+  if (source) return source.sleep(ms);
   if (!testClock()) {
     block(ms);
     return;
@@ -83,6 +103,7 @@ export function sleepSync(ms: number): void {
 
 /** sleepSync for an event loop: lets other work run while it waits. */
 export async function sleep(ms: number): Promise<void> {
+  if (source) return source.sleep(ms);
   if (!testClock()) return new Promise((r) => setTimeout(r, ms));
   const end = nowMs() + ms;
   for (let left = ms; left > 0; left = end - nowMs()) await new Promise((r) => setTimeout(r, Math.min(left, STEP_MS)));

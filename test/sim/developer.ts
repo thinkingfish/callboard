@@ -1,0 +1,171 @@
+// The simulated developer. It acts only as the developer can: it types into
+// sessions (keystrokes, as a person does), and runs callboard commands from
+// its own shell, without a session's identity: answer, release, handoff
+// resolve, verdict, retry, close. It merges a PR on the scripted GitHub. What
+// it knows is what Callboard shows it (attention reads the same database)
+// and what it sees on a session's screen.
+import { receiptOverdue, typedHold } from '../../src/engine.ts';
+import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
+import type { Role } from './harness.ts';
+import type { World } from './scheduler.ts';
+
+export type DevAct =
+  | { act: 'type'; who: Role }
+  | { act: 'draft'; who: Role }
+  | { act: 'clear'; who: Role }
+  | { act: 'release'; who: Role }
+  | { act: 'answer'; q: number }
+  | { act: 'resolve'; h: number }
+  | { act: 'verdict'; n: number }
+  | { act: 'retry'; who: Role }
+  | { act: 'merge' }
+  | { act: 'close' };
+
+export function describeDev(a: DevAct): string {
+  switch (a.act) {
+    case 'answer': return `answer Q${a.q}`;
+    case 'resolve': return `resolve H${a.h}`;
+    case 'verdict': return `verdict round ${a.n}`;
+    case 'merge': return 'merge the PR';
+    case 'close': return 'close the task';
+    default: return `${a.act} ${a.who}`;
+  }
+}
+
+const ROLES: Role[] = ['author', 'reviewer'];
+
+/** How many prompts the developer types into sessions in one run, at most. */
+export const TYPED_LIMIT = 3;
+
+/** The developer's possible actions now, each with how likely it is to be taken. */
+export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
+  const out: { w: number; x: DevAct }[] = [];
+  const task = q.task(w.db, w.taskId);
+  if (!task || task.closed_at) return out;
+  const cfg = w.cfg.dev;
+  for (const who of ROLES) {
+    const p = q.participant(w.db, `${w.taskId}.${who}`);
+    const actor = w.actorOf(who);
+    if (!p) continue;
+    if (!essentialOnly && actor?.alive && !actor.dialog) {
+      if (w.typedCount < TYPED_LIMIT && cfg.type > 0 && !actor.input) out.push({ w: cfg.type, x: { act: 'type', who } });
+      if (cfg.draft > 0 && !actor.input) out.push({ w: cfg.draft, x: { act: 'draft', who } });
+    }
+    // A draft of the developer's own: cleared again sooner or later.
+    if (actor?.alive && actor.input && w.drafts.has(actor.ref)) out.push({ w: essentialOnly ? 5 : 1, x: { act: 'clear', who } });
+    // A hold is released once the session has finished what the developer asked of it.
+    if (typedHold(w.db, p) && actor && !actor.busy && !actor.input) out.push({ w: 2, x: { act: 'release', who } });
+    if (['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
+  }
+  for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", w.taskId)) {
+    out.push({ w: 2, x: { act: 'answer', q: qn.id } });
+  }
+  // What attention lists: an uncertain handoff, or one typed with no sign of arrival past the receipt timeout.
+  for (const h of all<HandoffRow>(w.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'sent') ORDER BY id", w.taskId)) {
+    if (h.status === 'uncertain' || receiptOverdue(w.db, h)) out.push({ w: 2, x: { act: 'resolve', h: h.id } });
+  }
+  // What status shows: the prediction Callboard recorded last.
+  const shown = one<{ next: string; key: string }>(w.db, 'SELECT next, key FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', w.taskId);
+  const noVerdict = /^yao\|no-verdict\|(\d+)$/.exec(shown?.key ?? '');
+  if (noVerdict) out.push({ w: 2, x: { act: 'verdict', n: Number(noVerdict[1]) } });
+  const pr = w.gh.open();
+  if (pr && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
+  // Closed once its PR merged, or, without the PR flow, once the review converged.
+  const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', w.taskId)?.state === 'MERGED';
+  if (merged || (!w.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });
+  return out;
+}
+
+/** Whether the action can still be taken now: a replayed log may name one that no longer applies. */
+export function devEnabled(w: World, a: DevAct): boolean {
+  return devChoices(w, false).some((c) => sameDev(c.x, a)) || devChoices(w, true).some((c) => sameDev(c.x, a));
+}
+
+export function sameDev(a: DevAct, b: DevAct): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Takes the action, as the developer would. */
+export function devAct(w: World, a: DevAct): void {
+  switch (a.act) {
+    case 'type': {
+      const actor = w.actorOf(a.who)!;
+      actor.key('How is it going? Summarize where you are.');
+      w.typedCount++;
+      actor.key('Enter');
+      // An Enter the TUI took as a newline leaves the text there, for the developer to clear.
+      if (actor.input) w.drafts.add(actor.ref);
+      return;
+    }
+    case 'draft': {
+      const actor = w.actorOf(a.who)!;
+      actor.key('note to self: ask about the retry budget');
+      w.drafts.add(actor.ref);
+      return;
+    }
+    case 'clear': {
+      const actor = w.actorOf(a.who)!;
+      actor.clearInput();
+      w.drafts.delete(actor.ref);
+      return;
+    }
+    case 'release':
+      w.release(`${w.taskId}.${a.who}`);
+      return;
+    case 'answer': {
+      const kind = one<{ kind: string | null }>(w.db, 'SELECT kind FROM questions WHERE id = ?', a.q)?.kind;
+      w.dev(kind === 'pr-body' ? ['answer', `Q${a.q}`, '--approve'] : ['answer', `Q${a.q}`, 'Per operation.']);
+      return;
+    }
+    case 'resolve': {
+      // As attention says, the developer looks at the session: a prompt sitting in its input box is
+      // submitted by hand; a session that took the prompt was delivered to; anything else is sent again.
+      const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = ?', a.h)!;
+      const to = q.participant(w.db, h.to_participant) as ParticipantRow;
+      const actor = to.adapter_ref ? w.runtime.actor(to.adapter_ref) : undefined;
+      const nonce = `[callboard handoff H${a.h}]`;
+      for (let i = 0; i < 3 && actor?.alive && actor.input.includes(nonce); i++) actor.key('Enter');
+      if (actor?.alive && actor.input.includes(nonce) && !actor.submitting) {
+        // It will not go: cleared, and sent again.
+        actor.clearInput();
+        w.resend(a.h);
+      } else if (w.received(a.h) || actor?.submitting) {
+        w.dev(['handoff', 'resolve', `H${a.h}`, '--delivered']);
+      } else {
+        w.resend(a.h);
+      }
+      return;
+    }
+    case 'verdict': {
+      const r = w.thread().find((x) => x.n === a.n);
+      // The developer reads the round: findings when it lists any.
+      w.dev(['verdict', w.taskId, String(a.n), r && /Findings/.test(r.body) ? 'findings' : 'converged']);
+      return;
+    }
+    case 'retry':
+      w.dev(['retry', `${w.taskId}.${a.who}`]);
+      return;
+    case 'merge':
+      w.gh.merge();
+      return;
+    case 'close': {
+      const r = w.dev(['close', w.taskId]);
+      if (r.code === 0 || !/is not ready to exit/.test(r.out)) return;
+      // Refused because a session is not ready to exit. A session that just finished may not be read
+      // as idle until the next pass, so the developer tries again later; only a session still idle at
+      // its prompt after refusals with passes between them is closed with --force, as the refusal suggests.
+      const idle = (['author', 'reviewer'] as Role[]).every((who) => {
+        const a = w.actorOf(who);
+        return !a?.alive || (!a.busy && !a.input && !a.dialog);
+      });
+      const passes = w.passes;
+      if (!idle) w.closeRefused = [];
+      else if (w.closeRefused.at(-1) !== passes) w.closeRefused.push(passes);
+      if (w.closeRefused.length >= 3) {
+        w.count('close-forced');
+        w.dev(['close', w.taskId, '--force']);
+      }
+      return;
+    }
+  }
+}
