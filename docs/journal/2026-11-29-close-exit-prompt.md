@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [23]
 ---
 
 # Close a Claude Code session that asks to confirm /exit
@@ -127,7 +128,7 @@ with Claude Code 2.1.332 and Codex 0.172.0, the versions installed here.
 
 ## Outcome
 
-Shipped on branch `close-exit-prompt`. When Claude Code asks to confirm
+Shipped on branch `close-exit-prompt`, opened as #23 (`close-exit-prompt` into `main`). When Claude Code asks to confirm
 `/exit` because background work is running, `callboard close` presses
 `1` (Exit and stop tasks), records what the exit stopped, and the session
 ends within the grace period. Any other screen is left alone, and a
