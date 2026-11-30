@@ -83,6 +83,7 @@ export interface ParticipantRow {
   typed_at: string | null;
   typed_hook: string | null;
   released_at: string | null;
+  hold_since: string | null;
   worktree_created: number | null;
 }
 

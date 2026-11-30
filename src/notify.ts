@@ -10,6 +10,7 @@ import { dbPath } from './paths.ts';
 import { run } from './store.ts';
 import { attention, idleTurns, type AttentionItem } from './view.ts';
 import type { Ctx } from './engine.ts';
+import { isYours } from './delegate.ts';
 
 export const NOTIFY_SETTING = 'notify_command';
 export const NOTIFY_TIMEOUT_SETTING = 'notify_timeout_s';
@@ -25,7 +26,8 @@ export function notifyTimeout(db: DB): number {
 
 /** Everything `callboard attention` lists, across every client, idle turns included. */
 function currentItems(c: Ctx): AttentionItem[] {
-  return [...attention(c), ...idleTurns(c)];
+  // A delegated item is pushed only once it is the developer's again (no update for delegate-stale minutes).
+  return [...attention(c).filter(isYours), ...idleTurns(c)];
 }
 
 /**

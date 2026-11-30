@@ -495,8 +495,8 @@ checks them:
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `attention`, `shadow list|report`,
-  `derive list`, `pref show`, `template list`, `resources`, `docs show`,
-  and `help`.
+  `derive list`, `delegate list`, `pref show`, `template list`,
+  `resources`, `docs show`, and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
   `--client` that names any other client is refused with the same
   message whether that client exists or not. Scoping is the default: a
@@ -534,7 +534,9 @@ checks them:
 - **Developer actions** are every other command, including `console`,
   `watch`, `tick`, `cleanup`, `start --force`, `pref set` (so only the
   developer sets `privacy.names`), `pr seen`, and `private-name dismiss`. Each is refused with
-  `<command>: this is the developer's action; raise it with callboard ask --task <task> "<what you need and why>" instead`.
+  `<command>: this is the developer's action; raise it with callboard ask --task <task> "<what you need and why>" instead`,
+  unless the developer delegated it to the session's agent name (see
+  Delegations).
 - **Refusals are recorded.** Each refusal writes a `refused` entry to the
   spool, which a sandboxed agent can write. The next pass logs it as a
   `lane-refused` event with the participant. After two refusals from one
@@ -733,6 +735,127 @@ prompts already carry what a turn needs.
 5. **git works.** `worktree add` and `remove`, the review bridge writing
    `.git/review-feedback`, and commits with the expected identity.
 6. **Toolchains work.** Shared toolchains build with per-lane caches.
+
+## Delegations (decided with Yao)
+
+Requested on 2026-11-29: "looks like the attention entry in 18 was
+handled by you because I authorized you to. Can we distinguish that kind
+of delegation from what genuinely awaits my (user) opinion? E.g. we can
+label it as 'delegated to <agent name>'". When callboard.18 converged,
+attention counted its `[converged]` item among the developer's, though
+the developer had handed everything after convergence to the lead agent.
+The one thing that needed the developer, approving the PR body, had no
+item. This is task callboard.24.
+
+**A delegation** lets one agent, by name, take one kind of developer
+action for the work of one client. Only the developer's shell sets it:
+
+```
+callboard delegate add claude-lead --what converged,ready,own-holds,cleanup --initiative callboard
+callboard delegate rm claude-lead [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
+callboard delegate list [--client C]
+```
+
+A delegation names a client, an initiative, or a repository. A
+repository can hold more than one client's tasks; then `--client` must
+say whose. A delegation with no scope is refused, so no delegation
+covers every client at once. Each change is logged as a `delegation`
+event. `delegate list --client C` shows only that client's delegations,
+and from a session Callboard launched it shows only the session's own.
+
+**The kinds** are a fixed list (`DELEGATION_KINDS` in `src/delegate.ts`).
+Each kind names the items it covers and the actions it allows:
+
+| Kind | Covers | The delegate may run |
+| --- | --- | --- |
+| `converged` | `[converged]` | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
+| `ready` | `[ready]` | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force` |
+| `own-holds` | `[typed]` for a hold the delegate caused | `typing <participant>` before it types, and `release <participant>` after |
+| `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
+
+The brief also listed `[ready]` under `converged`, "for tasks waiting
+on it". A task that waits for a converged task becomes `[ready]` only
+once that task closes or merges, and starting it is a `ready` action, so
+`[ready]` is covered by `ready` alone: under `converged` alone, the
+delegate could not act on it. Tmux sessions and test directories the
+sweep finds belong to no client, so they stay the developer's.
+
+**Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
+`delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
+(a task's question, `[decision]`); `verdict`; `delegate add|rm`; and
+another client's work, since every delegation names one client. Each is
+refused with `<command>: <what> stays the developer's; no delegation
+covers it, whatever kinds it names`.
+
+**Acting under a delegation.** A developer action with `--as <agent>`
+runs only when a delegation of that agent's covers it (`checkDelegated`).
+It is refused otherwise, naming why and listing what the kinds allow.
+`ack --all` and `close --all`, `--abandon`, and `--force` stay the
+developer's. The action records who took it: a `delegated` event, such
+as `close of callboard.18 by claude-lead under delegation (converged)`,
+and the action's own event names the delegate instead of the developer.
+`status` prints the latest one under the task (`Last`), the console shows
+it in the task's thread, and `callboard log` lists it.
+
+**Agent lanes.** A session Callboard launched may take a developer
+action only when its own agent name holds a delegation that covers it,
+within its own client. `--as`, if it passes one, must be its agent
+name. A session whose name holds no delegation in its client gets the
+plain lane refusal. External agents, such as the lead agent, name
+themselves with `--as`.
+
+**This records accountability; it is not authentication.** Every session
+runs as the same Unix user, so any process can pass any `--as` name or
+set `CALLBOARD_PARTICIPANT`, and can open the database. A delegation
+keeps well-behaved agents to what the developer allowed and records who
+did what. Namespaced lanes (proposed above) are the real boundary.
+
+**Attention.** `markDelegated` marks each item a delegation covers with
+the delegate, the kind, and the delegate's latest status line.
+`callboard attention` lists the developer's items first, then a section:
+
+```
+Delegated (1 item, not counted as yours; each comes back to you after 30 min with no status update):
+- [converged] Callboard M1 · callboard.18 · 12m ago · delegated to claude-lead
+   claude-lead: "drafting the PR body" (3m ago)
+   Task callboard.18 "…" converged: …
+   → callboard ack callboard.18
+```
+
+The delegate posts that status with
+`callboard note <task> "<text>" --as <agent>`, at most 300 characters.
+An item with no update for `delegate-stale` minutes (default 30;
+`callboard config set delegate-stale <minutes>`), counted from the
+latest note, the item, or the delegation, whichever is newest, is the
+developer's again. It is listed among the developer's items as
+`delegated to claude-lead, no update for 45 min`. notify-command pushes
+a delegated item only once it is the developer's again. The console
+counts only the developer's items in "N need you", and shows "N
+delegated" beside it.
+
+**When the delegate needs the developer.** Decided on 2026-11-29: the
+author, who opens the PR, also asks for approval of its body, with
+`callboard ask` on its own task. That question is a `[decision]`, never
+delegated, and the developer's answer goes back to the author's
+session. So the brief's `callboard request --kind approve-pr-body` is not
+built: the request it described is the author's question. While the
+question is open, the task is held on it, so its `[converged]` item
+steps aside until the answer; the delegation stays in force, and `status`
+still shows the delegate and its status.
+
+**Typed holds the delegate caused.** A delegate that types into a
+session (to ask the author to close its journal entry, say) runs
+`callboard typing <participant> --as <agent>` first. A hold that begins
+at most 10 minutes after that is the delegate's (`holdCausedBy`): its
+`[typed]` item moves to Delegated, and `release --as <agent>` works for
+it. Any other hold stays the developer's to release. Callboard keeps
+when each hold began (`participants.hold_since`), since `typed_at` moves
+to the latest prompt typed.
+
+**The console** lists a Delegated group after the developer's items,
+collapsed and showing its count. Enter opens it, and lists each item's
+delegate and status. A task's pane shows its delegates, and its thread
+shows each note and each delegated action.
 
 ## Pauses, caps, and signatures
 
@@ -1630,6 +1753,9 @@ SQLite holds:
   each convergence was checked against, and your read of it
 - each task's PR as last polled (`prs`), and each private-name check by
   commit (`private_checks`), whose names only the unscoped views show
+- the developer's delegations, each delegate's status lines
+  (`delegate_notes`), its announcements that it is about to type into a
+  session (`typing_claims`), and when each typed hold began
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a

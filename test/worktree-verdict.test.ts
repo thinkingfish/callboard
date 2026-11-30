@@ -31,7 +31,7 @@ const task = (branch: string): TaskRow => ({
 const participant = (worktree: string, role: 'author' | 'reviewer', created: number | null): ParticipantRow => ({
   id: `t.1.${role}`, task_id: 't.1', role, harness: 'fake', model: '', permission_mode: '', worktree, agent_name: `fake-${role}`, profile: '',
   context_json: '[]', status: 'ended', adapter: 'tmux', adapter_ref: null, adapter_tag: null, harness_session: null, verified: 0, state: 'exited',
-  state_at: null, last_seen_at: null, typed_at: null, typed_hook: null, released_at: null, worktree_created: created,
+  state_at: null, last_seen_at: null, typed_at: null, typed_hook: null, released_at: null, hold_since: null, worktree_created: created,
 });
 
 test('a clean worktree whose commit is pushed is removable; an unpushed one is kept', () => {

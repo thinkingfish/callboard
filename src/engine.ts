@@ -174,7 +174,9 @@ function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, ev
   // Typed before the developer released the session, or older than the hold in force.
   if (p.released_at && at <= p.released_at) return;
   if (p.typed_at && p.typed_at >= at) return;
-  run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ? WHERE id = ?', at, name, p.id);
+  // typed_at follows the latest prompt; hold_since keeps when the hold began, which tells whose typing caused it.
+  const since = typedHold(c.db, p) ? (p.hold_since ?? p.typed_at) : at;
+  run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ? WHERE id = ?', at, name, since, p.id);
   logEvent(c.db, 'typed', `${p.agent_name} was typed into at ${at} (${event}); delivery held until: callboard release ${p.id}`, { task: p.task_id, participant: p.id });
   c.out(`${p.id} was typed into; delivery held until callboard release ${p.id}`);
 }
@@ -189,10 +191,10 @@ export function typedHold(db: DB, p: ParticipantRow): { at: string; event: strin
 }
 
 /** Clears a typed hold. Prompts typed before now, even ones not yet ingested, no longer hold. */
-export function releaseHold(db: DB, p: ParticipantRow): { at: string; event: string } | null {
+export function releaseHold(db: DB, p: ParticipantRow, by = 'by the developer'): { at: string; event: string } | null {
   const was = typedHold(db, p);
-  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, released_at = ? WHERE id = ?', now(), p.id);
-  logEvent(db, 'released', was ? `${p.agent_name} released by the developer (typed into at ${was.at})` : `${p.agent_name} released by the developer (no hold was in force)`, { task: p.task_id, participant: p.id });
+  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL, released_at = ? WHERE id = ?', now(), p.id);
+  logEvent(db, 'released', was ? `${p.agent_name} released ${by} (typed into at ${was.at})` : `${p.agent_name} released ${by} (no hold was in force)`, { task: p.task_id, participant: p.id });
   return was;
 }
 
