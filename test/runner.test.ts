@@ -18,6 +18,29 @@ const alive = (pid: number) => {
   }
 };
 
+/** Each test's stops: what must end before its directory is removed. */
+const stops = new WeakMap<TestContext, (() => unknown)[]>();
+
+/**
+ * The test's directory. Hooks run in the order they were added, so the
+ * stops are added first: the runners and the fake machine write into the
+ * directory until they end, and removing it under them fails partway and
+ * leaves it for the run's leftover check.
+ */
+function testDir(t: TestContext): string {
+  const list: (() => unknown)[] = [];
+  stops.set(t, list);
+  t.after(() => Promise.all(list.map((f) => f())));
+  return tempDir(t);
+}
+
+/** Runs fn when the test ends, before its directory is removed. */
+function atEnd(t: TestContext, fn: () => unknown): void {
+  const list = stops.get(t);
+  if (list) list.push(fn);
+  else t.after(fn);
+}
+
 async function until(what: string, ok: () => boolean, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
@@ -55,7 +78,7 @@ function machine(t: TestContext, dir: string) {
   };
   tick();
   const timer = setInterval(tick, 50);
-  t.after(() => clearInterval(timer));
+  atEnd(t, () => clearInterval(timer));
   const set = (m: { cpu?: number; disk?: number; pressure?: number; available?: number }) => {
     if (m.cpu !== undefined) use.cpu = m.cpu;
     if (m.disk !== undefined) use.disk = m.disk;
@@ -91,7 +114,7 @@ function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEn
   child.stderr!.on('data', (d: Buffer) => (err += d.toString()));
   const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
   const testPid = () => (existsSync(join(probe, 'pid')) ? Number(readFileSync(join(probe, 'pid'), 'utf8')) || null : null);
-  t.after(async () => {
+  atEnd(t, async () => {
     child.kill('SIGTERM');
     await Promise.race([exited, new Promise((r) => setTimeout(r, 20_000))]);
     // A runner killed outright leaves its tests running, in their own process group.
@@ -117,7 +140,7 @@ const logLines = (dir: string) => {
 };
 
 test('a runner sent SIGTERM stops its tests, then removes its directory and frees its place', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const r = runner(t, dir, 'a', machine(t, dir).env);
   await until('the test runs', () => r.testPid() !== null);
   const testPid = r.testPid()!;
@@ -137,7 +160,7 @@ test('a runner sent SIGTERM stops its tests, then removes its directory and free
 });
 
 test('two runs started at once on an idle machine both run, and each admission is logged', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   const b = runner(t, dir, 'b', m.env);
@@ -151,7 +174,7 @@ test('two runs started at once on an idle machine both run, and each admission i
 });
 
 test('a run waits while the CPU is busy, says why, and starts when it eases', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -168,7 +191,7 @@ test('a run waits while the CPU is busy, says why, and starts when it eases', as
 });
 
 test('a run waits while the disk is busy, and starts when it eases', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -181,7 +204,7 @@ test('a run waits while the disk is busy, and starts when it eases', async (t) =
 });
 
 test('a run waits under memory pressure, and starts when it eases', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -194,7 +217,7 @@ test('a run waits under memory pressure, and starts when it eases', async (t) =>
 });
 
 test('a run starts when no other is in progress, however busy the machine', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   m.set({ cpu: 16, disk: 100, pressure: 80, available: 1 });
   const a = runner(t, dir, 'a', m.env);
@@ -203,7 +226,7 @@ test('a run starts when no other is in progress, however busy the machine', asyn
 });
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
   const a = runner(t, dir, 'a', env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -220,7 +243,7 @@ test('the cap holds, and a run killed with kill -9 frees its place', async (t) =
 });
 
 test('a run that ends logs what it added, and the next run projects from it', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -238,7 +261,7 @@ test('a run that ends logs what it added, and the next run projects from it', as
 });
 
 test('a run admitted beside another learns nothing, even when it ends alone; the other learns from its own alone windows', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -264,7 +287,7 @@ test('a run admitted beside another learns nothing, even when it ends alone; the
 });
 
 test('first come, first served: an earlier waiter starts before a later one that checks more often', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
   const a = runner(t, dir, 'a', env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -283,7 +306,7 @@ test('first come, first served: an earlier waiter starts before a later one that
 });
 
 test("a waiter killed with kill -9 loses its place, and the next waiter's ticket counts", async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
   const a = runner(t, dir, 'a', env);
   await until('the first test runs', () => a.testPid() !== null);
@@ -301,7 +324,7 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
 });
 
 test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   const slot = join(dir, 'callboard-test-slot-1.lock');
   const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
@@ -330,7 +353,7 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
 });
 
 test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, however idle the machine', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_E2E_RUNS: '1' };
   const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
   await until('the first test runs', () => a.testPid() !== null);
@@ -343,11 +366,11 @@ test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, ho
 });
 
 test("a run with end-to-end files waits while an older runner holds its slot", async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   // The runner before this one: a flock on slot 1 for its whole run, nothing written into it.
   const old = spawn('flock', [join(dir, 'callboard-test-slot-1.lock'), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
-  t.after(() => old.kill());
+  atEnd(t, () => old.kill());
   await new Promise<void>((ok) => old.stdout!.once('data', () => ok()));
   const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
   await until('it says why it waits', () => /a run of an older test runner is in progress, and that runner runs alone/.test(a.stderr()));
@@ -358,11 +381,11 @@ test("a run with end-to-end files waits while an older runner holds its slot", a
 });
 
 test('a waiting run registers its ticket under the admission lock, so no check can sweep it half made', async (t) => {
-  const dir = tempDir(t);
+  const dir = testDir(t);
   const m = machine(t, dir);
   // Another run's admission check, holding the lock.
   const check = spawn('flock', [join(dir, 'callboard-test-admit.lock'), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
-  t.after(() => check.kill());
+  atEnd(t, () => check.kill());
   await new Promise<void>((ok) => check.stdout!.once('data', () => ok()));
   const a = runner(t, dir, 'a', m.env);
   await new Promise((r) => setTimeout(r, 1500));
