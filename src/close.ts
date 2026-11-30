@@ -18,6 +18,7 @@ import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
+import { briefingFile } from './paths.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -431,6 +432,17 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
  * removed, so a wrong record never removes anything else.
  */
 function removeTempDirs(c: Ctx, task: TaskRow, p: ParticipantRow, lines: string[]): void {
+  // A briefing Callboard wrote to a file, being too long for the command line, goes with them.
+  for (const { id } of all<{ id: number }>(c.db, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id', p.id)) {
+    const file = briefingFile(id);
+    if (!existsSync(file)) continue;
+    try {
+      rmSync(file, { force: true });
+      lines.push(`briefing file of ${p.id} (L${id}): removed ${file}`);
+    } catch (e) {
+      lines.push(`briefing file of ${p.id} (L${id}) at ${file}: kept; ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
   const launches = all<LaunchRow>(c.db, 'SELECT * FROM launches WHERE participant_id = ? AND temp_dir IS NOT NULL ORDER BY id', p.id);
   const uid = process.getuid?.() ?? 0;
   for (const l of launches) {

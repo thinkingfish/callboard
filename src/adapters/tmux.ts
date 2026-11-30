@@ -89,6 +89,35 @@ export function composerDraft(raw: string): string | null {
   return null;
 }
 
+/**
+ * The most bytes one tmux command may take: each argument and its NUL,
+ * summed. The client sends a command to the server in one message of at
+ * most 16,384 bytes (MAX_IMSGSIZE), and the message header and argument
+ * count take 20 of them. Measured on tmux 3.6: respawn-pane with one 16,332
+ * byte argument is sent, with 16,333 it fails with "failed to send command".
+ */
+export const TMUX_COMMAND_MAX = 16_384 - 20;
+
+/** The bytes a tmux command takes in the message the client sends: each argument and its NUL. */
+export function commandBytes(args: string[]): number {
+  return args.reduce((n, a) => n + Buffer.byteLength(a) + 1, 0);
+}
+
+/** The argv a session runs: env, its unsets and settings, then the harness command. */
+function sessionArgv(cmd: LaunchCommand): string[] {
+  return [
+    'env',
+    ...cmd.unset.flatMap((k) => ['-u', k]),
+    ...Object.entries(cmd.env).map(([k, v]) => `${k}=${v}`),
+    ...cmd.argv,
+  ];
+}
+
+/** The tmux command that starts the harness in a session's pane. */
+export function respawnArgs(ref: string, cmd: LaunchCommand): string[] {
+  return ['respawn-pane', '-k', '-t', `=${ref}:`, '-c', cmd.cwd, '--', ...sessionArgv(cmd)];
+}
+
 /** The width Callboard starts a session's tmux window at; attaching a terminal may change it. */
 export const SESSION_COLS = 200;
 
@@ -126,20 +155,31 @@ export class TmuxAdapter implements RuntimeAdapter {
     return spawnSync('tmux', [...serverArgs(this.server), ...args], { encoding: 'utf8' });
   }
 
+  /**
+   * Why tmux would refuse to start this command, or null when it fits. A
+   * launch checks before it starts anything, so the developer reads what is
+   * too long instead of tmux's "command too long".
+   */
+  commandProblem(ref: string, cmd: LaunchCommand): string | null {
+    const args = respawnArgs(ref, cmd);
+    const bytes = commandBytes(args);
+    if (bytes <= TMUX_COMMAND_MAX) return null;
+    const longest = sessionArgv(cmd)
+      .map((a) => ({ a, n: Buffer.byteLength(a) }))
+      .sort((x, y) => y.n - x.n)
+      .slice(0, 3)
+      .map(({ a, n }) => `${a.length > 40 ? `${a.slice(0, 40)}…` : a} (${n} bytes)`);
+    return `the launch command is ${bytes} bytes, and tmux takes at most ${TMUX_COMMAND_MAX}; its longest parts: ${longest.join('; ')}`;
+  }
+
   launch(ref: string, launchId: number, cmd: LaunchCommand): string {
-    const argv = [
-      'env',
-      ...cmd.unset.flatMap((k) => ['-u', k]),
-      ...Object.entries(cmd.env).map(([k, v]) => `${k}=${v}`),
-      ...cmd.argv,
-    ];
     // Create the session with a placeholder, keep dead panes so a failed
     // harness leaves its exit status and output, stamp the launch ID, then
     // start the harness.
     // If anything after creation fails, remove the half-made session.
     const cleanup = () => this.spawn(['kill-session', '-t', `=${ref}`]);
     try {
-      this.create(ref, launchId, cmd, argv);
+      this.create(ref, launchId, cmd);
     } catch (e) {
       if (!/duplicate session/.test((e as Error).message)) cleanup();
       throw e;
@@ -149,14 +189,14 @@ export class TmuxAdapter implements RuntimeAdapter {
     return info.tag;
   }
 
-  private create(ref: string, launchId: number, cmd: LaunchCommand, argv: string[]): void {
+  private create(ref: string, launchId: number, cmd: LaunchCommand): void {
     this.tmux([
       'new-session', '-d', '-s', ref, '-x', String(SESSION_COLS), '-y', '50', '-c', cmd.cwd, 'sleep', '86400',
       // The session was just created under this exact name, so a bare target is safe here.
       ';', 'set-option', '-t', ref, 'remain-on-exit', 'on',
       ';', 'set-option', '-t', ref, '@callboard_launch', String(launchId),
     ]);
-    this.tmux(['respawn-pane', '-k', '-t', `=${ref}:`, '-c', cmd.cwd, '--', ...argv]);
+    this.tmux(respawnArgs(ref, cmd));
   }
 
   inspect(ref: string): SessionInfo | null {

@@ -18,6 +18,7 @@
 // (agentEvents in test/helpers.ts) instead of for a deadline: started,
 // prompt (detail: its nonce, or typed, pasted, or harness), turn-end,
 // committed, round (the review round written), submitted, asked, done,
+// briefing-file (detail: the file its first prompt named, which it read),
 // waiting and opened (a gate), exit-ignored, exit-prompt (shown instead of
 // exiting), exiting, exited, and error.
 // Per-role behaviour lives in the profile directory, so the launch command is
@@ -58,11 +59,17 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { briefingFileOf } from '../src/core/prompts.ts';
 
 const a = parseArgs({ options: { launch: { type: 'string' }, 'session-id': { type: 'string' } }, allowPositionals: true });
 const launch = a.values.launch ?? '';
 const sessionId = a.values['session-id'] ?? `fake-${process.pid}`;
 const initial = a.positionals.join(' ');
+// A briefing too long for the command line is in a file the first prompt
+// names; like a real agent, the fake reads it and works from it. The prompt
+// it submits (and its hook) is still the one it was given.
+const briefingPath = briefingFileOf(initial);
+const briefing = briefingPath ? `${initial}\n${readFileSync(briefingPath, 'utf8')}` : initial;
 const bin = resolve(import.meta.dirname, '..', 'bin', 'callboard');
 
 const profile = process.env['FAKE_PROFILE'];
@@ -70,7 +77,7 @@ if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
 }
-const role = /You are the (author|reviewer|worker)/.exec(initial)?.[1] ?? 'unknown';
+const role = /You are the (author|reviewer|worker)/.exec(briefing)?.[1] ?? 'unknown';
 const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
 if (existsSync(roleFile('fail'))) {
   process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
@@ -273,7 +280,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       hook('PostToolUse', { tool_name: 'Skill', tool_input: { skill: x.skillTool } });
       log.push(`● Skill(${x.skillTool})`);
     } else if ('touchTracked' in x) {
-      const dir = /^- \S+@[0-9a-f]{7} \([0-9a-f]+\) at ([^;\s]+)/m.exec(initial)?.[1];
+      const dir = /^- \S+@[0-9a-f]{7} \([0-9a-f]+\) at ([^;\s]+)/m.exec(briefing)?.[1];
       if (!dir) throw new Error('the briefing lists no tracked worktree');
       writeFileSync(join(dir, x.touchTracked.file), x.touchTracked.text);
       log.push(`$ edit ${join(dir, x.touchTracked.file)}`);
@@ -352,26 +359,27 @@ function promptKind(prompt: string, typed: boolean): string {
   return /^\[callboard (?:launch L\d+|handoff H\d+)\]/.exec(prompt)?.[0] ?? (typed ? 'typed' : 'pasted');
 }
 
-async function onPrompt(prompt: string, typed: boolean): Promise<void> {
+/** A prompt submitted; reads is the text the agent works from (the briefing a first prompt names). */
+async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise<void> {
   if (/^\/(exit|quit)$/.test(prompt.trim())) return onExit(prompt.trim());
   busy = true;
   mark('prompt', promptKind(prompt, typed));
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
   hook('UserPromptSubmit', { prompt });
   log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
-  agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(prompt)?.[1] ?? '';
-  branch ||= /Branch: (\S+) \(base/.exec(prompt)?.[1] ?? '';
-  taskId ||= /Callboard task (\S+) /.exec(prompt)?.[1] ?? '';
+  agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(reads)?.[1] ?? '';
+  branch ||= /Branch: (\S+) \(base/.exec(reads)?.[1] ?? '';
+  taskId ||= /Callboard task (\S+) /.exec(reads)?.[1] ?? '';
   // Below the busy line, an empty input box, as Claude Code keeps one while
   // it works: otherwise the last ❯ line on the screen is the submitted
   // prompt echoed above, which reads as a draft still in the input box when
   // Callboard looks before this turn ends (a slow turn on a loaded machine).
   draw('✻ Working… (esc to interrupt)\n\n❯ ');
-  const rule = rules.find((r) => !r.used && new RegExp(r.match).test(prompt));
+  const rule = rules.find((r) => !r.used && new RegExp(r.match).test(reads));
   try {
     if (rule) {
       rule.used = true;
-      await act(rule, prompt);
+      await act(rule, reads);
     } else {
       log.push('● ready');
     }
@@ -453,4 +461,5 @@ writeFileSync(transcript, '');
 hook('SessionStart');
 draw('❯ ');
 mark('started', launch);
-if (initial) void onPrompt(initial, false);
+if (briefingPath) mark('briefing-file', briefingPath);
+if (initial) void onPrompt(initial, false, briefing);

@@ -96,9 +96,29 @@ export interface LaunchRow {
   cause: string | null;
   prefs: string | null;
   temp_dir: string | null;
+  requested_by: 'developer' | 'delegate' | 'callboard' | null;
+  requested_agent: string | null;
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
+}
+
+/**
+ * Who asked for a launch: the developer, a delegate under its ready
+ * delegation, or Callboard itself (a derived task it starts by itself).
+ */
+export type Requester = { by: 'developer' } | { by: 'delegate'; agent: string } | { by: 'callboard' };
+
+/** The requester a launch or a waiting launch recorded; null for one launched before Callboard recorded it. */
+export function requesterOf(r: { requested_by: string | null; requested_agent: string | null }): Requester | null {
+  if (r.requested_by === 'delegate' && r.requested_agent) return { by: 'delegate', agent: r.requested_agent };
+  if (r.requested_by === 'developer' || r.requested_by === 'callboard') return { by: r.requested_by };
+  return null;
+}
+
+/** "the developer", "claude-lead under delegation (ready)", or "Callboard (a derived task)". */
+export function requesterText(r: Requester): string {
+  return r.by === 'developer' ? 'the developer' : r.by === 'delegate' ? `${r.agent} under delegation (ready)` : 'Callboard (a derived task)';
 }
 
 export interface WaitRow {
@@ -107,6 +127,8 @@ export interface WaitRow {
   via: string;
   reason: string;
   checked_at: string;
+  requested_by: 'developer' | 'delegate' | 'callboard' | null;
+  requested_agent: string | null;
 }
 
 export interface FindingRow {

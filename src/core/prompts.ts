@@ -27,6 +27,31 @@ export interface PartCtx {
   context: string[];
 }
 
+/**
+ * The longest briefing, in bytes, passed inline as the harness's first
+ * prompt. A longer one goes in a file (briefingFilePrompt). The whole launch
+ * command must fit in 16,364 bytes (TMUX_COMMAND_MAX in
+ * src/adapters/tmux.ts). The rest of a Claude command (hook settings, PATH,
+ * flags) measured 2,151 bytes, so with 8 KB of briefing a command stays
+ * near 10 KB, about 6 KB under the limit. A docs task's briefing is over
+ * 4 KB with a one-line brief, so a lower bound would send every docs task
+ * to a file.
+ */
+export const INLINE_BRIEFING_MAX = 8192;
+
+/** The first prompt of a session whose briefing is in a file: the same for every harness. */
+export function briefingFilePrompt(path: string): string {
+  return (
+    `Your briefing is too long to pass on the command line, so Callboard wrote it to ${path}.\n` +
+    'Read that whole file now, before anything else, and follow it as your briefing: it says which task you are on, your role, and your names.'
+  );
+}
+
+/** The briefing file a first prompt names, or null for an inline briefing. */
+export function briefingFileOf(prompt: string): string | null {
+  return /Callboard wrote it to ([^\n]+\.md)\.\n/.exec(prompt)?.[1] ?? null;
+}
+
 export function handoffNonce(id: number): string {
   return `[callboard handoff H${id}]`;
 }
