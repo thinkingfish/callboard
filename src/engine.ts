@@ -316,7 +316,9 @@ function roundsAtSubmit(task: TaskRow, d: Record<string, unknown>, atIngest: num
   const counts = d['thread_rounds'];
   if (counts === null || typeof counts !== 'object' || Array.isArray(counts)) return atIngest;
   // The bridge lists only threads that hold a round: none listed, none before.
-  const n = (counts as Record<string, unknown>)[threadSlug(task.branch)] ?? 0;
+  // Own keys only: a branch may be named constructor or __proto__.
+  const slug = threadSlug(task.branch);
+  const n = Object.hasOwn(counts, slug) ? (counts as Record<string, unknown>)[slug] : 0;
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
     throw new Error(`submit for ${task.id} counts ${JSON.stringify(n)} rounds before it on ${task.branch}; submit it again`);
   }

@@ -145,3 +145,25 @@ test('a submission counts the rounds signed when the author sent it, not when Ca
   assert.deepEqual(before(), [0, 2]);
   assert.match(e.cb('log', task), /S2: HEAD \([0-9a-f]{10}\) with 0 input\(s\); submitted before round 3, signed before this pass read it/);
 });
+
+test('a branch named like an Object.prototype member gets its own round count', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'constructor', '--title', 'On constructor', '--brief', 'Write it.');
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', '__proto__', '--title', 'On __proto__', '--brief', 'Write it.');
+  const before = () => rows<{ task_id: string; rounds_before: number }>(e, 'SELECT task_id, rounds_before FROM submissions ORDER BY id').map((r) => [r.task_id, r.rounds_before]);
+  e.git('checkout', '-qb', 'constructor');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  e.git('checkout', '-qb', '__proto__');
+  e.git('commit', '-q', '--allow-empty', '-m', 'more work');
+  e.git('review-note', '--branch', '__proto__', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. fix it');
+  e.git('review-note', '--branch', '__proto__', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+
+  // No thread on constructor: the list's inherited constructor is not a count.
+  e.cb('submit', '--task', 'demo.2', '--revision', 'constructor');
+  e.cb('submit', '--task', 'demo.3', '--revision', '__proto__');
+  e.cb('tick');
+  assert.deepEqual(rejected(e), []);
+  assert.deepEqual(before(), [['demo.2', 0], ['demo.3', 2]]);
+});

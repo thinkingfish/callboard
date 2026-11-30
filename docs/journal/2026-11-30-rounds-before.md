@@ -88,6 +88,18 @@ parser's line pattern and `threadSlug`.
   cannot place a submission after rounds that do not exist; a count that
   is not a non-negative integer is refused.
 
+**Slugs are own keys** (review round 1). A slug is any branch name. In
+the first revision a plain object held the counts. On a branch named
+`constructor` with no thread yet, the lookup found the inherited
+`Object` and refused the submission ("counts undefined rounds"), on
+every retry. Parsing `__proto__ — 2 rounds` set the prototype instead
+of a key, so that thread's count was lost. The parser now builds a
+record with no prototype, and ingest reads the count only when
+`Object.hasOwn` finds it; `JSON.parse` makes `__proto__` an own key
+again, so the count survives the spool. Both cases are tested
+(`test/thread.test.ts`, `test/e2e-submit.test.ts`), and both tests fail
+without the fix (measured, this session).
+
 When a round landed in between, the submission event says so: "submitted
 before round 3, signed before this pass read it".
 

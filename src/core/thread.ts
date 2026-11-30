@@ -130,10 +130,12 @@ const LIST_LINE = /^(.*) — (\d+) rounds?, (\d+) unread$/;
 
 /**
  * Parses `git review-feedback --list` into each thread's round count, by
- * slug. The bridge lists only threads that hold a round.
+ * slug. The bridge lists only threads that hold a round. A slug is any
+ * branch name, `__proto__` and `constructor` included, so the record has
+ * no prototype: every key is its own.
  */
 export function parseThreadList(text: string): Record<string, number> {
-  const counts: Record<string, number> = {};
+  const counts = Object.create(null) as Record<string, number>;
   for (const line of text.split('\n')) {
     const m = LIST_LINE.exec(line);
     if (m) counts[m[1]!] = Number(m[2]);

@@ -46,14 +46,21 @@ test('reads rounds with verdicts and keeps read positions', (t) => {
 });
 
 test('counts each thread\'s rounds from the bridge\'s list, by slug, without moving a read position', (t) => {
-  assert.deepEqual(parseThreadList('no threads yet\n'), {});
-  assert.deepEqual(parseThreadList('feat-x — 1 round, 0 unread\nmain — 12 rounds, 3 unread\n'), { 'feat-x': 1, main: 12 });
+  const entries = (r: Record<string, number> | null) => (r ? Object.entries(r) : null);
+  assert.deepEqual(entries(parseThreadList('no threads yet\n')), []);
+  assert.deepEqual(entries(parseThreadList('feat-x — 1 round, 0 unread\nmain — 12 rounds, 3 unread\n')), [['feat-x', 1], ['main', 12]]);
+  // A branch may carry any name, an Object.prototype member's included.
+  const odd = parseThreadList('__proto__ — 2 rounds, 0 unread\n');
+  assert.deepEqual(entries(odd), [['__proto__', 2]]);
+  assert.equal(Object.hasOwn(odd, 'constructor'), false);
+  // It survives the spool: JSON.parse makes __proto__ an own key again.
+  assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(odd)) as object, '__proto__'), true);
   const repo = makeRepo(t);
-  assert.deepEqual(readThreadCounts(repo), {});
+  assert.deepEqual(entries(readThreadCounts(repo)), []);
   const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
   note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. a.txt:1 bad');
   note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
-  assert.deepEqual(readThreadCounts(repo), { 'feat-x': 2 });
+  assert.deepEqual(entries(readThreadCounts(repo)), [['feat-x', 2]]);
   assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', readThread(repo, 'feat/x')), 1);
   // Without the bridge there is nothing to count.
   assert.equal(readThreadCounts(tempDir(t)), null);
