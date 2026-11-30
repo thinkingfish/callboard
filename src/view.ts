@@ -8,7 +8,9 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { describePrediction, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { describePrediction, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { composerDraft } from './adapters/tmux.ts';
+import { handoffNonce } from './core/prompts.ts';
 import { closeInProgress, leftoverSessions } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { notStartedLines, readyItem } from './queue.ts';
@@ -19,7 +21,7 @@ import { short } from './core/docs.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
-import { type Delegated, delegatedLabel, delegatesOf, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes } from './delegate.ts';
+import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -72,6 +74,7 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
   if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
+    if (sent && !sent.acted_at && receiptOverdue(db, sent)) return `H${sent.id} (${sent.kind}) was typed in ${ago(sent.sending_at)}, with no sign yet that it arrived; see callboard attention`;
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
     if (p.kind === 'docs-return') return 'fixing what you sent back';
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
@@ -190,6 +193,24 @@ export function delegateLines(db: DB, taskId: string): string[] {
   return out;
 }
 
+/**
+ * A handoff typed into a session with no sign, past the receipt timeout, that
+ * the session received it. It clears by itself when evidence comes; until
+ * then the developer looks at the session and says what happened.
+ */
+function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: HandoffRow, to: ParticipantRow): AttentionItem {
+  const info = to.adapter_ref ? c.adapter.inspect(to.adapter_ref) : null;
+  const where = to.adapter_ref ? c.adapter.attachCommand(to.adapter_ref) : `${to.agent_name}'s session`;
+  // A hint only: a busy screen can show a submitted prompt where a draft would be.
+  const draft = info ? composerDraft(info.rawScreen) : null;
+  const sitting = draft?.includes(handoffNonce(h.id).slice(0, 20)) ? ' Its text appears to be in the input box, not submitted.' : '';
+  return {
+    key: `handoff-unconfirmed:H${h.id}`, kind: 'handoff-unconfirmed', initiative: t.ini_name, task: t.id, at: h.sending_at,
+    text: `Callboard typed H${h.id} (${h.kind}) into ${to.agent_name}'s session ${ago(h.sending_at)}, and after ${receiptTimeout(c.db)}s nothing shows it arrived: no prompt hook carried its marker, and ${to.agent_name} has not answered.${sitting} If it arrives, this clears by itself.`,
+    action: `look in ${where}: if the prompt sits in the input box, press Enter there; if it was received, callboard handoff resolve H${h.id} --delivered; if it was lost, callboard handoff resolve H${h.id} --resend`,
+  };
+}
+
 export interface AttentionItem {
   /** Identity across passes: an item with the same key is the same item. */
   key: string;
@@ -205,6 +226,19 @@ export interface AttentionItem {
   secret?: string;
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
+  /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
+  takenBack?: { agent: string; at: string };
+}
+
+/**
+ * The task's latest change to a round already read, unless the developer
+ * acknowledged it (callboard ack). Only the latest is listed: a later change
+ * is a new event, listed again even when an earlier one was acknowledged.
+ */
+export function pendingRoundChange(db: DB, taskId: string): { id: number; at: string; detail: string } | null {
+  const e = one<{ id: number; at: string; detail: string }>(db, "SELECT id, at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", taskId);
+  if (!e || one(db, 'SELECT 1 FROM round_change_acks WHERE event_id = ?', e.id)) return null;
+  return e;
 }
 
 /** When the developer acknowledged relaying the prompt for this trigger, if ever. */
@@ -489,9 +523,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
     }
-    for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'pending')", t.id)) {
+    for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND (status IN ('uncertain', 'pending') OR (status = 'sent' AND received_at IS NULL))", t.id)) {
       const to = q.participant(c.db, h.to_participant)!;
-      if (h.status === 'uncertain') {
+      if (h.status === 'sent') {
+        if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
+      } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above.
@@ -534,8 +570,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     } catch {
       /* status shows thread errors */
     }
-    for (const e of all<{ id: number; at: string; detail: string }>(c.db, "SELECT id, at, detail FROM events WHERE task_id = ? AND kind = 'round-changed' ORDER BY id DESC LIMIT 1", t.id)) {
-      items.push({ key: `round-changed:E${e.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: e.at, text: e.detail, action: 'inspect the thread' });
+    const changed = pendingRoundChange(c.db, t.id);
+    if (changed) {
+      items.push({
+        key: `round-changed:E${changed.id}`, kind: 'round-changed', initiative: t.ini_name, task: t.id, at: changed.at,
+        text: `${changed.detail[0]!.toUpperCase()}${changed.detail.slice(1)}: what the next agent reads may differ from what you or Callboard saw.`,
+        action: `read the round: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek; then callboard ack ${t.id}`,
+      });
     }
   }
   // A closed task is hidden, except for a session its close left running, in any initiative.
@@ -673,26 +714,67 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
   return items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
 }
 
-export function attentionText(c: Ctx, client?: string): string {
+/**
+ * callboard attention: the developer's items and idle turns, then one line
+ * for the items delegates hold, which callboard delegated (or attention
+ * --delegated) lists in full.
+ */
+export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean } = {}): string {
   const listed = attention(c, client);
+  if (o.delegated) return delegatedText(c, listed);
   const items = listed.filter(isYours);
-  const delegated = listed.filter((i) => !isYours(i));
   const idle = idleTurns(c, client);
   const fmt = (i: AttentionItem, label: string) => {
     const d = i.delegated;
-    const tag = d ? ` · ${delegatedLabel(d)}` : '';
-    const status = d ? (d.note ? `\n   ${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `\n   ${d.agent} has posted no status yet`) : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    const tag = yoursLabel(i);
+    const status = d ? `\n   ${statusOf(d)}` : '';
+    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
-  if (delegated.length) {
-    out.push(`\nDelegated (${plural(delegated.length, 'item')}, not counted as yours; each comes back to you after ${staleAfterMinutes(c.db)} min with no status update):`);
-    out.push(delegated.map((i) => fmt(i, '-')).join('\n'));
-  }
   if (idle.length) {
     out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
     out.push(idle.map((i) => fmt(i, '-')).join('\n'));
   }
+  const summary = delegatedSummary(listed);
+  if (summary) out.push(`\n${summary}: see callboard delegated`);
+  return out.join('\n');
+}
+
+/** A delegate's latest status on an item, with its age. */
+function statusOf(d: Delegated): string {
+  return d.note ? `${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `${d.agent} has posted no status yet`;
+}
+
+/**
+ * What to pass callboard delegated take for an item: its task when that
+ * names only this item, otherwise the item's key.
+ */
+export function takeRef(i: AttentionItem, held: AttentionItem[]): string {
+  return i.task !== '-' && held.filter((x) => x.task === i.task).length === 1 ? i.task : i.key;
+}
+
+/** callboard delegated: every item a delegate holds, grouped by delegate, with its status and when it comes back to you. */
+export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
+  const held = listed.filter(isHeld);
+  const limit = staleAfterMinutes(c.db);
+  if (!held.length) return `Nothing is delegated right now. callboard delegate list shows what you have delegated, and to whom.`;
+  const by = new Map<string, AttentionItem[]>();
+  for (const i of held) by.set(i.delegated!.agent, [...(by.get(i.delegated!.agent) ?? []), i]);
+  const out: string[] = [];
+  for (const [agent, group] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (out.length) out.push('');
+    out.push(`Delegated to ${agent} (${plural(group.length, 'item')}):`);
+    for (const i of group) {
+      const d = i.delegated!;
+      out.push(`- [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}`);
+      out.push(`   ${statusOf(d)}`);
+      out.push(`   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
+      out.push(`   ${i.text}`);
+      out.push(`   ${agent} would run: ${d.command}`);
+      out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
+    }
+  }
+  out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>).`);
   return out.join('\n');
 }
 

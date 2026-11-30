@@ -177,10 +177,47 @@ predictions.
   live or unresolved.
 - **Delivery.** Callboard marks a handoff `sending` before it pastes. A
   `sending` handoff found by a later pass means delivery was interrupted.
-  Callboard checks the evidence: a signed next round, the recipient's read
-  position, the nonce echoed by a hook, or the nonce in the transcript or
-  rollout. If none settles it, the handoff becomes `uncertain` and waits
-  for `callboard handoff resolve`.
+  Callboard checks the evidence (below). If none settles it, the handoff
+  becomes `uncertain` and attention lists it, because resending could
+  deliver it twice. Evidence that turns up in a later pass still settles
+  it: the handoff is sent, and the attention item goes. Otherwise
+  `callboard handoff resolve H<n> --delivered|--resend` settles it.
+- **Receipt (callboard.31).** Whether a handoff arrived is decided by
+  events, whatever order they come in, never by how long ago it was typed.
+  After the paste and Enter, the handoff is `sent`. Each pass then looks
+  for evidence that the recipient received it, and records the first it
+  finds as the receipt (`received_at`, and `receipt` in words):
+  1. the recipient signed a round after the handoff was created;
+  2. its read position passed the handoff's round;
+  3. it sent a submission, question, report, or PR after Callboard began
+     typing (each compared by the time its sender wrote it, not when a
+     pass read it). The recipient was idle when the prompt was typed, so
+     anything it sends after that answers a prompt;
+  4. a hook of the session it was typed into reported a prompt carrying
+     the handoff's nonce;
+  5. the nonce is in the session's transcript or rollout.
+
+  Under load an agent can answer before its prompt hook is read, so a
+  reply alone is the receipt, and a hook that arrives later changes
+  nothing. A sent handoff with no evidence after the receipt timeout (60 s
+  by default, `callboard config set receipt-timeout`) is listed in
+  attention as `[handoff-unconfirmed]`, and status says so on the
+  recipient's line. The handoff stays sent. Evidence that comes later
+  still counts and clears the item, however late it is. Otherwise the
+  developer looks at the session: if the prompt sits in the input box,
+  pressing Enter there sends it and its hook clears the item.
+  `callboard handoff resolve H<n> --delivered` records that it arrived;
+  `--resend` makes it pending again and stops the recipient looking busy
+  from that send. Before callboard.31, Callboard read the screen 1.2 s
+  after Enter and marked the handoff `uncertain` if the prompt still
+  showed in the input box. A busy session can still show a submitted
+  prompt there (the fake agent shows its last prompt above its status
+  line), so under load handoffs that had arrived were held for the
+  developer, and never released when the agent answered.
+- **Ordering the send.** The `delivered` event that makes the recipient
+  look busy is stamped when Callboard began typing, before the paste. Every
+  hook the session sends about that prompt, its `Stop` included, comes
+  after that, however long Callboard took to record the send.
 - **Startup window.** 60 s by default, changeable with
   `callboard config set launch-timeout`. After that, the launch shows as
   unconfirmed. Callboard keeps reconciling it from the harness's records
@@ -823,15 +860,32 @@ developer's read ("did it help?", `callboard docs helped`), so its
 `[converged]` item stays the developer's, and a delegate may not `ack`
 or `close` the task, until that read is recorded for the converged
 round.
-`callboard attention` lists the developer's items first, then a section:
+`callboard attention` lists only the developer's items, then one line
+for the items delegates hold (callboard.36, requested on 2026-11-29: "I
+think Delegated should be a separate tab"):
 
 ```
-Delegated (1 item, not counted as yours; each comes back to you after 30 min with no status update):
-- [converged] Callboard M1 · callboard.18 · 12m ago · delegated to claude-lead
-   claude-lead: "drafting the PR body" (3m ago)
-   Task callboard.18 "…" converged: …
-   → callboard ack callboard.18
+4 delegated to claude-lead: see callboard delegated
 ```
+
+With more than one delegate the line names each ("3 delegated to
+claude-lead, 1 to codex-lead"), and it adds "(1 comes back to you
+within 3 min)" when an item is near going stale.
+`callboard delegated`, or `callboard attention --delegated`, lists the
+items in full, grouped by delegate:
+
+```
+Delegated to claude-lead (1 item):
+- [converged] Callboard M1 · callboard.18 · 12m ago
+   claude-lead: "drafting the PR body" (3m ago)
+   comes back to you in 27 min unless claude-lead posts a status
+   Task callboard.18 "…" converged: …
+   claude-lead would run: callboard ack callboard.18 --as claude-lead, once the follow-up is done; …
+   → to take it back: callboard delegated take callboard.18
+```
+
+Both are reads, scoped to the agent's own client from a launched
+session, like `attention`.
 
 The delegate posts that status with
 `callboard note <task> "<text>" --as <agent>`, at most 300 characters.
@@ -841,10 +895,24 @@ latest note, the item, or the delegation, whichever is newest, is the
 developer's again. A `[cleanup]` finding's time is when the sweep first
 found it: each sweep keeps that time for a finding it finds again, so a
 sweep never counts as a delegate's update. It is listed among the developer's items as
-`delegated to claude-lead, no update for 45 min`. notify-command pushes
-a delegated item only once it is the developer's again. The console
-counts only the developer's items in "N need you", and shows "N
-delegated" beside it.
+`delegated to claude-lead, no update for 45 min`, and leaves the
+delegated list. Within `min(5, delegate-stale / 3)` minutes of going
+stale (at least 1), an item is *near*: the summary line says so, and the
+console's delegated tab shows ⚠. notify-command pushes a delegated item
+only once it is the developer's again. The console counts only the
+developer's items in "N need you", and shows "N delegated" beside it.
+
+**Taking an item back.** `callboard delegated take <task>|<item>` makes
+a delegated item the developer's (the console's `:take`). A task names
+every item delegates hold on it; an item key names one, which is what
+the listing shows when a task has more than one. The item is listed in
+attention as `you took it back from claude-lead` until the delegate
+posts a status on that task (`callboard note`) after the take-back;
+then it is the delegate's again. An item of no task (a Callboard
+session's temp files) stays the developer's until it goes away. Taking
+back is a developer action, logged as a `take-back` event and never
+delegated. Take-backs are kept by item key (`take_backs`), so a new item
+on the same task, such as a later convergence, is delegated as usual.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
 author, who opens the PR, also asks for approval of its body, with
@@ -866,10 +934,16 @@ it. Any other hold stays the developer's to release. Callboard keeps
 when each hold began (`participants.hold_since`), since `typed_at` moves
 to the latest prompt typed.
 
-**The console** lists a Delegated group after the developer's items,
-collapsed and showing its count. Enter opens it, and lists each item's
-delegate and status. A task's pane shows its delegates, and its thread
-shows each note and each delegated action.
+**The console** has a `delegated` view (`:5`): one pane per item a
+delegate holds, grouped by delegate, with its kind, task, delegate, the
+delegate's latest status and its age, and the minutes until it comes
+back to the developer. The tab's title counts the items, with ⚠ while one
+is near going stale. `a` on an item shows the delegate's latest notes
+(up to three) and the command it would run; `:take` takes it back. The
+attention view ends with one pane carrying the summary line, "4
+delegated to claude-lead: see :5", which `Enter` or `a` opens. A task's
+pane shows its delegates, and its thread shows each note and each
+delegated action.
 
 ## Pauses, caps, and signatures
 
@@ -993,7 +1067,18 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
 - **`callboard ack <task>`** acknowledges the converged round or the
   finished report, not the task. A new `callboard submit` that reopens
   the task and converges again gives a new round and a new `[converged]`
-  item. `ack` refuses for a task that has neither converged nor finished.
+  item. `ack` refuses for a task that has neither converged nor finished,
+  and has no `[round-changed]` item.
+- **`[round-changed]`.** When a round's content changes after Callboard
+  first read it, the engine logs a `round-changed` event, and attention
+  lists the task's latest such event: "read the round, then callboard
+  ack <task>". `ack` records the event it acknowledged
+  (`round_change_acks`), which clears the item; a later change, to the
+  same round or another, is a new event and a new item. `ack` clears
+  both a convergence and a round change when the task has both. A
+  delegate's `ack` never clears it, and `ack --all` covers only
+  convergences and reports. In the console, `a` on the item offers
+  `:ack <task>`.
 - **Several at once.** `callboard ack <task>...` handles each task on its
   own: one that is unknown or has not converged or finished gets its own
   error line, the rest are acknowledged, and the exit status is non-zero
@@ -1207,9 +1292,12 @@ for the task, in three steps.
    - It is clean: no uncommitted or untracked changes. Ignored files go
      with it, as they do with `git worktree remove`.
    - Its checked-out commit is in the task branch's upstream (pushed) or
-     merged into the task's base. A reviewer's detached HEAD is judged by
-     its own commit, which is what removal would lose. A squash merge does
-     not count, so such a worktree is kept.
+     merged into the task's base: the local branch, `origin/<base>`, or
+     origin's default branch (`origin/HEAD`). A local base that has not
+     been pulled for days does not keep a worktree whose commit is already
+     upstream. A reviewer's detached HEAD is judged by its own commit,
+     which is what removal would lose. A squash merge does not count, so
+     such a worktree is kept.
 
    Otherwise the worktree stays, and the output says why. The branch is
    never deleted.
@@ -1301,9 +1389,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Four views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 repositories`, `4 shadow`), opened with `:1` to `:4` and
-cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
+**Modes and levels.** Five views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 repositories`, `4 shadow`, `5 delegated`), opened with
+`:1` to `:5` and cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
 move focus between panes:
 
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
@@ -1312,8 +1400,9 @@ move focus between panes:
   dimmed, with its stage ("queued after callboard.16"), and its task
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
-- *Attention*: one pane per item, idle turns included. `Enter` opens the
-  item's task.
+- *Attention*: one pane per item of the developer's, idle turns
+  included, then one pane for the items delegates hold, which opens the
+  delegated view. `Enter` opens the item's task.
 - *Repositories*: one pane per repository Callboard works in. Each shows
   the open tasks in it across initiatives, with branch, state, and
   template; the worktrees under `.callboard-worktrees/`, with the session each
@@ -1339,6 +1428,10 @@ move focus between panes:
   After each mark, focus moves to the next prediction to judge. A mark
   runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
   console's action list, so agents cannot send one.
+- *Delegated*: one pane per item a delegate holds, grouped by delegate
+  ("Delegations" above). `Enter` opens the item's task, `a` shows the
+  delegate's notes and the command it would run, and `:take` takes the
+  item back.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1354,8 +1447,8 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:4`, `:streams` (`:ws`), `:attention`
-(`:att`), `:repos` (`:r`), `:shadow`, `:e <workstream|task|repository>` with Tab completion, `:only`,
+Command mode (`:`): `:1` to `:5`, `:streams` (`:ws`), `:attention`
+(`:att`), `:repos` (`:r`), `:shadow`, `:delegated` (`:del`), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1367,7 +1460,7 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:release`, `:delivery on|off`, `:close`, the shadow
+`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`, the shadow
 view's marks (`shadow mark` and `shadow unmark`, sent by its keys), and
 `:start <task> --role <role> --force` (only to start a launch that waits
 for memory) each run the `callboard` command of the same name as a child
@@ -1736,10 +1829,8 @@ sessions and removes its directory, pass or fail, with a process-exit
 hook as a backstop. Each test's Callboard gets its own `TMPDIR` and fake
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
-runs `test/run.ts`: it takes one of `CALLBOARD_TEST_SLOTS` (default 1)
-machine-wide slots, flock(1) lock files under `$XDG_RUNTIME_DIR`, and
-prints "waiting for another test run to finish" while every slot is
-taken. It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+runs `test/run.ts`, which first waits until the machine has room for the
+run (see Test admission below). It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
 (default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
@@ -1751,8 +1842,99 @@ finally removes the run's directory. The test processes run in a process
 group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
 to its pid alone, is passed to that group, the runner waits for it to
 exit (SIGKILL after 15 s), and only then sweeps the directory and frees
-its slot. A runner killed outright frees its slot with it, and the next
-run removes its directory.
+its place. A runner killed outright frees its place with it, and the next
+run removes its directory. Runs overlap, so a run's directory counts as
+left only when no process has the runner's pid (`ESRCH`): a runner in a
+sandbox may be refused a signal to a live runner outside it (`EPERM`).
+
+**Test admission (decided with Yao).** Until 2026-11-29 a run took one of
+`CALLBOARD_TEST_SLOTS` machine-wide slots, default 1. That ended the
+overload of three suites at once, but with four tasks in progress every
+author, reviewer, and lead check waited in one queue, 15 minutes at a
+time while the machine sat at load 5–7. Decided by the developer: test
+slots are inferred from machine usage, and the measure is projected CPU,
+memory, and disk I/O use, not the load average (answer to Q13, the same
+day). `test/admission.ts` decides:
+
+- **Use now.** Through `src/resources.ts`: busy cores from `/proc/stat`
+  (CPU time not idle and not waiting for I/O), the busiest whole disk's
+  share of time doing I/O from `/proc/diskstats`, `MemAvailable`, and PSI
+  `some avg10` for memory. The first check measures over 2 s, later ones
+  over the 10 s since the previous check.
+- **What a run adds.** A run admitted with no other run in progress, at
+  either end of its admission window, measures every 10 s the CPU and disk
+  use above what it found at admission and how far available memory fell,
+  keeping only windows with no other run in progress at their start or
+  end. When it runs to its end it logs the 80th percentile of the CPU and
+  disk figures and the largest memory figure, if it kept at least three
+  windows. A run admitted beside another learns nothing, even if it ends
+  alone: its baseline holds the other run's use. A run stopped by a signal
+  logs nothing. The projection for a run is, per resource, the median over
+  the last five runs that measured it, per unit of cost, times this run's
+  cost. A run's cost is its end-to-end concurrency plus half its unit
+  concurrency, as far as it has files for them: 8 for the full suite with
+  the defaults, 0.5 for one unit file. Before any history a unit of cost
+  is 1 core, 192 MiB, and 2.5% of the disk's time.
+- **The rule.** A run starts when, with its projection and that of every
+  run admitted in the last 20 s (still starting, so not yet measured)
+  added, busy CPU stays within 80% of the cores, the busiest disk within
+  80% of its time, and available memory at or above
+  `resources.min-available`; memory pressure is at or below
+  `resources.max-pressure`; and fewer runs are in progress than the cap:
+  `CALLBOARD_TEST_SLOTS` when set, `floor(cores / projected CPU)`
+  otherwise. An unknown figure never holds a run, and a run always starts
+  when no other is in progress, so a busy machine still makes progress.
+- **One run with end-to-end files at a time.** Two suites' end-to-end
+  tests at once fail on timing on this machine: run side by side, main
+  failed 4 and this branch 5 of the same 26 tests, which pass alone
+  (handoffs left unsubmitted in a fake agent's input box). Busy CPU does
+  not show this, so a run with end-to-end files waits while another run
+  that has them is in progress, and says so. Runs of unit files only start
+  by the measurements, beside anything. Decided with Yao on 2026-11-29 as
+  the cheapest fix for now, since a move to simulation may make it moot.
+  While its end-to-end tests may run, such a run also holds the slot
+  locks of the runner before this one (`callboard-test-slot-<n>.lock`),
+  with its pid written in them, so a runner on a branch without this
+  change waits for it, and this runner does not count it twice. Waiting
+  is still first come, first served, so a unit-only run that arrives
+  after a waiting full suite waits behind it.
+- **First come, first served.** A waiting run holds a ticket,
+  `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
+  arrival time, locked with flock(1) like a run's lock file. Only the
+  earliest live waiter may start; the others wait behind it, even on an
+  empty machine, and say "1 earlier run waiting first". A ticket whose
+  lock is free is a dead waiter's: it is skipped and removed. A run
+  registers its ticket under `callboard-test-admit.lock`, as it does its
+  run lock file, since its ticket exists before its lock does; a locked
+  ticket without a pid and an arrival time holds nobody. Asked on
+  2026-11-29 after a run waited 31 minutes on the old single slot while
+  later runs took it first. Runners from before this change take their
+  slot without a ticket, so they can still go out of turn.
+
+The two preferences are read from the global layer of the developer's
+Callboard database, read-only (a runner on another branch must not
+migrate it), with the defaults when there is none. While it waits, a run
+says why, at the first check, when the reason changes, and once a
+minute: "waiting for the machine: CPU 11.2 of 16 cores busy (this run
+adds about 6, and starts while the total stays within 12.8), 1 run in
+progress; next check in 10 s". Admitted after a wait, it says how long it
+waited.
+
+Each admitted run holds `callboard-test-run-<pid>.lock` under
+`$XDG_RUNTIME_DIR` with flock(1), kept by a `cat` reading the runner's
+pipe, so a run killed with `kill -9` frees its place. The file holds the
+run's start and projection. A file whose lock is free is a dead run's,
+and the next admission check removes it. A check holds
+`callboard-test-admit.lock` while it reads the runs and registers its
+own, so two runs never decide on the same picture. A held
+`callboard-test-slot-<n>.lock` of the runner before this one counts as a
+run in progress. `$XDG_RUNTIME_DIR/callboard-test-runs.log` gets an
+`admitted` line per admission (the time, pid, CPU, disk, memory,
+pressure, runs in progress, cost, projection and what it came from, the
+wait, and whether the run started on room or because it was alone) and a
+`finished` line per run that ends (what it added, and how many windows it
+measured alone or shared); the projection reads the `finished` lines.
+Without flock, runs go one at a time with a pid lock file.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
@@ -1761,8 +1943,8 @@ is the real one plus the offset in milliseconds in that file, read on every
 call, so the CLI, the watcher, the console, and the hooks of the sessions
 Callboard launched (which get the variable in their environment) all move
 together. A test calls `advance(e, ms)` instead of waiting out close-grace,
-idle-after, launch-timeout, the watcher-health limit, the sweep interval,
-or a PR poll's backoff; a wait on the clock (close waiting out its grace,
+idle-after, launch-timeout, receipt-timeout, the watcher-health limit, the
+sweep interval, or a PR poll's backoff; a wait on the clock (close waiting out its grace,
 `watch` between passes, the tick-lock wait) polls it in short real steps,
 so an advance ends it at once. The variable is ignored, with a warning,
 unless `CALLBOARD_HOME` is inside `CALLBOARD_TEST_TMP` or a `cb-run-*`
@@ -1937,7 +2119,9 @@ SQLite holds:
   commit (`private_checks`), whose names only the unscoped views show
 - the developer's delegations, each delegate's status lines
   (`delegate_notes`), its announcements that it is about to type into a
-  session (`typing_claims`), and when each typed hold began
+  session (`typing_claims`), when each typed hold began, and the items
+  the developer took back (`take_backs`)
+- each change to a round the developer acknowledged (`round_change_acks`)
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a

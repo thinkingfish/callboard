@@ -10,10 +10,10 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
-import { type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
+import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
@@ -21,7 +21,7 @@ import { bridgeVersion, OBSERVER } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
-import { delegatedLabel, isYours, notesOf } from './delegate.ts';
+import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { nowIso } from './clock.ts';
 import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
 import { REASON_HELP, WRONG_REASONS, predictedText } from './core/shadow.ts';
@@ -153,8 +153,12 @@ export interface AttentionView extends AttentionItem {
   idle: boolean;
   act: ConsoleAct;
   question: QuestionView | null;
-  /** "delegated to claude-lead", or with how long it has gone quiet; null when no delegation covers it. */
+  /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
   delegatedLabel: string | null;
+  /** For an item a delegate holds: the delegate's latest status notes on its task, newest first. */
+  notes: { text: string; ago: string }[];
+  /** For an item a delegate holds: what callboard delegated take (the console's :take) is given to take it back. */
+  takeRef: string | null;
 }
 
 export interface WorktreeView {
@@ -296,7 +300,9 @@ export interface Board {
   /** Tasks with predictions to judge: shadow mode first, then oldest task first. */
   shadow: ShadowTaskView[];
   /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. shadow: predictions to judge. */
-  counts: { decisions: number; attention: number; delegated: number; idle: number; typed: number; live: number; shadow: number };
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; shadow: number };
+  /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
+  delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
 }
@@ -360,11 +366,11 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const text = `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
     rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });
   }
-  for (const h of all<{ id: number; kind: string; to_participant: string; status: string; hold_reason: string | null; created_at: string; sent_at: string | null }>(c.db,
-    'SELECT id, kind, to_participant, status, hold_reason, created_at, sent_at FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {
     const to = q.participant(c.db, h.to_participant);
-    const tone: Tone = h.status === 'sent' ? 'go' : h.status === 'cancelled' ? 'dim' : h.status === 'uncertain' ? 'bad' : 'hold';
-    const when = h.sent_at ? `, sent ${ago(h.sent_at)}` : h.hold_reason && h.status !== 'sent' ? `: ${h.hold_reason}` : '';
+    const overdue = receiptOverdue(c.db, h);
+    const tone: Tone = overdue ? 'hold' : h.status === 'sent' ? 'go' : h.status === 'cancelled' ? 'dim' : h.status === 'uncertain' ? 'bad' : 'hold';
+    const when = h.sent_at ? `, sent ${ago(h.sent_at)}${overdue ? ', no sign yet that it arrived' : ''}` : h.hold_reason && h.status !== 'sent' ? `: ${h.hold_reason}` : '';
     rows.push({ label: `H${h.id}`, text: `${h.kind} → ${to?.agent_name ?? h.to_participant}, ${h.status}${when}`, tone, at: h.created_at });
   }
   for (const r of rounds) {
@@ -467,6 +473,8 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
     case 'finished':
     case 'no-go':
       return { command: `ack ${i.task}`, run: null };
+    case 'round-changed':
+      return { command: `ack ${i.task}`, run: null };
     case 'close-left':
     case 'merged':
       return { command: `close ${i.task}`, run: null };
@@ -497,11 +505,20 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   };
 }
 
+/** How many of a delegate's notes on a task the delegated tab carries. */
+const NOTES_SHOWN = 3;
+
 function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
+  const listed = attention(c, client);
+  const held = listed.filter(isHeld);
   const view = (i: AttentionItem, idle: boolean): AttentionView => ({
-    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), delegatedLabel: i.delegated ? delegatedLabel(i.delegated) : null,
+    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), delegatedLabel: yoursLabel(i),
+    notes: isHeld(i) && i.task !== '-'
+      ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
+      : [],
+    takeRef: isHeld(i) ? takeRef(i, held) : null,
   });
-  return [...attention(c, client).map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
+  return [...listed.map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
 }
 
 // ---------------------------------------------------------------- repositories
@@ -786,11 +803,13 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       decisions: items.filter((i) => i.kind === 'decision').length,
       attention: items.filter((i) => !i.idle && isYours(i)).length,
       delegated: items.filter((i) => !isYours(i)).length,
+      nearStale: items.filter((i) => isHeld(i) && i.delegated!.near).length,
       idle: items.filter((i) => i.idle).length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
       shadow: shadow.reduce((n, t) => n + t.toJudge, 0),
     },
+    delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };

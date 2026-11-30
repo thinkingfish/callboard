@@ -854,7 +854,7 @@ function withShadow(detail: { task: unknown; items: unknown[]; reasons: unknown[
   return p;
 }
 
-test(':1 to :4 open the numbered views, Tab cycles through all four, and bare digits still move between panes', () => {
+test(':1 to :5 open the numbered views, Tab cycles through all five, and bare digits still move between panes', () => {
   const p = withBoard();
   p.run(`B.shadow = []; B.counts.shadow = 0;`);
   p.run("runCommand(':2');");
@@ -869,11 +869,14 @@ test(':1 to :4 open the numbered views, Tab cycles through all four, and bare di
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':5');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :4 open a view: 1 workstreams, 2 attention, 3 repositories, 4 shadow/);
-  // Tab: workstreams → attention → repositories → shadow → workstreams.
+  assert.equal(p.run('S.mode'), 'delegated');
+  p.run("runCommand(':1');");
+  p.run("runCommand(':6');");
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :5 open a view: 1 workstreams, 2 attention, 3 repositories, 4 shadow, 5 delegated/);
+  // Tab: workstreams → attention → repositories → shadow → delegated → workstreams.
   const seen = [];
-  for (let i = 0; i < 4; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'repos', 'shadow', 'streams']);
+  for (let i = 0; i < 5; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'repos', 'shadow', 'delegated', 'streams']);
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -1023,4 +1026,78 @@ test('a background refresh of the timeline waits while you select text in it', a
   p.selection.isCollapsed = true;
   p.doc.fire('selectionchange');
   assert.notEqual(p.panes()[0], before[0], 'the redraw that waited runs once the selection clears');
+});
+
+/** An item a delegate holds, as the board carries it. */
+const held = (task: string, agent: string, o: { near?: boolean; leftMin?: number; note?: string | null; takeRef?: string } = {}) => ({
+  ...item('converged', `converged:${task}:1`, task, `ack ${task}`), text: `${task} converged at round 1.`,
+  delegated: { agent, kind: 'converged', note: o.note === undefined ? 'drafting the PR body' : o.note, noteAt: null, quietMin: 1, stale: false, leftMin: o.leftMin ?? 29, near: !!o.near, command: `callboard ack ${task} --as ${agent}` },
+  delegatedLabel: `delegated to ${agent}`,
+  notes: o.note === null ? [] : [{ text: o.note ?? 'drafting the PR body', ago: '1m ago' }, { text: 'reading the thread', ago: '9m ago' }],
+  takeRef: o.takeRef ?? task,
+});
+
+function withDelegated(): Page {
+  const p = loadPage();
+  const board = {
+    ...BOARD,
+    attention: [BOARD.attention[0], held('demo.1', 'lead'), held('demo.2', 'codex-lead', { near: true, leftMin: 3, note: null }), held('demo.3', 'lead', { takeRef: 'converged:demo.3:1' })],
+    counts: { ...BOARD.counts, attention: 1, delegated: 3, nearStale: 1 },
+    delegatedSummary: '2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min)',
+  };
+  p.run(`B = ${JSON.stringify(board)};`);
+  return p;
+}
+
+test('attention keeps one line for delegated items, which opens the delegated view', () => {
+  const p = withDelegated();
+  p.run("runCommand(':attention'); render();");
+  const titles = String(p.run('panesNow().map((x) => x.title).join("|")'));
+  assert.equal(titles, '[converged] demo.2|2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :5', 'your item, then the one line');
+  p.run("S.focus = 1; key('Enter');");
+  assert.equal(p.run('S.mode'), 'delegated');
+  p.run("runCommand(':attention'); S.focus = 1; key('a');");
+  assert.equal(p.run('S.mode'), 'delegated', 'a opens it too');
+});
+
+test('the delegated view lists each held item grouped by delegate, and its tab counts them with a sign when one comes back soon', () => {
+  const p = withDelegated();
+  p.run("runCommand(':5'); render();");
+  assert.equal(p.run('S.mode'), 'delegated');
+  assert.match(String(p.run('S.msg')), /^3 items your delegates hold, 1 coming back to you soon/);
+  assert.equal(String(p.run('panesNow().map((x) => x.title + " " + x.tag).join("|")')),
+    '[converged] demo.2 codex-lead · back to you in 3 min|[converged] demo.1 lead · back to you in 29 min|[converged] demo.3 lead · back to you in 29 min');
+  const text = p.byId('panes').text;
+  assert.match(text, /drafting the PR body/);
+  assert.match(text, /codex-lead has posted no status yet/);
+  assert.match(text, /in 3 min, unless codex-lead posts a status \(soon\)/);
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '5 delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
+  p.run('B.counts.nearStale = 0;');
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '5 delegated (3)', title: '' });
+});
+
+test('a on a delegated item shows its notes and the command it would run; :take takes it back', () => {
+  const p = withDelegated();
+  p.run("runCommand(':5'); S.focus = 1; key('a');");
+  assert.equal(p.run('S.msg'), 'lead would run: callboard ack demo.1 --as lead · to take it back: :take demo.1');
+  assert.equal(p.run('S.out'), 'lead\'s latest statuses on demo.1, newest first:\n  "drafting the PR body" (1m ago)\n  "reading the thread" (9m ago)');
+  assert.equal(p.sent.length, 0, 'a only shows');
+  p.run("runCommand(':take');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'take', args: ['demo.1'] });
+  // A task with more than one held item is taken back by the item's key.
+  p.run("S.focus = 2; runCommand(':take');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'take', args: ['converged:demo.3:1'] });
+  p.run("runCommand(':take demo.2');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'take', args: ['demo.2'] });
+  // Outside the delegated view, :take needs a name.
+  p.run("runCommand(':attention'); S.focus = 0; runCommand(':take');");
+  assert.equal(p.sent.length, 3);
+  assert.match(String(p.run('S.msg')), /^E471: name the item/);
+});
+
+test('a on a [round-changed] item puts :ack for its task on the command line', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [item('round-changed', 'round-changed:E7', 'demo.1', 'ack demo.1')] })};`);
+  p.run("runCommand(':attention'); S.focus = 0; key('a');");
+  assert.equal(p.run('S.cmd'), 'ack demo.1');
 });

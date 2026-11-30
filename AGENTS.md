@@ -20,8 +20,14 @@ text. Change it here, not in a harness-specific copy.
 - `npm run typecheck`: runs `tsc --noEmit`.
 - `npm test`: runs the unit tests and the tmux end-to-end tests. The
   end-to-end tests use a fake harness and never start Claude or Codex.
-  It runs one suite at a time per machine (a second run waits for a slot;
-  `CALLBOARD_TEST_SLOTS`), end-to-end files four at once
+  A run starts when the machine has room for it: it waits, and says why,
+  while CPU, disk, or memory use, with what earlier runs added, would not
+  take one more run, starts in the order runs arrived, and starts at once
+  when no other run is in progress or waiting. Runs with end-to-end files
+  go one at a time; runs of unit files only start beside anything
+  (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
+  at once; admissions and what each run added are logged to
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
   (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
   (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails

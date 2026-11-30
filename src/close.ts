@@ -248,7 +248,7 @@ function gitOk(cwd: string, args: string[]): boolean {
  * Whether the participant's worktree can go without losing anything, and why.
  * It must be one Callboard created under <repo>/.callboard-worktrees/, be
  * clean, and its checked-out commit must be in the task branch's upstream or
- * merged into the task's base.
+ * merged into the task's base, locally or on origin (baseRefs).
  */
 export function worktreeVerdict(task: TaskRow, p: ParticipantRow): { remove: boolean; why: string } {
   const root = repoRoot(task.repo);
@@ -278,12 +278,40 @@ export function worktreeVerdict(task: TaskRow, p: ParticipantRow): { remove: boo
     upstream = null;
   }
   if (upstream && gitOk(root, ['merge-base', '--is-ancestor', head, upstream])) return { remove: true, why: `clean; ${short} is pushed (${upstream} contains it)` };
-  const baseOk = gitOk(root, ['rev-parse', '--verify', '--quiet', `${task.base}^{commit}`]);
-  if (baseOk && gitOk(root, ['merge-base', '--is-ancestor', head, task.base])) return { remove: true, why: `clean; ${short} is merged into ${task.base}` };
+  const bases = baseRefs(root, task.base);
+  const merged = bases.find((b) => gitOk(root, ['merge-base', '--is-ancestor', head, b]));
+  if (merged) return { remove: true, why: `clean; ${short} is merged into ${merged}` };
   return {
     remove: false,
-    why: `${short} is not pushed (${upstream ? `${upstream} does not contain it` : `${task.branch} has no upstream`}) and not merged into ${baseOk ? task.base : `${task.base} (no such ref)`}`,
+    why: `${short} is not pushed (${upstream ? `${upstream} does not contain it` : `${task.branch} has no upstream`}) and not merged into ${bases.length ? bases.join(' or ') : `${task.base} (no such ref)`}`,
   };
+}
+
+/**
+ * The refs that hold a task's base, as close checks them: the local branch,
+ * origin's copy of it, and origin's default branch. A local base can lag
+ * behind origin (one not pulled for days), and work merged upstream is not
+ * lost because the local branch has not caught up. Only refs that exist,
+ * each once, local first.
+ */
+function baseRefs(root: string, base: string): string[] {
+  const out: string[] = [];
+  const add = (name: string, ref: string) => {
+    if (out.includes(name) || !gitOk(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])) return;
+    out.push(name);
+  };
+  add(base, `refs/heads/${base}`);
+  // A base given as something other than a local branch (a tag, origin/main itself).
+  add(base, base);
+  add(`origin/${base}`, `refs/remotes/origin/${base}`);
+  let dflt: string | null = null;
+  try {
+    dflt = git(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+  } catch {
+    dflt = null;
+  }
+  if (dflt) add(dflt, `refs/remotes/${dflt}`);
+  return out;
 }
 
 export interface CloseResult {

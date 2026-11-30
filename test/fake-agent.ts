@@ -20,6 +20,9 @@
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
+//   <role>.hooks-held   while present, hook events wait, in order, and are
+//                       sent once it is removed: a hook that arrives late
+//                       (a slow machine), however late the test wants it
 //   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
 //                       does not exit, for the close-grace timeout); each one
 //                       ignored adds a line to <role>.exits-ignored, so a test
@@ -87,6 +90,8 @@ type Action =
   | { done: string; outcome?: string }
   | { checkout: string }
   | { sleep: number }
+  /** Waits until this file, relative to the profile directory, exists: the test decides when the agent replies. */
+  | { waitFor: string }
   | { permission: true }
   | { say: string }
   | { notify: string }
@@ -102,13 +107,24 @@ let agentName = '';
 let taskId = process.env['CALLBOARD_TASK'] ?? '';
 let branch = '';
 
+/** Hook events waiting for <role>.hooks-held to go, oldest first. */
+const heldHooks: string[] = [];
+
+function sendHook(input: string): void {
+  spawnSync(bin, ['hook', 'fake', '--launch', launch], { input, stdio: ['pipe', 'ignore', 'ignore'] });
+}
+
+function flushHooks(): void {
+  while (heldHooks.length && !existsSync(roleFile('hooks-held'))) sendHook(heldHooks.shift()!);
+}
+
 function hook(event: string, extra: Record<string, unknown> = {}): void {
   if (drop.has(event)) return;
-  spawnSync(bin, ['hook', 'fake', '--launch', launch], {
-    input: JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra }),
-    stdio: ['pipe', 'ignore', 'ignore'],
-  });
+  const input = JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra });
+  if (heldHooks.length || existsSync(roleFile('hooks-held'))) heldHooks.push(input);
+  else sendHook(input);
 }
+setInterval(flushHooks, 100).unref();
 
 function draw(status: string): void {
   process.stdout.write(`\x1b[?2004h\x1b[2J\x1b[H fake-agent (${agentName || 'unnamed'}) session ${sessionId}\n`);
@@ -190,6 +206,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
     } else if ('sleep' in x) {
       await new Promise((r) => setTimeout(r, x.sleep));
+    } else if ('waitFor' in x) {
+      while (!existsSync(join(profile!, x.waitFor))) await new Promise((r) => setTimeout(r, 100));
     } else if ('permission' in x) {
       hook('PermissionRequest');
       hook('Notification', { notification_type: 'permission_prompt' });

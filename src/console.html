@@ -169,6 +169,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <button class="tab" role="tab" data-mode="attention">attention</button>
     <button class="tab" role="tab" data-mode="repos">repositories</button>
     <button class="tab" role="tab" data-mode="shadow">shadow</button>
+    <button class="tab" role="tab" data-mode="delegated">delegated</button>
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
@@ -200,8 +201,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: workstreams → attention → repositories → shadow. :1 to :4 jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: workstreams → attention → repositories → shadow → delegated. :1 to :5 jump to one.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
@@ -221,6 +222,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:1 :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td>:2 :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td>:3 :repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td>:5 :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
       <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
@@ -232,7 +234,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
       <tr><td>:verdict [TASK] text-only|skills accept|return</td><td>A docs task's failed check: let it pass, or send it back once the editor converges.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
-      <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go.</td></tr>
+      <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go; or you have read a round that changed after Callboard first read it ([round-changed]).</td></tr>
+      <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
@@ -256,8 +259,6 @@ const S = {
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
   /** The first key of a two-key command (z), while the second is awaited. */
   pending: null,
-  // The Delegated group in attention: collapsed until opened.
-  delegatedOpen: false,
   /** The shadow view's open task; pick: the prediction in focus; ask: a wrong mark being asked for (reason, then note). */
   sh: { task: null, pick: null, ask: null, after: null, focusId: null },
 };
@@ -270,7 +271,10 @@ const VIEWS = [
   { mode: 'attention', label: 'attention' },
   { mode: 'repos', label: 'repositories' },
   { mode: 'shadow', label: 'shadow' },
+  { mode: 'delegated', label: 'delegated' },
 ];
+/** The number of a view on the tabs, for text that sends you there: ":5". */
+const viewKey = (mode) => `:${VIEWS.findIndex((v) => v.mode === mode) + 1}`;
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
 const screenCols = {};
@@ -839,34 +843,73 @@ function foldPane(quiet) {
   };
 }
 
-// Attention lists the developer's items, then one Delegated group, collapsed
-// until opened, with the delegated items after it when open. A delegated item
-// that has gone quiet is the developer's again and is listed with theirs.
+// Attention lists the developer's items, then one line for the items
+// delegates hold, which the delegated view lists. A delegated item that has
+// gone quiet, or that you took back, is the developer's and is listed here.
 const yours = (i) => !i.delegated || i.delegated.stale;
+/** The items delegates hold, grouped by delegate, oldest first within each. */
+function heldItems() {
+  if (!B) return [];
+  return B.attention.filter((i) => !i.idle && !yours(i))
+    .sort((a, b) => a.delegated.agent.localeCompare(b.delegated.agent) || (a.at || '').localeCompare(b.at || ''));
+}
 function attEntries() {
   if (!B) return [];
   const out = B.attention.filter(yours).map((i) => ({ item: i }));
-  const held = B.attention.filter((i) => !yours(i));
-  if (held.length) {
-    out.push({ group: held });
-    if (S.delegatedOpen) out.push(...held.map((i) => ({ item: i })));
-  }
+  if (B.delegatedSummary) out.push({ summary: B.delegatedSummary });
   return out;
+}
+
+function openDelegated() {
+  S.mode = 'delegated'; S.level = 0; S.focus = 0; S.only = false;
 }
 
 function delegateRow(i) {
   const d = i.delegated;
-  if (!d) return '';
+  if (!d) return i.delegatedLabel ? row('delegate', i.delegatedLabel, 'hold') : '';
   return row('delegate', [i.delegatedLabel, h('div', { class: d.note ? '' : 'dim' }, d.note ? `${d.agent}: ${d.note}` : `${d.agent} has posted no status yet`)], d.stale ? 'hold' : 'dim');
 }
 
-function delegatedPane(held) {
-  const toggle = () => { S.delegatedOpen = !S.delegatedOpen; };
+/** The one line attention keeps for delegated items; Enter or a opens the delegated view. */
+function summaryPane(text) {
   return {
-    key: 'att:delegated', kind: 'item', title: `Delegated (${held.length})`, tag: S.delegatedOpen ? 'open · ⏎ to collapse' : 'collapsed · ⏎ to open',
-    body: () => held.map((i) => row(`[${i.kind}] ${i.task}`, [h('span', { class: 'dim' }, i.delegatedLabel), h('div', { class: i.delegated.note ? '' : 'dim' }, i.delegated.note || 'no status yet')])),
-    enter: toggle,
-    act: toggle,
+    key: 'att:delegated', kind: 'item', title: `${text}: see ${viewKey('delegated')}`, tag: 'not counted as yours',
+    body: () => [h('div', { class: 'dim' }, `⏎ or a opens the delegated view (${viewKey('delegated')}). An item comes back here if its delegate posts no status in time, or when you take it back.`)],
+    enter: openDelegated,
+    act: openDelegated,
+  };
+}
+
+/** A delegated item's notes, as a shows them: newest first. */
+function notesText(i) {
+  const d = i.delegated;
+  if (!i.notes.length) return `${d.agent} has posted no status on ${i.task === '-' ? 'this item' : i.task} yet.`;
+  return [`${d.agent}'s latest status${i.notes.length === 1 ? '' : 'es'} on ${i.task}, newest first:`, ...i.notes.map((n) => `  "${n.text}" (${n.ago})`)].join('\n');
+}
+
+/** One item a delegate holds: what it is, whose, the delegate's latest status, and when it comes back to you. */
+function heldPane(i) {
+  const d = i.delegated;
+  const t = task(i.task);
+  return {
+    key: `del:${i.key}`, kind: 'item', item: i, title: `[${i.kind}] ${i.task}`,
+    tag: `${d.agent} · back to you in ${d.leftMin} min`,
+    tone: d.near ? 'hold' : '',
+    body: () => [
+      row('kind', `[${i.kind}]`, 'dim'),
+      row('task', t ? `${i.task} "${t.title}"` : i.task, 'dim'),
+      row('delegate', d.agent),
+      row('status', d.note ? [d.note, h('span', { class: 'dim' }, ` · ${i.notes[0] ? i.notes[0].ago : ''}`)] : `${d.agent} has posted no status yet`, d.note ? '' : 'dim'),
+      row('returns', `in ${d.leftMin} min, unless ${d.agent} posts a status${d.near ? ' (soon)' : ''}`, d.near ? 'hold' : 'dim'),
+      sep(),
+      h('div', { class: 'v' }, i.text),
+      sep(),
+      row('act', `a → ${d.agent}'s notes and the command it would run`, 'fx'),
+      row('take', `:take ${i.takeRef} → it is yours until ${d.agent} posts again`, 'dim'),
+      t ? h('div', { class: 'dim' }, `⏎ opens ${i.task}`) : '',
+    ],
+    enter: t ? () => openTask(i.task, 'streams') : null,
+    act: () => { say(`${d.agent} would run: ${d.command} · to take it back: :take ${i.takeRef}`, 'fx'); S.out = notesText(i); },
   };
 }
 
@@ -1178,11 +1221,12 @@ function shadowKey(k) {
 function panesNow() {
   if (!B) return [];
   if (S.mode === 'shadow') return S.level === 0 ? (B.shadow || []).map(shadowTaskPane) : [shadowTimelinePane()];
+  if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
-    // Yours first, then the Delegated group (and its items when open). A question you answered here shows
+    // Yours first, then the line for delegated items. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
     const ps = attEntries().map((e) => {
-      if (!e.item) return delegatedPane(e.group);
+      if (!e.item) return summaryPane(e.summary);
       const c = convos.find((x) => x.key === e.item.key);
       return c ? convoPane(c) : attentionPane(e.item);
     });
@@ -1211,6 +1255,7 @@ function emptyText() {
   if (!B) return 'connecting to Callboard…';
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
+  if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.mode === 'shadow') return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}. You can judge a prediction once the step after it has happened.`;
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos') return S.level === 0 ? 'No repositories: add a task with callboard task add.' : 'No open tasks in this repository.';
@@ -1407,16 +1452,27 @@ function renderPanes() {
   return ps;
 }
 
+/** A tab's title: its number, its name, and a count; the delegated tab adds ⚠ while an item comes back to you soon. */
+function tabLabel(mode) {
+  const n = VIEWS.findIndex((v) => v.mode === mode);
+  const c = B && B.counts;
+  const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && c.shadow ? ` (${c.shadow})`
+    : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})` : '';
+  const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
+  return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
+}
+
 function renderTabs() {
   for (const t of document.querySelectorAll('.tab')) {
     t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
-    const n = VIEWS.findIndex((v) => v.mode === t.dataset.mode);
-    const count = !B || !B.counts ? '' : t.dataset.mode === 'attention' ? ` (${B.counts.attention + B.counts.idle})` : t.dataset.mode === 'shadow' && B.counts.shadow ? ` (${B.counts.shadow})` : '';
-    t.textContent = `${n + 1} ${VIEWS[n].label}${count}`;
+    const l = tabLabel(t.dataset.mode);
+    t.textContent = l.text;
+    t.title = l.title;
   }
   const c = $('crumbs');
   c.replaceChildren();
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
+    S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'shadow' ? ['shadow: predictions to judge, by task', S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? ['all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
@@ -1427,7 +1483,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level] : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level] : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
     h('span', { class: `mode ${mode.toLowerCase()}` }, mode),
@@ -1820,8 +1876,8 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'release', 'delivery', 'close'];
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -1829,7 +1885,7 @@ function focusedPane() {
 // What a command acts on when it names no target: always judged from the
 // mode and pane in view, never from a zoom level left behind by another mode.
 function focusedItem() {
-  if (S.mode !== 'attention') return null;
+  if (S.mode !== 'attention' && S.mode !== 'delegated') return null;
   const p = focusedPane();
   return p && p.item ? p.item : null;
 }
@@ -1839,7 +1895,7 @@ function focusedTask() {
     const p = focusedPane();
     return p && p.shadow ? p.shadow.task : null;
   }
-  if (S.mode === 'attention') {
+  if (S.mode === 'attention' || S.mode === 'delegated') {
     const p = focusedPane();
     if (p && p.convo) return p.convo.task;
     // A closed task's item (close-left) names it too; the server checks it exists.
@@ -1871,6 +1927,7 @@ function names(head) {
   if (!B) return [];
   if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key)];
   if (['ack', 'cap', 'verdict', 'close'].includes(head)) return B.tasks.map((t) => t.id);
+  if (head === 'take') return heldItems().map((i) => i.takeRef);
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
   if (head === 'layout') return LAYOUT_RULES;
@@ -1916,11 +1973,14 @@ function runCommand(line) {
   switch (cmd) {
     case 'attention': case 'att':
       S.mode = 'attention'; S.focus = 0; S.only = false;
-      return say(`${B ? B.counts.attention : 0} item(s) need you, ${B ? B.counts.idle : 0} idle turn(s)${B && B.counts.delegated ? `, ${B.counts.delegated} delegated` : ''}`);
+      return say(`${B ? B.counts.attention : 0} item(s) need you, ${B ? B.counts.idle : 0} idle turn(s)${B && B.counts.delegated ? `, ${B.counts.delegated} delegated (${viewKey('delegated')})` : ''}`);
     case 'streams': case 'ws':
       S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; return;
     case 'repos': case 'r':
       S.mode = 'repos'; S.level = 0; S.focus = 0; S.only = false; return;
+    case 'delegated': case 'del':
+      openDelegated();
+      return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
     case 'shadow':
       S.mode = 'shadow'; S.level = 0; S.focus = 0; S.only = false;
       return say(B && B.counts && B.counts.shadow ? `${plural(B.counts.shadow, 'prediction')} to judge in ${plural(B.shadow.length, 'task')}: Enter opens one` : 'No predictions to judge.');
@@ -1972,6 +2032,12 @@ function runCommand(line) {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
       return runAction('ack', [t]);
+    }
+    case 'take': {
+      const i = focusedItem();
+      const ref = args[0] || (S.mode === 'delegated' && i && i.takeRef) || null;
+      if (!ref) return say('E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (:5)', 'bad');
+      return runAction('take', [ref]);
     }
     case 'release': {
       const p = args[0] || focusedSession();

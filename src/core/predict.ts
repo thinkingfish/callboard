@@ -281,7 +281,7 @@ export function predict(input: PredictInput): Prediction {
     }
     // A new explicit submission after a reviewer round (even a converged one)
     // asks for review of that revision.
-    if (!reviewer) return hold('missing-role', last, `revision ${submission.revision} is submitted but no reviewer is assigned`);
+    if (!reviewer) return hold('missing-role', last, `revision ${submitted(submission)} is submitted but no reviewer is assigned`);
     if (capped) return capped;
     const first = !rounds.some((r) => r.role === 'reviewer');
     return {
@@ -291,7 +291,7 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: null,
       submission,
-      reason: `author submitted ${submission.revision} for review`,
+      reason: `author submitted ${submitted(submission)} for review`,
     };
   }
 
@@ -372,7 +372,7 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: last,
       submission,
-      reason: `author submitted ${submission.revision} for review after round ${last.n}`,
+      reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
   return {
@@ -387,6 +387,18 @@ export function predict(input: PredictInput): Prediction {
 }
 
 /** Short stable key: a prediction is re-recorded only when this changes. */
+/**
+ * A submission as a reason names it: the commit it resolved to, short, with
+ * the revision as typed in parentheses when that was not the commit itself
+ * ("3f2a9c1e07 (HEAD)").
+ */
+export function submitted(s: SubmissionRef): string {
+  const short = s.commit.slice(0, 10);
+  const typed = s.revision.trim();
+  const isCommit = /^[0-9a-f]{4,}$/i.test(typed) && s.commit.startsWith(typed.toLowerCase());
+  return !typed || isCommit ? short : `${short} (${typed})`;
+}
+
 export function predictionKey(p: Prediction): string {
   if (isTurn(p)) return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
   if (p.next === 'converged') return `converged|${p.round.n}`;

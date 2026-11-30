@@ -18,7 +18,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template,
 } from './launch.ts';
-import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
@@ -38,7 +38,7 @@ import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, 
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
-  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, type DelegationKind,
+  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -80,6 +80,7 @@ Setup
                                         docs: Codex writes, Claude edits (shown as the editor), with the
                                         writing and diagram skills and the text-only check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
+  config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -140,7 +141,9 @@ Decisions
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>... | ack --all [--client C] [--initiative I]
                                         you have seen that the task converged or finished; clears its
-                                        [converged], [finished], or [no-go] item. --all: every such task not yet acknowledged
+                                        [converged], [finished], or [no-go] item, and a [round-changed] item
+                                        once you have read the round. --all: every converged or finished task
+                                        not yet acknowledged
   close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
   close --all [--client C] [--initiative I] [--yes] [--force]
@@ -157,8 +160,8 @@ Decisions
 
 Delegation (the developer's; delegates act with --as <agent>)
   delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH [--client C])
-                                        let an agent take some of your actions; attention lists the items
-                                        they answer under Delegated, not as yours. Kinds:
+                                        let an agent take some of your actions; the items they answer
+                                        are listed by callboard delegated, not as yours. Kinds:
                                         converged  ack and close a converged pair task, after its PR
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  release a typed hold it caused (callboard typing first)
@@ -168,6 +171,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         answered, verdict, delegate add|rm, and another client's work
   delegate rm <agent> [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
   delegate list [--client C]
+  delegated take <task>|<item>          take a delegated item back: it is yours until its delegate
+                                        posts a status on the task again (never delegated)
   <action> ... --as <agent>             take a delegated action; refused unless a delegation covers it,
                                         and logged as by <agent> under delegation. A name is not proof
                                         of identity: every session runs as the same Unix user
@@ -188,10 +193,14 @@ Preferences (the developer's settings; agents never set them)
 Views
   status [--all] [--client C]           every initiative and participant
   console [--port N] [--client C] [--new-token]
-                                        a web console on 127.0.0.1: workstreams, attention, and repositories.
+                                        a web console on 127.0.0.1: workstreams, attention, repositories,
+                                        shadow predictions, and delegated items.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
-  attention [--client C]                what needs you, across initiatives
+  attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
+                                        delegates hold; --delegated lists those items instead
+  delegated [--client C]                the items your delegates hold, by delegate: each one's latest
+                                        status, the command it would run, and when it comes back to you
   journal [--status open|shipped|no-go|superseded] [--repo PATH]
                                         the engineering journal's entries (docs/journal/), from each
                                         entry's frontmatter: date, status, PR, and title. Prints only;
@@ -698,6 +707,8 @@ export const LANES: Record<string, LaneEntry> = {
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   delegate: DEV,
+  // The delegated items, as attention --delegated lists them; taking one back is the developer's.
+  delegated: { subs: { take: DEV }, other: READ },
   note: DEV,
   typing: DEV,
   tick: DEV,
@@ -1411,6 +1422,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`launch timeout ${value}s`);
         return;
       }
+      if (sub === 'set' && key === 'receipt-timeout' && value && Number(value) > 0) {
+        setSetting(db, 'receipt_timeout_s', String(Number(value)));
+        say(`attention lists a prompt typed into a session ${value}s ago with no sign it arrived`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-limit' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
         setSetting(db, 'derive_limit', value);
         say(`each task may start ${value} derived task(s) without asking`);
@@ -1457,7 +1473,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'show') {
-        say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
+        say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
@@ -1466,7 +1482,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -1694,6 +1710,13 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`acknowledged ${plural(todo.length, 'task')}`);
         return;
       }
+      // A change to a round already read ([round-changed]) is the developer's to acknowledge, never a delegate's.
+      const ackChange = (id: string, e: { id: number; detail: string }) => {
+        const n = /round (\d+)/.exec(e.detail)?.[1] ?? '?';
+        run(db, 'INSERT OR IGNORE INTO round_change_acks (event_id, task_id, at) VALUES (?, ?, ?)', e.id, id, now());
+        logEvent(db, 'ack', `developer acknowledged that round ${n} changed after Callboard first read it (event ${e.id})`, { task: id });
+        say(`${id}: you have read the change to round ${n}${several ? '' : '; a later change to a round is listed again'}`);
+      };
       let acked = 0;
       const already: string[] = [];
       const failed: string[] = [];
@@ -1704,27 +1727,41 @@ export function main(argv: string[], given: CliIo = {}): void {
           failed.push(id);
           continue;
         }
+        const changed = acting ? null : pendingRoundChange(db, id);
         let p;
         try {
           p = taskSnapshot(c, t).prediction;
         } catch (e) {
+          if (changed) {
+            ackChange(id, changed);
+            acked++;
+            continue;
+          }
           failLine(`${id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
         const end = endingOf(db, p);
+        const was = end ? endingAck(db, id, end) : null;
+        if (!end || was) {
+          if (changed) {
+            ackChange(id, changed);
+            acked++;
+            continue;
+          }
+        }
         if (!end) {
           failLine(`${id} has not ${isSolo(db, id) ? 'finished' : 'converged'} (${describePrediction(p)}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
-        const was = endingAck(db, id, end);
         if (was) {
           say(`${id}: ${end.kind === 'converged' ? `round ${end.round.n}` : `report R${end.report.id}`} was already acknowledged at ${clock(was.at)} ${ackVia(was.via)}`);
           already.push(id);
           continue;
         }
         ack(id, end);
+        if (changed) ackChange(id, changed);
         acked++;
       }
       if (several) {
@@ -1800,7 +1837,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         const rows = all<HandoffRow>(db, `SELECT * FROM handoffs ${target ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(target ? [target] : []));
         for (const h of rows) {
           const to = q.participant(db, h.to_participant);
-          say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
+          say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} received=${h.received_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
         }
         return;
       }
@@ -1811,7 +1848,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         const to = q.participant(db, h.to_participant)!;
         say(`H${h.id} ${h.kind} for task ${h.task_id} → ${to.agent_name} (${to.role}, ${to.harness}, ${to.profile}, ${to.adapter_ref ?? 'no session'})`);
         say(`trigger ${h.trigger_key} · branch ${h.branch}${h.round !== null ? ` · round ${h.round}` : ''} · commit ${h.commit_sha ?? '-'} · round hash ${h.round_hash?.slice(0, 16) ?? '-'}`);
-        say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
+        say(`status ${h.status} · created ${h.created_at} · sent ${h.sent_at ?? '-'} · received ${h.received_at ?? '-'} · read ${h.read_at ?? '-'} · acted ${h.acted_at ?? '-'}`);
+        if (h.receipt) say(`receipt: ${h.receipt}`);
         if (h.hold_reason) say(`note: ${h.hold_reason}`);
         say('----- exact prompt text -----');
         say(handoffText(h));
@@ -1820,10 +1858,21 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'resolve') {
         const a = args(rest.slice(2), { delivered: { type: 'boolean' }, resend: { type: 'boolean' } });
-        if (h.status !== 'uncertain') die(`H${id} is ${h.status}, not uncertain`);
+        // Uncertain (Callboard stopped while typing it), or typed with no evidence yet that it arrived.
+        const unconfirmed = h.status === 'sent' && !h.received_at;
+        if (h.status !== 'uncertain' && !unconfirmed) {
+          die(h.status === 'sent' ? `H${id} was received (${h.receipt ?? 'before Callboard recorded receipts'}); nothing to resolve` : `H${id} is ${h.status}, not uncertain or unconfirmed`);
+        }
         if (!!a.values.delivered === !!a.values.resend) die('pass exactly one of --delivered or --resend');
-        if (a.values.delivered) run(db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sending_at, ?), hold_reason = 'marked delivered by the developer' WHERE id = ?", now(), id);
-        else run(db, "UPDATE handoffs SET status = 'pending', hold_reason = 'resend approved by the developer' WHERE id = ?", id);
+        if (a.values.delivered) {
+          run(db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, sending_at, ?), hold_reason = 'marked delivered by the developer', received_at = ?, receipt = 'marked delivered by the developer' WHERE id = ?", now(), now(), id);
+        } else {
+          tx(db, () => {
+            run(db, "UPDATE handoffs SET status = 'pending', hold_reason = 'resend approved by the developer', sent_at = NULL WHERE id = ?", id);
+            // The send it replaces no longer makes the recipient look busy, so the resend can go once it is idle.
+            run(db, 'DELETE FROM hook_events WHERE spool_name = ?', `delivered-H${id}`);
+          });
+        }
         logEvent(db, 'handoff-resolved', `H${id} resolved by the developer: ${a.values.delivered ? 'delivered' : 'resend'}`, { task: h.task_id });
         say(`H${id} ${a.values.delivered ? 'marked delivered' : 'will be resent when the recipient is idle'}`);
         return;
@@ -1876,8 +1925,22 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'attention': {
+      const a = args(rest, { client: { type: 'string' }, delegated: { type: 'boolean' } });
+      say(attentionText(c, a.values.client, { delegated: a.values.delegated }));
+      return;
+    }
+    case 'delegated': {
+      if (rest[0] === 'take') {
+        // A developer action (LANES; never delegated): the item is the developer's until its delegate posts again.
+        const ref = rest[1];
+        if (!ref || rest.length !== 2) die('usage: delegated take <task>|<item>; callboard delegated lists each item with what to pass');
+        const r = takeBack(db, attention(c), ref);
+        if (!r.ok) die(r.lines.join('\n'));
+        r.lines.forEach((l) => say(l));
+        return;
+      }
       const a = args(rest, { client: { type: 'string' } });
-      say(attentionText(c, a.values.client));
+      say(attentionText(c, a.values.client, { delegated: true }));
       return;
     }
     case 'docs': {

@@ -220,6 +220,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
   sent_at        TEXT,
   read_at        TEXT,
   acted_at       TEXT,
+  received_at    TEXT,              -- first evidence the recipient received it (a prompt hook, a reply, a read)
+  receipt        TEXT,              -- that evidence, in words
   UNIQUE (task_id, trigger_key)
 );
 
@@ -528,6 +530,25 @@ CREATE TABLE IF NOT EXISTS delegate_notes (
   at      TEXT NOT NULL
 );
 
+-- The developer took a delegated attention item back (callboard delegated
+-- take): it is the developer's again until the delegate posts a status on
+-- the task after this time. Keyed by the item, so a new item is delegated.
+CREATE TABLE IF NOT EXISTS take_backs (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_key TEXT NOT NULL,
+  task_id  TEXT NOT NULL,             -- '-' for an item of no task
+  agent    TEXT NOT NULL,
+  at       TEXT NOT NULL
+);
+
+-- The developer has read a change to a round (callboard ack): the
+-- round-changed event acknowledged. A later change is a new event, listed again.
+CREATE TABLE IF NOT EXISTS round_change_acks (
+  event_id INTEGER PRIMARY KEY,
+  task_id  TEXT NOT NULL REFERENCES tasks(id),
+  at       TEXT NOT NULL
+);
+
 -- A delegate announced it is about to type into a session (callboard
 -- typing): the typed hold that follows is the delegate's to release.
 CREATE TABLE IF NOT EXISTS typing_claims (
@@ -593,6 +614,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
+  addColumn(db, 'handoffs', 'received_at', 'TEXT');
+  addColumn(db, 'handoffs', 'receipt', 'TEXT');
   addColumn(db, 'docs_checks', 'identity', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
@@ -602,6 +625,8 @@ export function openDb(path: string): DB {
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
   // Convergences seen before Callboard prompted authors after them were followed up by hand.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
+  // Handoffs sent before Callboard recorded receipts are not checked for one.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
   return db;
 }
 
