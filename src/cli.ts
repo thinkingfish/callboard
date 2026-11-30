@@ -1750,7 +1750,11 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'launch': {
       if (rest[0] !== 'abandon') die('usage: launch abandon L<id>');
       const id = idNum(rest[1], 'L');
-      say(abandonLaunch(db, c.adapter, id, requester()));
+      try {
+        say(abandonLaunch(db, c.adapter, id, requester()));
+      } catch (e) {
+        die((e as Error).message);
+      }
       const p = q.participant(db, one<{ participant_id: string }>(db, 'SELECT participant_id FROM launches WHERE id = ?', id)?.participant_id ?? '');
       if (acting) logDelegated(db, acting, `abandon of L${id}`, p?.task_id ?? null, p?.id ?? null);
       return;

@@ -611,11 +611,17 @@ export function startWaiting(c: Ctx): void {
 
 /**
  * Stop a launch the developer, or the delegate that asked for it, has
- * judged bad, so the role can be retried.
+ * judged bad, so the role can be retried. Only the role's latest launch:
+ * an earlier one is already replaced, and abandoning it would mark the
+ * role failed while its current session runs.
  */
 export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number, by: Requester = { by: 'developer' }): string {
   const l = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId);
   if (!l) throw new Error(`no launch L${launchId}`);
+  const latest = q.latestLaunch(db, l.participant_id)!;
+  if (latest.id !== l.id) {
+    throw new Error(`L${launchId} is not ${l.participant_id}'s current launch: L${latest.id} (${latest.status}) replaced it, so there is nothing to abandon. To give up L${latest.id}: callboard launch abandon L${latest.id}`);
+  }
   const info = adapter.inspect(l.adapter_ref);
   if (info && info.launchId === launchId) adapter.kill(l.adapter_ref);
   tx(db, () => {

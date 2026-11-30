@@ -82,6 +82,28 @@ test('a delegate retries and abandons launches it started, and is refused for th
   assert.match(e.cb('log', 'demo.2'), new RegExp(`L${second.id} abandoned by claude-lead under delegation \\(ready\\); session stopped`));
   assert.match(e.cb('log', 'demo.2'), new RegExp(`abandon of L${second.id} by claude-lead under delegation \\(ready\\)`));
   assert.match(e.cb('retry', 'demo.2.reviewer', '--as', 'claude-lead'), /started/);
+  const third = launches(e, 'demo.2.reviewer').at(-1)!;
+  await e.tickUntil('the third reviewer launch running', () => status(e, 'demo.2.reviewer') === 'running');
+  // Abandoning a launch a retry replaced would mark the running role failed: refused, for the delegate's own replacement...
+  const stale = e.cbRaw({}, 'launch', 'abandon', `L${second.id}`, '--as', 'claude-lead');
+  assert.equal(stale.status, 2, stale.out);
+  assert.match(stale.out, new RegExp(`L${second.id} is not demo\\.2\\.reviewer's current launch: L${third.id} \\(confirmed\\) replaced it, so there is nothing to abandon`));
+  assert.equal(status(e, 'demo.2.reviewer'), 'running');
+  // ...and for the developer's: the developer gives L3 up and retries, and the delegate's launches are all history.
+  e.cb('launch', 'abandon', `L${third.id}`);
+  assert.match(e.cb('retry', 'demo.2.reviewer'), /started/);
+  const fourth = launches(e, 'demo.2.reviewer').at(-1)!;
+  assert.equal(fourth.requested_by, 'developer');
+  await e.tickUntil('the developer\'s reviewer launch running', () => status(e, 'demo.2.reviewer') === 'running');
+  for (const old of [first!, second, third]) {
+    assert.match(e.cbRaw({}, 'launch', 'abandon', `L${old.id}`, '--as', 'claude-lead').out, new RegExp(`L${old.id} is not demo\\.2\\.reviewer's current launch: L${fourth.id}`));
+  }
+  assert.match(e.cbRaw({}, 'launch', 'abandon', `L${third.id}`).out, /is not demo\.2\.reviewer's current launch/, 'the developer is refused too');
+  assert.match(e.cbRaw({}, 'retry', 'demo.2.reviewer', '--as', 'claude-lead').out, new RegExp(`L${fourth.id} was started by the developer, so it stays the developer's to retry`));
+  assert.equal(status(e, 'demo.2.reviewer'), 'running', 'no refused abandon touched the running role');
+  // Only the two abandons that ran are logged: the delegate's of the second launch, and the developer's of the third.
+  assert.deepEqual(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-abandoned' ORDER BY id").map((r) => r.detail.split(' by ')[0]),
+    [`L${second.id} abandoned`, `L${third.id} abandoned`], 'a refused abandon logs nothing');
 
   // A task the developer started stays the developer's to retry, and to abandon.
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/three', '--title', 'Three', '--after', 'demo.1');

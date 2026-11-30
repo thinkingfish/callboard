@@ -326,6 +326,12 @@ because a reviewer's briefing does not carry the brief.
   event names the requester, and `status` shows it after the launch, as
   `L12 failed (…), started by claude-lead under delegation (ready)`.
   Launches from before this was recorded show none.
+- **Abandoning only the current launch.** `callboard launch abandon`
+  takes only the role's latest launch, for the developer and a delegate
+  alike. An earlier one was already replaced by a retry, and abandoning it
+  marked the role failed while its current session ran, which stopped
+  delivery to it (found in review of callboard.39). It is refused, naming
+  the launch that replaced it.
 
 ## Queued and planned tasks (reported by Yao on 2026-11-29)
 

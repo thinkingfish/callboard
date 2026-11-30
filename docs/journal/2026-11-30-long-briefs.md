@@ -118,6 +118,15 @@ limit.
   it. `coverOf` marks a launch-problem item delegated when the delegate
   started that launch, so `callboard delegated` lists it with the command
   to run, and attention moves it out of the developer's list.
+- **Only the current launch is abandoned** (review round 1). The reviewer
+  found that `abandonLaunch` marked the participant failed whatever launch
+  it was given. Abandoning a launch a retry had replaced, which the new
+  delegate rule allowed for the delegate's own old launches, left the
+  role `failed` while its replacement stayed confirmed and running, so
+  delivery stopped and no pass repaired it. The developer could already
+  do this before the change. `abandonLaunch` now refuses any launch but
+  the participant's latest, naming the one that replaced it, for the
+  developer and a delegate alike; the refusal logs nothing.
 
 ## Outcome
 
@@ -133,7 +142,9 @@ Verification (on this branch, before review):
   whole briefing; the review converges; close removes the file. A
   delegate's failed launch is listed as delegated, retried, abandoned, and
   retried again, each logged as the delegate's; the developer's is refused
-  for retry and abandon, and the developer retries it.
+  for retry and abandon, and the developer retries it. Abandoning a
+  launch a retry replaced is refused, for the delegate's replacement and
+  the developer's, and leaves the role running.
 - `test/harness.test.ts`: Claude and Codex get the same first prompt with
   a file; Claude's settings allow reading only that file; the same
   briefing inline is refused, naming its longest part.
