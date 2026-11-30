@@ -1,7 +1,7 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
 import { pushPolicy, renderPrefs, type Effective } from './prefs.ts';
-import { docsSection, type DocsCtx } from './docs.ts';
+import { docsSection, short, type DocsCtx } from './docs.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -43,7 +43,19 @@ const PR_BODY = (t: TaskCtx) =>
   `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
   `An answer that starts with "open it" approves the body. Callboard's answer names the file that holds the approved body, which is the developer's version when they edited it: open the PR with that file's text exactly, without changes, even if your own file changed since you asked. ` +
   `Any other answer is a comment: revise the body as it says, starting from the file the answer names, and ask again the same way.\n` +
-  `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.\n`;
+  `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.\n` +
+  checkedAgainstLine(t);
+
+/**
+ * A docs task's PR body says what the docs were checked against: each
+ * tracked repository at the revision it was pinned to, as status shows it
+ * once the task converges.
+ */
+function checkedAgainstLine(t: TaskCtx): string {
+  const pinned = (t.docs?.tracked ?? []).filter((x) => /^[0-9a-f]{40}$/.test(x.rev));
+  if (!pinned.length) return '';
+  return `The PR body of this docs task states what the docs were checked against, in one line: Checked against ${pinned.map((x) => `${x.name}@${short(x.rev)}`).join(', ')}.\n`;
+}
 
 /** Reports above this size are refused, by the done command and again when Callboard ingests the signal. */
 export const REPORT_LIMIT = 64 * 1024;

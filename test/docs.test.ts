@@ -118,6 +118,8 @@ test('a docs briefing carries the charter, readers, read-only tracked worktrees,
   assert.match(author, /- architecture-diagram \(diagrams\): when a structure or runtime diagram is created or materially changed/);
   assert.match(author, /- sharable-artifact \(HTML pages\): when an HTML page is created or revised/);
   assert.match(author, /declare it on one line of your round \(or of the --note of callboard submit\)/);
+  assert.match(author, /The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\./);
+  assert.doesNotMatch(editor, /The PR body of this docs task/);
   assert.match(author, /- callboard@e6732e2 \(e6732e20+\); the docs describe src/, 'no worktree of the author is listed before it launches');
   // A pair task's briefing has no docs section.
   const pair = briefing(taskCtx, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });

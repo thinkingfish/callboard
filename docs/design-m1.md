@@ -1469,9 +1469,10 @@ read is the final judgment.
 - **What the docs were checked against.** When Callboard sees a docs
   task converge, it records each tracked repository's pin with the round.
   `status` shows "Checked against callboard@e6732e2", as does the
-  `[converged]` item. Until the change brief (a later task) gives PR bodies
-  a template, the charter's rule to cite `repo@rev` is how that reaches a
-  PR body.
+  `[converged]` item. The author's briefing carries the PR-body steps
+  every author gets (`ask --kind pr-body`, #17), and for a docs task adds
+  that the PR body states, in one line, what the docs were checked
+  against: "Checked against callboard@e6732e2".
 - **Lanes.** `task add --track` and `--template`, `plan`, `verdict`,
   `docs readers`, and `docs helped` are the developer's actions; a skill
   reaches Callboard from a session only as a hook event, a signal. `docs

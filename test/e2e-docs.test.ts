@@ -90,6 +90,7 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.match(said, /Skills for you, the author:\\n- technical-prose \(prose\): always\\n- sweep-comments \(code comments\): always, for a round that changes code comments/);
   assert.match(said, new RegExp(`- lib@${lib.head.slice(0, 7)} \\(${lib.head}\\) at [^;]*track-demo-1-author; the docs describe lib\\.ts`));
   assert.match(said, new RegExp(`- ${READER}`));
+  assert.match(said, new RegExp(`The PR body of this docs task states what the docs were checked against, in one line: Checked against lib@${lib.head.slice(0, 7)}\\.`));
 
   const status = e.cb('status');
   assert.match(status, /Stage {3}review converged at round 1/);

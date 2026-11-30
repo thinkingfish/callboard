@@ -120,9 +120,10 @@ Choices made here that the brief left open or worded differently:
   hold data, a dotted line is a read-only dependency. Rendered with
   headless Chromium and read once by the author; the developer's read is
   still needed.
-- There is no PR body template in the repository yet. Until the change
-  brief adds one, the charter's rule to cite `repo@rev` is how the
-  checked revisions reach a PR body.
+- The PR body of a docs task states what the docs were checked against.
+  After rebasing onto #17, which gives every author's briefing the PR-body
+  steps (`ask --kind pr-body`), a docs task's author briefing adds one
+  line naming each tracked repository at its pin.
 
 ## Outcome
 
