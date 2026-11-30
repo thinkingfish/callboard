@@ -1992,13 +1992,13 @@ server and removes its directory, pass or fail, with a process-exit
 hook as a backstop. Before removing the directory it waits for every
 process started with the test's home (`CALLBOARD_HOME` in its
 environment) to end, and kills and names any still running, since one
-that outlived the directory would write it back. Each test's Callboard runs its sessions on a tmux
-server of its own, `tmux -L cb-test-<tag>`, named in
+that outlived the directory would write it back. Each test's Callboard
+runs its sessions on a tmux server of its own, `tmux -L cb-test-<tag>`, named in
 `CALLBOARD_TMUX_SERVER` (Callboard's adapter takes a server name: that
 variable, else `callboard config set tmux-server <name>`, else the
 user's default server; the watcher and the console read the setting on
-each use, so a change reaches them while they run). tmux runs one command at a time per server, so
-on a shared server every test's `capture-pane` and paste queued behind
+each use, so a change reaches them while they run). tmux runs one
+command at a time per server, so on a shared server every test's `capture-pane` and paste queued behind
 every other test's and behind the developer's own sessions, and a test's
 cleanup ran on the developer's server. `CALLBOARD_TEST_SHARED_TMUX=1` puts
 the tests back on the default server, to compare. Each test's Callboard gets its own `TMPDIR` and fake

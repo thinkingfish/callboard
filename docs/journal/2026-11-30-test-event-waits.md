@@ -124,7 +124,11 @@ anything (that is `callboard.31`).
   `e2e-docs` waited for a docs-return handoff that Callboard had recorded
   `uncertain` although the agent's markers showed it received and acted on
   it. It is likely also the cause of the "every handoff acted on" failure
-  of `e2e-exchange` in the baseline runs below.
+  of `e2e-exchange` in the baseline runs below. Correction after the
+  rebase: `callboard.31` (#29), merged after these runs, decides a
+  handoff's arrival by events and no longer reads the input box after a
+  paste. The input box stays, since it is what Claude Code shows and the
+  idle check (`screenLooksIdle`) still reads it.
 - **A marker never ends the agent.** A marker written after the test
   removed the profile threw, Node exited on the unhandled rejection, and
   the pane stayed dead (Callboard keeps dead panes) instead of the agent
@@ -220,6 +224,14 @@ spread of the rounds). They are kept for isolation: a test's sessions and
 its cleanup never touch the developer's server, and a test that dies
 leaves a server the run sweeps by name.
 
+**Rebase.** The runs above were on `main` at `5f31fc3`. Before merging,
+the branch was rebased onto `main` with #21 (test admission), #28, #29
+(`callboard.31`), and #31. The rebase converted the one new end-to-end
+file that waited on a deadline, `e2e-receipt`, to `tickUntil` and gates,
+and replaced the fake agent's `{ waitFor: <file> }` action, which #29
+added for the same purpose, with gates. The rebased branch was checked
+with `npm run check`, not under load.
+
 ## Outcome
 
 Shipped on branch `test-event-waits`, which merges this entry; review
@@ -254,11 +266,12 @@ leftovers check), and so did a full `npm test` on the shared tmux server
 
 ## Deferred or Reopen Items
 
-- Callboard's own timing (`callboard.31`): the waits these tests still
-  cross without a marker are Callboard's, the 2 s close waits after
-  `SessionEnd` for the pane to die, the 1.2 s delivery check, and the
-  800 ms settled-idle read. None failed a loaded run here; if one does,
-  it belongs to `callboard.31`, not to a longer test budget.
+- Callboard's own timing: the waits these tests still cross without a
+  marker are Callboard's, the 2 s close waits after `SessionEnd` for the
+  pane to die and the 800 ms settled-idle read. `callboard.31` (#29)
+  removed a third, the 1.2 s delivery check. None failed a loaded run
+  here; if one does, it belongs to a Callboard timing fix, not to a
+  longer test budget.
 - Reopen if a cleanup names a process it had to kill (`# cleanup of …
   killed processes still running`): that names the process that once put
   a removed home back.
