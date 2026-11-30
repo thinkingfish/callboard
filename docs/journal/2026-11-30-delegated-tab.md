@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -104,7 +104,20 @@ item's action says what to do: read the round with the observer's
 
 ## Outcome
 
-Open. Implemented on branch `delegated-tab`; not yet reviewed.
+Shipped on branch `delegated-tab`, which merges it. Agent review
+converged at round 1 on `067ac47` (codex-reviewer, no findings). The
+reviewer ran the page tests (32 passed) and `git diff --check`; its own
+full `npm run check` did not get the shared test slot, so its review
+rests on the author's end-to-end results below, which it did not rerun.
+The console was checked with the page tests' VM, not in a real browser.
+
+Every decision criterion holds, each shown by
+`test/e2e-delegated-tab.test.ts`: with a `lead` delegation and four
+delegated items, attention lists the developer's question and one
+summary line; `callboard delegated` lists the four with their notes; a
+stale item returns to attention and leaves the list; `callboard ack`
+clears a `[round-changed]` item, and a later change to the same round
+lists it again. `npm run check` is covered below.
 
 Tests added:
 
