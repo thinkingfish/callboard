@@ -92,6 +92,10 @@ branch is accepted, since an author may name another commit on purpose,
 and is listed in attention as `[submission-warning]` until the next
 submission.
 
+From a session Callboard launched, every signal must name that session's
+own task. The CLI checks this when the command runs, and ingest checks
+it again (see Agent lanes).
+
 ## When Callboard types into a session
 
 Callboard delivers only when every check in `deliverable()`
@@ -457,10 +461,10 @@ briefing carries the values in effect for its task.
   the briefing. It does not block `git push` in a session, as for solo
   workers.
 - **Who sets them.** Only the developer. `pref set` and `pref unset` are
-  refused in a session Callboard launched (it carries
-  `CALLBOARD_PARTICIPANT`). No agent signal reads or writes preferences.
-  The refusal does not cover a session Callboard did not launch, because
-  nothing marks one.
+  developer actions, refused in a session Callboard launched (see Agent
+  lanes). From a session, `pref show` shows only its own client's
+  values. The refusal does not cover a session Callboard did not launch,
+  because nothing marks one.
 - **Client isolation.** A task's briefings and handoffs get only its own
   client's and initiative's layers. `pref show --client C` shows global and
   C's values; `pref show` with no flag shows global values only. Each
@@ -469,6 +473,251 @@ briefing carries the values in effect for its task.
 - **Console.** The web console (`callboard.12`) is not merged yet. Its
   preferences pane is left for it; `prefsFor` in `src/prefs.ts` returns
   the effective values and their layers for any scope.
+
+## Agent lanes (decided with Yao)
+
+Decided on 2026-11-29: the developer's views may show every client, and
+the agents doing the work stay in their lanes. A session Callboard
+launched carries `CALLBOARD_PARTICIPANT`, `CALLBOARD_TASK`, and
+`CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli.ts`
+checks them:
+
+- **Who runs the command.** `resolveCaller` returns the developer when
+  `CALLBOARD_PARTICIPANT` is unset. Otherwise it returns the participant
+  and its task, and, from the database, its initiative and client. A
+  participant Callboard does not know, or one whose task is closed, may
+  still send signals, which ingest judges as before. It may do nothing
+  else.
+- **Every command has a lane.** `LANES` in `src/cli.ts` puts each command
+  in one of three lanes: a read, a signal, or the developer's action. A
+  subcommand gets its own entry when its lane differs from the command's.
+  A command without an entry never runs from a session, and
+  `test/e2e-lanes.test.ts` fails until the command has one.
+- **Reads** are `status`, `attention`, `shadow list|report`,
+  `derive list`, `pref show`, `template list`, `resources`, and `help`.
+  From a session, a read runs as if `--client <its client>` were given. A
+  `--client` that names any other client is refused with the same
+  message whether that client exists or not. Scoping is the default: a
+  read added later, such as `agents`, runs scoped unless its entry opts
+  out, so it must take `--client`. Only a command that prints no client's
+  data opts out (`scope: 'none'`, as `help` and `template list` do).
+  `resources` keeps its own scoping (`viewOf` in `src/gate.ts`): a
+  session sees its own client in detail and the rest as one figure, and
+  another client's `--client` is refused. `pref show` scopes itself: `--for` and
+  `--initiative` must name a task or an initiative of the session's own
+  client, and `--repo` is refused, because a repository layer applies to
+  every client with a task there. Some commands only read but are not
+  on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
+  `client list`, and `config show`. They count as the developer's.
+- **Signals.** `submit`, `ask`, `done`, and `derive` must name the
+  session's own task (`CALLBOARD_TASK`). The CLI checks this when the
+  command runs, and ingest checks it again against the participant the
+  spool records. A signal whose environment names the wrong task passes
+  the first check, and ingest rejects it. `hook` must name the session's
+  own launch. A hook that names another launch is dropped, though it
+  still exits 0 so the harness never fails, and ingest refuses one that
+  gets through.
+- **Developer actions** are every other command, including `console`,
+  `watch`, `tick`, `cleanup`, `start --force`, and `pref set`. Each is refused with
+  `<command>: this is the developer's action; raise it with callboard ask --task <task> "<what you need and why>" instead`.
+- **Refusals are recorded.** Each refusal writes a `refused` entry to the
+  spool, which a sandboxed agent can write. The next pass logs it as a
+  `lane-refused` event with the participant. After two refusals from one
+  session, attention shows a `[signal-rejected]` item under that
+  session's initiative and task, so `--client` for that client shows it
+  too. `callboard signal dismiss` clears the item, and two more refusals
+  raise it again. A refusal from a participant Callboard does not know
+  raises the item at once. The spool records only the command and its
+  subcommand, never the text passed with them.
+- **Briefings and prompts.** A briefing or a handoff carries only its own
+  client's data. `test/e2e-lanes.test.ts` runs an exchange next to
+  another client's question, preferences, and derived task, and checks
+  every prompt the sessions received.
+
+**The limit.** This is a check on Callboard's own commands, keyed on the
+environment Callboard sets. Every session runs as the same Unix user. An
+agent can get past the check by unsetting the variables, by opening
+`~/.local/share/callboard/callboard.db` directly, or by reading another
+client's worktrees or profiles, because Claude Code's auto mode and
+Codex's workspace-write sandbox both allow reading across the home
+directory. The check catches mistakes and keeps well-behaved agents in
+their lanes. Real separation needs the operating system, as proposed
+in the next section.
+
+A command you type in a session's own shell (for example with `!` in
+Claude Code) carries that session's environment, so it is refused as
+well. Run developer commands from your own shell.
+
+## Proposal: namespaced lanes (for a follow-up task)
+
+This is a proposal; none of it is built. Yao, 2026-11-29: "we can give
+agents the equivalent of namespaces". The checks above ship first. A
+follow-up task runs each client's sessions in a Linux mount namespace
+made by bubblewrap (`bwrap` 0.11.1 at `/usr/bin/bwrap`). Ubuntu's
+`bwrap-userns-restrict` AppArmor profile lets bwrap create the namespace,
+and `bwrap --ro-bind / / --tmpfs ~/.local/share/callboard --dev /dev --proc /proc ls ~/.local/share/callboard`
+shows an empty directory.
+
+### What a lane sees
+
+Callboard starts each session for client C as `bwrap <C's lane> -- <harness>`
+in its tmux pane. The tmux server, the watcher, the database, and the
+console stay outside. The lane denies by default: `$HOME` is an empty
+tmpfs, and only the paths below are bound into it. Each path is bound at
+the same location it has outside, so transcript paths, worktree paths,
+and git metadata mean the same thing on both sides.
+
+| Path | Inside the lane | Why |
+| --- | --- | --- |
+| `/usr`, `/etc`, `/bin`, `/lib*`, `/opt` | read-only | the system and its tools |
+| `/dev`, `/proc` | new (`--dev`, `--proc` with `--unshare-pid`) | `/proc/<pid>/environ`, `cwd`, and `root` of outside processes would reveal other sessions' environments and paths |
+| `/tmp` | a private tmpfs | hides other sessions' files and the tmux socket (`/tmp/tmux-<uid>/`) |
+| C's repositories (its initiatives' and tasks' repos), with their `.callboard-worktrees/` | read-write | a worktree's `.git` file points into the main repository's `.git` |
+| C's profiles (`claude_profile`, `codex_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside |
+| tools: `~/.local/bin`, `~/.cargo/bin`, the Callboard checkout, `~/.gitconfig` | read-only | the harnesses, `callboard`, `git review-note` |
+| `lanes.shared` paths | read-only | see below |
+| `$CALLBOARD_HOME/spool/<C>`, bound at `$CALLBOARD_HOME/spool` | read-write | signals and hook events |
+| the rest of `$CALLBOARD_HOME`, other clients' repositories, worktrees, and profiles | absent | |
+
+- **Environment.** `--clearenv`, then only `HOME`, `PATH`, `TERM`,
+  `LANG`, the profile variable, the `CALLBOARD_*` identity, and C's
+  `lanes.env`. A variable in the developer's shell, such as
+  `IOP_VAULT_PATH` or a token, never reaches another client's lane.
+- **Network** stays shared, because the harnesses call their APIs. The
+  lane is not a network boundary.
+- **Credentials.** `~/.ssh`, `~/.config/gh`, and git's credential helper
+  hold the developer's credentials for every organization, so the lane
+  does not bind them. Pushes then happen from the developer's shell, where
+  `push.policy ask` already sends them. A client that needs pushes from
+  its sessions gets its own credential in its `lanes.paths`. That is a
+  decision for the developer, per client.
+
+### A shared layer
+
+Yao, 2026-11-29: "tools like skills-mcp are open sourced and perfectly
+safe to share, can we make those globally visible?" Yes:
+
+- **`lanes.shared`**, a preference on the global layer only, lists paths
+  that every lane sees read-only, one per line. Examples are open-source
+  tools, the skills-mcp binaries, and toolchains (`~/.rustup`,
+  `~/.cargo/bin`). It is refused on any other layer. Agents cannot change
+  it: `pref set` is already the developer's action, and no lane can reach
+  the database. `pref set` also refuses a shared path that is `$HOME`
+  itself, under `$CALLBOARD_HOME`, or under any client's repository or
+  profile, and says which one.
+- **`lanes.paths`** and **`lanes.env`**, on a client's layer, add the
+  paths and the environment that only that client's lane gets.
+- **Toolchains need somewhere to write.** Shared read-only, cargo and
+  npm still write caches. Each lane gets `CARGO_HOME` (registry and git
+  caches) and npm's cache under its own writable path, or in its `/tmp`.
+
+**Worked example: a shared tool whose data is not shared.** skills-mcp
+is open source, and its binaries are safe to share: `~/.local/bin/skills-mcp`
+(for Claude) and `~/.cargo/bin/skills-mcp` (for Codex). Its vault tools
+read the knowledge-iop vault, which is iop's company knowledge and not
+open source. They find the vault through `IOP_VAULT_PATH`, or by walking
+up from the working directory to a directory that holds `SCHEMA.md` or a
+`scopes`, `briefs`, or `arcs` directory (`locate_vault`,
+`src/vault/index.rs:298` in skills-mcp). So:
+
+- `lanes.shared` lists both binaries.
+- iop's client layer sets `lanes.paths` to `~/workspace/knowledge-iop`
+  (read-only, unless iop's agents write vault notes) and `lanes.env` to
+  `IOP_VAULT_PATH=~/workspace/knowledge-iop`.
+- In Agrippa's lane the vault directory is absent and `IOP_VAULT_PATH`
+  is unset, so the vault tools report "no vault found". Walking up finds
+  nothing of iop's either, because no iop path is bound there.
+- The walk accepts any ancestor with a `briefs` directory, and
+  `~/workspace/callboard/.callboard-worktrees/briefs` exists today. A
+  walk from a Callboard worktree stops there, not at the vault. iop's
+  lane sets `IOP_VAULT_PATH`, which takes precedence over the walk.
+
+**Showing it.** `callboard lanes show [<client>]` lists every path a
+lane binds, with its mode and source (system, repository, profile,
+shared, or client), and the names (not the values) of the environment
+variables it sets. `status` shows one line per client, for example
+`Lane     namespaced: 9 paths, 2 shared (callboard lanes show agrippa)`,
+and the console's client header shows the same with the list
+expandable. The `plan` preview prints the bwrap command line.
+
+### Reads without the database
+
+The database is absent inside a lane, so a read cannot open it. The
+watcher serves one Unix socket per client, `$CALLBOARD_HOME/lanes/<C>.sock`,
+bound into C's lane at a fixed path. Inside a lane, a read sends its
+arguments over the socket. The watcher runs only commands in the read
+lane, scoped to the socket's client, and returns the text. The client
+comes from the socket the request arrived on, never from the request.
+When no watcher is running, a read says: "Callboard's views are not
+available in this session right now; your prompts carry what you need."
+The first build may ship without the socket, with reads refused inside a
+lane and signals working, and add it once agents need `status`. The
+prompts already carry what a turn needs.
+
+### Inside the lane: tmux, hooks, and the harnesses' own sandboxes
+
+- **tmux.** The server stays outside, and the pane's process is bwrap.
+  `send-keys`, `paste-buffer`, and `capture-pane` act on the pane's
+  terminal, so the lane does not change them, and the adapter reads only
+  `pane_dead` and `pane_dead_status`. Inside, the tmux socket is hidden
+  (a private `/tmp`, and `TMUX` unset), so an agent cannot drive another
+  pane. `/exit` ends the harness and then bwrap. `--die-with-parent`
+  also ends the lane when the pane is killed.
+- **Hooks and signals.** The harness runs `callboard hook ...` inside the
+  lane. It needs node, the Callboard checkout (read-only), and C's spool
+  (read-write), and it opens no database. Ingest reads each client's
+  spool directory and knows the client from the directory, so a signal in
+  Agrippa's spool that names an iop task is rejected whatever it says.
+- **The harnesses' own sandboxes.** Measured on 2026-11-29 on this
+  machine (kernel 7.0.0-44, bwrap 0.11.1,
+  `kernel.apparmor_restrict_unprivileged_userns = 1`): a bwrap inside a
+  bwrap fails with "No permissions to create a new namespace". The
+  profile moves bwrap's children into `unpriv_bwrap`, which denies new
+  user namespaces. Codex 0.172's Linux sandbox is bubblewrap too:
+  `codex sandbox -- sh -c '...'` works outside a lane and fails inside
+  one with the same error. With `features.use_legacy_landlock=true` it
+  refuses: "filesystem-restricted execution requires bubblewrap to
+  isolate app-server sockets". Claude Code's sandbox also uses
+  bubblewrap on Linux; this run did not measure it. Inside a lane,
+  neither harness's sandbox can run as configured today. Three ways out:
+  1. **Recommended for the first build:** turn the harness sandboxes off
+     inside a lane and keep their approval prompts (Codex
+     `-s danger-full-access` with its approval policy, and Claude Code
+     without `sandbox.enabled`). The lane is then the only filesystem
+     boundary. Its bindings keep writes inside C's repositories,
+     worktrees, profiles, spool, and `/tmp`, which is at least as tight
+     as workspace-write.
+  2. A local AppArmor profile that lets bwrap's children create user
+     namespaces. This keeps the harness sandboxes, but it loosens a
+     system-wide Ubuntu protection for every bwrap user, needs root,
+     and is the developer's decision.
+  3. One Unix user per client instead of namespaces. The harness
+     sandboxes run unchanged, and file permissions separate clients. It
+     needs a profile, a tmux server, and spool group access for each
+     user.
+
+### Tests before Agrippa's sessions run this way
+
+1. **Nothing leaks.** From inside an Agrippa lane, a scripted shell
+   fails to read each of these: `$CALLBOARD_HOME/callboard.db`, another
+   client's repository, worktree, and profile, `~/.ssh`,
+   `~/.config/gh`, `/proc/<pid>/environ` of an outside process, and the
+   tmux socket. `IOP_VAULT_PATH` is unset there, and skills-mcp's vault
+   tools find no vault. This becomes an e2e test that runs on every
+   check wherever bwrap works.
+2. **The exchange still works.** The existing e2e tests pass with the
+   fake harness inside iop's lane: submit, ask, done, derive, hooks,
+   typed-prompt detection, close with `/exit`, and relaunch.
+3. **The real harnesses work.** Claude Code and Codex start in a lane
+   with their profiles: their logins, the trust dialog, MCP servers
+   (skills-mcp), and the transcripts and rollouts Callboard finds from
+   outside.
+4. **The sandbox choice holds.** With option 1, a session cannot write
+   outside its bindings. With option 2, both harnesses' sandboxes run
+   nested.
+5. **git works.** `worktree add` and `remove`, the review bridge writing
+   `.git/review-feedback`, and commits with the expected identity.
+6. **Toolchains work.** Shared toolchains build with per-lane caches.
 
 ## Pauses, caps, and signatures
 

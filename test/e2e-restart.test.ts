@@ -192,12 +192,16 @@ test('a question names its own task: an asker from another task is rejected', (t
   e.cb('initiative', 'add', 'other', '--client', 'bolt', '--name', 'Other', '--repo', e.repo);
   e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other');
   e.cb('assign', 'other.1', '--role', 'author', '--agent', 'bolt-author', '--harness', 'fake', '--profile', prof);
-  const r = e.cbRaw({ CALLBOARD_PARTICIPANT: 'other.1.author' }, 'ask', '--task', task, 'Per request or per operation?');
+  // The CLI refuses it; one that gets past (an environment naming the wrong task) is rejected at ingest.
+  const refused = e.cbRaw({ CALLBOARD_PARTICIPANT: 'other.1.author' }, 'ask', '--task', task, 'Per request or per operation?');
+  assert.equal(refused.status, 2, refused.out);
+  assert.match(refused.out, /a session sends signals only for its own task, other\.1/);
+  const r = e.cbRaw({ CALLBOARD_PARTICIPANT: 'other.1.author', CALLBOARD_TASK: task }, 'ask', '--task', task, 'Per request or per operation?');
   assert.equal(r.status, 0, r.out);
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM questions').length, 0);
   const rejected = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals').map((x) => x.reason);
-  assert.ok(rejected.some((x) => /question for demo\.1 came from other\.1\.author, which is not a participant in that task/.test(x)), rejected.join('\n'));
+  assert.ok(rejected.some((x) => /ask for demo\.1 came from other\.1\.author, a session of task other\.1; a session sends signals only for its own task/.test(x)), rejected.join('\n'));
 });
 
 test('a submission after an author round reaches the reviewer with the submitted commit', (t) => {

@@ -164,6 +164,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#turns">Whose turn</a>
     <a href="#delivery">Shadow and delivery</a>
     <a href="#accounts">Accounts</a>
+    <a href="#lanes">Agent lanes</a>
     <a href="#restarts">Restarts</a>
     <a href="#sessions">Sessions and tasks</a>
     <a href="#console">Web console</a>
@@ -471,6 +472,26 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   <p><code>callboard plan</code> previews each role's harness, model, worktree, agent name, profile, and exact command, and starts nothing.</p>
 </section>
 
+<section id="lanes" class="col">
+  <h2>Agent lanes</h2>
+  <p>You may see every client. An agent sees only its own. A session Callboard launched carries <code>CALLBOARD_PARTICIPANT</code>, <code>CALLBOARD_TASK</code>, and <code>CALLBOARD_LAUNCH</code>, and every <code>callboard</code> command checks them before it runs. Each command belongs to one lane, listed in <code>LANES</code> in <code>src/cli.ts</code>:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Lane</th><th>Commands</th><th>From a session</th></tr></thead>
+      <tbody>
+        <tr><td>Read</td><td><code>status</code>, <code>attention</code>, <code>shadow list|report</code>, <code>derive list</code>, <code>pref show</code>, <code>template list</code>, <code>resources</code>, <code>help</code></td><td>Runs as <code>--client &lt;its client&gt;</code> (<code>resources</code> scopes itself the same way). Another client is refused, whether it exists or not.</td></tr>
+        <tr><td>Signal</td><td><code>submit</code>, <code>ask</code>, <code>done</code>, <code>derive</code>, <code>hook</code></td><td>Must name its own task (a hook, its own launch). The CLI checks this, and ingest checks it again.</td></tr>
+        <tr><td>Developer</td><td>everything else, including <code>console</code>, <code>delivery</code>, <code>close</code>, <code>cleanup</code>, and <code>pref set</code></td><td>Refused: "this is the developer's action; raise it with callboard ask --task &lt;task&gt; instead".</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><b>Scoped by default.</b> A new read runs with its session's client unless its entry says it prints no client's data. A command with no lane never runs from a session, and a test fails until it has one.</li>
+    <li><b>Refusals are logged.</b> Each refusal becomes a <code>lane-refused</code> event. A second refusal from one session puts an item in attention under that session's task.</li>
+    <li><b>Not isolation.</b> Every session runs as the same Unix user, so an agent that unsets the variables or reads the database or another client's files directly gets past the check. A proposal in <code>docs/design-m1.md</code> runs each client's sessions in a bubblewrap mount namespace that binds only that client's repositories and profiles, read-only tools, and a shared layer of open-source tools the developer lists.</li>
+  </ul>
+</section>
+
 <section id="restarts">
   <div class="col">
     <h2>Restarts</h2>
@@ -638,6 +659,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>Enrolling sessions started elsewhere. <code>callboard assign</code> records them for shadow predictions only.</li>
     <li>A terminal board. <code>status</code>, <code>attention</code>, and the web console are the views; a tmux-pane fallback for the console comes later.</li>
     <li>PR tracking, artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects.</li>
+    <li>Separating clients at the operating-system level. Agent lanes are a check inside Callboard; namespaced lanes are proposed for a follow-up task.</li>
     <li>A bridge field for the checked-out commit. Callboard infers the reviewed commit instead, as described under <a href="#turns">Whose turn</a>.</li>
   </ul>
 </section>

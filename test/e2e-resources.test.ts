@@ -276,17 +276,20 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   assert.match(pick.out, /a session Callboard launched sees only its own client's resources/);
   assert.doesNotMatch(pick.out.replace(/--client globex/, ''), secret);
   assert.match(e.cbRaw(agent, 'resources', '--client', 'acme').out, /^Sessions {3}1 session of client acme running/m);
-  const picked = resourceItemTexts(e.cbRaw(agent, 'attention', '--client', 'globex').out);
-  assert.ok(picked.some((i) => /\[waiting: memory\] Initiative demo · demo\.2/.test(i)), 'still its own waiting launch');
-  for (const i of picked) assert.doesNotMatch(i, secret, i);
+  // attention is scoped by the lane gate (src/cli.ts), which refuses another client's --client outright.
+  const picked = e.cbRaw(agent, 'attention', '--client', 'globex');
+  assert.equal(picked.status, 2);
+  assert.match(picked.out, /you can read only your own client's work \(client acme\)/);
+  assert.doesNotMatch(picked.out.replace(/--client globex/, ''), secret);
 
-  // A session whose participant this home does not know sees no client's detail at all.
+  // A session whose participant this home does not know reads nothing, and learns nothing of any client.
   const stranger = { CALLBOARD_PARTICIPANT: 'missing.worker' };
-  const res = e.cbRaw(stranger, 'resources').out;
-  assert.match(res, /^Sessions {3}0 sessions of this session's client \(unknown to this Callboard home\) running/m);
-  assert.doesNotMatch(res, /demo|acme|by task/);
-  assert.doesNotMatch(res, secret);
-  for (const i of resourceItemTexts(e.cbRaw(stranger, 'attention').out)) assert.doesNotMatch(i, /demo|acme|globex|hush|Hush/, i);
+  for (const cmd of ['resources', 'attention']) {
+    const got = e.cbRaw(stranger, cmd);
+    assert.equal(got.status, 2, `${cmd}: ${got.out}`);
+    assert.match(got.out, /this session is participant missing\.worker, which Callboard does not know, so it can read nothing from Callboard/);
+    assert.doesNotMatch(got.out, /demo|acme|globex|hush|Hush/);
+  }
 
   // A reserve on globex holds acme's launch, named only as other work; globex's own launch is not held by it.
   assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a client layer/);
