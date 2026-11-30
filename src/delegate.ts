@@ -9,7 +9,7 @@ import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts'
 import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
-import { isDocsTask, readOf } from './docs.ts';
+import { isDocsTask, lastChecked, readOf } from './docs.ts';
 import type { AttentionItem } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
@@ -22,7 +22,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
-  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged]",
+  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force). Covers [ready]',
   'own-holds': 'releasing a typed-prompt hold the delegate caused itself, announced first with callboard typing (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
@@ -42,6 +42,8 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'verdict', what: 'the verdict on a round that has none' },
   { cmd: 'docs', sub: 'helped', what: 'your read of a docs task' },
   { cmd: 'docs', sub: 'readers', what: "a docs task's readers" },
+  { cmd: 'private-name', what: 'deciding that a name you marked private may be published' },
+  { cmd: 'pr', sub: 'seen', what: 'your read of review on a PR, or of a PR closed without merging' },
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
   { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
 ];
@@ -262,6 +264,13 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
   if (i.kind === 'converged') {
     const round = Number(i.key.split(':').at(-1));
     if (awaitsRead(db, i.task, round)) return null;
+    return coveringTask(db, 'converged', i.task)[0] ?? null;
+  }
+  // A merged PR's item asks only for closing the task, which is the converged follow-up's last step.
+  // A docs task's read still comes first, as for its [converged] item.
+  if (i.kind === 'merged') {
+    const round = lastChecked(db, i.task);
+    if (round !== null && awaitsRead(db, i.task, round)) return null;
     return coveringTask(db, 'converged', i.task)[0] ?? null;
   }
   if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;

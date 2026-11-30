@@ -769,7 +769,7 @@ Each kind names the items it covers and the actions it allows:
 
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
-| `converged` | `[converged]` | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
+| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
 | `ready` | `[ready]` | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force` |
 | `own-holds` | `[typed]` for a hold the delegate caused | `typing <participant>` before it types, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
@@ -785,7 +785,8 @@ sweep finds belong to no client, so they stay the developer's.
 `delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
 `text-only|skills accept|return`; `docs helped` and `docs readers`;
-`delegate add|rm`; and another client's work, since every delegation
+`private-name dismiss`; `pr seen`; `delegate add|rm`; and another
+client's work, since every delegation
 names one client. Each is
 refused with `<command>: <what> stays the developer's; no delegation
 covers it, whatever kinds it names`.

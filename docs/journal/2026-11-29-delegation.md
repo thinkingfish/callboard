@@ -138,6 +138,13 @@ Decisions made in the work, against the brief's text:
    converged round (`awaitsRead`). `docs helped` and `docs readers` are
    never delegated; `verdict`, including a docs task's
    `text-only|skills` verdict, already was.
+8. **Rebased onto #19 (the convergence prompt and PR watch).** A
+   `[merged]` item asks only for closing the task, the converged
+   follow-up's last step, so `converged` covers it (after a docs task's
+   read, as for `[converged]`). `[pr-closed]`, `[pr-review]`, and
+   `[private-name]` stay the developer's, and `private-name dismiss` and
+   `pr seen` are never delegated. #19's private names (an item's
+   `secret` line) still print in `attention`.
 
 ## Outcome
 
@@ -147,7 +154,7 @@ Delegated section in `attention`, `status`, the console, and
 notify-command, in `src/delegate.ts` and its callers. Agent review
 converged at round 3 on 2c0756d, after one finding (a cleanup finding's
 first-found time, decision 5). `npm run check` passes (measured
-2026-11-29 after the rebase onto #18: 123 unit tests, 81 end-to-end tests, and the
+2026-11-29 after the rebase onto #19: 130 unit tests, 87 end-to-end tests, and the
 leftovers check). The new tests are `test/e2e-delegation.test.ts`
 (the brief's criteria: covered items move to Delegated and are not
 counted, the author's question counts, a stale item returns, never-delegable
