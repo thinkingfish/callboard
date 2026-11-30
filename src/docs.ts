@@ -10,6 +10,7 @@ import { basename, join, resolve } from 'node:path';
 import { type DB, logEvent, now } from './db.ts';
 import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Template } from './launch.ts';
+import { keepsJournal } from './followup.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
@@ -152,7 +153,11 @@ export function docsCtx(db: DB, task: TaskRow): DocsCtx | null {
   const prefs = prefsForTask(db, task);
   const worktrees = trackedWorktreesOf(db, task.id);
   const skills: DocsCtx['skills'] = {};
-  for (const [role, entries] of Object.entries(t?.skills ?? {}) as [Role, NonNullable<Template['skills']>[Role]][]) skills[role] = resolveSkills(entries ?? [], prefs);
+  // A repository without an engineering journal gets no journal skill to read about.
+  const journal = keepsJournal(task.repo, task.base, task.branch);
+  for (const [role, entries] of Object.entries(t?.skills ?? {}) as [Role, NonNullable<Template['skills']>[Role]][]) {
+    skills[role] = resolveSkills((entries ?? []).filter((e) => journal || e.work !== 'journal'), prefs);
+  }
   return {
     labels: t?.labels ?? {},
     charter: t?.charter ?? '',

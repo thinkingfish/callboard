@@ -15,6 +15,8 @@ export interface TaskCtx {
   prefs: Effective[];
   /** A docs task, or a task that tracks repositories: its charter, readers, tracked repositories, and skills. */
   docs?: DocsCtx | null;
+  /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
+  journal: boolean;
 }
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
@@ -66,8 +68,8 @@ const SIGNALS = (t: TaskCtx) =>
  * each one arrives as its own prompt when it is due (convergedPrompt, and
  * answerPrompt for the PR-body answer), so no instruction is given twice.
  */
-const PR_BODY = () =>
-  `When the review converges, Callboard tells you each next step through to an open PR: closing the journal entry, ` +
+const PR_BODY = (t: TaskCtx) =>
+  `When the review converges, Callboard tells you each next step through to an open PR: ${t.journal ? 'closing the journal entry, ' : ''}` +
   `drafting the PR body and asking the developer to approve it, pushing, and recording the PR. Follow those prompts; do not open a PR before the developer approves its body.\n`;
 
 /**
@@ -99,7 +101,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
     (t.brief ? `\nTask:\n${t.brief}\n` : '') +
     docsPart(t, p) +
-    `\n${renderPrefs(t.prefs)}\n` +
+    `\n${renderPrefs(t.prefs, t)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
     `  callboard done --task ${t.taskId} --note-file <file>\n` +
     `If you could not do the chore, report a no-go instead of leaving the task waiting:\n` +
@@ -145,7 +147,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       ctx +
       (t.brief ? `\nTask:\n${t.brief}\n` : '') +
       docsPart(t, p) +
-      `\n${renderPrefs(t.prefs)}\n` +
+      `\n${renderPrefs(t.prefs, t)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
@@ -154,7 +156,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
-      PR_BODY() +
+      PR_BODY(t) +
       SIGNALS(t)
     );
   }
@@ -162,7 +164,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
     head +
     ctx +
     docsPart(t, p) +
-    `\n${renderPrefs(t.prefs)}\n\n` +
+    `\n${renderPrefs(t.prefs, t)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
     `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`
@@ -403,9 +405,10 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   }
   const skill = valueOf(t.prefs, 'skills.pr-body') ?? 'pr-guide';
   const file = a.bodyFile ?? '<file>';
-  const why = a.journal === 'closed' ? 'the journal entry is closed' : a.journal === 'no-entry' ? 'this branch changes no journal entry' : 'this repository keeps no journal';
+  // A repository without a journal hears nothing about one.
+  const why = a.journal === 'closed' ? ', and the journal entry is closed' : a.journal === 'no-entry' ? ', and this branch changes no journal entry' : '';
   return (
-    `${head} No PR is open yet, and ${why}.\n` +
+    `${head} No PR is open yet${why}.\n` +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
@@ -436,8 +439,10 @@ export function prBodyAnswerPrompt(t: TaskCtx, a: { id: number; qid: number; que
     `3. Then open the PR with the text of ${body} exactly, without changes, even if your own file changed since you asked: ` +
     `gh pr create --base ${t.base} --head ${t.branch} --title "<subject, in the imperative mood>" --body-file ${body}\n` +
     `4. Record it, so Callboard watches it: callboard pr --task ${t.taskId} --url <the URL gh printed>\n` +
-    `5. If the repository keeps an engineering journal (docs/journal/), add the PR number to the entry's prs: frontmatter, in one docs-only commit, ` +
-    `and submit it: callboard submit --task ${t.taskId} --revision HEAD. The reviewer checks it as a catch-up; when it converges, Callboard tells you to push it.\n` +
+    (t.journal
+      ? `5. Add the PR number to the journal entry's prs: frontmatter, in one docs-only commit, ` +
+        `and submit it: callboard submit --task ${t.taskId} --revision HEAD. The reviewer checks it as a catch-up; when it converges, Callboard tells you to push it.\n`
+      : '') +
     `Then stop.\n` +
     `\nAny other answer is a comment: revise the body as it says, starting from ${body}, check it again, and ask again the same way: ` +
     `callboard ask --task ${t.taskId} --kind pr-body --file <path> "${prBodyQuestion(t)}". Then stop and wait.`

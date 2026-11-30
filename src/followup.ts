@@ -30,6 +30,16 @@ export function entryStatus(text: string): string | null {
 }
 
 /**
+ * Whether a task's repository keeps an engineering journal: docs/journal
+ * is committed at its base, or on its branch, which may adopt one (and then
+ * gets the journal steps at convergence, from journalState). Briefings and
+ * prompts name the journal only then.
+ */
+export function keepsJournal(repo: string, base: string, branch: string): boolean {
+  return [base, branch].some((ref) => git(repo, ['cat-file', '-e', `${ref}:${JOURNAL}`]) !== null);
+}
+
+/**
  * The journal entries the branch adds or changes, as of `commit`: none when
  * the repository keeps no journal, no-entry when the branch changes none,
  * and open with the ones whose status does not close them.

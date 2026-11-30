@@ -524,7 +524,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     made = tx(db, () => {
       const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
                          VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
-        p.id, sessionId, renderPrefs(tctx.prefs), sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       const file = inline ? null : briefingFile(r.lastId);
       const cmd = buildLaunch({
