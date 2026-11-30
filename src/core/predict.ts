@@ -33,6 +33,20 @@ export function isReportOutcome(s: string): s is ReportOutcome {
   return (REPORT_OUTCOMES as readonly string[]).includes(s);
 }
 
+/**
+ * A failed docs check that stands between the editor's converged round and
+ * the task converging (see docsBlocks in src/docs.ts). returnTo is the role
+ * the developer sent it back to; null while the developer has not decided.
+ */
+export interface DocsBlock {
+  kind: 'text-only' | 'skills';
+  subject: string;
+  reason: string;
+  detail: string;
+  returnTo: 'author' | 'reviewer' | null;
+  note: string | null;
+}
+
 export interface PredictInput {
   /** A solo task: one worker, no review. Its shape follows from its planned roles. */
   solo?: boolean;
@@ -55,6 +69,8 @@ export interface PredictInput {
    * planned, not working. Callers that do not say are treated as started.
    */
   started?: boolean;
+  /** A docs task's failed checks at the editor's converged round. */
+  docs?: DocsBlock[];
 }
 
 export type HoldWhy =
@@ -63,7 +79,8 @@ export type HoldWhy =
   | 'signature-mismatch'
   | 'round-cap'
   | 'missing-role'
-  | 'after-convergence';
+  | 'after-convergence'
+  | 'docs-check';
 
 interface TurnFields {
   /** Event that makes it this participant's turn; null while the author works unprompted. */
@@ -71,7 +88,9 @@ interface TurnFields {
   /** For catch-up: the commit the reviewer was handed, which the converged round covers. */
   reviewed?: string;
   /** catch-up: a converged round signed after the branch moved past the commit under review. */
-  kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | null;
+  kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | 'docs-return' | null;
+  /** docs-return: the failed checks the developer sent back to this role. */
+  docs?: DocsBlock[];
   target: Assigned | null;
   round: Round | null;
   submission: SubmissionRef | null;
@@ -171,6 +190,23 @@ export function exchangeRounds(rounds: Round[], submissions: SubmissionRef[], la
   let start = 0;
   for (let k = 0; k < end; k++) if (acceptedConvergence(rounds, submissions, rounds[k]!)) start = k + 1;
   return rounds.slice(start, end + 1);
+}
+
+/**
+ * Where the exchange under way starts: the index of its first round, and so
+ * the thread length its submissions were made at or after. It begins after
+ * the latest accepted convergence, unless that convergence ends the thread
+ * and no submission has reopened it, in which case that converged exchange
+ * is the one under way.
+ */
+export function currentExchangeStart(rounds: Round[], submissions: SubmissionRef[]): number {
+  const accepted = rounds.map((r, i) => (acceptedConvergence(rounds, submissions, r) ? i : -1)).filter((i) => i >= 0);
+  const last = accepted.at(-1);
+  if (last === undefined) return 0;
+  const reopened = submissions.some((s) => s.roundsBefore > last) || last < rounds.length - 1;
+  if (reopened) return last + 1;
+  const prev = accepted.at(-2);
+  return prev === undefined ? 0 : prev + 1;
 }
 
 const short = (sha: string) => sha.slice(0, 10);
@@ -281,6 +317,27 @@ export function predict(input: PredictInput): Prediction {
           reviewed: handed,
           reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(last.commit)} when it was signed; the newer commits need review`,
         };
+      }
+      const blocks = input.docs ?? [];
+      const undecided = blocks.filter((b) => !b.returnTo);
+      if (undecided.length) {
+        return hold('docs-check', last, `reviewer round ${last.n} converged, but ${undecided.map((b) => b.reason).join('; ')}`);
+      }
+      for (const role of ['author', 'reviewer'] as const) {
+        const back = blocks.filter((b) => b.returnTo === role);
+        const target = role === 'author' ? author : reviewer;
+        if (!back.length) continue;
+        if (!target) return hold('missing-role', last, `the developer sent ${back[0]!.kind} back to the ${role}, but none is assigned`);
+        return {
+          next: role,
+          trigger: `docs-return:${back.map((b) => `${b.kind}:${b.subject}`).join(',')}`,
+          kind: 'docs-return',
+          target,
+          round: last,
+          submission: null,
+          docs: back,
+          reason: `the developer sent back ${back.map((b) => (b.kind === 'text-only' ? `the code changes in ${short(b.subject)}` : `${b.subject.replace(':', ' ')}, which misses a skill`)).join(' and ')}`,
+        } as Turn;
       }
       return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };
     }

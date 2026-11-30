@@ -1,0 +1,222 @@
+// Docs tasks: what a template carries beyond its harnesses (role labels, a
+// charter, and the skills each role uses), the built-in docs template's
+// text, and the parts of a briefing and a prompt that only docs tasks get.
+// Pure: no I/O.
+import { SKILL_WORK, valueOf, type Effective, type SkillWork } from './prefs.ts';
+
+export type Role = 'author' | 'reviewer' | 'worker';
+
+/**
+ * One skill a role uses. when is 'always', or the situation in which the
+ * role uses it, in words. An always skill is enforced: a round without it
+ * raises [skills] and holds the editor's convergence. onlyIf narrows an
+ * always skill to rounds Callboard can recognize from the diff.
+ */
+export interface SkillEntry {
+  work: SkillWork;
+  /** The default skill; the developer's skills.<work> preference replaces it. */
+  skill: string;
+  when: string;
+  onlyIf?: 'comments';
+}
+
+export const ALWAYS = 'always';
+
+/** A skill entry as it applies to one task: the developer's preference resolved. */
+export interface Skill extends SkillEntry {
+  /** The default the entry names, when a preference replaced it. */
+  replaces: string | null;
+}
+
+/** Each entry with the developer's skills.<work> preference in place of its default. */
+export function resolveSkills(entries: readonly SkillEntry[], prefs: readonly Effective[]): Skill[] {
+  return entries.map((e) => {
+    const pref = valueOf(prefs, `skills.${e.work}`);
+    return pref && pref !== e.skill ? { ...e, skill: pref, replaces: e.skill } : { ...e, replaces: null };
+  });
+}
+
+export function describeWhen(s: SkillEntry): string {
+  if (s.when !== ALWAYS) return `when ${s.when}`;
+  return s.onlyIf === 'comments' ? 'always, for a round that changes code comments' : 'always';
+}
+
+export const DOCS_CHARTER = `This is a docs task. Its goal is documentation and code comments that are accurate and easy to read for the readers named below.
+
+Scope. Nothing here changes what software does. You may change documentation files and the comments in code, and nothing else in a source file. User-facing text in code, such as CLI output, help text, and error messages, is software authorship, so it is out of scope: list proposed changes to it in your round, for a follow-up pair task, instead of making them. Callboard checks every submission: a change to a source file that is not a comment or a blank line raises a [text-only] item, and the editor cannot converge past it until the developer accepts it.
+
+Accuracy. Check every claim against the tracked repositories at their pinned revisions, which are listed below and are read-only: never commit, check out, or edit anything in them. Cite repo@rev:path:line where a reader would want to verify a claim. The editor checks claims against the code, not against the author's description of it.
+
+Diagrams. Draw liberally. Wherever a mechanism, flow, layout, or structure is easier to see than to read, add or redraw a diagram, and say in the round which diagram skill made it. Every diagram has a caption that states what it shows, and a text alternative.
+
+Readers. Write for the readers named below, people first. The editor reads every changed passage cold, as each named reader, using technical-prose: insider terms, missing context, order, and length. Pages are checked with sharable-artifact: structure, contrast, dark mode, and figures that render.
+
+Editor. Give the exact replacement text in a finding wherever a rewrite is the fix, so the author can apply it as written. The editor does not commit. Before a converged round, run a reader trial for each stated reader goal, at most three per round: give a fresh subagent only the docs and that one goal (no repository, no session, no thread), and have it try to reach the goal; for a tutorial, it runs the steps in a sandbox. Put the trial's report in your round. Every point where the reader got stuck, guessed, or needed something the docs did not give is a finding.`;
+
+const DIAGRAM_KINDS: [string, string][] = [
+  ['architecture-diagram', 'a structure or runtime diagram'],
+  ['dataflow-diagram', 'a pipeline or dataflow diagram'],
+  ['format-layout-diagram', 'a byte or wire layout diagram'],
+];
+
+export const DOCS_SKILLS: Record<'author' | 'reviewer', SkillEntry[]> = {
+  author: [
+    { work: 'prose', skill: 'technical-prose', when: ALWAYS },
+    { work: 'comments', skill: 'sweep-comments', when: ALWAYS, onlyIf: 'comments' },
+    ...DIAGRAM_KINDS.map(([skill, kind]): SkillEntry => ({ work: 'diagram', skill, when: `${kind} is created or materially changed` })),
+    { work: 'page', skill: 'sharable-artifact', when: 'an HTML page is created or revised' },
+    { work: 'journal', skill: 'engineering-journal', when: 'the target repository keeps an engineering journal' },
+  ],
+  reviewer: [
+    { work: 'prose', skill: 'technical-prose', when: ALWAYS },
+    { work: 'comments', skill: 'sweep-comments', when: 'code comments changed' },
+    ...DIAGRAM_KINDS.map(([skill, kind]): SkillEntry => ({ work: 'diagram', skill, when: `you check ${kind}, to check its claims against the code` })),
+  ],
+};
+
+/** Checks a template's skills field; returns it, or throws an Error saying what is wrong. */
+export function checkSkills(raw: unknown): Partial<Record<Role, SkillEntry[]>> {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object') throw new Error('skills is an object of role to a list of entries');
+  for (const [role, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!['author', 'reviewer', 'worker'].includes(role)) throw new Error(`skills names role ${role}; the roles are author, reviewer, and worker`);
+    if (!Array.isArray(list)) throw new Error(`skills.${role} is a list`);
+    for (const e of list as Record<string, unknown>[]) {
+      if (!e || typeof e !== 'object' || !(String(e['work']) in SKILL_WORK)) throw new Error(`a skill entry for ${role} names work ${String(e?.['work'])}; the kinds are ${Object.keys(SKILL_WORK).join(', ')}`);
+      if (typeof e['skill'] !== 'string' || !e['skill']) throw new Error(`a skill entry for ${role} needs a default skill`);
+      if (typeof e['when'] !== 'string' || !e['when']) throw new Error(`skill ${e['skill']} for ${role} needs when: always, or the situation`);
+      if (e['onlyIf'] !== undefined && e['onlyIf'] !== 'comments') throw new Error(`skill ${e['skill']}: onlyIf is comments`);
+    }
+  }
+  return raw as Partial<Record<Role, SkillEntry[]>>;
+}
+
+/** --track <repo>[@rev][:paths]: a repository the task reads, the revision to pin, and the paths the docs describe. */
+export function parseTrack(spec: string): { repo: string; rev: string | null; paths: string[] } {
+  const m = /^([^@:]+)(?:@([^:@]+))?(?::(.*))?$/.exec(spec.trim());
+  if (!m || !m[1]!.trim()) throw new Error(`--track ${spec}: expected <repo>[@rev][:paths], such as ~/workspace/callboard@main:src,docs`);
+  const paths = (m[3] ?? '').split(',').map((p) => p.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean);
+  return { repo: m[1]!.trim(), rev: m[2]?.trim() || null, paths };
+}
+
+const DECLARED = /^\s*[-*]?\s*Skills invoked:\s*(.*)$/im;
+
+/**
+ * The skills a round or submission note declares on its "Skills invoked:"
+ * line, or null when it has none. "none" declares none.
+ */
+export function parseDeclared(text: string): string[] | null {
+  const m = DECLARED.exec(text);
+  if (!m) return null;
+  const list = m[1]!.replace(/[`.]/g, '').trim();
+  if (!list || /^none$/i.test(list)) return [];
+  return [...new Set(list.split(/[,\s]+/).map((s) => s.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, '').trim()).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(s)))];
+}
+
+/**
+ * The skill an observed tool call stands for: a skills-mcp tool
+ * (mcp__skills-mcp__technical-prose) or Claude's Skill tool, whose input
+ * names the skill. Null for any other tool.
+ */
+export function skillOfTool(tool: string, input: unknown): string | null {
+  const m = /^mcp__skills-mcp__(.+)$/.exec(tool);
+  if (m) return m[1]!;
+  if (tool === 'Skill' && input && typeof input === 'object') {
+    const s = (input as Record<string, unknown>)['skill'] ?? (input as Record<string, unknown>)['command'];
+    return typeof s === 'string' && s ? s.replace(/^\//, '') : null;
+  }
+  return null;
+}
+
+/** A skill name as it matches another: a plugin prefix (plugin:skill) is ignored. */
+export function sameSkill(a: string, b: string): boolean {
+  const bare = (s: string) => s.slice(s.lastIndexOf(':') + 1).toLowerCase();
+  return bare(a) === bare(b);
+}
+
+export interface TrackedCtx {
+  /** The repository's directory name, as revisions are cited: callboard@e6732e2. */
+  name: string;
+  repo: string;
+  rev: string;
+  /** Each role's own read-only worktree of it, once that role has launched. */
+  worktrees: Partial<Record<Role, string>>;
+  paths: string[];
+}
+
+/** What a docs task, or any task with tracked repositories, adds to a briefing. */
+export interface DocsCtx {
+  /** The name the developer sees for each role, such as editor for the reviewer. */
+  labels: Partial<Record<Role, string>>;
+  charter: string;
+  readers: string[];
+  tracked: TrackedCtx[];
+  /** Each role's skills, preferences resolved. */
+  skills: Partial<Record<Role, Skill[]>>;
+  /** Whether the text-only check applies (a docs template). */
+  textOnly: boolean;
+}
+
+export const short = (sha: string) => sha.slice(0, 7);
+
+export function roleName(labels: Partial<Record<Role, string>> | undefined, role: Role): string {
+  return labels?.[role] ?? role;
+}
+
+/** The docs section of a briefing. */
+export function docsSection(d: DocsCtx, role: Role): string {
+  const label = roleName(d.labels, role);
+  const parts: string[] = [];
+  const named = Object.entries(d.labels).filter(([r, l]) => l && l !== r).map(([r, l]) => `the ${r} is called the ${l}`);
+  if (named.length) parts.push(`On this task ${named.join(', and ')}. The review exchange still uses the role names: pass --role ${role === 'worker' ? 'worker' : role} to the bridge.`);
+  if (d.charter) parts.push(d.charter.trim());
+  if (d.readers.length) parts.push(`Readers and their goals:\n${d.readers.map((r) => `- ${r}`).join('\n')}`);
+  if (d.tracked.length) {
+    parts.push(`Tracked repositories, read-only, at the revisions every claim is checked against:\n${d.tracked.map((t) =>
+      `- ${t.name}@${short(t.rev)} (${t.rev})${t.worktrees[role] ? ` at ${t.worktrees[role]}` : ''}${t.paths.length ? `; the docs describe ${t.paths.join(', ')}` : ''}`).join('\n')}\n` +
+      `Each is a detached worktree of its own for this session. Callboard checks at every submission that none has a commit or a change, and raises a [docs-scope] item if one does.`);
+  }
+  const skills = d.skills[role] ?? [];
+  if (skills.length) {
+    const lines = skills.map((s) => `- ${s.skill} (${SKILL_WORK[s.work]}${s.replaces ? `; the developer's preference, in place of ${s.replaces}` : ''}): ${describeWhen(s)}`);
+    parts.push(
+      `Skills for you, the ${label}:\n${lines.join('\n')}\n` +
+      `Callboard records each skill you invoke as a skills-mcp tool or with the Skill tool. If you used one another way, declare it on one line of your round${role === 'author' ? ' (or of the --note of callboard submit)' : ''}, exactly in this form:\n` +
+      `  Skills invoked: technical-prose, sweep-comments\n` +
+      `Callboard shows those as declared, not observed. A round without an "always" skill raises a [skills] item and holds the editor's convergence until the developer accepts it.`,
+    );
+  }
+  return parts.join('\n\n');
+}
+
+export interface DocsReturn {
+  kind: 'text-only' | 'skills';
+  /** What the developer sent back, as attention showed it. */
+  detail: string;
+  note: string | null;
+}
+
+/** The prompt that hands a failed check the developer sent back to the role that has to fix it. */
+export function docsReturnText(r: DocsReturn, role: Role, t: { taskId: string; branch: string }, agentName: string): string {
+  const note = r.note ? `\nThe developer's note: ${r.note}\n` : '';
+  if (r.kind === 'text-only') {
+    return (
+      `The developer sent back changes on ${t.branch} that are not documentation or comments. A docs task changes nothing the code does.\n` +
+      `${r.detail}\n${note}` +
+      `\nSteps:\n` +
+      `1. Revert those changes. If one is worth making, list it in your round as a proposal for a follow-up pair task.\n` +
+      `2. Commit, then submit the new revision: callboard submit --task ${t.taskId} --revision <full sha>\n` +
+      `The editor reviews it again.`
+    );
+  }
+  const sign = role === 'author'
+    ? `2. Revise if the skill changes anything, commit, and submit the new revision: callboard submit --task ${t.taskId} --revision <full sha>`
+    : `2. Sign a new round with your verdict: git review-note --as ${agentName} --role reviewer --branch ${t.branch} --verdict converged|findings -F <file>`;
+  return (
+    `The developer sent back rounds of yours on ${t.branch} that miss a skill this task requires.\n` +
+    `${r.detail}\n${note}` +
+    `\nSteps:\n` +
+    `1. Invoke each missing skill and apply it to the work it covers.\n` +
+    `${sign}`
+  );
+}

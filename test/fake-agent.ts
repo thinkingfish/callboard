@@ -1,7 +1,8 @@
 // A scripted stand-in for a harness TUI, used by the end-to-end tests. It runs
 // in a tmux pane, accepts bracketed-paste prompts, emits Claude-shaped hook
 // events through `callboard hook fake`, keeps a transcript under its profile,
-// and performs scripted actions (sign rounds, commit, submit, ask, done).
+// and performs scripted actions (sign rounds, commit, submit, ask, done,
+// invoke a skill, change a tracked repository's worktree).
 //
 // Environment:
 //   FAKE_PROFILE   profile directory (required; must exist)
@@ -77,7 +78,13 @@ type Action =
   | { sleep: number }
   | { permission: true }
   | { say: string }
-  | { notify: string };
+  | { notify: string }
+  /** A skills-mcp tool call, reported as Claude's PostToolUse hook reports it. */
+  | { skill: string }
+  /** Claude's Skill tool, naming the skill in its input. */
+  | { skillTool: string }
+  /** Writes a file into the first tracked repository's worktree the briefing lists (a docs task must not). */
+  | { touchTracked: { file: string; text: string } };
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
 let agentName = '';
@@ -154,6 +161,17 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       await new Promise<void>((r) => (waitingPermission = r));
     } else if ('say' in x) {
       log.push(`● ${x.say}`);
+    } else if ('skill' in x) {
+      hook('PostToolUse', { tool_name: `mcp__skills-mcp__${x.skill}`, tool_input: {} });
+      log.push(`● ${x.skill} (skills-mcp)`);
+    } else if ('skillTool' in x) {
+      hook('PostToolUse', { tool_name: 'Skill', tool_input: { skill: x.skillTool } });
+      log.push(`● Skill(${x.skillTool})`);
+    } else if ('touchTracked' in x) {
+      const dir = /^- \S+@[0-9a-f]{7} \([0-9a-f]+\) at ([^;\s]+)/m.exec(initial)?.[1];
+      if (!dir) throw new Error('the briefing lists no tracked worktree');
+      writeFileSync(join(dir, x.touchTracked.file), x.touchTracked.text);
+      log.push(`$ edit ${join(dir, x.touchTracked.file)}`);
     } else if ('notify' in x) {
       if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
       hook('UserPromptSubmit', { prompt: x.notify });

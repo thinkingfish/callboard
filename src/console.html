@@ -206,6 +206,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
+      <tr><td>:verdict [TASK] text-only|skills accept|return</td><td>A docs task's failed check: let it pass, or send it back once the editor converges.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
       <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go.</td></tr>
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
@@ -658,7 +659,8 @@ function taskPane(t) {
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
-      t.sessions.length ? t.sessions.map((s) => row(s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
+      (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
+      t.sessions.length ? t.sessions.map((s) => row(s.label || s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
@@ -701,7 +703,7 @@ function sessionPane(t, s, releaseHow) {
     return out;
   };
   return {
-    key: `session:${s.id}`, title: `${s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${s.profile || 'no profile'}`,
+    key: `session:${s.id}`, title: `${s.label || s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${s.profile || 'no profile'}`,
     body, session: s,
     act: () => {
       if (s.typed) return startCmd(`release ${s.id}`);
@@ -1354,7 +1356,7 @@ function runCommand(line) {
     case 'verdict': {
       const a = args.length === 3 ? args : [focusedTask(), ...args];
       if (!a[0]) return need('task');
-      if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings', 'bad');
+      if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings, or :verdict [task] text-only|skills accept|return', 'bad');
       return runAction('verdict', a);
     }
     case 'cap': {

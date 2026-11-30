@@ -16,6 +16,7 @@ import { composerDraft } from './adapters/tmux.ts';
 import { pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
+import { removeTracked } from './docs.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -364,6 +365,8 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
     logEvent(c.db, v.remove ? 'worktree-removed' : 'worktree-kept', `${p.worktree}: ${line}`, { task: task.id, participant: p.id });
     lines.push(`worktree ${p.worktree}: ${line}`);
   }
+  // A docs task's read-only worktrees of its tracked repositories go once their session has ended.
+  for (const id of endedIds) lines.push(...removeTracked(c.db, task, q.participant(c.db, id)!));
   if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
   return { refused: [], lines, leftRunning };
 }
@@ -443,6 +446,9 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     if (v.why === 'already gone') continue;
     const line = !ends ? `kept while ${l.p.id}'s session runs` : v.remove ? `removed${state === 'live' ? ' if the session ends' : ''} (${v.why})` : `kept; ${v.why}`;
     lines.push(`worktree ${l.p.worktree}: ${line}`);
+    for (const w of all<{ path: string; created: number }>(c.db, 'SELECT path, created FROM tracked_worktrees WHERE participant_id = ?', l.p.id)) {
+      if (existsSync(w.path)) lines.push(`tracked worktree ${w.path}: ${!ends ? 'kept while the session runs' : w.created ? 'removed if it is still unchanged at its pinned commit' : 'kept; it existed before Callboard launched the session'}`);
+    }
   }
   return lines;
 }

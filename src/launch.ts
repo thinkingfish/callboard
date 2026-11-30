@@ -9,6 +9,8 @@ import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './ad
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { briefing } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
+import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/docs.ts';
+import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
@@ -30,16 +32,30 @@ export type Role = 'author' | 'reviewer' | 'worker';
  * reviewer, who exchange review rounds; a solo template has one worker, who
  * does a chore with no review. A task's shape follows from the roles it was
  * planned with.
+ *
+ * The other fields are optional, and a template without them behaves as
+ * before they existed. labels names a role for the developer (the docs
+ * template's reviewer is the editor); the store and the review exchange keep
+ * the role. charter is added to every briefing of a task planned with the
+ * template. skills lists, per role, the skills it uses (see SkillEntry).
+ * docs makes its tasks docs tasks: they name their readers, and every
+ * submission is checked to change only documentation and comments.
  */
 export interface Template {
   author?: RoleSpec;
   reviewer?: RoleSpec;
   worker?: RoleSpec;
+  labels?: Partial<Record<Role, string>>;
+  charter?: string;
+  skills?: Partial<Record<Role, SkillEntry[]>>;
+  docs?: boolean;
 }
 
 export type Shape = 'pair' | 'solo';
 
 export const SHAPE_ROLES: Record<Shape, Role[]> = { pair: ['author', 'reviewer'], solo: ['worker'] };
+
+const ROLES: Role[] = ['author', 'reviewer', 'worker'];
 
 export const BUILTIN_TEMPLATES: Record<string, Template> = {
   pair: {
@@ -49,10 +65,23 @@ export const BUILTIN_TEMPLATES: Record<string, Template> = {
   solo: {
     worker: { harness: 'claude', model: '', permission: '' },
   },
+  docs: {
+    author: { harness: 'codex', model: '', permission: '' },
+    reviewer: { harness: 'claude', model: '', permission: '' },
+    labels: { reviewer: 'editor' },
+    charter: DOCS_CHARTER,
+    skills: DOCS_SKILLS,
+    docs: true,
+  },
 };
 
 export function shapeOf(t: Template): Shape {
   return t.worker ? 'solo' : 'pair';
+}
+
+/** The name the developer sees for a role of a template: its label, or the role. */
+export function roleLabel(t: Template | null | undefined, role: Role): string {
+  return t?.labels?.[role] ?? role;
 }
 
 export function getTemplate(db: DB, name: string): Template {
@@ -65,17 +94,37 @@ export function getTemplate(db: DB, name: string): Template {
   return JSON.parse(raw) as Template;
 }
 
-export function saveTemplate(db: DB, name: string, t: Template): void {
+/** The template by name, or null when there is none by that name (a saved one since removed). */
+export function templateOrNull(db: DB, name: string): Template | null {
+  try {
+    return getTemplate(db, name);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves a template. Saved over a built-in one, it keeps the built-in
+ * template's labels, charter, skills, and docs setting unless it sets its
+ * own: template set changes harnesses, not what the template is for.
+ */
+export function saveTemplate(db: DB, name: string, given: Template): void {
+  const builtin = BUILTIN_TEMPLATES[name];
+  const t: Template = { ...given };
+  if (builtin) {
+    for (const k of ['labels', 'charter', 'skills', 'docs'] as const) if (t[k] === undefined && builtin[k] !== undefined) (t as Record<string, unknown>)[k] = builtin[k];
+  }
   const shape = shapeOf(t);
   const roles = SHAPE_ROLES[shape];
-  const extra = (Object.keys(t) as Role[]).filter((r) => t[r] && !roles.includes(r));
-  if (extra.length) throw new Error(`a template has either a worker, or an author and a reviewer; not ${(Object.keys(t) as Role[]).filter((r) => t[r]).join(' and ')}`);
+  const has = ROLES.filter((r) => t[r]);
+  const extra = has.filter((r) => !roles.includes(r));
+  if (extra.length) throw new Error(`a template has either a worker, or an author and a reviewer; not ${has.join(' and ')}`);
+  checkSkills(t.skills);
   for (const r of roles) {
     const spec = t[r];
     if (!spec) throw new Error(`a ${shape} template needs a ${r}`);
     if (!HARNESSES.includes(spec.harness)) throw new Error(`unknown harness ${spec.harness}`);
   }
-  const builtin = BUILTIN_TEMPLATES[name];
   if (builtin && shapeOf(builtin) !== shape) {
     throw new Error(`template ${name} is built in as a ${shapeOf(builtin)} template; give a ${shape} template another name`);
   }
@@ -92,13 +141,16 @@ export function listTemplates(db: DB): { name: string; template: Template; built
   }));
 }
 
-/** One line per role: "author claude, reviewer codex (model m)". */
+/** One line per role: "author claude, reviewer codex (model m)"; a labeled role shows its label: "editor (reviewer) claude". */
 export function describeTemplate(t: Template): string {
-  return SHAPE_ROLES[shapeOf(t)].map((r) => {
+  const roles = SHAPE_ROLES[shapeOf(t)].map((r) => {
     const s = t[r]!;
     const extra = [s.model && `model ${s.model}`, s.permission && `permission ${s.permission}`].filter(Boolean);
-    return `${r} ${s.harness}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+    const name = roleLabel(t, r) === r ? r : `${roleLabel(t, r)} (${r})`;
+    return `${name} ${s.harness}${extra.length ? ` (${extra.join(', ')})` : ''}`;
   }).join(', ');
+  const more = [t.docs && 'docs task: readers named, text-only check', t.charter && 'charter', t.skills && Object.keys(t.skills).length && 'skills'].filter(Boolean);
+  return more.length ? `${roles}; ${more.join(', ')}` : roles;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -167,7 +219,8 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   const ini = q.initiative(db, task.initiative_id)!;
-  const name = o.template ?? 'pair';
+  // A task added with --template keeps it until planned with another.
+  const name = o.template ?? task.template ?? 'pair';
   const t = getTemplate(db, name);
   const shape = shapeOf(t);
   const shapeRoles = SHAPE_ROLES[shape];
@@ -187,6 +240,8 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
   }
   const slug = task.branch.replaceAll('/', '-');
   const root = repoRoot(task.repo);
+  // Tracked repositories are pinned once, at the first plan: every session reads the same commit.
+  pinTracked(db, task);
   tx(db, () => {
     for (const p of others) {
       run(db, 'DELETE FROM handoffs WHERE to_participant = ?', p.id);
@@ -252,8 +307,9 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
   }
   const chk = checkProfile(db, p);
   const task = q.task(db, p.task_id)!;
+  const label = roleLabel(task.template ? templateOrNull(db, task.template) : null, p.role);
   const lines = [
-    `${p.role.toUpperCase()}  ${p.id}  [${p.status}]`,
+    `${label === p.role ? p.role.toUpperCase() : `${label.toUpperCase()} (${p.role})`}  ${p.id}  [${p.status}]`,
     `  harness          ${p.harness}`,
     `  model            ${p.model || `(profile default: ${profileDefault(p, 'model')})`}`,
     `  permission mode  ${p.permission_mode || `(profile default: ${profileDefault(p, 'permission')})`}`,
@@ -261,6 +317,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     `  agent name       ${p.agent_name}  (--as ${p.agent_name})`,
     `  client profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
     `  context          ${(JSON.parse(p.context_json) as string[]).join(', ') || '(none beyond the task brief)'}`,
+    ...docsPreview(db, task, p),
   ];
   if (chk.ok) {
     const cmd = buildLaunch({
@@ -274,7 +331,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
   return lines;
 }
 
-function ensureExclude(root: string): void {
+export function ensureExclude(root: string): void {
   const f = join(git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'info', 'exclude');
   const cur = existsSync(f) ? readFileSync(f, 'utf8') : '';
   if (!cur.split('\n').includes('.callboard-worktrees/')) appendFileSync(f, `${cur.endsWith('\n') || !cur ? '' : '\n'}.callboard-worktrees/\n`);
@@ -428,10 +485,20 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     dropWait(db, p.id);
     logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
   }
+  const readers = missingReaders(db, task);
+  if (readers) {
+    logEvent(db, 'launch-blocked', `${p.role}: ${readers}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `blocked: ${readers}` };
+  }
   try {
     prepareWorktree(db, task, p);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
+  }
+  try {
+    prepareTracked(db, task, p);
+  } catch (e) {
+    return { participant: p.id, launch: null, outcome: `blocked: tracked repository: ${(e as Error).message.split('\n')[0]}` };
   }
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);

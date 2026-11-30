@@ -97,6 +97,11 @@ const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target;
   },
   verdict: (a) => {
     const [task, n, v] = a;
+    // A docs task's failed check: accept it, or send it back.
+    if (task && ID.test(task) && (n === 'text-only' || n === 'skills')) {
+      if (v !== 'accept' && v !== 'return') throw new HttpError(400, `usage: :verdict <task> ${n} accept|return`);
+      return { argv: ['verdict', task, n, v], target: { kind: 'task', id: task } };
+    }
     if (!task || !ID.test(task) || !/^\d+$/.test(n ?? '') || (v !== 'converged' && v !== 'findings')) throw new HttpError(400, 'usage: :verdict <task> <round> converged|findings');
     return { argv: ['verdict', task, n!, v], target: { kind: 'task', id: task } };
   },

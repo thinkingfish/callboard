@@ -348,6 +348,110 @@ CREATE TABLE IF NOT EXISTS cleanup_findings (
   found_at TEXT NOT NULL
 );
 
+-- Docs tasks (a template with docs set). A repository the task reads but
+-- never changes (task add --track). rev is what the developer named, NULL
+-- for the default branch; pinned is the commit it resolved to when the task
+-- was first planned, and every session reads that commit.
+CREATE TABLE IF NOT EXISTS tracked (
+  task_id   TEXT NOT NULL REFERENCES tasks(id),
+  repo      TEXT NOT NULL,           -- repository root
+  rev       TEXT,
+  paths     TEXT NOT NULL DEFAULT '', -- comma-separated paths the docs describe; '' for the whole repository
+  pinned    TEXT,
+  pinned_at TEXT,
+  PRIMARY KEY (task_id, repo)
+);
+
+-- Each session's detached, read-only worktree of a tracked repository.
+CREATE TABLE IF NOT EXISTS tracked_worktrees (
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  repo           TEXT NOT NULL,
+  path           TEXT NOT NULL,
+  rev            TEXT NOT NULL,
+  created        INTEGER NOT NULL,   -- 1: Callboard created it, so close may remove it
+  PRIMARY KEY (participant_id, repo)
+);
+
+-- The readers a docs task is written for, each with a goal, in the
+-- developer's words: "a new user who wants to run a first review exchange".
+CREATE TABLE IF NOT EXISTS readers (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  n       INTEGER NOT NULL,
+  text    TEXT NOT NULL,
+  PRIMARY KEY (task_id, n)
+);
+
+-- A skill a session invoked. observed: the harness's own record (a Claude
+-- hook, a Codex rollout); declared: the session named it in a round or a
+-- submission note. source identifies the record, so a pass never counts
+-- one twice.
+CREATE TABLE IF NOT EXISTS skill_uses (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  launch_id      INTEGER,
+  skill          TEXT NOT NULL,
+  how            TEXT NOT NULL,      -- observed | declared
+  source         TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  UNIQUE (participant_id, source, skill)
+);
+
+-- A docs task's checks, cached by what they checked. kind is text-only
+-- (subject: a commit), scope (subject: S<id>), or skills (subject: S<id> or
+-- round:<n>). detail is what failed, as attention shows it.
+CREATE TABLE IF NOT EXISTS docs_checks (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  kind    TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  ok      INTEGER NOT NULL,
+  detail  TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  identity TEXT,                     -- a failed text-only check's changes in full, hashed
+  PRIMARY KEY (task_id, kind, subject)
+);
+
+-- The developer's decision on a failed check (callboard verdict <task>
+-- text-only|skills accept|return).
+CREATE TABLE IF NOT EXISTS docs_decisions (
+  task_id  TEXT NOT NULL REFERENCES tasks(id),
+  kind     TEXT NOT NULL,
+  subject  TEXT NOT NULL,
+  decision TEXT NOT NULL,            -- accept | return
+  note     TEXT,
+  at       TEXT NOT NULL,
+  PRIMARY KEY (task_id, kind, subject)
+);
+
+-- What a converged docs task's docs were checked against: each tracked
+-- repository's pinned commit, recorded when Callboard saw the convergence.
+CREATE TABLE IF NOT EXISTS docs_checked (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  repo    TEXT NOT NULL,
+  rev     TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round, repo)
+);
+
+-- Each convergence of a docs task Callboard saw, with or without tracked
+-- repositories: the developer's read of it is recorded against the round.
+CREATE TABLE IF NOT EXISTS docs_converged (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
+);
+
+-- The developer's read of a converged docs task: did it help the readers it names?
+CREATE TABLE IF NOT EXISTS docs_reads (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  helped  TEXT NOT NULL,             -- yes | partly | no
+  note    TEXT,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -403,6 +507,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
+  addColumn(db, 'docs_checks', 'identity', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
   // The [done] attention kind is now [converged]: carry pushed keys over so

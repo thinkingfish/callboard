@@ -1,0 +1,168 @@
+// Docs tasks end to end, with the fake harness: a docs task that tracks
+// another repository converges on a comment-only change, with skills
+// observed and declared; a code change fails the text-only check until the
+// developer accepts it; a missing always skill holds the editor's
+// convergence until the developer decides; and a change to a tracked
+// worktree is flagged.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { rows, setup, type Env } from './helpers.ts';
+
+const READER = 'a new user who wants to run a first review exchange';
+
+/** A repository the docs task tracks: it reads it and must never change it. */
+function trackedRepo(e: Env): { path: string; head: string } {
+  const path = join(e.dir, 'lib');
+  mkdirSync(path);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  writeFileSync(join(path, 'lib.ts'), 'export function answer(): number {\n  return 42;\n}\n');
+  git('add', '.');
+  git('commit', '-qm', 'lib');
+  return { path, head: git('rev-parse', 'HEAD') };
+}
+
+function docsWorld(e: Env, scripts: { author: unknown[]; reviewer: unknown[] }, readers: string[]): { task: string; lib: { path: string; head: string } } {
+  // The target is a code repository: it has a source file on main.
+  mkdirSync(join(e.repo, 'src'));
+  writeFileSync(join(e.repo, 'src', 'app.ts'), 'export const answer = 42; // the answer\n');
+  e.git('add', '.');
+  e.git('commit', '-qm', 'app');
+  const lib = trackedRepo(e);
+  const prof = e.profile('acme', scripts);
+  e.cb('client', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Docs', '--repo', e.repo);
+  const out = e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'docs/guide', '--title', 'Guide', '--brief', 'Explain the answer.',
+    '--template', 'docs', '--track', `${lib.path}:lib.ts`, ...readers.flatMap((r) => ['--reader', r]));
+  assert.match(out, /demo\.1 tracks .*lib at its default branch \(lib\.ts\), read-only; pinned when you plan it/);
+  // The template's harnesses are Codex and Claude; the test runs the fake harness in both roles.
+  const plan = e.cb('plan', 'demo.1', '--author-harness', 'fake', '--reviewer-harness', 'fake');
+  assert.match(plan, /EDITOR \(reviewer\)  demo\.1\.reviewer/);
+  assert.match(plan, new RegExp(`tracked          lib@${lib.head.slice(0, 7)} read-only at .*track-demo-1-reviewer; paths lib\\.ts`));
+  e.cb('delivery', 'on', 'demo');
+  return { task: 'demo.1', lib };
+}
+
+/** Every prompt the fake harness recorded under the profile, joined. */
+function transcripts(e: Env): string {
+  const root = join(e.dir, 'profile-acme', 'projects');
+  return readdirSync(root).flatMap((d) => readdirSync(join(root, d)).map((f) => readFileSync(join(root, d, f), 'utf8'))).join('\n');
+}
+
+test('a docs task tracking another repository converges on a comment-only change, with skills observed and declared', (t) => {
+  const e = setup(t);
+  const { task, lib } = docsWorld(e, {
+    author: [{ match: 'You are the author', do: [
+      { skill: 'technical-prose' },
+      { skillTool: 'sweep-comments' },
+      { commit: { file: 'src/app.ts', text: '// The answer the guide explains.\nexport const answer = 42; // the answer, unchanged\n', message: 'Explain the answer in a comment' } },
+      { commit: { file: 'GUIDE.md', text: '# Guide\n\nThe answer is 42 (lib@pinned:lib.ts:2).\n', message: 'Add the guide' } },
+      { submit: { inputs: [], note: 'first draft' } },
+    ] }],
+    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Read cold as a new user; the reader trial reached the goal.\nSkills invoked: technical-prose' } }] }],
+  }, []);
+
+  // A docs task names its readers before it starts.
+  const blocked = e.cb('start', task);
+  assert.match(blocked, /blocked: demo\.1 is a docs task and names no readers\. .*callboard docs readers demo\.1 --reader/);
+  assert.match(e.cb('docs', 'readers', task, '--reader', READER), /demo\.1 is written for 1 reader:\n {2}- a new user/);
+  assert.match(e.cb('start', task), /started/);
+
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged'", task).length > 0, 60000);
+
+  // Each session read its own detached worktree of the tracked repository, at the pinned commit.
+  const wts = rows<{ path: string; rev: string }>(e, 'SELECT path, rev FROM tracked_worktrees ORDER BY path');
+  assert.equal(wts.length, 2);
+  for (const w of wts) {
+    assert.equal(w.rev, lib.head);
+    assert.equal(execFileSync('git', ['-C', w.path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), lib.head);
+    assert.throws(() => execFileSync('git', ['-C', w.path, 'symbolic-ref', '-q', 'HEAD'], { stdio: 'ignore' }), 'detached');
+  }
+  // The briefings carried the charter, the readers, the tracked worktree, and each role's skills.
+  const said = transcripts(e);
+  assert.match(said, /Scope\. Nothing here changes what software does\./);
+  assert.match(said, /Skills for you, the editor:\\n- technical-prose \(prose\): always/);
+  assert.match(said, /Skills for you, the author:\\n- technical-prose \(prose\): always\\n- sweep-comments \(code comments\): always, for a round that changes code comments/);
+  assert.match(said, new RegExp(`- lib@${lib.head.slice(0, 7)} \\(${lib.head}\\) at [^;]*track-demo-1-author; the docs describe lib\\.ts`));
+  assert.match(said, new RegExp(`- ${READER}`));
+  assert.match(said, new RegExp(`The PR body of this docs task states what the docs were checked against, in one line: Checked against lib@${lib.head.slice(0, 7)}\\.`));
+
+  const status = e.cb('status');
+  assert.match(status, /Stage {3}review converged at round 1/);
+  assert.match(status, new RegExp(`Checked against lib@${lib.head.slice(0, 7)}`));
+  assert.match(status, /Skills {2}submission S1 by fake-author \(author\): observed: technical-prose, sweep-comments; declared: none/);
+  assert.match(status, /Skills {2}round 1 by fake-reviewer \(editor\): observed: none; declared: technical-prose/);
+  assert.match(status, /\n {4}editor {3}fake-reviewer/);
+  assert.match(status, /Read {4}did it help the readers it names\? callboard docs helped demo\.1/);
+  const att = e.cb('attention');
+  assert.doesNotMatch(att, /\[text-only\]|\[skills\]|\[docs-scope\]/);
+  assert.match(att, new RegExp(`\\[converged\\][^]*Checked against lib@${lib.head.slice(0, 7)}\\. Read it as its reader \\(${READER}\\): did it help\\?`));
+  assert.match(att, /record your read: callboard docs helped demo\.1 yes\|partly\|no/);
+  assert.match(e.cb('docs', 'helped', task, 'partly', '--note', 'the trial needed a sandbox'), /helped their readers: partly/);
+  assert.match(e.cb('status'), /Read {4}you said it helped: partly \(the trial needed a sandbox\)/);
+  assert.match(e.cb('docs', 'show', task), /text-only [0-9a-f]{7}: passed/);
+  // Nothing failed, so nothing can be sent back.
+  assert.match(e.cbRaw({}, 'verdict', task, 'text-only', 'return').out, /has no code changes listed in attention; nothing to send back/);
+
+  // Close removes the tracked worktrees Callboard created, since they are unchanged.
+  const closed = e.cb('close', task);
+  for (const w of wts) {
+    assert.match(closed, new RegExp(`tracked worktree ${w.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: removed \\(clean, at the pinned`));
+    assert.ok(!existsSync(w.path));
+  }
+});
+
+test('a code change, a missing skill, and a changed tracked worktree are flagged, and hold the editor until the developer decides', (t) => {
+  const e = setup(t);
+  const converge = (body: string) => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: `${body}\nSkills invoked: technical-prose` } }];
+  const { task } = docsWorld(e, {
+    author: [
+      { match: 'You are the author', do: [
+        { touchTracked: { file: 'NOTES.md', text: 'scratch notes\n' } },
+        { commit: { file: 'src/app.ts', text: 'export const answer = 43; // the answer\n', message: 'Change the answer' } },
+        { submit: { inputs: [], note: 'first draft' } },
+      ] },
+      { match: 'miss a skill', do: [
+        { skill: 'technical-prose' },
+        { commit: { file: 'GUIDE.md', text: '# Guide\n', message: 'Add the guide' } },
+        { submit: { inputs: [] } },
+      ] },
+    ],
+    reviewer: [
+      { match: 'Review request', do: converge('Read cold.') },
+      { match: 'answered in round', do: converge('Read again.') },
+    ],
+  }, [READER]);
+  e.cb('start', task);
+
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'waiting-on-yao' AND reason LIKE '%converged, but%'", task).length > 0, 60000);
+  const att = e.cb('attention');
+  assert.match(att, /\[docs-scope\] Docs · demo\.1[^]*S1 of demo\.1: a session changed a tracked repository[^]*lib worktree of the author at .*track-demo-1-author: 1 changed or untracked path: NOTES\.md/);
+  assert.match(att, /\[text-only\] Docs · demo\.1[^]*changes more than documentation and comments, so the editor cannot converge past it:\n {3}src\/app\.ts: changes code, not only comments\n {5}@@ -1 \+1 @@\n {5}-export const answer = 42; \/\/ the answer\n {5}\+export const answer = 43; \/\/ the answer/);
+  assert.match(att, /→ if the change belongs in this docs task: callboard verdict demo\.1 text-only accept; to have the author revert it: callboard verdict demo\.1 text-only return/);
+  assert.match(att, /\[skills\] Docs · demo\.1[^]*submission S1 by fake-author \(author\) misses technical-prose \(observed: none; declared: none\)\. A round without an always skill holds the editor's convergence\./);
+  assert.doesNotMatch(att, /\[hold-docs-check\]/);
+  assert.match(e.cb('status'), /Next {4}nobody, waiting on Yao \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes more than documentation and comments; submission S1 by fake-author \(author\) misses technical-prose/);
+
+  // Accepting the code change leaves the missing skill holding.
+  assert.match(e.cb('verdict', task, 'text-only', 'accept'), /accepted the code changes in commit [0-9a-f]{7}; recorded/);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[text-only\]/);
+  assert.match(e.cb('status'), /waiting on Yao \(docs-check\): reviewer round 1 converged, but submission S1 by fake-author \(author\) misses technical-prose/);
+
+  // Sent back: the author invokes the skill and submits again; the editor converges, and the accepted change stays accepted.
+  assert.match(e.cb('verdict', task, 'skills', 'return', '--note', 'use technical-prose on the guide'), /sent the missing skills in S1 back to the role that wrote each/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'docs-return' AND status = 'sent'", task).length > 0, 30000);
+  const ret = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'docs-return'")[0]!.prompt;
+  assert.match(ret, /The developer sent back rounds of yours on docs\/guide that miss a skill[^]*misses technical-prose[^]*The developer's note: use technical-prose on the guide/);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged' AND rounds = 2", task).length > 0, 60000);
+  const status = e.cb('status');
+  assert.match(status, /Stage {3}review converged at round 2/);
+  assert.match(status, /Skills {2}submission S2 by fake-author \(author\): observed: technical-prose/);
+  assert.match(e.cb('docs', 'show', task), /text-only [0-9a-f]{7}: FAILED; you accepted it at/);
+});

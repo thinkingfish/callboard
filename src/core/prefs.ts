@@ -9,6 +9,8 @@ export const SKILL_WORK = {
   journal: 'engineering journal entries',
   review: 'reviews',
   diagram: 'diagrams',
+  comments: 'code comments',
+  page: 'HTML pages',
 } as const;
 
 export type SkillWork = keyof typeof SKILL_WORK;

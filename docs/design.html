@@ -169,6 +169,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#sessions">Sessions and tasks</a>
     <a href="#console">Web console</a>
     <a href="#memory">Memory</a>
+    <a href="#docs">Docs tasks</a>
     <a href="#stored">Stored data</a>
     <a href="#limits">Outside M1</a>
   </nav>
@@ -638,6 +639,95 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </ul>
 </section>
 
+<section id="docs">
+  <div class="col">
+    <h2>Docs tasks</h2>
+    <p>Docs drift, and no task owns fixing them. A docs task is a pair task planned from the built-in <code>docs</code> template: Codex writes, Claude edits, and the editor is called the editor wherever you read it (it stays <code>reviewer</code> in the store and the review exchange). It reads repositories it never changes and writes to an ordinary task branch: the same repository's <code>docs/</code>, a separate docs repository, or a new one. Good docs are correct, accessible, and helpful. Callboard checks much of correctness; whether they are accessible and helpful is your read.</p>
+    <pre><code>callboard task add &lt;initiative&gt; --repo &lt;target&gt; --branch &lt;b&gt; --template docs \
+  --track &lt;repo&gt;[@rev][:paths] --reader "a new user who wants to run a first review exchange" \
+  --brief-file &lt;request&gt;</code></pre>
+  </div>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 960 350" role="img" aria-label="A tracked repository is pinned when the task is planned, and each session gets its own read-only worktree of it at the pin. The Codex author reads its worktree and commits documentation and comments to the task branch. Each callboard submit runs three checks: tracked worktrees unchanged, text only, and skills. The Claude editor reads its worktree and the branch and signs a review round. A converged round with a failed check waits for your verdict, accept or return; with none failed, or accepted, the task converges and records the pinned revisions it was checked against.">
+        <defs>
+          <marker id="k-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="k-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
+          <marker id="k-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
+        </defs>
+        <rect class="box" x="20" y="40" width="200" height="56"/>
+        <text class="t" x="120" y="64" text-anchor="middle">tracked repository</text>
+        <text class="mono" x="120" y="81" text-anchor="middle">pinned at plan</text>
+        <rect class="box" x="20" y="170" width="200" height="56"/>
+        <text class="t" x="120" y="194" text-anchor="middle">worktree per session</text>
+        <text class="mono" x="120" y="211" text-anchor="middle">detached, read-only</text>
+        <line class="edge" x1="120" y1="96" x2="120" y2="168" marker-end="url(#k-arrow)"/>
+        <text class="tm" x="128" y="137">at launch</text>
+
+        <rect class="box" x="290" y="40" width="170" height="56" rx="10"/>
+        <text class="t" x="375" y="64" text-anchor="middle">author</text>
+        <text class="tm" x="375" y="81" text-anchor="middle">Codex</text>
+        <rect class="box" x="290" y="170" width="170" height="56" rx="10"/>
+        <text class="t" x="375" y="194" text-anchor="middle">editor</text>
+        <text class="tm" x="375" y="211" text-anchor="middle">Claude</text>
+        <line class="edge" x1="220" y1="185" x2="288" y2="90" stroke-dasharray="2 4" marker-end="url(#k-arrow)"/>
+        <line class="edge" x1="220" y1="205" x2="288" y2="205" stroke-dasharray="2 4" marker-end="url(#k-arrow)"/>
+        <text class="tm" x="254" y="222" text-anchor="middle">reads</text>
+
+        <rect class="box" x="530" y="40" width="170" height="56"/>
+        <text class="t" x="615" y="64" text-anchor="middle">task branch</text>
+        <text class="tm" x="615" y="81" text-anchor="middle">docs and comments</text>
+        <line class="edge" x1="460" y1="62" x2="528" y2="62" marker-end="url(#k-arrow)"/>
+        <text class="tm" x="494" y="54" text-anchor="middle">commits</text>
+        <line class="edge" x1="560" y1="96" x2="462" y2="178" marker-end="url(#k-arrow)"/>
+        <text class="tm" x="528" y="150" text-anchor="middle">reads</text>
+        <rect class="box" x="530" y="170" width="170" height="56"/>
+        <text class="t" x="615" y="194" text-anchor="middle">review round</text>
+        <text class="mono" x="615" y="211" text-anchor="middle">--verdict</text>
+        <line class="edge" x1="460" y1="205" x2="528" y2="205" marker-end="url(#k-arrow)"/>
+
+        <rect class="box" x="770" y="40" width="170" height="56" rx="10"/>
+        <text class="t" x="855" y="64" text-anchor="middle">checks at submit</text>
+        <text class="mono" x="855" y="81" text-anchor="middle">scope·text-only·skills</text>
+        <line class="edge" x1="700" y1="62" x2="768" y2="62" marker-end="url(#k-arrow)"/>
+        <text class="mono" x="734" y="54" text-anchor="middle">submit</text>
+        <rect class="box-hold" x="770" y="170" width="170" height="56" rx="10"/>
+        <text class="t" x="855" y="194" text-anchor="middle">a failed check waits</text>
+        <text class="mono" x="855" y="211" text-anchor="middle">verdict accept|return</text>
+        <line class="edge" x1="700" y1="198" x2="768" y2="198" marker-end="url(#k-arrow)"/>
+        <text class="tm" x="734" y="190" text-anchor="middle">converged</text>
+        <line class="edge-hold" x1="855" y1="96" x2="855" y2="168" marker-end="url(#k-arrow-h)"/>
+        <text class="th" x="863" y="137">a check failed</text>
+        <rect class="box-accent" x="770" y="276" width="170" height="56" rx="10"/>
+        <text class="t" x="855" y="300" text-anchor="middle">converged</text>
+        <text class="mono" x="855" y="317" text-anchor="middle">checked against lib@…</text>
+        <line class="edge-accent" x1="855" y1="226" x2="855" y2="274" marker-end="url(#k-arrow-a)"/>
+        <text class="ta" x="847" y="255" text-anchor="end">none failed, or accepted</text>
+
+        <rect class="box" x="20" y="286" width="26" height="16"/>
+        <text class="tm" x="54" y="298">holds data</text>
+        <rect class="box" x="150" y="286" width="26" height="16" rx="6"/>
+        <text class="tm" x="184" y="298">runs</text>
+        <line class="edge" x1="250" y1="294" x2="290" y2="294" stroke-dasharray="2 4"/>
+        <text class="tm" x="298" y="298">reads, never writes</text>
+      </svg>
+    </div>
+    <figcaption>One docs task's flow, read from <code>src/docs.ts</code>, <code>src/launch.ts</code>, and <code>src/engine.ts</code> on this branch. Square boxes hold data and rounded ones run; the dotted lines are read-only. A verdict of return sends the failed check back to the role that has to fix it (not drawn): the code changes to the author, a missed skill to whoever missed it.</figcaption>
+  </figure>
+  <div class="col">
+    <ul>
+      <li><b>Readers come first.</b> Each <code>--reader</code> is one reader and goal in your words. A docs task without one cannot start; <code>callboard docs readers &lt;task&gt; --reader ...</code> sets them.</li>
+      <li><b>Templates carry more than harnesses.</b> Optional <code>labels</code>, <code>charter</code> (added to every briefing), <code>skills</code> per role (each <code>always</code>, or <code>when</code> a situation applies; your <code>skills.&lt;work&gt;</code> preference replaces the default), and <code>docs</code>. A template without them behaves as before.</li>
+      <li><b>The charter.</b> Nothing changes what software does; CLI output, help text, and error messages are software authorship and go to a <code>pair</code> task. Every claim is checked against the pinned revisions and cited as <code>repo@rev:path:line</code>. Diagrams are drawn liberally, each with a caption and a text alternative. The editor reads changed passages cold as each reader, gives exact replacement text, does not commit, and before converging runs a reader trial per goal (at most three): a fresh subagent with only the docs tries to reach the goal, and every point it got stuck or guessed is a finding.</li>
+      <li><b>Skills, observed or declared.</b> The author always uses <code>technical-prose</code>, and <code>sweep-comments</code> when comments change; the diagram skills, <code>sharable-artifact</code>, and <code>engineering-journal</code> when their situation applies. The editor always uses <code>technical-prose</code>. Claude's <code>PostToolUse</code> hook and Codex's rollout (each MCP call is an <code>McpToolCall</code> item) show which skills ran; a round can also declare <code>Skills invoked: ...</code>, shown as declared. A round missing an <code>always</code> skill raises <code>[skills]</code>.</li>
+      <li><b>Text only.</b> When the target is a code repository, documentation files pass, and a source file passes when only comments changed, judged by a lexer for <code>//</code>, <code>/* */</code>, and <code>#</code> that keeps strings as code, or for TypeScript and JavaScript by comparing <code>transpileModule</code> output with comments removed when the target has <code>typescript</code>. Anything else raises <code>[text-only]</code> with its hunks.</li>
+      <li><b>Your verdicts.</b> <code>callboard verdict &lt;task&gt; text-only|skills accept</code> lets a failed check pass (recorded); <code>return</code>, once the editor has converged, sends it back. A tracked worktree that a session changed is listed as <code>[docs-scope]</code> at the next submission.</li>
+      <li><b>After it converges.</b> Callboard records the pinned revisions with the round: <code>status</code> shows "Checked against callboard@e6732e2", and the author's PR body states the same line. The <code>[converged]</code> item asks whether it helped the readers it names, and <code>callboard docs helped &lt;task&gt; yes|partly|no</code> records your answer.</li>
+      <li><b>Stage 2</b>, a later task: docs tracks that raise <code>[docs-drift]</code> when a tracked repository changes, and <code>docs update</code> and <code>docs request</code> to start tasks from them.</li>
+    </ul>
+  </div>
+</section>
+
 <section id="stored" class="col">
   <h2>What Callboard stores</h2>
   <p>One SQLite database under <code>~/.local/share/callboard/</code> holds:</p>
@@ -649,7 +739,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>which tasks each task waits for;</li>
     <li>acknowledged convergences, solo workers' reports and their acknowledgement, and which attention items were already pushed;</li>
     <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree;</li>
-    <li>launches waiting for memory, where each session keeps its temp files, the watcher's last cleanup findings, and the time of the last pass.</li>
+    <li>launches waiting for memory, where each session keeps its temp files, the watcher's last cleanup findings, and the time of the last pass;</li>
+    <li>for docs tasks: tracked repositories and their pins, readers, skill invocations, check results and your verdicts, what each convergence was checked against, and your read.</li>
   </ul>
   <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>
 </section>

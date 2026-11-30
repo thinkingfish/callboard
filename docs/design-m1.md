@@ -428,7 +428,8 @@ briefing carries the values in effect for its task.
 - **Keys.** The keys are listed once, in `PREF_KEYS` in
   `src/core/prefs.ts`. Unknown keys are refused, so adding one is a
   reviewed change. `skills.<work>` names the skill for one kind of work:
-  `pr-body`, `prose`, `journal`, `review`, or `diagram`. `commit.trailer`
+  `pr-body`, `prose`, `journal`, `review`, `diagram`, `comments`, or
+  `page`. `commit.trailer`
   holds the lines to end every commit message with. `pr.footer` holds one
   line to end every PR body with. `push.policy` is `ask` (the default) or
   `allowed`. `notes` is free text of at most 1000 characters, for short
@@ -494,7 +495,8 @@ checks them:
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `attention`, `shadow list|report`,
-  `derive list`, `pref show`, `template list`, `resources`, and `help`.
+  `derive list`, `pref show`, `template list`, `resources`, `docs show`,
+  and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
   `--client` that names any other client is refused with the same
   message whether that client exists or not. Scoping is the default: a
@@ -506,7 +508,10 @@ checks them:
   another client's `--client` is refused. `pref show` scopes itself: `--for` and
   `--initiative` must name a task or an initiative of the session's own
   client, and `--repo` is refused, because a repository layer applies to
-  every client with a task there. Some commands only read but are not
+  every client with a task there. `docs show <task>` scopes itself too:
+  another client's task is refused with the same message as one that does
+  not exist, so its tracked repositories and pins never show. `docs
+  readers` and `docs helped` are the developer's. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `client list`, and `config show`. They count as the developer's.
 - **Links to another client's work.** A task can wait for a task of
@@ -1341,6 +1346,144 @@ exit (SIGKILL after 15 s), and only then sweeps the directory and frees
 its slot. A runner killed outright frees its slot with it, and the next
 run removes its directory.
 
+## Docs tasks (decided with Yao)
+
+Design overviews, READMEs, tutorials, and code comments drift, and no task
+owns fixing them. Documentation also does not fit "a branch in one
+repository": it can describe several repositories, live outside them, and be
+wanted with no code change behind it, such as a tutorial. A docs task is a
+pair task with a `docs` template, Codex writing and Claude editing, that
+reads repositories it does not change and writes to an ordinary task branch.
+This is stage 1, requested docs tasks. Stage 2, docs tracks that start a
+task when a tracked repository changes, is a later task; nothing here
+assumes it away (the pins, the recorded revisions, and the `docs` command
+namespace are what it builds on).
+
+Good docs are **correct**, **accessible**, and **helpful** (Yao,
+2026-11-29). Callboard checks much of correctness mechanically. The other
+two are about the reader: people first, agents less. An agent's judgment of
+them stands in for a reader's experience and is not the same thing, so your
+read is the final judgment.
+
+- **Templates carry more than harnesses.** `Template` (`src/launch.ts`) has
+  four optional fields. `labels` names a role for you: the docs template's
+  reviewer is the *editor* in `status`, `plan`, `attention`, `template list`,
+  and the console, and stays `reviewer` in the store and the review
+  exchange. `charter` is added to every briefing of a task planned with the
+  template. `skills` lists, per role, entries of a kind of work (`prose`,
+  `comments`, `diagram`, `page`, `journal`, `pr-body`) with a default skill,
+  and `when`: `always`, or the situation in words. Your `skills.<work>`
+  preference replaces the default. `docs` makes the template's tasks docs
+  tasks: they name readers and get the text-only check. A template saved
+  without these fields behaves as before. `template set docs ...` changes
+  harnesses and keeps the built-in charter, labels, and skills.
+- **Readers.** A docs task names each reader and goal in your words, for
+  example `--reader "a new user who wants to run a first review
+  exchange"`. Agents count as readers only when they really are, as of
+  `AGENTS.md`. A docs task with no reader cannot start: `start` says so and
+  gives `callboard docs readers <task> --reader ...`.
+- **Inputs and target.** `task add ... --template docs --track
+  <repo>[@rev][:paths] --reader <text> --brief-file <request>` is the whole
+  setup; `plan` then uses the task's template. `--track` is repeatable and
+  may name the target repository itself. The first `plan` pins each tracked
+  repository at the named revision, or at its default branch's tip
+  (`origin/HEAD`'s branch, else `main` or `master`; Callboard never
+  fetches). At launch, each session gets its own detached worktree of each
+  tracked repository at the pin, at
+  `<tracked repo>/.callboard-worktrees/track-<task>-<role>`, listed in its
+  briefing as read-only. The write target is the task branch: the same
+  repository's `docs/`, a separate docs repository, or a new one.
+- **The charter** (the `docs` template's): nothing changes what software
+  does; user-facing text in code (CLI output, help text, error messages) is
+  software authorship and goes in a proposal for a `pair` task (Yao,
+  2026-11-29); every claim is checked against the tracked repositories at
+  their pins and cited as `repo@rev:path:line` where a reader would want to
+  verify it; diagrams are drawn liberally, each with a caption and a text
+  alternative, and each round names the diagram skill that made it. The
+  editor reads every changed passage cold as each named reader, gives exact
+  replacement text where a rewrite is the fix, does not commit, and before a
+  converged round runs a reader trial per stated goal (at most three per
+  round): a fresh subagent with only the docs and that goal, whose every
+  stuck or guessed point is a finding. Trials show helpfulness to an agent
+  reader directly and are only a proxy for people.
+- **Skills.** Author: `technical-prose` always; `sweep-comments` always
+  for a round that changes code comments; `architecture-diagram`,
+  `dataflow-diagram`, and `format-layout-diagram` when that kind of
+  diagram is created or materially changed; `sharable-artifact` for an
+  HTML page; `engineering-journal` when the target keeps a journal.
+  Editor: `technical-prose` always; `sweep-comments` and the diagram
+  skills when checking those.
+- **Proof that skills were invoked.** Claude's sessions already run a
+  `PostToolUse` hook for every tool, so the hook records a skills-mcp tool
+  (`mcp__skills-mcp__<skill>`) or the `Skill` tool's skill name, and
+  nothing else of the call; a second hook that matches only those tools
+  would fire for them twice. Codex 0.172 writes each MCP tool call to its
+  rollout under `CODEX_HOME/sessions` as an `item_completed` event whose
+  item is an `McpToolCall` with `server` and `tool` (checked against local
+  rollouts on 2026-11-29), so Callboard reads Codex's skill use from there,
+  counting a server whose name contains "skill". Both are *observed*. A
+  session that used a skill another way declares it on one line of its
+  round, or of the `--note` of `submit`: `Skills invoked: technical-prose,
+  sweep-comments`; those are *declared*. A round (or submission) passes
+  when every `always` skill of its role was observed in the session that
+  wrote it before it was written, or declared in it. Otherwise it raises
+  `[skills]`, and it holds the editor's convergence while it is in the
+  exchange under way. `status`, `docs show`, and the console's task view
+  show each round's observed and declared skills.
+- **The text-only check** applies when the target is a code repository
+  (it has a source file whose comment syntax Callboard knows, at the
+  merge base or at the commit, so removing the last source file cannot
+  switch the check off), on the diff from the task base's merge base to
+  the commit. Documentation
+  passes: prose (`.md`, `.rst`, `.txt`, and the like), images, diagram
+  sources, a README, and HTML under a `docs` or `doc` directory. A source
+  file passes when what is left after removing comments is the same: a
+  lexer for `//`, `/* */` (`///` and `//!` are line comments; Rust's
+  nest), and `#` (only at a word start in shells, YAML, and TOML), that
+  keeps string literals (with every character of a multiline one,
+  whitespace included), JavaScript regular expressions, and Rust char
+  literals as code. For TypeScript and JavaScript, when `typescript` is
+  installed in the target repository, the transpiled output with comments
+  removed decides instead, in a child process so the repository's code
+  never runs inside Callboard; a change to a type alone passes that
+  comparison, as the rule says. Anything else, including a new, deleted,
+  or renamed source file with code in it, raises `[text-only]` listing the
+  hunks that touch code, and the editor cannot converge past it.
+- **Your decisions.** `callboard verdict <task> text-only accept` and
+  `verdict <task> skills accept` record that you accept what attention
+  lists; an acceptance carries over to a later commit only when its
+  changes are exactly the same (each changed source file's code with
+  comments removed, at the merge base and at the commit, and the blobs of
+  every other changed file, hashed; so a comment edit or moved docs keep
+  it, and a new comment opener that hides code does not). `... return [--note TEXT]` sends it back, and
+  is available once the editor has converged, because before that nobody
+  waits on it: the code changes go to the author to revert and submit
+  again, a missed skill to the role that missed it. The prediction for a
+  held convergence is `waiting-on-yao` with `docs-check`; a sent-back
+  check is that role's turn, with a `docs-return` handoff.
+- **Tracked worktrees stay untouched.** At each submission Callboard
+  checks every session's tracked worktrees: still at the pin, nothing
+  modified or untracked. Otherwise it raises `[docs-scope]` with what
+  changed; the item clears at the next clean submission. `close` removes
+  the tracked worktrees it created once they are unchanged at the pin.
+- **What the docs were checked against.** When Callboard sees a docs
+  task converge, it records each tracked repository's pin with the round.
+  `status` shows "Checked against callboard@e6732e2", as does the
+  `[converged]` item. The author's briefing carries the PR-body steps
+  every author gets (`ask --kind pr-body`, #17), and for a docs task adds
+  that the PR body states, in one line, what the docs were checked
+  against: "Checked against callboard@e6732e2".
+- **Lanes.** `task add --track` and `--template`, `plan`, `verdict`,
+  `docs readers`, and `docs helped` are the developer's actions; a skill
+  reaches Callboard from a session only as a hook event, a signal. `docs
+  show` is a read scoped to the session's own client, and a docs task's
+  tracked repositories appear only in views of its own client.
+- **Your read.** The `[converged]` item of a docs task asks whether it
+  helped the readers it names; `callboard docs helped <task>
+  yes|partly|no [--note TEXT]` records the answer with the round, and
+  `status` and `docs show` show it, so later docs work can learn from it.
+  The change brief will ask this directly when it exists.
+
 ## Stored data
 
 SQLite holds:
@@ -1363,9 +1506,14 @@ SQLite holds:
   launch's briefing carried, and the section appended to each handoff
 - launches waiting for memory, each launch's temp directory, the sweep's
   cleanup findings, and the time of the last pass
+- for docs tasks: tracked repositories and their pins, each session's
+  tracked worktree, readers, skill invocations (observed or declared, with
+  the launch and time), cached check results with your decisions, what
+  each convergence was checked against, and your read of it
 
 Hook events store only the event name, session ID, transcript path,
-notification type, and the Callboard nonces found in prompt text. They
+notification type, and the Callboard nonces found in prompt text. For a
+skill tool, the hook passes on the skill's name, kept in `skill_uses`. They
 store no prompt text and no environment values.
 
 ## Not in M1
