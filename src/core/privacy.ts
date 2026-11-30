@@ -4,9 +4,23 @@
 // says where a name is without repeating it, so it can be shown to anyone.
 
 export interface Hit {
-  /** Where, without the name: "draft.md:3", "the message of commit abc1234", "the branch name". */
+  /** Where, without the name: "draft.md:3", "the message of commit abc1234", "the branch name". A name in a path is redacted. */
   place: string;
   name: string;
+}
+
+/** What stands in for a private name inside a path or label that is shown. */
+export const REDACTED = '<private>';
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The text with every listed name, in any case, replaced by <private>: for paths and labels that are shown. */
+export function redact(text: string, names: readonly string[]): string {
+  let out = text;
+  for (const n of [...names].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRe(n), 'gi'), REDACTED);
+  return out;
 }
 
 /** Case-insensitive, anywhere in the text: a name inside a longer word still counts. */
@@ -19,7 +33,7 @@ export function namesIn(text: string, names: readonly string[]): string[] {
 export function scanText(label: string, text: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
   text.split('\n').forEach((line, i) => {
-    for (const name of namesIn(line, names)) hits.push({ place: `${label}:${i + 1}`, name });
+    for (const name of namesIn(line, names)) hits.push({ place: `${redact(label, names)}:${i + 1}`, name });
   });
   return hits;
 }
@@ -40,12 +54,12 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
     if (l.startsWith('+++ ')) {
       file = l === '+++ /dev/null' ? '' : l.slice(4).replace(/^b\//, '');
-      for (const name of namesIn(file, names)) hits.push({ place: `the path ${file}`, name });
+      for (const name of namesIn(file, names)) hits.push({ place: `the path ${redact(file, names)}`, name });
       continue;
     }
     if (l.startsWith('rename to ')) {
       const to = l.slice('rename to '.length);
-      for (const name of namesIn(to, names)) hits.push({ place: `the path ${to}`, name });
+      for (const name of namesIn(to, names)) hits.push({ place: `the path ${redact(to, names)}`, name });
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
@@ -55,7 +69,7 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
     if (!file) continue;
     if (l.startsWith('+')) {
-      for (const name of namesIn(l.slice(1), names)) hits.push({ place: `${file}:${line}`, name });
+      for (const name of namesIn(l.slice(1), names)) hits.push({ place: `${redact(file, names)}:${line}`, name });
       line++;
     } else if (l.startsWith(' ')) {
       line++;

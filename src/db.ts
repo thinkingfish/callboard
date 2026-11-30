@@ -1,7 +1,7 @@
 // SQLite store for Callboard's own state. The review thread stays the record of
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const SCHEMA = `
@@ -598,6 +598,26 @@ export function addColumn(db: DB, table: string, column: string, decl: string): 
   } catch (e) {
     db.exec('ROLLBACK');
     if (!/duplicate column name/i.test(String((e as Error).message))) throw e;
+  }
+}
+
+/**
+ * Opens the database to read only, with no schema change: for a command a
+ * sandboxed agent runs (private-check), which may not write to Callboard's
+ * home. SQLite reads a WAL database that way while its -shm file exists. When
+ * neither -wal nor -shm exists, everything is in the main file and no writer
+ * is open, so it is opened immutable, which needs no shared memory.
+ */
+export function openDbReadOnly(path: string): DB {
+  if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
+  try {
+    const db = new DatabaseSync(path, { readOnly: true });
+    db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    return db;
+  } catch (e) {
+    if (existsSync(`${path}-wal`)) throw e;
+    const uri = `file:${path.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
+    return new DatabaseSync(uri, { readOnly: true });
   }
 }
 

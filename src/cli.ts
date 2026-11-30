@@ -5,7 +5,7 @@ import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
@@ -886,6 +886,24 @@ function main(argv: string[]): void {
     return;
   }
 
+  // Run by agents before they push, possibly from a sandbox that may not write Callboard's home: it only reads.
+  if (cmd === 'private-check') {
+    const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
+    if (!a.values.task) die('usage: private-check --task T [--file PATH]...');
+    let rdb: DB;
+    try {
+      rdb = openDbReadOnly(dbPath());
+    } catch (e) {
+      die(`cannot read Callboard's database to check for private names: ${(e as Error).message}`);
+    }
+    const t = q.task(rdb, a.values.task);
+    if (!t) die(`no task ${a.values.task}`);
+    const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
+    process.stdout.write(`${r.text}\n`);
+    process.exitCode = r.code;
+    return;
+  }
+
   if (cmd === 'pr' && rest[0] !== 'seen') {
     const a = args(rest, { task: { type: 'string' }, url: { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.url) die('pr needs --task and --url <the pull request URL>');
@@ -1634,15 +1652,6 @@ function main(argv: string[]): void {
         return;
       }
       die('usage: handoff show|list|resolve');
-    }
-    case 'private-check': {
-      const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
-      const t = a.values.task ? q.task(db, a.values.task) : undefined;
-      if (!t) die('usage: private-check --task T [--file PATH]...');
-      const r = privateCheck(db, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
-      process.stdout.write(`${r.text}\n`);
-      process.exitCode = r.code;
-      return;
     }
     case 'pr': {
       // pr seen <task>; the agent signal pr --task is handled above.

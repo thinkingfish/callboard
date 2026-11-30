@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { remoteOf } from './derive.ts';
-import { placesOf, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
+import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. */
@@ -82,16 +82,30 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
 }
 
 /**
+ * What one commit itself introduces, as a diff. For a merge, that is what
+ * its resolution changed against the automatic merge of its parents
+ * (--remerge-diff, git 2.36 and later), so content both parents already had
+ * is not counted again. A git without it gets the diff against the first
+ * parent, which also counts what the merge brought in.
+ */
+function commitDiff(repo: string, sha: string, merge: boolean): string {
+  const flags = ['--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M'];
+  if (!merge) return git(repo, ['show', ...flags, sha]) ?? '';
+  return git(repo, ['show', '--remerge-diff', ...flags, sha]) ?? git(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha]) ?? '';
+}
+
+/**
  * The places in a branch that hold a name: each commit's own diff since the
- * fork point (a push publishes every commit, so a name a later commit removed
- * still counts), its commit messages, and its name.
+ * fork point, merges included (a push publishes every commit, so a name a
+ * later commit removed still counts), its commit messages, and its name.
  */
 export function scanBranch(repo: string, base: string, commit: string, branch: string, names: readonly string[]): Hit[] {
   const fork = forkPoint(repo, base, commit);
   const range = fork ? `${fork}..${commit}` : commit;
   const hits: Hit[] = [];
-  for (const sha of (git(repo, ['rev-list', '--no-merges', range]) ?? '').split('\n').filter(Boolean).reverse()) {
-    const diff = git(repo, ['show', '--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M', sha]) ?? '';
+  const merges = new Set((git(repo, ['rev-list', '--merges', range]) ?? '').split('\n').filter(Boolean));
+  for (const sha of (git(repo, ['rev-list', range]) ?? '').split('\n').filter(Boolean).reverse()) {
+    const diff = commitDiff(repo, sha, merges.has(sha));
     hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha.slice(0, 7)}` })));
   }
   const log = git(repo, ['log', '--format=%H%x00%B%x01', range]) ?? '';
@@ -135,7 +149,7 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
   t.id, commit, key, remote, vis.visibility, vis.why, JSON.stringify(hits), now());
   if (hits.length) {
     // The event names the places, never the names: the log is shown in scoped views.
-    logEvent(db, 'private-name', `commit ${commit.slice(0, 10)} holds a private name in ${placesOf(hits).length} place(s), and ${remote ?? 'its origin'} is ${vis.visibility === 'public' ? 'public' : 'possibly public'}`, { task: t.id });
+    logEvent(db, 'private-name', redact(`commit ${commit.slice(0, 10)} holds a private name in ${placesOf(hits).length} place(s), and ${remote ?? 'its origin'} is ${vis.visibility === 'public' ? 'public' : 'possibly public'}`, names), { task: t.id });
   }
   return one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit)!;
 }
@@ -166,7 +180,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
   const remote = remoteOf(t.repo);
   const vis = visibilityOf(remote);
   if (!mayBePublic(vis.visibility)) {
-    return { code: 0, text: `${remote ?? 'This repository'} is ${vis.visibility === 'none' ? 'not pushed anywhere (it has no origin)' : vis.visibility}, so private names may appear in it. Nothing to fix.` };
+    return { code: 0, text: `${remote ? redact(remote, names) : 'This repository'} is ${vis.visibility === 'none' ? 'not pushed anywhere (it has no origin)' : vis.visibility}, so private names may appear in it. Nothing to fix.` };
   }
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
@@ -176,13 +190,13 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     try {
       text = readFileSync(f, 'utf8');
     } catch (e) {
-      return { code: 2, text: `cannot read ${f}: ${(e as Error).message}` };
+      return { code: 2, text: redact(`cannot read ${f}: ${(e as Error).message}`, names) };
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = `each commit of ${t.branch} since ${t.base}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`;
+  const checked = redact(`each commit of ${t.branch} since ${t.base}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
-  const where = vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`;
+  const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {
     code: 1,
     text: `A name the developer marked private (not shown here) appears in:\n${placesOf(hits).map((p) => `  - ${p}`).join('\n')}\n` +

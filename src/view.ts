@@ -16,7 +16,7 @@ import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHeal
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
-import { placesSummary } from './core/privacy.ts';
+import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 
 export function ago(iso: string | null): string {
@@ -349,12 +349,14 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   const check = blockingCheck(c.db, t.id);
   if (check) {
     const hits = hitsOf(check);
+    const names = [...new Set(hits.map((h) => h.name))];
     const where = check.visibility === 'public' ? `${check.remote} is public` : `Callboard cannot tell whether ${check.remote ?? 'its origin'} is public (${check.why})`;
     items.push({
       ...base, key: `private-name:${t.id}:${check.commit_sha}`, kind: 'private-name', at: check.checked_at,
-      text: `Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`,
+      // The places are redacted already; the branch and remote may hold the name too.
+      text: redact(`Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`, names),
       action: `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
-      ...(unscoped ? { secret: `Names found: ${[...new Set(hits.map((h) => h.name))].join(', ')}` } : {}),
+      ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
   const pr = q.pr(c.db, t.id);

@@ -947,16 +947,24 @@ client layer only. For a task, the global and client lists are joined.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the fork point (a push publishes every
 commit, so a name a later commit removed still counts), the commit
-messages, and the branch name. The check applies when the origin is
+messages, and the branch name. A merge commit counts for what its
+resolution added (`git show --remerge-diff`; the diff against its first
+parent on a git older than 2.36), not for what its parents already had. The check applies when the origin is
 public according to `gh repo view`, cached for an hour, or when
 Callboard cannot tell. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 says the name is fine to publish there. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
-views, and agents' views. The names appear only in the developer's
-unscoped `attention` and `pref show`. The author checks with
+views, and agents' views. A name inside a path, a remote, or a branch in
+that text is replaced by `<private>` (`the path docs/<private>-notes.md`).
+The names appear only in the developer's unscoped `attention` and
+`pref show`. The author checks with
 `callboard private-check --task T [--file <path>]`, which prints places
-and exits 1 on a hit; briefings mention it when a list is set.
+and exits 1 on a hit; briefings mention it when a list is set. It opens
+the database read-only and changes nothing, so it runs where the
+session may not write to Callboard's home, as in a Codex sandbox: through
+the WAL while a writer has the database open, and immutable when no
+`-wal` or `-shm` file exists.
 
 ## Closing a task
 

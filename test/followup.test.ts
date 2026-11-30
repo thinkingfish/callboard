@@ -3,7 +3,10 @@
 // preference, journal entry status, and the prompt texts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placesSummary, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
+import { placesSummary, redact, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
+import { scanBranch } from '../src/privacy.ts';
+import { execFileSync } from 'node:child_process';
+import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readPoll } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { entryStatus } from '../src/followup.ts';
@@ -22,10 +25,15 @@ test('a private name is found in added lines, new paths, commit messages, and fi
     'diff --git a/gone.md b/gone.md', '--- a/gone.md', '+++ /dev/null', '@@ -1 +0,0 @@', '-zanzibar',
   ].join('\n');
   const hits = scanDiff(diff, ['Zanzibar']);
-  assert.deepEqual(hits.map((h) => h.place), ['a.md:5', 'the path zanzibar-notes.md', 'the path zanzibar-notes.md']);
+  // A name in a path is redacted, so the place can be shown where the name may not.
+  assert.deepEqual(hits.map((h) => h.place), ['a.md:5', 'the path <private>-notes.md', 'the path <private>-notes.md']);
+  assert.deepEqual(scanDiff('diff --git a/Z b/Z\n--- /dev/null\n+++ b/docs/Zanzibar/plan.md\n@@ -0,0 +1 @@\n+zanzibar\n', ['Zanzibar']).map((h) => h.place),
+    ['the path docs/<private>/plan.md', 'docs/<private>/plan.md:1']);
+  assert.equal(redact('github.com/acme/ZANZIBAR-site', ['Zanzibar']), 'github.com/acme/<private>-site');
   assert.ok(hits.every((h) => h.name === 'Zanzibar'));
   assert.deepEqual(scanMessages('aaaaaaaaaa\0Fix it\n\x01\nbbbbbbbbbb\0Ship for zanzibar\n\x01', ['Zanzibar']).map((h) => h.place), ['the message of commit bbbbbbb']);
   assert.deepEqual(scanText('body.md', 'one\nzanzibarian two\n', ['Zanzibar']).map((h) => h.place), ['body.md:2']);
+  assert.deepEqual(scanText('/w/pr-bodies/zanzibar.md', 'Zanzibar\n', ['Zanzibar']).map((h) => h.place), ['/w/pr-bodies/<private>.md:1']);
   assert.equal(placesSummary([{ place: 'a:1', name: 'x' }, { place: 'a:1', name: 'y' }, { place: 'b:2', name: 'x' }, { place: 'c:3', name: 'x' }, { place: 'd:4', name: 'x' }]), 'a:1, b:2, c:3, and 1 more place');
 });
 
@@ -98,4 +106,32 @@ test('each prompt names the next command, and the push approval follows the push
   assert.match(prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it' }), /4\. Record it, so Callboard watches it: callboard pr --task cb\.27 --url <the URL gh printed>/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [{ name: 'test', run: null }] }), /gh pr checks 3 --repo o\/r, then gh run view <run id> --repo o\/r --log-failed/);
   assert.match(rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' }), /--rebase-of abc/);
+});
+
+test('a merge commit is scanned for what its resolution added, not for what its parents already had', (t) => {
+  const repo = tempDir(t);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (f: string, text: string) => execFileSync('sh', ['-c', `printf '%s' "$1" > "$2"`, 'sh', text, f], { cwd: repo });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  write('a', 'a\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  git('checkout', '-q', '-b', 'feat');
+  write('b', 'b\n');
+  git('add', '.');
+  git('commit', '-qm', 'b');
+  git('checkout', '-q', 'main');
+  // The base already names it: published there, not this branch's doing.
+  write('c', 'from Zanzibar\n');
+  git('add', '.');
+  git('commit', '-qm', 'c');
+  git('checkout', '-q', 'feat');
+  execFileSync('git', ['merge', '-q', '--no-ff', '--no-commit', 'main'], { cwd: repo, stdio: 'ignore' });
+  write('resolution', 'for Zanzibar\n');
+  git('add', '.');
+  git('commit', '-qm', 'Merge main');
+  const merge = git('rev-parse', '--short=7', 'HEAD');
+  assert.deepEqual(scanBranch(repo, 'main', git('rev-parse', 'HEAD'), 'feat', ['Zanzibar']).map((h) => h.place), [`resolution:1 in commit ${merge}`]);
 });

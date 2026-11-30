@@ -26,7 +26,7 @@ import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
-import { placesOf } from './core/privacy.ts';
+import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
@@ -957,7 +957,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     const key = `converged:${round.n}:private`;
     current.add(key);
     createFollowUp(c, task, key, 'private', author, n, round.commit, (id) => P.convergedPrompt(t, {
-      ...base, id, stage: 'private', places: placesOf(hitsOf(check!)), remote: check!.remote ?? undefined,
+      ...base, id, stage: 'private', places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
       publicity: check!.visibility === 'public' ? 'public' : 'possibly public',
     }));
     return current;

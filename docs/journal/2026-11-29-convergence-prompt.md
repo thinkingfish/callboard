@@ -59,9 +59,9 @@ once callboard.24 lands), and `ask --kind pr-body` (callboard.26).
 
 ## Evidence
 
-Run (by the author, in this worktree, on the submitted revision's tree):
-`npm run check` passed: typecheck, 87 unit tests, 69 end-to-end tests,
-and the leftover check, in 186 s. The new end-to-end tests, with the fake
+Run (by the author, in this worktree): `npm run check` passed on the
+first submission (87 unit, 69 end-to-end tests) and again after review
+round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s). The new end-to-end tests, with the fake
 harness and a fake `gh` (`test/fake-gh.ts`):
 
 - `test/e2e-followup.test.ts`: a task converges; the author closes the
@@ -133,6 +133,28 @@ kinds.
   without the name; the names appear only in the unscoped CLI
   `attention`, in a `secret` field that `notify-command` never pushes.
 
+**Review round 1** (codex-reviewer, three findings, all fixed):
+
+1. `private-check` opened the database through `openDb`, whose schema
+   upgrade writes, so it failed in Codex's sandbox ("attempt to write a
+   readonly database"), and every PR-body and push prompt requires it. It
+   now runs before `openDb`, through `openDbReadOnly`. Run (by the
+   author): under `bwrap --ro-bind / /`, a read-only open read a value
+   still in the WAL while a writer held the database. With no `-wal` or
+   `-shm` file, it failed with "unable to open database file", and an
+   `immutable=1` open read it. The end-to-end test runs `private-check`
+   with Callboard's home and database files made read-only (a
+   write-opening command fails there), once with a writer holding a WAL
+   that alone holds the matching name, and once with no WAL.
+2. `rev-list --no-merges` skipped content added in a merge commit. Merges
+   are now scanned with `git show --remerge-diff`, which shows only what
+   the resolution changed. A unit test builds the reviewer's case: a name
+   added only in a merge is found, and a name the base already had is not.
+3. A name inside a path appeared in the shown place ("the path
+   Zanzibar.md"). Paths, file labels, remotes, and the branch in
+   `[private-name]`, the `private` prompt, events, and `private-check`
+   output are now redacted to `<private>`.
+
 ## Outcome
 
 Open: implemented, under review.
@@ -146,9 +168,6 @@ Open: implemented, under review.
 
 - Switch the PR-body question to `ask --kind pr-body --file` once
   callboard.26 merges (one line in `prBodyQuestion`'s caller).
-- A Codex author runs `private-check` from its sandbox, which reads the
-  database; if the sandbox cannot open it read-only, the check needs a
-  signal path instead.
 - Shadow mode (delivery off) records no follow-ups and does not relay
   them.
 
