@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -145,14 +145,30 @@ were not obvious:
 
 ## Outcome
 
-Open until review converges. On this branch: `test/e2e-receipt.test.ts`
-(three tests) passes and fails on `main` as described above;
-`test/predict.test.ts` and `test/worktree-verdict.test.ts` gain a test
-each. `npm run check` passed on the submitted revision (measured, this
-session: 194 unit and 94 end-to-end tests, 319 s, with other sessions'
-work on the machine). The first full run failed one unit test,
-`test/queue.test.ts`, which expected the old reason text "revision HEAD";
-it now expects the resolved commit.
+Shipped on branch `handoff-race`, which merges this entry. Review converged
+at round 1 (codex-reviewer, commit 81c925d) with no findings.
+
+Against the criteria:
+
+1. Elapsed-time decisions listed: met. The table above gives each one and
+   what was done about it. Three were fixed; the rest only tell the
+   developer, or compare event times rather than read times. One is
+   deferred: the skills check's settling window.
+2. Events decide: met. A reply is the receipt on its own, a late
+   confirmation is accepted, an uncertain send clears itself on evidence,
+   and the receipt timeout only lists `[handoff-unconfirmed]` in attention.
+3. Deterministic reproductions: met. `test/e2e-receipt.test.ts` (three
+   tests) passes on this branch and fails on `main`. On `main` the second
+   test hits the loaded-run failure every time: the handoff is
+   `uncertain` while the reviewer is busy.
+4. `npm run check`: met (measured, this session: 194 unit and 94
+   end-to-end tests, 319 s, with other sessions' work on the machine). The
+   first full run failed one unit test, `test/queue.test.ts`, which
+   expected the old reason text "revision HEAD"; it now expects the
+   resolved commit.
+
+Not measured here: whether the exchange and convergence tests stop failing
+under load. The test task's loaded runs check that.
 
 ## Deferred or Reopen Items
 
