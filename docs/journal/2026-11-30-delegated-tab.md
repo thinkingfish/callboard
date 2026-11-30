@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [28]
 ---
 
 # Delegated items get their own list, and attention keeps what needs you
