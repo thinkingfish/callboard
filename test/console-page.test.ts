@@ -912,7 +912,7 @@ test('the shadow view leaves out predictions made while delivery was on, says ho
   p.run(`B.shadow = ${JSON.stringify(scoped)}; B.shadowAll = ${JSON.stringify(every)}; B.counts.shadow = 2; B.counts.shadowHidden = 4;`);
   p.run("runCommand(':shadow'); render();");
   assert.equal(p.run('S.msg'), '2 predictions to judge in 1 task: Enter opens one 4 more predictions to judge were made while delivery was on: A includes them.');
-  assert.equal(p.run("tabLabel('shadow').text"), '4 shadow (2)');
+  assert.equal(p.run("tabLabel('shadow').text"), '5 shadow (2)');
   assert.match(p.byId('crumbs').text, /made while delivery was off$/);
   let panes = p.panes();
   assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1']);
@@ -921,7 +921,7 @@ test('the shadow view leaves out predictions made while delivery was on, says ho
   // A: both tasks, every count, and the timeline asks the server for all of them.
   p.run("key('A'); render();");
   assert.match(String(p.run('S.msg')), /^Including predictions made while delivery was on\./);
-  assert.equal(p.run("tabLabel('shadow').text"), '4 shadow (6)');
+  assert.equal(p.run("tabLabel('shadow').text"), '5 shadow (6)');
   panes = p.panes();
   assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1', 'shadow:live.1']);
   assert.doesNotMatch(panes[0]!.text, /hidden|These were made/);
