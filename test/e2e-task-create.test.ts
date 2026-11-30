@@ -1,0 +1,173 @@
+// Making tasks from the CLI with less to type, and changing them before
+// they start: task add's default repository and branch, a missing
+// initiative named with the ones there are, initiative list, task brief,
+// task title, and task discard.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
+
+test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
+  const e = setup(t);
+  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  const out = e.cb('task', 'add', 'demo', '--branch', 'feat/x', '--title', 'Adds x');
+  assert.match(out, new RegExp(`task demo\\.1 added in ${e.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(branch feat/x; review bridge v3\\)`));
+  assert.equal(rows<{ repo: string }>(e, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo, e.repo);
+
+  e.cb('initiative', 'add', 'bare', '--client', 'acme', '--name', 'No repository');
+  const none = e.cbRaw({}, 'task', 'add', 'bare', '--branch', 'feat/y');
+  assert.equal(none.status, 2);
+  assert.match(none.out, /initiative bare has no repository, so name one: callboard task add bare --repo PATH/);
+
+  // A second repository makes the default ambiguous.
+  const other = tempDir(t);
+  execFileSync('git', ['init', '-q', '-b', 'main', other]);
+  e.cb('task', 'add', 'demo', '--repo', other, '--branch', 'feat/z');
+  const two = e.cbRaw({}, 'task', 'add', 'demo', '--branch', 'feat/w');
+  assert.equal(two.status, 2);
+  assert.match(two.out, /initiative demo has 2 repositories \(.*\), so name the one this task works in with --repo PATH/);
+});
+
+test('task add without --branch names a new branch from the title, or the task ID, and never reuses one that exists here or on origin', (t) => {
+  const e = setup(t);
+  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  // An origin that has a branch this checkout does not.
+  const origin = tempDir(t);
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  e.git('remote', 'add', 'origin', origin);
+  e.git('push', '-q', 'origin', 'main:main', 'main:refs/heads/fixes-the-gate');
+
+  const fromTitle = e.cb('task', 'add', 'demo', '--title', 'Mentions journal entries only to the reader');
+  assert.match(fromTitle, /\(branch mentions-journal-entries \(new, named from the title\);/);
+  const fromId = e.cb('task', 'add', 'demo');
+  assert.match(fromId, /task demo\.2 added .*\(branch demo-2 \(new, named from the task ID\);/);
+
+  // Taken here: the name gets a suffix.
+  e.git('branch', 'adds-the-form');
+  const here = e.cb('task', 'add', 'demo', '--title', 'Adds the form to the console');
+  assert.match(here, /\(branch adds-the-form-2 \(new: adds-the-form already exists here\);/);
+  // Taken on origin only.
+  const remote = e.cb('task', 'add', 'demo', '--title', 'Fixes the gate');
+  assert.match(remote, /\(branch fixes-the-gate-2 \(new: fixes-the-gate already exists on origin\);/);
+  // A task with that branch already, and the suffixed name taken here too.
+  e.git('branch', 'adds-the-form-2');
+  assert.match(e.cb('task', 'add', 'demo', '--title', 'Adds the form again'), /\(branch adds-the-form-3 /);
+
+  // --branch keeps today's behavior: an existing branch is continued, and plan says so.
+  e.cb('task', 'add', 'demo', '--branch', 'adds-the-form', '--title', 'Continues the form');
+  e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
+  assert.match(e.cb('plan', 'demo.6', '--template', 'fakepair'), /Branch adds-the-form in .*: exists here, so the session continues it/);
+  assert.match(e.cb('plan', 'demo.1', '--template', 'fakepair'), /Branch mentions-journal-entries in .*: new, made from main when the session starts/);
+  e.cb('task', 'add', 'demo', '--branch', 'fixes-the-gate', '--title', 'Continues the gate');
+  assert.match(e.cb('plan', 'demo.7', '--template', 'fakepair'), /Branch fixes-the-gate in .*: exists on origin only\. The session would start a new branch from main; to continue origin's, first run: git -C .* fetch origin fixes-the-gate:fixes-the-gate/);
+});
+
+test('a missing initiative or task is named, with the active initiatives, rather than folded into the usage line', (t) => {
+  const e = setup(t);
+  const none = e.cbRaw({}, 'task', 'add', 'hub.0', '--repo', e.repo, '--branch', 'x');
+  assert.equal(none.status, 2);
+  assert.equal(none.out.trim(), 'callboard: no initiative hub.0, and no initiative is active. Add one first: callboard initiative add <id> --client C --name N [--repo PATH]');
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'other', '--client', 'globex', '--name', 'Other');
+  const some = e.cbRaw({}, 'task', 'add', 'hub.0', '--repo', e.repo, '--branch', 'x');
+  assert.equal(some.out.trim(), 'callboard: no initiative hub.0. The active initiatives: demo, other (callboard initiative list shows each one\'s client)');
+  assert.match(e.cbRaw({}, 'delivery', 'on', 'hub.0').out, /^callboard: no initiative hub\.0\. The active initiatives: demo, other/);
+  assert.match(e.cbRaw({}, 'initiative', 'progress', 'hub.0', 'x').out, /^callboard: no initiative hub\.0\./);
+  // The same for a missing task.
+  for (const argv of [['start', 'nope.9'], ['cap', 'nope.9', '3'], ['verdict', 'nope.9', '1', 'converged'], ['pr', 'seen', 'nope.9'], ['private-name', 'dismiss', 'nope.9'],
+    ['shadow', 'prompt', 'nope.9'], ['shadow', 'relayed', 'nope.9', 'submission:1'], ['assign', 'nope.9', '--role', 'author', '--agent', 'a', '--harness', 'fake', '--profile', '/x']]) {
+    const r = e.cbRaw({}, ...argv);
+    assert.equal(r.status, 2, argv.join(' '));
+    assert.equal(r.out.trim(), 'callboard: no task nope.9', argv.join(' '));
+  }
+  // A real usage error still prints the usage.
+  assert.match(e.cbRaw({}, 'start').out, /^callboard: usage: start <task>/);
+});
+
+test('initiative list shows each active initiative with its client, delivery, and open tasks; a session sees only its own client\'s', (t) => {
+  const e = setup(t);
+  assert.match(e.cb('initiative', 'list'), /^No active initiatives\. Add one: callboard initiative add/);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'other', '--client', 'globex', '--name', 'Other work');
+  e.cb('delivery', 'on', 'other');
+  assert.equal(e.cb('initiative', 'list'), [
+    'demo   Initiative demo  acme    shadow       1 open task',
+    'other  Other work       globex  delivery on  0 open tasks',
+    '',
+  ].join('\n'));
+  assert.equal(e.cb('initiative', 'list', '--client', 'globex').trim(), 'other  Other work  globex  delivery on  0 open tasks');
+  // From a session Callboard launched: its own client's only, and never another's.
+  e.cb('plan', task, '--template', 'fakepair');
+  const as = { CALLBOARD_PARTICIPANT: `${task}.author` };
+  assert.equal(e.cbRaw(as, 'initiative', 'list').out.trim(), 'demo  Initiative demo  acme  shadow  1 open task');
+  const refused = e.cbRaw(as, 'initiative', 'list', '--client', 'globex');
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /you can read only your own client's work \(client acme\)/);
+  // A missing initiative names only the ones the session may see; the rest of initiative is the developer's.
+  assert.match(e.cbRaw(as, 'initiative', 'add', 'x', '--client', 'acme').out, /this is the developer's action/);
+});
+
+test('task brief changes a queued or planned task\'s brief, keeping the old text in an event, until a session starts; task title changes at any time', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme'), brief: 'First brief.' });
+  const file = join(e.dir, 'brief.md');
+  execFileSync('sh', ['-c', `printf 'Second brief.\\nWith two lines.\\n' > ${file}`]);
+  assert.match(e.cb('task', 'brief', task, '--brief-file', file), /demo\.1's brief changed \(12 to 30 characters\); the previous text is in callboard log demo\.1/);
+  e.cb('plan', task, '--template', 'fakepair');
+  // The workstream summary names the harness and the state, not the profile.
+  const st = e.cb('status');
+  assert.match(st, /\n {4}author {3}fake-author · fake · planned\/unknown, seen never\n/);
+  assert.doesNotMatch(st, /profile-acme/);
+  assert.match(e.cb('plan', 'show', task), /client profile .*profile-acme/, 'plan still shows the account a launch binds to');
+  const fromStdin = e.cbIn('Third brief, from stdin.', {}, 'task', 'brief', task, '--brief-file', '-');
+  assert.equal(fromStdin.status, 0, fromStdin.out);
+  assert.equal(rows<{ brief: string }>(e, 'SELECT brief FROM tasks WHERE id = ?', task)[0]!.brief, 'Third brief, from stdin.');
+  const events = rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'brief' AND task_id = ? ORDER BY id", task).map((r) => r.detail);
+  assert.deepEqual(events, [
+    'brief changed (12 to 30 characters); the previous text:\nFirst brief.',
+    'brief changed (30 to 24 characters); the previous text:\nSecond brief.\nWith two lines.\n',
+  ]);
+  assert.match(e.cbRaw({}, 'task', 'brief', task, '--brief', '  ').out, /the brief is empty/);
+
+  assert.equal(e.cb('task', 'title', task, 'Writes', 'the', 'draft').trim(), 'demo.1\'s title is now "Writes the draft"');
+  e.cb('start', task);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length > 0);
+  const refused = e.cbRaw({}, 'task', 'brief', task, '--brief', 'Fourth.');
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /demo\.1's brief can no longer change: demo\.1\.author has started \(L1 \w+\), so the brief belongs to the running exchange\. Tell the author what changed instead/);
+  // A title is only shown, so it changes at any time.
+  assert.match(e.cb('task', 'title', task, 'Drafts the guide'), /title is now "Drafts the guide"/);
+  assert.deepEqual(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'title' ORDER BY id").map((r) => r.detail),
+    ['title changed from "Task of demo" to "Writes the draft"', 'title changed from "Writes the draft" to "Drafts the guide"']);
+  assert.match(e.cb('status'), /▸ demo\.1 {2}Drafts the guide /);
+});
+
+test('task discard removes a task no session has worked on, and its ID is never used again', (t) => {
+  const e = setup(t);
+  const first = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--title', 'Second', '--after', first);
+  e.cb('plan', 'demo.2', '--template', 'fakepair');
+  // Another task waits for the first.
+  const waits = e.cbRaw({}, 'task', 'discard', first);
+  assert.equal(waits.status, 2);
+  assert.match(waits.out, /demo\.2 waits for demo\.1; first: callboard task after demo\.2 --clear demo\.1/);
+  assert.match(e.cb('task', 'discard', 'demo.2'), /^demo\.2 discarded: nothing had started, and its plan is gone\. Branch second was not touched/);
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.2'").length, 0);
+  assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = 'demo.2'").length, 0);
+  assert.equal(rows(e, "SELECT 1 FROM task_after WHERE task_id = 'demo.2'").length, 0);
+  // The next task does not take demo.2 again.
+  assert.match(e.cb('task', 'add', 'demo', '--title', 'Third'), /^task demo\.3 added/);
+  assert.match(e.cb('log', 'demo.2'), /discard.*demo\.2 discarded before any session started/);
+  // Once a session has started, discard is refused.
+  e.cb('plan', first, '--template', 'fakepair');
+  e.cb('start', first);
+  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", first).length > 0);
+  const started = e.cbRaw({}, 'task', 'discard', first);
+  assert.equal(started.status, 2);
+  assert.match(started.out, /demo\.1 cannot be discarded: demo\.1\.author has started .*\. Close it instead: callboard close demo\.1 --abandon --reason "<why>"/);
+});

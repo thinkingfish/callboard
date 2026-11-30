@@ -20,21 +20,26 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { openDb } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
-import { callboardBin, callboardHome, dbPath } from './paths.ts';
+import { callboardBin, callboardHome, dbPath, expandHome } from './paths.ts';
 import { SESSION_COLS, TmuxAdapter } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
+import { parseTrack } from './core/docs.ts';
+import { branchFor, branchUseAsync, branchWhere, defaultBranch, freeBranchAsync, nextTaskId, validBranch } from './tasks.ts';
+import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
+import { remoteOf } from './derive.ts';
+import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
 import type { Ctx } from './engine.ts';
-import { type ParticipantRow, one, q } from './store.ts';
+import { type ParticipantRow, all, one, q } from './store.ts';
 
 export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
@@ -94,6 +99,8 @@ const SLOW_MS = 10_000;
 /** A request: room for a document and a comment (each at most DOC_LIMIT) in JSON. */
 const BODY_LIMIT = 512 * 1024;
 const TYPE_LIMIT = 16 * 1024;
+/** How long the repositories found under the roots are reused before the roots are scanned again. */
+const SCAN_TTL_MS = 10 * 60_000;
 
 export interface ConsoleOpts {
   /** 0: the port this console served on last time, or any free one. */
@@ -128,9 +135,29 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item'; id: string };
-/** input: what the command reads on stdin. */
-const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target; input?: string }> = {
+type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
+/** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
+type Planned = { argv: string[]; target: Target; input?: string; repos?: string[] };
+
+/**
+ * Flags given as --name=value, each only if named in `allowed` (a name ending
+ * in * may repeat). Passed on as --name=value, so a value that starts with a
+ * dash is never read as a flag.
+ */
+function namedFlags(flags: string[], allowed: string[], usage: string): { name: string; value: string }[] {
+  const out: { name: string; value: string }[] = [];
+  for (const f of flags) {
+    const m = /^--([a-z-]+)=([\s\S]*)$/.exec(f);
+    const name = m?.[1] ?? '';
+    const many = allowed.includes(`${name}*`);
+    if (!m || (!allowed.includes(name) && !many)) throw new HttpError(400, `${usage}; not ${f.split('=')[0]}`);
+    if (!many && out.some((x) => x.name === name)) throw new HttpError(400, `--${name} is given twice`);
+    out.push({ name, value: m[2]! });
+  }
+  return out;
+}
+
+const ACTIONS: Record<string, (a: string[]) => Planned> = {
   answer: (a) => {
     const n = qid(a[0]);
     // The answer dialog's form: --approve, --comment=<text>, --body=<the edited body>.
@@ -194,12 +221,79 @@ const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target;
     return { argv: ['delivery', mode, ini], target: { kind: 'initiative', id: ini } };
   },
   start: (a) => {
-    // Only a waiting launch's own command: start <task> --role <role> --force.
+    // start <task>, the new-task form's Start now, which waits while memory is short;
+    // or a waiting launch's own command: start <task> --role <role> --force.
     const [task, flag, role, force] = a;
+    if (task && ID.test(task) && a.length === 1) return { argv: ['start', task], target: { kind: 'task', id: task } };
     if (!task || !ID.test(task) || flag !== '--role' || !role || !['author', 'reviewer', 'worker'].includes(role) || force !== '--force' || a.length !== 4) {
-      throw new HttpError(400, 'usage: :start <task> --role <role> --force (to start a launch that waits for memory)');
+      throw new HttpError(400, 'usage: :start <task>, or :start <task> --role <role> --force (to start a launch that waits for memory)');
     }
     return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
+  },
+  // The new-task form and a queued task's brief and title. A brief reaches the CLI on stdin.
+  task: (a) => {
+    const [sub, id, ...rest] = a;
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+    if (sub === 'add') {
+      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, and any number of --after=, --track=, --reader=';
+      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'after*', 'track*', 'reader*'], usage);
+      const argv = ['task', 'add', id];
+      const repos: string[] = [];
+      let input: string | undefined;
+      for (const f of flags) {
+        if (f.name === 'brief') {
+          input = f.value;
+          argv.push('--brief-file', '-');
+          continue;
+        }
+        if (f.name === 'repo') repos.push(f.value);
+        if (f.name === 'track') {
+          try {
+            repos.push(parseTrack(f.value).repo);
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+        }
+        if (f.name === 'after' && !ID.test(f.value)) throw new HttpError(400, `--after names a task, not ${f.value}`);
+        argv.push(`--${f.name}=${f.value}`);
+      }
+      return { argv, target: { kind: 'initiative', id }, input, repos };
+    }
+    if (sub === 'brief') {
+      const [brief] = rest;
+      if (rest.length !== 1 || !brief!.startsWith('--brief=')) throw new HttpError(400, 'usage: task brief <task> --brief=<text>');
+      return { argv: ['task', 'brief', id, '--brief-file', '-'], target: { kind: 'task', id }, input: brief!.slice('--brief='.length) };
+    }
+    if (sub === 'title') {
+      const title = rest.join(' ').trim();
+      if (!title) throw new HttpError(400, 'usage: task title <task> <one-sentence tagline>');
+      return { argv: ['task', 'title', id, title], target: { kind: 'task', id } };
+    }
+    if (sub === 'discard' && !rest.length) return { argv: ['task', 'discard', id], target: { kind: 'task', id } };
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+  },
+  plan: (a) => {
+    const [task, ...rest] = a;
+    if (!task || !ID.test(task)) throw new HttpError(400, 'usage: plan <task> [--template=T] [--swap]');
+    const argv = ['plan', task];
+    for (const f of rest) {
+      if (f === '--swap' && !argv.includes('--swap')) argv.push(f);
+      else if (/^--template=[\w.-]+$/.test(f) && !argv.some((x) => x.startsWith('--template='))) argv.push(f);
+      else throw new HttpError(400, `plan takes --template=<name> and --swap here, not ${f}`);
+    }
+    return { argv, target: { kind: 'task', id: task } };
+  },
+  // A new initiative from the new-task form: its client decides which profiles its sessions use.
+  initiative: (a) => {
+    const [sub, id, ...rest] = a;
+    if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --client=C --name=N [--goal=G] [--repo=PATH]');
+    const flags = namedFlags(rest, ['client', 'name', 'goal', 'repo'], 'initiative add takes --client=, --name=, --goal=, and --repo=');
+    const client = flags.find((f) => f.name === 'client')?.value;
+    if (!client) throw new HttpError(400, 'a new initiative needs --client=<client>: it decides which profiles its sessions use');
+    return {
+      argv: ['initiative', 'add', id, ...flags.map((f) => `--${f.name}=${f.value}`)],
+      target: { kind: 'client', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
+    };
   },
   // A mark on a shadow prediction, as callboard shadow mark takes it, or taking one back.
   shadow: (a) => {
@@ -404,6 +498,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
           ? one<{ client: string }>(db, 'SELECT i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
+          : t.kind === 'client'
+            ? one<{ client: string }>(db, 'SELECT name AS client FROM clients WHERE name = ?', t.id)
           : one<{ client: string }>(db, 'SELECT client FROM initiatives WHERE id = ?', t.id);
     return row?.client ?? null;
   };
@@ -414,6 +510,23 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
+  };
+  /** Refuses a repository another client's initiatives use, as one that does not exist. */
+  const checkRepo = (path: string) => {
+    const abs = resolve(expandHome(path));
+    const hit = repoAt(db, abs, []) ?? { initiatives: [] };
+    if (!repoInScope(hit, o.client)) throw new HttpError(404, `no repository ${abs} for client ${o.client}`);
+    return abs;
+  };
+
+  // ---------------------------------------------------------- repository search
+  /** What the roots held when last scanned: rescanned on request, when the roots change, and at most every ten minutes otherwise. */
+  let scan = { at: 0, roots: '', found: [] as string[] };
+  const found = (rescan: boolean): string[] => {
+    const roots = rootsFor(db, o.client);
+    const key = roots.join('\n');
+    if (rescan || key !== scan.roots || nowMs() - scan.at > SCAN_TTL_MS) scan = { at: nowMs(), roots: key, found: scanRoots(roots) };
+    return scan.found;
   };
 
   /** The participant's session, only while it is the one Callboard launched for it. */
@@ -489,6 +602,45 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       sendJson(res, 200, { ok: true, shadow: detail });
       return;
     }
+    if (route === 'GET /api/repos') {
+      // The search bar (/): repositories by name or path, each with its initiatives, their clients, and its open pull requests.
+      const hits = searchRepos(db, u.searchParams.get('q') ?? '', found(u.searchParams.get('rescan') === '1'), o.client);
+      const results = hits.map((h, i) => {
+        const there = existsSync(h.path);
+        const remote = there ? remoteOf(h.path) : null;
+        const tasks = all<{ id: string; branch: string }>(db, 'SELECT id, branch FROM tasks WHERE repo = ? AND closed_at IS NULL', h.path);
+        return {
+          ...h, remote, there,
+          bridge: there ? bridgeVersion(h.path) : 0,
+          defaultBranch: there ? defaultBranch(h.path) : 'main',
+          // Pull requests for the first few only, so a broad search does not ask gh about every repository.
+          prs: !there ? { status: 'unavailable', note: 'the repository is not there', prs: [] } : i < 10 ? prs(remote, tasks) : { status: 'unavailable', note: 'narrow the search to see its pull requests', prs: [] },
+        };
+      });
+      const roots = rootsFor(db, o.client);
+      sendJson(res, 200, { ok: true, results, roots });
+      return;
+    }
+    if (route === 'GET /api/branch') {
+      // The new-task form's branch: the name a new task gets, and whether a name is free here and on origin.
+      const repo = checkRepo(u.searchParams.get('repo') ?? '');
+      if (!existsSync(repo)) throw new HttpError(404, `${repo} is not there`);
+      const ini = u.searchParams.get('initiative') ?? '';
+      let name = (u.searchParams.get('name') ?? '').trim();
+      let suggested = false;
+      if (!name) {
+        const id = ini && ID.test(ini) ? nextTaskId(db, ini) : 'task';
+        name = await freeBranchAsync(repo, branchFor(u.searchParams.get('title') ?? '', id));
+        suggested = true;
+      }
+      if (!validBranch(repo, name)) {
+        sendJson(res, 200, { ok: true, name, suggested, valid: false, where: null, remoteChecked: true });
+        return;
+      }
+      const use = await branchUseAsync(repo, name);
+      sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchWhere(use), remoteChecked: use.remoteChecked });
+      return;
+    }
     if (route === 'GET /api/screen') {
       const { ref } = ownSession(u.searchParams.get('participant'));
       const info = c.adapter.inspect(ref);
@@ -505,6 +657,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!argList) throw new HttpError(400, 'args must be a list of strings');
       const plan = action(argList);
       checkScope(plan.target);
+      for (const r of plan.repos ?? []) checkRepo(r);
       const r = await runCli(plan.argv, plan.input);
       dirty = true;
       refresh();

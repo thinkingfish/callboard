@@ -14,6 +14,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
+    'repos.roots',
   ]);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);
@@ -33,6 +34,8 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.equal(check('resources.min-available', ' 512 MiB '), '512MiB');
   assert.equal(check('resources.min-available', '1.5GiB'), '1.5GiB');
   assert.equal(check('resources.cleanup-size', '2048M'), '2GiB');
+  assert.equal(check('repos.roots', ' ~/workspace , /srv/git '), '~/workspace,/srv/git');
+  assert.throws(() => check('repos.roots', 'workspace'), /not an absolute path or one under ~/);
   assert.throws(() => check('resources.min-available', 'lots'), /a size such as 4GiB or 512MiB/);
   assert.throws(() => check('resources.min-available', '0'), /more than zero/);
   assert.equal(check('resources.max-sessions', '8'), '8');

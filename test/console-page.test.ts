@@ -647,7 +647,7 @@ test(':layout and = change the grid, and this browser remembers the choice', () 
   assert.equal(g.status, 'columns 6, scrolls sideways');
   assert.match(g.columns!, /^repeat\(6, minmax\([\d.]+px, 1fr\)\)$/, 'columns no narrower than the minimum, scrolling sideways');
   assert.ok(p.byId('status').text.includes(':layout columns'));
-  assert.deepEqual(JSON.parse(store.data.get('callboard.view')!), { rule: 'columns', equal: false, open: [] });
+  assert.deepEqual(JSON.parse(store.data.get('callboard.view')!), { rule: 'columns', equal: false, open: [], openRepos: [] });
 
   p.run("runCommand(':layout rows'); render();");
   assert.equal(grid(p).status, 'rows 6, scrolls down');
@@ -749,9 +749,9 @@ test('quiet workstreams fold into one pane at the end; zo opens them, zc folds o
   p.run(`applyBoard(${JSON.stringify({ ...FOLD_BOARD, streams: [FOLD_BOARD.streams[0], FOLD_BOARD.streams[1], { ...QUIET('older', 1), quiet: false }] })});`);
   assert.deepEqual(keys(), ['stream:demo', 'stream:older', 'fold:quiet']);
 
-  // Folds are in the workstreams list only.
+  // Folds are in the lists of workstreams and repositories only.
   p.run("runCommand(':attention'); key('z'); key('o');");
-  assert.match(String(p.run('S.msg')), /folds are in the list of workstreams/);
+  assert.equal(String(p.run('S.msg')), 'folds are in the lists of workstreams and repositories: :1 or :4 shows one');
 });
 
 test('a refused event stream puts a banner across the top and dims the board; reconnecting clears it', async () => {
@@ -1185,4 +1185,261 @@ test('a on a [round-changed] item puts :ack for its task on the command line', (
   p.run(`B = ${JSON.stringify({ ...BOARD, attention: [item('round-changed', 'round-changed:E7', 'demo.1', 'ack demo.1')] })};`);
   p.run("runCommand(':attention'); S.focus = 0; key('a');");
   assert.equal(p.run('S.cmd'), 'ack demo.1');
+});
+
+// ---------------------------------------------------------------- new tasks from the repositories view
+
+const repoView = (key: string, o: Record<string, unknown> = {}) => ({
+  key, path: `/w/${key}`, name: key, remote: null, initiatives: ['demo'], bridge: 3, tasks: [], worktrees: [], sessions: [],
+  primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null }, prs: { status: 'unavailable', note: 'no remote', prs: [] },
+  defaultBranch: 'main', quiet: false, ...o,
+});
+const NEW_BOARD = {
+  ...BOARD,
+  streams: [
+    { ...BOARD.streams[0], quiet: false },
+    { id: 'ops', name: 'Ops', client: 'acme', goal: '', progress: '', delivery: false, scope: [], tasks: [], quiet: true },
+  ],
+  tasks: BOARD.tasks.map((t) => ({ ...t, ownTitle: t.title, brief: null })),
+  repos: [repoView('app'), repoView('lib', { initiatives: ['demo', 'ops'] }), repoView('old', { quiet: true, initiatives: [] })],
+  templates: [
+    { name: 'pair', shape: 'pair', roles: 'author claude, reviewer codex', labels: ['author', 'reviewer'], docs: false },
+    { name: 'solo', shape: 'solo', roles: 'worker claude', labels: ['worker'], docs: false },
+    { name: 'docs', shape: 'pair', roles: 'author codex, editor (reviewer) claude', labels: ['author', 'editor'], docs: true },
+  ],
+  clients: [{ name: 'acme', profiles: [{ harness: 'claude', profile: '/p/claude' }, { harness: 'codex', profile: '/p/codex' }] }],
+};
+
+/** A page on the repositories view; /api/branch answers from `taken` (branch → where it exists), /api/repos from `hits`. */
+function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?: unknown; storage?: Store } = {}) {
+  const asked: string[] = [];
+  const p = loadPage({
+    storage: o.storage,
+    fetch: (url) => {
+      asked.push(url);
+      const u = new URL(url, 'http://x');
+      let body: unknown = { ok: false, error: 'no' };
+      if (u.pathname === '/api/branch') {
+        const name = u.searchParams.get('name') || (u.searchParams.get('title') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 3).join('-') || 'demo-3';
+        body = { ok: true, name, suggested: !u.searchParams.get('name'), valid: !name.startsWith('-'), where: o.taken?.[name] ?? null, remoteChecked: true };
+      } else if (u.pathname === '/api/repos') {
+        const q = u.searchParams.get('q') ?? '';
+        body = { ok: true, roots: ['/w'], results: (o.hits ?? []).filter((h) => (h as { name: string }).name.includes(q)) };
+      }
+      return Promise.resolve({ json: () => Promise.resolve(body) });
+    },
+  });
+  p.run(`B = ${JSON.stringify(o.board ?? NEW_BOARD)}; S.mode = 'repos';`);
+  // task add prints the ID it made; plan prints the plan.
+  p.run(`runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve(
+    cmd === 'task' && args[0] === 'add' ? { ok: true, output: 'task demo.3 added in /w/app (branch adds-the-form; review bridge v3)' }
+    : cmd === 'plan' ? { ok: true, output: 'Launch plan for demo.3\\nAUTHOR  demo.3.author  [planned]\\n  client profile   /p/claude' }
+    : { ok: true, output: 'done' }); };`);
+  return Object.assign(p, { asked });
+}
+
+const setField = (p: Page, name: string, value: string) => p.run(`DLG.fields.${name}.value = ${JSON.stringify(value)};`);
+
+test('quiet repositories fold into one pane at the end, and zo shows them', () => {
+  const p = withRepos();
+  p.run('render();');
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['repo:app', 'repo:lib', 'fold:repos']);
+  assert.match(p.panes()[2]!.text, /1 quiet repository/);
+  p.run("S.focus = 2; key('z'); key('o');");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['repo:app', 'repo:lib', 'repo:old']);
+  p.run("key('z'); key('c');");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['repo:app', 'repo:lib', 'fold:repos']);
+  // A repository unfolds by itself once it has a task: the board stops calling it quiet.
+  p.run("B.repos[2].quiet = false; render();");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['repo:app', 'repo:lib', 'repo:old']);
+});
+
+test('n on a repository opens the new-task form; it refuses a missing brief and a branch that exists, then adds, plans, and starts', async () => {
+  const p = withRepos({ taken: { 'adds-the-form': 'on origin' } });
+  p.run("render(); S.focus = 0; key('n');");
+  await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'new');
+  assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the one initiative that uses the repository is chosen');
+  assert.match(p.byId('dialog').text, /Its sessions run as client acme, under: claude \/p\/claude, codex \/p\/codex/);
+  assert.equal(p.run('DLG.fields.base.value'), 'main');
+  assert.equal(p.run('DLG.fields.tpl.value'), 'pair');
+  setField(p, 'title', 'Adds the form');
+  await p.run('DLG.checkBranch()');
+  assert.equal(p.run('DLG.fields.branch.value'), 'adds-the-form', 'named from the title');
+
+  // No brief: nothing runs.
+  await p.run('DLG.submit()');
+  assert.equal(p.run('DLG.err.textContent'), 'Write the brief: the author reads only the brief, the title, and the files it names.');
+  assert.equal(p.sent.length, 0);
+  // A branch that exists: nothing runs.
+  p.run("DLG.fields.brief.set('Build the form.');");
+  await p.run('DLG.submit()');
+  assert.match(String(p.run('DLG.err.textContent')), /^adds-the-form already exists on origin: name a new branch/);
+  assert.equal(p.sent.length, 0);
+
+  // A free name, typed: task add, then plan, then the plan and the three choices.
+  p.run("DLG.fields.branch.value = 'adds-the-form-2'; DLG.NT.branchEdited = true;");
+  p.run("DLG.fields.after.value = 'demo.1';");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent, [
+    { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=adds-the-form-2', '--base=main', '--template=pair', '--brief=Build the form.', '--title=Adds the form', '--after=demo.1'] },
+    { cmd: 'plan', args: ['demo.3', '--template=pair'] },
+  ]);
+  assert.equal(p.run('DLG.kind'), 'plan');
+  const text = p.byId('dialog').text;
+  assert.match(text, /demo\.3 added · review the launch plan/);
+  assert.match(text, /client profile {3}\/p\/claude/);
+  assert.match(text, /Queue leaves it planned, waiting for demo\.1: attention lists it as \[ready\] once demo\.1 closes or merges/);
+  // Start now runs callboard start, through the action list.
+  const start = p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === 'Start now')!;
+  start.fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'start', args: ['demo.3'] });
+  assert.equal(p.run('DLG'), null);
+  assert.equal(p.run('S.msg'), 'started demo.3');
+});
+
+test('Queue leaves the task planned, and Discard removes it through task discard', async () => {
+  for (const how of ['Queue', 'Discard']) {
+    const p = withRepos();
+    p.run("render(); S.focus = 0; key('n');");
+    await settle();
+    p.run("DLG.fields.brief.set('Do it.'); DLG.fields.branch.value = 'b1'; DLG.NT.branchEdited = true;");
+    await p.run('DLG.submit()');
+    p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === how)!.fire('click');
+    await settle(); await settle();
+    assert.equal(p.run('DLG'), null);
+    if (how === 'Queue') {
+      assert.equal(p.sent.length, 2, 'nothing after the plan');
+      assert.equal(p.run('S.msg'), 'demo.3 planned and queued. Start it when you choose: :start demo.3');
+    } else {
+      assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['discard', 'demo.3'] });
+      assert.equal(p.run('S.msg'), 'discarded demo.3');
+    }
+  }
+});
+
+test('a repository used by two clients\' initiatives makes you pick, showing the profiles each binds; a new initiative names its client', async () => {
+  const board = {
+    ...NEW_BOARD,
+    streams: [NEW_BOARD.streams[0], { ...NEW_BOARD.streams[1], client: 'globex' }],
+    clients: [...NEW_BOARD.clients, { name: 'globex', profiles: [{ harness: 'claude', profile: '/g/claude' }] }],
+  };
+  const p = withRepos({ board });
+  p.run("render(); S.focus = 1; key('n');");
+  await settle();
+  assert.equal(p.run('DLG.fields.ini.value'), '', 'nothing is chosen for you');
+  const opts = (p.run('DLG.fields.ini.children.map((o) => o.text).join("|")') as string).split('|');
+  assert.deepEqual(opts, [
+    'choose: the initiative decides the client and its profiles',
+    'demo · Demo · client acme (claude /p/claude, codex /p/codex)',
+    'ops · Ops · client globex (claude /g/claude)',
+    'a new initiative…',
+  ]);
+  p.run("DLG.fields.brief.set('x'); DLG.fields.branch.value = 'b'; DLG.NT.branchEdited = true;");
+  await p.run('DLG.submit()');
+  assert.equal(p.run('DLG.err.textContent'), 'Choose the initiative: it decides the client, and so the profiles the sessions run under.');
+  // A new initiative: its client, then task add in it.
+  p.run("DLG.fields.ini.value = '+new'; DLG.fields.newId.value = 'hub'; DLG.fields.newName.value = 'Hub';");
+  await p.run('DLG.submit()');
+  assert.equal(p.run('DLG.err.textContent'), 'Choose the new initiative\'s client: its profiles run the sessions.');
+  p.run("DLG.fields.newClient.value = 'globex';");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent[0], { cmd: 'initiative', args: ['add', 'hub', '--client=globex', '--name=Hub', '--repo=/w/lib'] });
+  assert.equal(p.sent[1]!.args[1], 'hub');
+});
+
+test('the form keeps its draft across a reload, and drops it once the task is added', async () => {
+  const store = memoryStore();
+  const p = withRepos({ storage: store });
+  p.run("render(); S.focus = 0; key('n');");
+  await settle();
+  p.run("DLG.fields.brief.area.value = 'Half a brief'; DLG.fields.brief.area.fire('input'); DLG.fields.title.value = 'A title'; DLG.fields.title.fire('input'); closeDialog();");
+  const q = withRepos({ storage: store });
+  q.run("render(); S.focus = 0; key('n');");
+  await settle();
+  assert.equal(q.run('DLG.fields.brief.value()'), 'Half a brief');
+  assert.equal(q.run('DLG.fields.title.value'), 'A title');
+  q.run("DLG.fields.branch.value = 'b'; DLG.NT.branchEdited = true;");
+  await q.run('DLG.submit()');
+  assert.equal([...store.data.keys()].filter((k) => k.startsWith('callboard.new.')).length, 0);
+});
+
+test(':brief edits a queued task\'s brief through task brief, and says where to go once it has started; :title edits the title', async () => {
+  const board = {
+    ...NEW_BOARD, streams: [{ ...NEW_BOARD.streams[0], tasks: ['demo.1', 'demo.2', 'demo.3'] }, NEW_BOARD.streams[1]],
+    tasks: [...NEW_BOARD.tasks, { ...taskView('demo.3'), state: 'queued', sessions: [], ownTitle: '', title: 'b-demo.3', brief: 'Old brief.' }],
+  };
+  const p = withRepos({ board });
+  p.run("runCommand(':brief demo.3');");
+  assert.equal(p.run('DLG.kind'), 'brief');
+  const save = () => p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === 'Save')!;
+  save().fire('click');
+  await settle();
+  assert.match(p.byId('dialog').text, /Nothing changed\./);
+  p.run("(() => { const a = $('dialog').children[0].children.find((x) => x.className === 'editor').children[1]; a.value = 'New brief.'; a.fire('input'); })();");
+  save().fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['brief', 'demo.3', '--brief=New brief.'] });
+  assert.equal(p.run('DLG'), null);
+  // A started task's brief is the exchange's.
+  p.run("runCommand(':brief demo.1');");
+  assert.equal(p.run('DLG'), null);
+  assert.match(String(p.run('S.msg')), /^demo\.1 has started, so its brief belongs to the running exchange: tell the author what changed instead/);
+  // :title with text runs at once; without, it opens a box.
+  p.run("runCommand(':title demo.1 Writes the draft');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['title', 'demo.1', 'Writes the draft'] });
+  p.run("runCommand(':title demo.3');");
+  assert.equal(p.run('DLG.kind'), 'title');
+  // a on a queued task's pane opens its brief.
+  p.run("closeDialog(); runCommand(':e demo'); render(); S.focus = 2; key('a');");
+  assert.equal(p.run('DLG.kind'), 'brief');
+});
+
+test('/ searches repositories; space marks results, and n with a docs template writes to the first and tracks the rest', async () => {
+  const hit = (name: string, o: Record<string, unknown> = {}) => ({ path: `/w/${name}`, name, initiatives: [], known: false, remote: null, there: true, bridge: 3, defaultBranch: 'main', prs: { status: 'unavailable', note: '', prs: [] }, ...o });
+  const p = withRepos({ hits: [hit('guide'), hit('lib', { initiatives: [{ id: 'demo', client: 'acme', active: true }], known: true }), hit('tools')] });
+  p.run("render(); key('/');");
+  await settle(); await settle();
+  assert.equal(p.run('S.searching'), true);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['hit:/w/guide', 'hit:/w/lib', 'hit:/w/tools']);
+  assert.match(p.panes()[1]!.text, /demo · client acme/);
+  assert.ok(p.asked.includes('/api/repos?q='));
+  // Enter leaves the bar for the results; space marks.
+  p.run("S.searching = false; S.focus = 0; key(' '); S.focus = 2; key(' ');");
+  assert.equal(p.run('S.search.marked.join(",")'), '/w/guide,/w/tools');
+  p.run("key('n');");
+  await settle();
+  assert.equal(p.run('DLG.kind'), 'new');
+  // No initiative uses /w/guide: every one in view is offered.
+  assert.deepEqual((p.run('DLG.fields.ini.children.map((o) => o.attrs.value).join("|")') as string).split('|'), ['', 'demo', 'ops', '+new']);
+  p.run("DLG.fields.tpl.value = 'docs'; DLG.fields.ini.value = 'demo'; DLG.fields.brief.set('Write the guide.'); DLG.fields.branch.value = 'guide'; DLG.NT.branchEdited = true;");
+  assert.equal(p.run('DLG.fields.tracks.value()'), '/w/tools');
+  await p.run('DLG.submit()');
+  assert.equal(p.run('DLG.err.textContent'), 'A docs task names its readers: write at least one, with what they want to do.');
+  p.run("DLG.fields.readers.set('Operators: run the tool');");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent[0]!.args, ['add', 'demo', '--repo=/w/guide', '--branch=guide', '--base=main', '--template=docs', '--brief=Write the guide.', '--track=/w/tools', '--reader=Operators: run the tool']);
+  assert.equal(p.sent.filter((x) => x.cmd === 'task').length, 1, 'one docs task');
+  // Esc on the plan is Queue; then Esc closes the search.
+  p.run("closeDialog(); key('Escape');");
+  assert.equal(p.run('S.search'), null);
+});
+
+test('with a pair template, n on several marked results adds one task in each', async () => {
+  const hit = (name: string) => ({ path: `/w/${name}`, name, initiatives: [{ id: 'demo', client: 'acme', active: true }], known: true, remote: null, there: true, bridge: 3, defaultBranch: name === 'b' ? 'trunk' : 'main', prs: { status: 'unavailable', note: '', prs: [] } });
+  const p = withRepos({ hits: [hit('a'), hit('b')] });
+  p.run("render(); key('/');");
+  await settle(); await settle();
+  p.run("S.searching = false; S.focus = 0; key(' '); S.focus = 1; key(' '); key('n');");
+  await settle();
+  p.run("DLG.fields.brief.set('Bump it.'); DLG.fields.branch.value = 'bump'; DLG.NT.branchEdited = true;");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent.filter((x) => x.cmd === 'task').map((x) => [x.args[2], x.args[4]]), [['--repo=/w/a', '--base=main'], ['--repo=/w/b', '--base=trunk']]);
+});
+
+test('a session pane names its harness and state, not its profile', () => {
+  const p = withBoard();
+  p.run("runCommand(':e demo.1'); render();");
+  assert.deepEqual(String(p.run('panesNow().slice(0, 2).map((x) => x.tag).join("|")')), 'fake · idle|fake · idle');
 });

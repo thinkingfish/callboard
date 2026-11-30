@@ -334,6 +334,109 @@ showed "the author is working" with no session running.
 - **`start`** does not refuse a task whose dependencies are open; it notes
   which ones are.
 
+## Adding tasks, from the CLI and the console (callboard.21, requested by Yao on 2026-11-29 and 2026-11-30)
+
+Starting work took three commands (`task add`, `plan`, `start`), each with
+flags, and a brief file written first; a queued task's brief could be
+changed only with SQL, and so could a title.
+
+- **The repository.** `task add` without `--repo` uses the initiative's
+  repository, the one `initiative add --repo` recorded or the one its
+  tasks use. It refuses, saying why, when the initiative has none, and
+  when it has several, naming them: guessing between two would put the
+  task in the wrong one.
+- **The branch.** Without `--branch`, the task gets a new branch named
+  from the first three words of its title (`Mentions journal entries
+  only to…` → `mentions-journal-entries`), or from its ID (`hub-3`) when
+  it has none. A name that exists here or on origin gets `-2`, `-3`, and
+  so on: an omitted `--branch` always means new work. Origin is asked
+  with `git ls-remote`, prompts disabled; when it cannot be asked, its
+  fetched branches stand in. A named `--branch` is used as given, and an
+  existing branch is continued, as before. `task add` prints the branch
+  it chose, and `plan` prints whether the branch is new (made from the
+  base when the session starts), exists here (continued), or exists on
+  origin only, in which case the session would start a new branch from
+  the base, and `plan` says how to fetch origin's first.
+- **Task IDs** are one more than any the initiative has used, including
+  in the event log, so a discarded task's ID is never given again. They
+  were `COUNT(*) + 1`, which a removed task would have made collide.
+- **Missing IDs.** A command that names an initiative there is none of
+  says `no initiative hub.0` and lists the active initiatives the caller
+  may see (a session sees its own client's), or suggests `initiative
+  add` when there are none. A missing task is named the same way
+  (`no task nope.9`) by `start`, `cap`, `assign`, `verdict`, `pr seen`,
+  `private-name dismiss`, and `shadow prompt|relayed`, which had folded
+  it into their usage line. `initiative list [--client C]` prints each
+  active initiative's id, name, client, delivery, and open tasks; it is
+  a read, scoped like `status`.
+- **The brief and the title.** `task brief <task> --brief-file F` (`-`
+  reads stdin) replaces the brief while no session of the task has
+  started, recorded with `assign`, submitted, or reported; after that
+  the brief belongs to the running exchange, and the refusal says to
+  tell the author instead. `task title <task> "<text>"` works at any
+  time, since a title is only shown; the developer wants it to be a
+  one-sentence tagline of what the task does. Each change is a `brief`
+  or `title` event that keeps the previous text (`callboard log`).
+- **Discard.** `task discard <task>` removes a task no session has
+  started, with its plan and any launch waiting for memory. It is
+  refused while another task waits for it, or for a derived task or one
+  a task was derived from (close those, which keeps the handoff's
+  record). The event log keeps its history.
+- **Profiles in summaries.** `status` and the console's session panes no
+  longer show a participant's profile: `author claude-author · claude ·
+  running/idle`. `plan` shows the profile a launch binds to, and a
+  profile problem is still its own warning.
+
+**The new-task form.** In the repositories view, `n` (or `:new`) on a
+repository opens a dialog:
+
+- *Initiative*: the initiatives that use the repository, or every active
+  one in view for a repository none uses. One is chosen for you only
+  when exactly one uses it. When the choices span clients, none is
+  chosen, and each choice shows its client and the profiles that client
+  binds; under `--client` the board holds only that client's. "A new
+  initiative…" asks for an id, name, goal, and client, and runs
+  `initiative add --repo`. The line under the choice names the client
+  and its profiles; nothing in the form names a profile.
+- *Title*, *branch* (named from the title as you type, until you edit
+  it, and checked free here and on origin through `GET /api/branch`, which
+  asks origin without blocking the console), *base* (the repository's
+  default branch: origin's HEAD, else `main` or `master`), *template*
+  (each with its roles, as `template list` prints them, and `--swap` for
+  a pair template), *waits for* (`--after`), and for a docs template its
+  *readers* and *tracked repositories*.
+- *Brief*: the console's editor (`Editor`), which keeps its own draft in
+  localStorage when given a key, so a redraw or a reload keeps it. The
+  form keeps its other fields the same way, per repository, until the
+  task is added. The change-brief task's PR-body editor reuses `Editor`.
+
+The form refuses a missing initiative, client, brief, or reader (docs),
+and a branch that exists, before anything runs. "Add and plan" runs
+`task add` (the brief on stdin) and `plan`, and shows the plan as `plan`
+prints it. Then *Start now* runs `start`, so a launch waits as `[waiting:
+memory]` while memory is short; *Queue* leaves the task planned, with its
+`--after`; *Discard* runs `task discard`. Esc at that step is Queue.
+
+**Quiet repositories and search.** A repository with no open task and
+no running session folds into one `N quiet repositories` pane at the
+end, with the workstreams' fold keys (`zo`, `zc`, `za`, `zR`, `zM`,
+`:fold`, `:unfold`); it unfolds by itself when it gets a task or a
+session. `/` opens a search bar matching repository names and paths as
+you type (`GET /api/repos`): every repository Callboard knows (the
+`repos` table and every task's repository) and the git repositories at
+most two levels under the `repos.roots` preference (global or per
+client), scanned again on `:rescan`, when the roots change, and at most
+every ten minutes otherwise. Each result shows its path, its
+initiatives with their clients, and its open pull requests (for the
+first ten). Enter shows a result's repository pane; `space` marks
+results; `n` starts a task in the focused or marked ones: a docs
+template writes to the first and tracks the rest, and another template
+adds one task in each, from each one's default branch. Under `--client`
+the search keeps that client's repositories and the ones no initiative
+uses; a repository another client's initiatives use is left out, and
+every action naming one (`--repo`, `--track`) is refused as if it did
+not exist.
+
 ## Derived tasks (decided with Yao)
 
 Work sometimes has to continue in another repo, for example an upstream
@@ -474,7 +577,8 @@ briefing carries the values in effect for its task.
   may not contain control characters or tabs, because briefings are typed
   into a terminal. The `resources.*` keys are the memory thresholds
   described under [Memory and cleanup](#memory-and-cleanup-decided-with-yao);
-  no briefing carries them.
+  no briefing carries them `repos.roots` (global or per client) names the directories the
+  console's repository search looks under; no briefing carries it either.
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
@@ -1465,7 +1569,8 @@ move focus between panes:
   read with `gh pr list` when `gh` is installed and the remote is on
   GitHub, and otherwise a line that says why there are none. The console
   never writes to GitHub. `Enter` zooms to the repository's tasks, then to
-  sessions as in workstreams.
+  sessions as in workstreams. Quiet repositories fold; `n` starts a new
+  task and `/` searches ("Adding tasks" above).
 - *Shadow*: one pane per task with predictions to judge, with its counts
   (to judge, right, wrong) and its delivery mode; tasks whose workstream
   has delivery off come first, since those are the ones to judge before
@@ -1511,10 +1616,12 @@ watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`, the shadow
-view's marks (`shadow mark` and `shadow unmark`, sent by its keys), and
-`:start <task> --role <role> --force` (only to start a launch that waits
-for memory) each run the `callboard` command of the same name as a child
-process, so they share
+view's marks (`shadow mark` and `shadow unmark`, sent by its keys),
+`:start <task>` and `:start <task> --role <role> --force` (to start a
+launch that waits for memory), `:title` and `:brief` (`task title`,
+`task brief`), and the new-task form's `initiative add`, `task add`,
+`plan`, and `task discard` each run the `callboard` command of the same
+name as a child process, so they share
 its code, its checks, and its messages. `a` on an attention item puts the
 matching command on the command line, for example `:answer Q3 ` for a
 decision or `:release <participant>` for a typed hold; Enter runs it.
@@ -2151,7 +2258,8 @@ SQLite holds:
   carries: the asker's copy and your edit, each also a read-only file
   under `<home>/documents/`
 - predictions and your marks, and timestamped events
-- which tasks each task waits for (`task_after`)
+- which tasks each task waits for (`task_after`); a task's earlier briefs
+  and titles, in its `brief` and `title` events
 - acknowledged convergences (task and round), solo workers' reports and
   whether you acknowledged them, and the keys of attention items already
   pushed through notify-command

@@ -485,3 +485,114 @@ test('a restarted console keeps its URL, so an open page reconnects; --new-token
   assert.equal(JSON.parse(readFileSync(state, 'utf8')).token, third.token);
   await stop(third);
 });
+
+const getJson = async <T>(c: Console, path: string): Promise<{ status: number } & T> => {
+  const r = await http(c, 'GET', path);
+  return { status: r.status, ...(JSON.parse(r.body) as T) };
+};
+
+test('from the repositories view: a pair task is added, planned, and started, another is queued behind it, and the queued one\'s brief is edited', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme', { author: AUTHOR_STD }) });
+  const c = await startConsole(e, 'console', '--client', 'acme');
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as {
+    templates: { name: string; shape: string }[]; clients: { name: string; profiles: { harness: string; profile: string }[] }[];
+    repos: { path: string; defaultBranch: string; quiet: boolean }[];
+  };
+  assert.ok(board.templates.some((x) => x.name === 'fakepair' && x.shape === 'pair'));
+  assert.deepEqual(board.clients, [{ name: 'acme', profiles: [{ harness: 'fake', profile: join(e.dir, 'profile-acme') }] }]);
+  assert.deepEqual(board.repos.map((r) => [r.path, r.defaultBranch, r.quiet]), [[e.repo, 'main', false]]);
+
+  // The branch: named from the title, and checked to be free.
+  const q = (s: string) => encodeURIComponent(s);
+  const named = await getJson<{ name: string; where: string | null; suggested: boolean }>(c, `/api/branch?repo=${q(e.repo)}&title=${q('Adds the form to the console')}&initiative=demo`);
+  assert.deepEqual([named.name, named.where, named.suggested], ['adds-the-form', null, true]);
+  e.git('branch', 'taken');
+  assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=taken`)).where, 'here');
+  assert.equal((await getJson<{ valid: boolean }>(c, `/api/branch?repo=${q(e.repo)}&name=${q('bad..name')}`)).valid, false);
+
+  // Add and plan, then Start now.
+  const add = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=adds-the-form', '--base=main', '--template=fakepair', '--brief=Build the form.\nWith two lines.', '--title=Adds the form to the console']);
+  assert.equal(add.ok, true, add.output);
+  assert.match(add.output!, /^task demo\.2 added in /);
+  assert.deepEqual({ ...rows<object>(e, "SELECT brief, title, template FROM tasks WHERE id = 'demo.2'")[0] }, { brief: 'Build the form.\nWith two lines.', title: 'Adds the form to the console', template: 'fakepair' });
+  const plan = await action(c, 'plan', ['demo.2', '--template=fakepair']);
+  assert.equal(plan.ok, true, plan.output);
+  assert.match(plan.output!, /Launch plan for demo\.2[\s\S]*Branch adds-the-form in .*: new, made from main[\s\S]*client profile/);
+  const start = await action(c, 'start', ['demo.2']);
+  assert.equal(start.ok, true, start.output);
+  assert.match(start.output!, /demo\.2\.author: started/);
+
+  // Queue another behind it, and edit its brief while it waits.
+  const next = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=next', '--template=fakepair', '--brief=First draft.', '--after=demo.2']);
+  assert.match(next.output!, /task demo\.3 added[\s\S]*demo\.3 is queued after demo\.2/);
+  assert.equal((await action(c, 'plan', ['demo.3', '--template=fakepair'])).ok, true);
+  const edit = await action(c, 'task', ['brief', 'demo.3', '--brief=Second draft.']);
+  assert.equal(edit.ok, true, edit.output);
+  assert.equal(rows<{ brief: string }>(e, "SELECT brief FROM tasks WHERE id = 'demo.3'")[0]!.brief, 'Second draft.');
+  const after = JSON.parse((await http(c, 'GET', '/api/board')).body) as { tasks: { id: string; brief: string | null }[] };
+  assert.equal(after.tasks.find((x) => x.id === 'demo.3')!.brief, 'Second draft.');
+  assert.equal(after.tasks.find((x) => x.id === 'demo.2')!.brief, null, 'a started task\'s brief is not offered for editing');
+  // The started one's brief is the exchange's.
+  const refused = await action(c, 'task', ['brief', 'demo.2', '--brief=Changed.']);
+  assert.equal(refused.ok, false);
+  assert.match(refused.output!, /demo\.2's brief can no longer change: demo\.2\.author has started/);
+  assert.equal((await action(c, 'task', ['title', 'demo.2', 'Lets', 'you', 'start', 'tasks'])).ok, true);
+  assert.equal(rows<{ title: string }>(e, "SELECT title FROM tasks WHERE id = 'demo.2'")[0]!.title, 'Lets you start tasks');
+
+  // Discard: a task no session has worked on goes; a flag the action list does not know is refused before anything runs.
+  await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=throwaway', '--brief=x']);
+  assert.match((await action(c, 'task', ['discard', 'demo.4'])).output!, /demo\.4 discarded/);
+  const bad = await action(c, 'task', ['add', 'demo', '--repo', e.repo]);
+  assert.equal(bad.status, 400);
+  assert.match(bad.error!, /task add takes --repo=, --branch=/);
+});
+
+test('with --client, the new-task form offers only that client\'s initiatives and repositories, and search leaves out another client\'s', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // Under one root: a repository globex uses, one no initiative uses, and one deeper than two levels.
+  const root = join(e.dir, 'work');
+  const theirs = join(root, 'theirs');
+  const free = join(root, 'team', 'free');
+  const deep = join(root, 'a', 'b', 'deep');
+  for (const r of [theirs, free, deep]) execFileSync('git', ['init', '-q', '-b', 'main', r]);
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush', '--repo', theirs);
+  e.cb('pref', 'set', 'repos.roots', root);
+
+  const c = await startConsole(e, 'console', '--client', 'acme');
+  const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { streams: { id: string }[]; clients: { name: string }[]; repos: { path: string }[] };
+  assert.deepEqual(b.streams.map((s) => s.id), ['demo']);
+  assert.deepEqual(b.clients.map((x) => x.name), ['acme']);
+  assert.ok(!JSON.stringify(b).includes('hush') && !JSON.stringify(b).includes('globex'));
+
+  const found = await getJson<{ results: { path: string; known: boolean; initiatives: { id: string; client: string }[] }[]; roots: string[] }>(c, '/api/repos?q=');
+  const paths = found.results.map((r) => r.path);
+  assert.ok(paths.includes(e.repo) && paths.some((p) => p.endsWith('/team/free')), JSON.stringify(paths));
+  assert.ok(!paths.some((p) => p.endsWith('/theirs') || p.endsWith('/deep')), 'another client\'s repository, and one too deep, are left out');
+  assert.deepEqual(found.roots, [root]);
+  assert.deepEqual((await getJson<{ results: { path: string }[] }>(c, '/api/repos?q=fre')).results.map((r) => r.path.split('/').pop()), ['free']);
+  // Without --client, the developer's console finds globex's repository too, with its client.
+  const all = await startConsole(e, 'console');
+  const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=theirs')).results;
+  assert.deepEqual(hit.map((r) => r.initiatives), [[{ id: 'hush', client: 'globex', active: true }]]);
+
+  // Another client's initiative, repository, or client is refused as one that does not exist.
+  const ini = await action(c, 'task', ['add', 'hush', `--repo=${theirs}`, '--branch=x', '--brief=x']);
+  assert.equal(ini.status, 404);
+  assert.equal(ini.error, 'no workstream hush for client acme');
+  const repo = await action(c, 'task', ['add', 'demo', `--repo=${theirs}`, '--branch=x', '--brief=x']);
+  assert.equal(repo.status, 404);
+  assert.match(repo.error!, /^no repository .*theirs for client acme$/);
+  const track = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, `--track=${theirs}`, '--branch=x', '--brief=x']);
+  assert.equal(track.status, 404);
+  assert.equal((await action(c, 'initiative', ['add', 'mine', '--client=globex', '--name=Mine'])).error, 'no client globex for client acme');
+  assert.equal((await http(c, 'GET', `/api/branch?repo=${encodeURIComponent(theirs)}&name=x`)).status, 404);
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id LIKE 'hush.%' OR branch = 'x'").length, 0);
+
+  // A new initiative of this client, in a repository no initiative used.
+  const made = await action(c, 'initiative', ['add', 'tools', '--client=acme', '--name=Tools', `--repo=${free}`]);
+  assert.equal(made.ok, true, made.output);
+  assert.match((await action(c, 'task', ['add', 'tools', '--branch=first', '--brief=Start.'])).output!, /task tools\.1 added in .*free/);
+});
