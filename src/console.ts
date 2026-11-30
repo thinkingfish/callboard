@@ -39,8 +39,11 @@ import { remoteOf } from './derive.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
-import type { Ctx } from './engine.ts';
-import { type ParticipantRow, all, one, q } from './store.ts';
+import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
+import { type Ctx, taskSnapshot } from './engine.ts';
+import { latestConverged } from './core/codediff.ts';
+import { codeDiff } from './codediff.ts';
+import type { Round } from './core/thread.ts';
 
 export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
@@ -665,6 +668,29 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       }
       const use = await branchUseAsync(repo, name);
       sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchTaken(db, repo, name, use), remoteChecked: use.remoteChecked });
+      return;
+    }
+    if (route === 'GET /api/diff') {
+      // The approval dialog's diff: the code change at the commit a PR-body question was asked for.
+      const id = qid(u.searchParams.get('question') ?? undefined);
+      checkScope({ kind: 'question', id });
+      const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id)!;
+      const task = q.task(db, qn.task_id)!;
+      let rounds: Round[] = [];
+      try {
+        rounds = taskSnapshot(c, task).rounds;
+      } catch {
+        /* the thread cannot be read: only a recorded commit can be shown */
+      }
+      // A question asked before Callboard recorded its commit: the task's latest converged commit.
+      const commit = qn.commit_sha ?? latestConverged(rounds)?.commit ?? null;
+      const round = commit ? rounds.filter((r) => r.role === 'reviewer' && r.verdict === 'converged' && r.commit === commit).at(-1)?.n ?? null : null;
+      const head = { ok: true, question: id, task: task.id, repo: task.repo, recorded: qn.commit_sha !== null, round };
+      if (!commit) {
+        sendJson(res, 200, { ...head, commit: null, missing: `The review of ${task.id} has not converged, so there is no reviewed commit to show.` });
+        return;
+      }
+      sendJson(res, 200, { ...head, ...(await codeDiff(task.repo, task.base, commit)), commit });
       return;
     }
     if (route === 'GET /api/screen') {

@@ -465,7 +465,7 @@ test('a opens the dialog; Approve answers "open it", and with your edits sends y
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve'] });
   assert.equal(dialog(p).hidden, true);
 
-  // Approve, edited: the body goes with it; the diff shows the edit.
+  // Approve, edited: the body goes with it; the edits view shows the edit.
   p.run('convos.length = 0; S.focus = 1;');
   p.run("key('a');");
   const [body2] = areas(p);
@@ -473,7 +473,7 @@ test('a opens the dialog; Approve answers "open it", and with your edits sends y
   type(body2!, edited);
   keydown(p, 'Escape', body2!); // leaves the text box, not the dialog
   assert.equal(dialog(p).hidden, false);
-  keydown(p, 'd', dialog(p).children[0]!);
+  keydown(p, 'e', dialog(p).children[0]!);
   const diff = dialog(p).all().find((e) => e.className === 'diff')!;
   assert.equal(diff.hidden, false);
   assert.deepEqual(diff.all().filter((e) => e.className === 'del' || e.className === 'add').map((e) => e.text), ['− The body was a path.', '+ The body was only a path.']);
@@ -559,6 +559,123 @@ test('a failed answer keeps the dialog open with the error', async () => {
   await settle();
   assert.equal(dialog(p).hidden, false);
   assert.match(dialog(p).text, /Q7 was already answered/);
+});
+
+// The code change GET /api/diff returns for Q7: one source file, a lockfile, and a file the cut left out.
+const CHANGE = {
+  ok: true, question: 7, task: 'demo.1', repo: '/r', recorded: true, round: 3, missing: null,
+  commit: 'c0ffee1234567890', base: 'main', baseRefs: ['main'], mergeBase: 'ba5e001234567890', cut: true, command: 'git -C /r diff ba5e00123456 c0ffee123456',
+  files: [
+    { path: 'src/a.ts', from: null, status: 'modified', added: 1, removed: 1, binary: false, generated: false, cut: false,
+      header: ['diff --git a/src/a.ts b/src/a.ts', 'index 1..2 100644', '--- a/src/a.ts', '+++ b/src/a.ts'], lines: ['@@ -1 +1 @@', '-old line', '+new line', ' same'] },
+    { path: 'package-lock.json', from: null, status: 'modified', added: 2, removed: 0, binary: false, generated: true, cut: false,
+      header: ['diff --git a/package-lock.json b/package-lock.json'], lines: ['@@ -1 +1,3 @@', '+{', '+}'] },
+    { path: 'big.txt', from: null, status: 'added', added: 9000, removed: 0, binary: false, generated: false, cut: true, header: [], lines: null },
+  ],
+};
+const answering = (change: unknown) => (url: string) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/diff') ? change : { ok: false }) });
+const views = (p: Page) => {
+  const ed = dialog(p).all().find((e) => e.className === 'editor')!;
+  const pressed = ed.all().filter((e) => e.tagName === 'BUTTON' && e.attrs['aria-pressed'] === 'true').map((e) => e.text);
+  const shown = ed.children.slice(1).filter((e) => !e.hidden).map((e) => e.tagName === 'TEXTAREA' ? 'edit' : e.className);
+  return { pressed, shown };
+};
+
+test('in the approval dialog p, d, and e each show one view, i goes back, and the text, cursor, and draft stay', async () => {
+  const store = memoryStore();
+  const p = withQuestions({ storage: store, fetch: answering(CHANGE) });
+  p.run("key('a');");
+  const [body] = areas(p);
+  const at: number[][] = [];
+  Object.assign(body!, { setSelectionRange: (a: number, b: number) => at.push([a, b]) });
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  // No edits yet: e shows nothing, and its button is hidden.
+  keydown(p, 'e', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(button(p, 'edits')!.hidden, true);
+
+  const edited = `${DOC}\n## Testing\n\nUnsaved line.\n`;
+  type(body!, edited);
+  Object.assign(body!, { selectionStart: 12, selectionEnd: 15 });
+  keydown(p, 'Escape', body!);
+  assert.equal(button(p, 'edits')!.hidden, false);
+
+  // p: the body as edited, rendered; p again: the editor.
+  keydown(p, 'p', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  const preview = dialog(p).all().find((e) => e.className === 'preview')!;
+  assert.deepEqual(preview.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['What', 'Why', 'Testing'], 'the unsaved edit is rendered');
+  keydown(p, 'p', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.deepEqual(at, [[12, 15]], 'the cursor is put back');
+
+  // d: the code change, read once from the console.
+  keydown(p, 'd', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['diff'], shown: ['codediff'] });
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/diff')), ['/api/diff?question=7']);
+  // e from the diff: your edits, not the diff.
+  keydown(p, 'e', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edits'], shown: ['diff'] });
+  keydown(p, 'd', dialog(p).children[0]!);
+  keydown(p, 'i', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(p.fetched.filter((u) => u.startsWith('/api/diff')).length, 1, 'the change is read once per dialog');
+
+  // Nothing was lost on the way: the text and the kept draft.
+  assert.equal(body!.value, edited);
+  assert.equal(JSON.parse(store.data.get('callboard.answer.Q7')!).body, edited);
+  // Undoing your edits while they show goes back to the editor.
+  keydown(p, 'e', dialog(p).children[0]!);
+  button(p, 'undo my edits')!.fire('click');
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  // Undone from the preview: the preview shows the body you would approve.
+  type(body!, edited);
+  keydown(p, 'p', dialog(p).children[0]!);
+  button(p, 'undo my edits')!.fire('click');
+  assert.equal(body!.value, DOC);
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(preview.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['What', 'Why'], 'the preview follows the undo');
+  assert.match(dialog(p).text, /p shows it rendered[\s\S]*d shows the code change it describes[\s\S]*e shows your edits/);
+});
+
+test("the diff view names the commit and its base, lists the files with counts, and collapses lockfiles; a missing commit is said instead", async () => {
+  const p = withQuestions({ fetch: answering(CHANGE) });
+  p.run("key('a');");
+  keydown(p, 'd', dialog(p).children[0]!);
+  await settle();
+  await settle();
+  const view = dialog(p).all().find((e) => e.className === 'codediff')!;
+  assert.match(view.text, /demo\.1 at commit c0ffee1234 \(review converged at round 3\), against main from their merge base ba5e001234/);
+  assert.match(view.text, /3 files changed, \+9003 −1/);
+  assert.match(view.text, /too large to show in full[\s\S]*run: git -C \/r diff ba5e00123456 c0ffee123456/);
+  const files = view.all().filter((e) => e.tagName === 'DETAILS');
+  assert.deepEqual(files.map((f) => f.attrs['open'] !== undefined), [true, false, true], 'the lockfile starts collapsed');
+  const a = files[0]!;
+  assert.deepEqual(a.all().find((e) => e.className === 'diff')!.all().filter((e) => e.className === 'add' || e.className === 'del').map((e) => `${e.className} ${e.text}`), ['del -old line', 'add +new line']);
+  assert.ok(a.all().some((e) => e.className === 'hdr' && e.text === 'diff --git a/src/a.ts b/src/a.ts'), 'the file header');
+  assert.match(files[2]!.text, /Not shown: the change was cut off before this file\. To read all of it, run: git -C \/r diff ba5e00123456 c0ffee123456 -- big\.txt/);
+
+  const gone = withQuestions({ fetch: answering({ ok: true, question: 7, task: 'demo.1', recorded: true, round: 3, commit: 'c0ffee1234567890', missing: 'Commit c0ffee123456 is not in /r, so its change cannot be shown. Its branch may have been deleted.' }) });
+  gone.run("key('a');");
+  keydown(gone, 'd', dialog(gone).children[0]!);
+  await settle();
+  await settle();
+  const said = dialog(gone).all().find((e) => e.className === 'codediff')!;
+  assert.match(said.text, /^Commit c0ffee123456 is not in \/r, so its change cannot be shown/);
+  assert.equal(said.all().filter((e) => e.tagName === 'DETAILS').length, 0);
+});
+
+test("a queued task's brief dialog shows your edits with e, as the approval dialog does", () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: 'Write it.\n' }, BOARD.tasks[1]] })}; openBrief('demo.1');`);
+  const [area] = areas(p);
+  type(area!, 'Write it well.\n');
+  keydown(p, 'Escape', area!);
+  keydown(p, 'e', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edits'], shown: ['diff'] });
+  keydown(p, 'i', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(area!.value, 'Write it well.\n');
 });
 
 test("after you answer, the pane becomes the asker's session until you leave attention or the task moves on", async () => {

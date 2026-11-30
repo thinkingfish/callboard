@@ -153,6 +153,19 @@ table.agents tr.agent:hover td { background: var(--sel); }
 .diff .add { color: var(--go); }
 .diff .del { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(240, 122, 107, 0.4); }
 .diff .gap { color: var(--dim); font-style: italic; }
+.editor .preview { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
+.codediff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 60vh; }
+.codediff .files { margin: 6px 0 10px; }
+.codediff .add, .codediff .del-n { font-variant-numeric: tabular-nums; }
+.codediff .add { color: var(--go); }
+.codediff .del-n { color: var(--bad); }
+.codediff details.file { margin-top: 8px; }
+.codediff details.file > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.codediff .diff { max-height: none; margin-top: 4px; white-space: pre-wrap; }
+.codediff .diff .del { text-decoration: none; }
+.codediff .diff .hdr { color: var(--dim); }
+button.link { font: inherit; background: none; border: 0; padding: 0; color: var(--fg); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-align: left; overflow-wrap: anywhere; }
+button.link:hover, button.link:focus-visible { color: var(--focus); }
 button.small.fx { color: var(--focus); border-color: var(--focus); }
 button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); }
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 16px; z-index: 10; box-sizing: border-box; overflow: auto; }
@@ -676,11 +689,19 @@ const Drafts = {
 // Editor(o) is a multi-line text box for any console form: the answer dialog,
 // the new-task form's brief, a queued task's brief, and next the PR-body
 // editor of the change-brief task.
-//   o: { label, value, original?, rows?, placeholder?, onInput?(value), draft? }
-//   With original, the editor offers a diff of the text against it.
+//   o: { label, value, original?, rows?, placeholder?, onInput?(value), draft?, preview?, views? }
+//   With original, the editor offers an edits view: the text's diff against
+//   the original, offered only once the text differs from it.
+//   With preview, it offers the text rendered as Markdown (MD.render).
+//   views: more views to offer between those two, each { id, label, title,
+//   el, draw?() }: el shows in place of the text box, and draw runs each
+//   time the view is shown.
 //   With draft (a key), the editor keeps its own text in Drafts: it starts
 //   from the draft when there is one, and saves each change.
-// Returns { el, area, value(), set(text), focus(), changed(), diff(on?), dropDraft() }.
+// One view shows at a time, edit (the text box) first; each has a button,
+// pressed while it shows. Leaving the text box and coming back keeps its
+// text, cursor, and scroll position.
+// Returns { el, area, value(), set(text), focus(), changed(), view(), show(id), toggle(id), dropDraft() }.
 // Keys typed in the box are the text's: the page's own keys wait until Esc
 // leaves the box (the box is marked data-edit, which the page's keys skip).
 
@@ -688,14 +709,28 @@ function Editor(o) {
   const area = h('textarea', { rows: String(o.rows || 10), spellcheck: 'true', autocomplete: 'off', 'aria-label': o.label, placeholder: o.placeholder || '', data: { edit: '' } });
   const kept = o.draft ? Drafts.load(o.draft) : null;
   area.value = typeof kept === 'string' ? kept : o.value || '';
-  const view = h('div', { class: 'diff', hidden: true, 'aria-label': `${o.label}: your edits` });
   const has = o.original !== undefined && o.original !== null;
   const note = h('span', { class: 'dim' });
-  let showing = false;
-  const toggle = has ? h('button', { type: 'button', class: 'small fx', 'aria-pressed': 'false', title: 'Show your edits against the original (d)', onclick: () => api.diff() }, 'diff') : null;
   const reset = has ? h('button', { type: 'button', class: 'small', title: 'Put back the original text', onclick: () => { api.set(o.original); if (o.onInput) o.onInput(area.value); } }, 'undo my edits') : null;
+  const editsEl = h('div', { class: 'diff', hidden: true, 'aria-label': `${o.label}: your edits` });
+  const previewEl = h('div', { class: 'preview', hidden: true, 'aria-label': `${o.label}: rendered as Markdown` });
+  const views = [
+    { id: 'edit', label: 'edit', title: 'Edit the text (i)', el: area },
+    o.preview ? { id: 'preview', label: 'preview', title: 'Show the text rendered as Markdown, as GitHub shows it (p)', el: previewEl, draw: () => previewEl.replaceChildren(MD.render(area.value)) } : null,
+    ...(o.views || []),
+    has ? { id: 'edits', label: 'edits', title: 'Show your edits against the original (e)', el: editsEl, draw: drawEdits } : null,
+  ].filter(Boolean);
+  for (const v of views) {
+    v.button = h('button', { type: 'button', class: 'small fx', 'aria-pressed': String(v.id === 'edit'), title: v.title, onclick: () => api.toggle(v.id) }, v.label);
+    if (v.id !== 'edit') v.el.hidden = true;
+  }
+  // The text box's own button only when there is another view to leave it for.
+  if (views.length === 1) views[0].button.hidden = true;
+  let current = 'edit';
+  // Where the cursor was in the text box when another view replaced it.
+  let caret = null;
 
-  function drawDiff() {
+  function drawEdits() {
     const d = lineDiff(o.original, area.value);
     const kids = [];
     // A run of unchanged lines folds to the two lines next to each change.
@@ -717,7 +752,7 @@ function Editor(o) {
         i++;
       }
     }
-    view.replaceChildren(...(kids.length ? kids : [h('div', { class: 'gap' }, 'empty')]));
+    editsEl.replaceChildren(...(kids.length ? kids : [h('div', { class: 'gap' }, 'empty')]));
   }
   function refresh() {
     if (!has) return;
@@ -725,28 +760,49 @@ function Editor(o) {
     note.textContent = same ? 'unchanged' : `your edits: ${diffSummary(o.original, area.value)}`;
     note.className = same ? 'dim' : 'hold';
     reset.hidden = same;
-    if (showing) drawDiff();
+    views.find((v) => v.id === 'edits').button.hidden = same;
+    // Your edits undone while they show: nothing is left to show.
+    if (current === 'edits') { if (same) api.show('edit'); else drawEdits(); }
   }
-  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); refresh(); });
+  /** After the text changes: the view in place of the text box shows the text as it now is. */
+  function changed() {
+    refresh();
+    if (current === 'preview') previewEl.replaceChildren(MD.render(area.value));
+  }
+  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); changed(); });
 
   const api = {
-    el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, toggle), area, view),
+    el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, views.map((v) => v.button)), views.map((v) => v.el)),
     area,
     value: () => area.value,
-    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); refresh(); },
+    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); changed(); },
     /** Forgets the kept draft: after the text was saved where it belongs. */
     dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
-    focus: () => { if (showing) api.diff(false); area.focus(); },
+    /** The text box, with its cursor where you left it. */
+    focus: () => { api.show('edit'); area.focus(); },
     changed: () => has && area.value !== o.original,
-    /** Shows the diff in place of the text box, or the text box again; no argument flips it. */
-    diff: (on) => {
-      if (!has) return;
-      showing = on === undefined ? !showing : !!on;
-      toggle.setAttribute('aria-pressed', String(showing));
-      view.hidden = !showing;
-      area.hidden = showing;
-      if (showing) drawDiff();
+    /** The view showing: edit, preview, edits, or one of o.views. */
+    view: () => current,
+    /** Shows a view in place of the others; false when the editor has no such view, or your edits when there are none. */
+    show: (id) => {
+      const v = views.find((x) => x.id === id);
+      if (!v || (id === 'edits' && !api.changed())) return false;
+      if (current === 'edit' && id !== 'edit') caret = { start: area.selectionStart, end: area.selectionEnd, top: area.scrollTop };
+      current = id;
+      for (const x of views) {
+        x.el.hidden = x.id !== id;
+        x.button.setAttribute('aria-pressed', String(x.id === id));
+      }
+      if (v.draw) v.draw();
+      if (id === 'edit' && caret) {
+        area.setSelectionRange(caret.start, caret.end);
+        area.scrollTop = caret.top;
+        caret = null;
+      }
+      return true;
     },
+    /** Shows a view, or the text box again when that view is showing. */
+    toggle: (id) => api.show(current === id ? 'edit' : id),
   };
   refresh();
   return api;
@@ -2027,6 +2083,66 @@ function showDialog(d) {
   DLG = d;
 }
 
+/**
+ * The approval dialog's diff view: the code change the PR body describes,
+ * from GET /api/diff, asked for the first time it shows. A file list with
+ * line counts, then each file's diff under its header, which collapses;
+ * lockfiles and generated files start collapsed.
+ */
+function codeDiffView(qn) {
+  const el = h('div', { class: 'codediff', hidden: true, 'aria-label': 'The code change' });
+  let asked = false;
+  const draw = async () => {
+    if (asked) return;
+    asked = true;
+    el.replaceChildren(h('div', { class: 'dim' }, 'Reading the change from git…'));
+    const r = await getJson(`/api/diff?question=${qn.id}`);
+    if (!r || !r.ok) {
+      // Asked again the next time the view shows.
+      asked = false;
+      el.replaceChildren(h('div', { class: 'bad' }, `The change could not be read: ${(r && r.error) || 'no answer from the console'}. Press d twice to try again.`));
+      return;
+    }
+    el.replaceChildren(...codeDiffBody(r));
+  };
+  return { id: 'diff', label: 'diff', title: 'Show the code change this body describes (d)', el, draw };
+}
+
+const shortSha = (sha) => String(sha || '').slice(0, 10);
+const lineCounts = (f) => (f.binary ? [h('span', { class: 'dim' }, 'binary')] : [h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del-n' }, `−${f.removed}`)]);
+
+function codeDiffBody(r) {
+  const at = r.round ? ` (review converged at round ${r.round})` : '';
+  const which = r.recorded ? '' : ' This question was asked before Callboard recorded which commit a PR body is for, so this is the task\'s latest converged commit.';
+  if (r.missing) return [h('div', { class: 'hold' }, r.missing), r.commit ? h('div', { class: 'detail' }, `The body is for commit ${shortSha(r.commit)}${at}.${which}`) : ''];
+  const files = r.files || [];
+  const added = files.reduce((n, f) => n + (f.added || 0), 0);
+  const removed = files.reduce((n, f) => n + (f.removed || 0), 0);
+  const head = [
+    h('div', { class: 'detail' }, `${r.task} at commit ${shortSha(r.commit)}${at}, against ${r.base} from their merge base ${shortSha(r.mergeBase)}.${which}`),
+  ];
+  if (!files.length) return [...head, h('div', { class: 'dim' }, `No change: ${r.base} already holds everything in this commit.`)];
+  head.push(h('div', { class: 'summary' }, `${files.length} file${files.length === 1 ? '' : 's'} changed, `, h('span', { class: 'add' }, `+${added}`), ' ', h('span', { class: 'del-n' }, `−${removed}`)));
+  if (r.cut) head.push(h('div', { class: 'hold' }, `This change is too large to show in full, so it is cut off below. To read all of it, run: ${r.command}`));
+  const blocks = files.map((f) => {
+    const name = f.from ? `${f.from} → ${f.path}` : f.path;
+    const kind = f.status === 'modified' ? '' : ` (${f.status})`;
+    const tag = f.generated ? ' · lockfile or generated: collapsed' : '';
+    const lines = [
+      ...f.header.map((l) => h('div', { class: 'hdr' }, l)),
+      ...(f.lines || []).map((l) => h('div', { class: l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.startsWith('@@') || l.startsWith('\\') ? 'hdr' : '' }, l)),
+    ];
+    const shown = (f.lines || []).length;
+    if (f.binary && f.lines) lines.push(h('div', { class: 'gap' }, 'A binary file: no lines to show.'));
+    else if (f.cut) lines.push(h('div', { class: 'hold' }, `${shown ? 'Cut off here' : 'Not shown: the change was cut off before this file'}. To read all of it, run: ${r.command} -- ${f.path}`));
+    return h('details', { class: 'file', ...(f.generated ? {} : { open: true }) }, h('summary', null, name, kind, ' ', lineCounts(f), h('span', { class: 'dim' }, tag)), h('div', { class: 'diff' }, lines));
+  });
+  const list = h('div', { class: 'files' }, files.map((f, i) => h('div', null,
+    lineCounts(f), ' ', h('button', { type: 'button', class: 'link', title: 'Open this file\'s diff', onclick: () => { blocks[i].open = true; if (blocks[i].scrollIntoView) blocks[i].scrollIntoView({ block: 'start' }); } }, f.from ? `${f.from} → ${f.path}` : f.path),
+    f.status === 'modified' ? '' : h('span', { class: 'dim' }, ` ${f.status}`))));
+  return [...head, list, ...blocks];
+}
+
 function openDialog(item) {
   const qn = item.question;
   const doc = qn.kind === 'pr-body' && qn.doc ? qn.doc : null;
@@ -2035,7 +2151,7 @@ function openDialog(item) {
   const who = asker ? asker.agent : 'the asker';
   const draft = loadDraft(qn.id) || {};
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
-  const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep }) : null;
+  const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep, preview: true, views: [codeDiffView(qn)] }) : null;
   const comment = Editor({
     label: doc ? 'Comment' : 'Your answer', value: draft.comment || '', rows: doc ? 4 : 8, onInput: () => { keep(); sync(); },
     placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
@@ -2057,12 +2173,15 @@ function openDialog(item) {
       ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : `Send answer types your answer into ${who}'s session.`,
-    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. In the dialog: i edits ${doc ? 'the body' : 'your answer'}, c ${doc ? 'the comment' : 'too'}${doc ? ', d shows your edits' : ''}.`,
+    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. In the dialog: ` +
+      (doc ? 'i edits the body, p shows it rendered as GitHub shows it, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes back to the body.' : 'i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
   showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
-    if (e.key === 'd' && body) { e.preventDefault(); body.diff(); return true; }
+    if (e.key === 'p' && body) { e.preventDefault(); body.toggle('preview'); return true; }
+    if (e.key === 'd' && body) { e.preventDefault(); body.toggle('diff'); return true; }
+    if (e.key === 'e' && body) { e.preventDefault(); body.toggle('edits'); return true; }
     return false;
   } });
   sync();
@@ -2475,10 +2594,10 @@ function openBrief(id) {
     h('h2', null, `${id} · edit the brief`), h('div', { class: 'v' }, t.title),
     ed.el, err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i edits, d shows your edits.`));
+    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i edits, e shows your edits once you have made some, and e again goes back to the text.`));
   const d = { kind: 'brief', el, keep: () => {}, busy: false, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
-    if (e.key === 'd') { e.preventDefault(); ed.diff(); return true; }
+    if (e.key === 'e') { e.preventDefault(); ed.toggle('edits'); return true; }
     return false;
   } };
   save.addEventListener('click', async () => {
