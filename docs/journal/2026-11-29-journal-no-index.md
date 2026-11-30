@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [24]
 ---
 
 # Drop the journal's index table, and list entries with `callboard journal`
