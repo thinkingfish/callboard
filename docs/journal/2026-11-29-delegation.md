@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -125,9 +125,14 @@ Decisions made in the work, against the brief's text:
 
 ## Outcome
 
-Open. Implemented on branch `delegation`; not yet reviewed. `npm run
-check` passes (measured 2026-11-29 at round 2: 88 unit tests, 77 end-to-end tests,
-and the leftovers check). The new tests are `test/e2e-delegation.test.ts`
+Shipped on branch `delegation`: delegations (`delegate add|rm|list`),
+`--as` and the lane rule for launched sessions, `note` and `typing`, the
+Delegated section in `attention`, `status`, the console, and
+notify-command, in `src/delegate.ts` and its callers. Agent review
+converged at round 3 on 2c0756d, after one finding (a cleanup finding's
+first-found time, decision 5). `npm run check` passes (measured
+2026-11-29 at round 2: 88 unit tests, 77 end-to-end tests, and the
+leftovers check). The new tests are `test/e2e-delegation.test.ts`
 (the brief's criteria: covered items move to Delegated and are not
 counted, the author's question counts, a stale item returns, never-delegable
 actions are refused, an uncovered `--as` is refused, `--client` scoping,
