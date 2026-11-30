@@ -150,13 +150,18 @@ export function devAct(w: World, a: DevAct): void {
       return;
     case 'close': {
       const r = w.dev(['close', w.taskId]);
-      // Refused because a session is not ready to exit: the developer looks, and a session idle at its
-      // prompt is closed with --force, as the refusal suggests.
+      if (r.code === 0 || !/is not ready to exit/.test(r.out)) return;
+      // Refused because a session is not ready to exit. A session that just finished may not be read
+      // as idle until the next pass, so the developer tries again later; only a session still idle at
+      // its prompt after refusals with passes between them is closed with --force, as the refusal suggests.
       const idle = (['author', 'reviewer'] as Role[]).every((who) => {
         const a = w.actorOf(who);
         return !a?.alive || (!a.busy && !a.input && !a.dialog);
       });
-      if (r.code !== 0 && /is not ready to exit/.test(r.out) && idle) {
+      const passes = w.passes;
+      if (!idle) w.closeRefused = [];
+      else if (w.closeRefused.at(-1) !== passes) w.closeRefused.push(passes);
+      if (w.closeRefused.length >= 3) {
         w.count('close-forced');
         w.dev(['close', w.taskId, '--force']);
       }

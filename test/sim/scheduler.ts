@@ -220,6 +220,10 @@ export class World implements RuntimeHost, ActorHost {
   readonly drafts = new Set<string>();
   typedCount = 0;
   judged = 0;
+  /** Watcher passes so far. */
+  passes = 0;
+  /** The pass counts at which the developer's close was refused while every session looked idle. */
+  closeRefused: number[] = [];
   predictionChecked = '';
   private n = 0;
   /** Where Callboard last read the spool: the start of the current pass or developer command. */
@@ -480,6 +484,7 @@ export class World implements RuntimeHost, ActorHost {
         const waiting = this.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
         const rounds = waiting.length ? this.thread().length : 0;
         tick(this.ctx);
+        this.passes++;
         for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
         return;
       }
