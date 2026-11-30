@@ -255,8 +255,10 @@ showed "the author is working" with no session running.
   added before this change with no participants read as queued; nothing
   is migrated.
 - **Planned.** A task whose roles are planned and none has started: no
-  participant is past `planned`, and none ever had a launch (a reopened
-  task's roles are planned again, but it has started). `predict()`
+  participant is past `planned`, none ever had a launch (a reopened
+  task's roles are planned again, but it has started), and none has a
+  launch waiting for memory (the developer started it; the gate holds
+  it). `predict()`
   returns `planned`; status shows "planned, not started" with
   `callboard start <task>`, and each session says "planned, not
   started". `predict()` stays pure: the caller passes `started`.
@@ -910,7 +912,10 @@ all idle first, and tmpfs), and what the developer can do, with commands:
 close a task that is done, raise the threshold
 (`callboard pref set resources.min-available <smaller size>`), or start it
 now (`callboard start <task> --role <role> --force`). `status` shows the
-same on the participant's line. The session limit counts participants
+same on the participant's line. A task with a waiting launch has
+started: it is not "planned, not started", and a task queued `--after`
+another is not listed as `[ready]` once its launch waits, so the two
+items never appear together. The session limit counts participants
 that are launching, running, unconfirmed, or ambiguous.
 
 **Starting by itself.** Each pass calls `startWaiting`, which judges the

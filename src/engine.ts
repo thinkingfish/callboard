@@ -608,11 +608,13 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
 
 /**
  * Whether any session has started for the task: one of its participants is
- * past planned, or a launch was ever requested for one (a reopened task's
- * roles are planned again, but it has started before).
+ * past planned, a launch was ever requested for one (a reopened task's roles
+ * are planned again, but it has started before), or one's launch waits for
+ * memory (the developer started it; the gate holds it, so it is not queued).
  */
 export function hasStarted(db: DB, parts: ParticipantRow[]): boolean {
-  return parts.some((p) => p.status !== 'planned' || !!q.latestLaunch(db, p.id));
+  return parts.some((p) => p.status !== 'planned' || !!q.latestLaunch(db, p.id)
+    || !!one(db, 'SELECT 1 AS x FROM launch_waits WHERE participant_id = ?', p.id));
 }
 
 export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean } {

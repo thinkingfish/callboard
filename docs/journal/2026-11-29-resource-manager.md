@@ -221,6 +221,21 @@ Three findings, all fixed:
    `test/runner.test.ts` covers it: against the old runner it fails with
    "the test process was stopped" (checked by the author).
 
+### Rebase onto queued and planned tasks (#14)
+
+#14 merged first. It made a task with planned roles and no started
+session `planned`, and a planned task queued `--after` another `[ready]`
+once that task closes. A launch the gate holds leaves its participant
+`planned` with no launch row, so it read as "planned, not started" and
+would have raised `[ready]` beside `[waiting: memory]`. A waiting launch
+now counts as started (`hasStarted`), and the session's line says what it
+waits for. `start` keeps #14's note about open tasks waited for, also
+when the launch is held. Two tests cover it, through the CLI and in the
+console's view model; both fail without the change. The unit test found
+that code under test in the test process read the author's
+`CALLBOARD_PARTICIPANT` and scoped the view to the author's client;
+`test/helpers.ts` now removes Callboard's identity variables on import.
+
 ## Outcome
 
 Shipped on branch `resource-manager`: memory measured from `/proc`

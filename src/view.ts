@@ -60,6 +60,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
   }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
+  const w = waitOf(db, part.id);
+  if (w) return `waiting to start: ${w.reason}`;
   if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {

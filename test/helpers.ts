@@ -10,6 +10,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export const ROOT = resolve(import.meta.dirname, '..');
+
+/**
+ * The identity of a session Callboard launched (an agent running these
+ * tests). Code under test that runs in the test process reads it too, and an
+ * agent's views are scoped to its own client, so it goes: the suite behaves
+ * the same from an agent session as from the developer's shell.
+ */
+export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
+for (const k of IDENTITY) delete process.env[k];
 const BIN = join(ROOT, 'bin', 'callboard');
 
 export interface Env {
@@ -142,7 +151,7 @@ export function setup(t: Cleanup): Env {
   delete env['CALLBOARD_TEST_TMP'];
   // A session Callboard launched (an author running these tests) exports its
   // own identity; the sessions under test must not inherit it.
-  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
+  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete env[k];
   const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
   // Run from the primary checkout, as the developer would, unless told
   // otherwise; a signal resolves its revision in the directory it is run from.
