@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [29]
 ---
 
 # Decide a handoff's arrival by events, not by elapsed time
