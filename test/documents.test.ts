@@ -166,7 +166,7 @@ test("the author's briefing points to the prompts after convergence; the answer 
   assert.match(a, /^\[callboard handoff H9\]\n/);
   assert.match(a, /open the PR with the text of \/h\/v2-developer\.md exactly, without changes/);
   assert.match(a, /--body-file \/h\/v2-developer\.md/);
-  assert.match(a, /name no client the work is for/);
+  assert.match(a, /name no client the work is for that you saw in your brief, your task, or the review thread/);
   assert.match(answerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'a' }), /Continue the work that was waiting on this answer\.$/);
 });
 

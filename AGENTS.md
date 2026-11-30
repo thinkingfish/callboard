@@ -84,6 +84,10 @@ text. Change it here, not in a harness-specific copy.
   discussed but not yet scheduled, the tasks queued from each, and an
   agent's proposals; `src/core/ideas.ts` holds the pure rules for showing
   them (shown status, progress, blocker text, the list's order).
+- `src/speakers.ts` holds who talks to a session: who gave its last
+  prompt (Callboard, a delegate, or the developer), `callboard say`, and
+  whether a session stopped on its turn without a signal (attention's
+  `[stopped]` item).
 - `src/agents.ts` holds the agents view's data: what the watcher reads
   from sessions' transcripts and rollouts, the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
