@@ -394,7 +394,7 @@ CREATE TABLE IF NOT EXISTS cleanup_findings (
   size     INTEGER,                 -- bytes: resident memory of a session, disk use of a path
   detail   TEXT NOT NULL,
   client   TEXT,                    -- the client it belongs to, when Callboard knows; NULL otherwise
-  found_at TEXT NOT NULL
+  found_at TEXT NOT NULL             -- first found; kept by every sweep that still finds it
 );
 
 -- Docs tasks (a template with docs set). A repository the task reads but

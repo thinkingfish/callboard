@@ -116,11 +116,17 @@ Decisions made in the work, against the brief's text:
    covered.
 4. **Stale is counted from the newest of** the delegate's latest note on
    the task, the item's own time, and the delegation's time.
+5. **A cleanup finding keeps its first-found time.** Review round 1
+   found that the sweep rewrote every finding's `found_at` every five
+   minutes, so a delegated temp-directory item never went stale. The
+   sweep now keeps `found_at` for a key it finds again
+   (`test/delegate.test.ts` runs the sweep twice; the test fails on the
+   old sweep).
 
 ## Outcome
 
 Open. Implemented on branch `delegation`; not yet reviewed. `npm run
-check` passes (measured 2026-11-29: 87 unit tests, 77 end-to-end tests,
+check` passes (measured 2026-11-29 at round 2: 88 unit tests, 77 end-to-end tests,
 and the leftovers check). The new tests are `test/e2e-delegation.test.ts`
 (the brief's criteria: covered items move to Delegated and are not
 counted, the author's question counts, a stale item returns, never-delegable

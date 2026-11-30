@@ -3,6 +3,7 @@
 // began. Any other hold stays the developer's, even with a delegation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
@@ -10,13 +11,14 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { AttentionItem } from '../src/view.ts';
 import { checkDelegated, holdCausedBy, isYours, markDelegated, neverDelegated } from '../src/delegate.ts';
+import { resourceItems, sweep } from '../src/gate.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** A task whose author session (launch 1) was typed into `heldAgo` ms ago, with an own-holds delegation for claude-lead. */
-function world(tc: Cleanup, heldAgo = 1 * MIN): { c: Ctx; db: DB; since: number } {
+function world(tc: Cleanup, heldAgo = 1 * MIN): { c: Ctx; db: DB; since: number; home: string } {
   const home = tempDir(tc);
   const db = openDb(join(home, 'callboard.db'));
   const t = '2026-01-01T00:00:00.000Z';
@@ -30,7 +32,7 @@ function world(tc: Cleanup, heldAgo = 1 * MIN): { c: Ctx; db: DB; since: number 
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('hook-1', ?, 1, 'demo.1.author', 'claude', 'UserPromptSubmit', '{}')", iso(since));
   run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', 'own-holds', 'initiative', 'demo', 'acme', ?)", t);
   const adapter = { attachCommand: (ref: string) => `tmux attach -t '=${ref}'` } as unknown as TmuxAdapter;
-  return { c: { db, adapter, out: () => {} }, db, since };
+  return { c: { db, adapter, out: () => {} }, db, since, home };
 }
 
 const claim = (db: DB, at: number, agent = 'claude-lead') =>
@@ -94,4 +96,45 @@ test('the never-delegated commands', () => {
     assert.ok(neverDelegated(argv), argv.join(' '));
   }
   for (const argv of [['pref', 'show'], ['delegate', 'list'], ['ack', 't'], ['close', 't'], ['release', 'p']]) assert.equal(neverDelegated(argv), null, argv.join(' '));
+});
+
+test('a delegated cleanup item goes stale though every sweep finds it again', (t) => {
+  const { c, db, home } = world(t);
+  // The ended session's temp files, in a temp root of this test's own, listed from one byte up.
+  const tmp = join(home, 'tmp');
+  const dir = join(tmp, 'session-temp');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'f'), 'x'.repeat(4096));
+  const was = { TMPDIR: process.env['TMPDIR'], CALLBOARD_TEST_TMP: process.env['CALLBOARD_TEST_TMP'] };
+  process.env['TMPDIR'] = tmp;
+  process.env['CALLBOARD_TEST_TMP'] = tmp;
+  t.after(() => {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  run(db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.author'");
+  run(db, 'UPDATE launches SET temp_dir = ? WHERE id = 1', dir);
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('global', '', 'resources.cleanup-size', '1B', ?)", iso(Date.now()));
+  run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', 'cleanup', 'client', 'acme', 'acme', ?)", iso(Date.now() - 2 * 60 * MIN));
+  (c.adapter as unknown as { sessions: () => Map<string, unknown> }).sessions = () => new Map();
+
+  const item = () => {
+    const items = resourceItems(c).filter((i) => i.key === `cleanup:temp:${dir}`);
+    assert.equal(items.length, 1, JSON.stringify(resourceItems(c)));
+    markDelegated(db, items);
+    return items[0]!;
+  };
+  sweep(c, true);
+  assert.equal(item().delegated?.stale, false, 'just found: the delegate has time');
+  // An hour passes with no status update; the watcher sweeps again meanwhile.
+  const first = iso(Date.now() - 60 * MIN);
+  run(db, 'UPDATE cleanup_findings SET found_at = ?', first);
+  sweep(c, true);
+  const later = item();
+  assert.equal(later.at, first, 'the sweep keeps when the finding was first found');
+  assert.equal(later.delegated?.stale, true, 'a sweep is not a status update');
+  assert.ok(later.delegated!.quietMin >= 59);
+  assert.ok(isYours(later));
 });

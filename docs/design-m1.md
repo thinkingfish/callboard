@@ -827,7 +827,9 @@ The delegate posts that status with
 An item with no update for `delegate-stale` minutes (default 30;
 `callboard config set delegate-stale <minutes>`), counted from the
 latest note, the item, or the delegation, whichever is newest, is the
-developer's again. It is listed among the developer's items as
+developer's again. A `[cleanup]` finding's time is when the sweep first
+found it: each sweep keeps that time for a finding it finds again, so a
+sweep never counts as a delegate's update. It is listed among the developer's items as
 `delegated to claude-lead, no update for 45 min`. notify-command pushes
 a delegated item only once it is the developer's again. The console
 counts only the developer's items in "N need you", and shows "N
