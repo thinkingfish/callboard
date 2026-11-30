@@ -23,6 +23,8 @@ import { startWaiting } from './launch.ts';
 import { recordPass, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
+import { docsReturnText } from './core/docs.ts';
 
 export interface Ctx {
   db: DB;
@@ -132,6 +134,8 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
   const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
   if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+  // A skill the session invoked: the proof a docs task's skills check reads.
+  if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
 }
 
 /**
@@ -264,6 +268,9 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   );
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   c.out(`submission S${r.lastId} recorded for ${task.id}${warning ? ` (${warning})` : ''}`);
+  // The tracked worktrees are read-only: a session that changed one is listed as [docs-scope].
+  const scope = checkScope(c.db, task, `S${r.lastId}`);
+  if (scope && !scope.ok) c.out(`S${r.lastId}: a tracked worktree was changed; listed as [docs-scope]`);
 }
 
 function gitOut(cwd: string, args: string[]): string | null {
@@ -623,7 +630,7 @@ function assigned(p: ParticipantRow | undefined): Assigned | null {
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t) };
 }
 
 /**
@@ -708,8 +715,12 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
     'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
     .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before }));
+  // Only a template that carries docs checks or skills can hold a convergence.
+  const tpl = templateOfTask(c.db, task);
+  const docs = tpl?.docs || tpl?.skills ? docsBlocks(c.db, task, rounds, submissions) : [];
   const prediction = predict({
     rounds,
+    docs,
     author: assigned(parts.find((p) => p.role === 'author')),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
@@ -750,6 +761,13 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const pc = partCtx(target);
   if (p.kind === 'findings') {
     return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+  }
+  if (p.kind === 'docs-return') {
+    const blocks = p.docs ?? [];
+    const kind = blocks.some((b) => b.kind === 'text-only') ? 'text-only' : 'skills';
+    const detail = blocks.map((b) => b.detail).join('\n');
+    const note = blocks.map((b) => b.note).filter(Boolean).join('; ') || null;
+    return `${P.handoffNonce(id)}\n${docsReturnText({ kind, detail, note }, target.role, { taskId: task.id, branch: task.branch }, target.agent_name)}`;
   }
   const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
@@ -954,6 +972,9 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   const snap = taskSnapshot(c, task);
   recordRounds(c, task, snap.rounds);
+  // A docs task's checks run here, in the pass, so the views find them cached.
+  if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
+  if (snap.prediction.next === 'converged') recordChecked(c.db, task, snap.prediction.round.n);
   reconcileSending(c, task, snap.rounds);
   trackProgress(c, task, snap.rounds);
   recordPrediction(c, task, snap.prediction, snap.rounds.length);

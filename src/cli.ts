@@ -31,6 +31,8 @@ import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
 import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
+import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
+import { parseTrack, skillOfTool } from './core/docs.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -52,15 +54,23 @@ Setup
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
   task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
+           [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]...
                                         a new task is queued until you plan and start it. --after: it waits for
-                                        TASK; attention lists it as [ready] once TASK closes or merges
+                                        TASK; attention lists it as [ready] once TASK closes or merges.
+                                        --template: the template plan uses unless you name another.
+                                        --track: a repository the task reads and never changes (another
+                                        repository, or this one), pinned at REV or its default branch's tip
+                                        when first planned; PATHS (comma-separated) are what the docs describe.
+                                        --reader: one reader and their goal; a docs task needs at least one
   task after <task> <other>             make a task wait for another
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
                                         a pair template: an author and a reviewer exchange review rounds
   template set <name> --worker H [--worker-model M] [--worker-permission P]
                                         a solo template: one worker does a chore, with no review
-  template list                         every template with its roles (built in: pair, solo)
+  template list                         every template with its roles (built in: pair, solo, docs)
+                                        docs: Codex writes, Claude edits (shown as the editor), with the
+                                        writing and diagram skills and the text-only check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
@@ -108,6 +118,10 @@ Decisions
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
+  verdict <task> text-only|skills accept|return [--note TEXT]
+                                        a docs task's [text-only] code changes or [skills] misses: accept them
+                                        (recorded; they stop holding the editor's convergence), or, once the
+                                        editor converges, send them back to be fixed
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>... | ack --all [--client C] [--initiative I]
                                         you have seen that the task converged or finished; clears its
@@ -141,6 +155,10 @@ Views
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
   report show <task>                    the report a solo task's worker signalled done with
+  docs readers <task> --reader TEXT...  who a docs task is for and what each wants to do; replaces the list
+  docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
+  docs helped <task> yes|partly|no [--note TEXT]
+                                        your read of a converged docs task: did it help the readers it names?
   shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
   shadow review [task] [--client C] [--all] [--next]
                                         judge unmarked predictions one at a time, [y/n/s/q],
@@ -482,6 +500,8 @@ function hookCommand(argv: string[]): void {
       session_id: session ?? null,
       transcript_path: payload['transcript_path'] ?? null,
       notification_type: payload['notification_type'] ?? null,
+      // A skills-mcp tool or the Skill tool: only the skill's name leaves the hook.
+      skill: event === 'PostToolUse' ? skillOfTool(String(payload['tool_name'] ?? ''), payload['tool_input']) : null,
       // Judged per prompt: a Codex turn can carry a Callboard prompt and a
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
@@ -987,22 +1007,55 @@ function main(argv: string[]): void {
         return;
       }
       if (sub !== 'add' || !ini || !q.initiative(db, ini)) die('usage: task add <initiative> --repo PATH --branch B | task after <task> <other>');
-      const a = args(rest.slice(2), { repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' }, after: { type: 'string', multiple: true } });
+      const a = args(rest.slice(2), {
+        repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
+        after: { type: 'string', multiple: true }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
+      });
       if (!a.values.repo || !a.values.branch) die('task add needs --repo and --branch');
       for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
+      let tpl: Template | null = null;
+      if (a.values.template !== undefined) {
+        try {
+          tpl = getTemplate(db, a.values.template);
+        } catch (e) {
+          die((e as Error).message);
+        }
+      }
+      // A tracked repository is read, never changed: each is pinned when the task is first planned.
+      const tracks = (a.values.track ?? []).map((spec) => {
+        let t: ReturnType<typeof parseTrack>;
+        try {
+          t = parseTrack(spec);
+        } catch (e) {
+          die((e as Error).message);
+        }
+        let root: string;
+        try {
+          root = repoRoot(resolve(expandHome(t.repo)));
+        } catch {
+          die(`--track ${spec}: ${t.repo} is not a git repository`);
+        }
+        return { ...t, repo: root };
+      });
+      const readers = (a.values.reader ?? []).map((r) => r.trim()).filter(Boolean);
       const repo = repoRoot(resolve(a.values.repo));
       const n = (one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ?', ini)?.n ?? 0) + 1;
       const id = `${ini}.${n}`;
       const brief = a.values['brief-file'] ? readFileSync(a.values['brief-file'], 'utf8') : (a.values.brief ?? '');
       tx(db, () => {
-        run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, ini, repo, a.values.branch!, a.values.base ?? 'main', a.values.title ?? '', a.values.origin ?? '', brief, now());
+        run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, ini, repo, a.values.branch!, a.values.base ?? 'main', a.values.title ?? '', a.values.origin ?? '', brief, now(), a.values.template ?? null);
         run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
         for (const x of a.values.after ?? []) addAfter(db, id, x);
+        addTracked(db, id, tracks);
+        setReaders(db, id, readers);
       });
       const v = bridgeVersion(repo);
       // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
       say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+      if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
+      for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
+      if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
       const after = afterOf(db, id);
       say(after.length
         ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
@@ -1330,9 +1383,23 @@ function main(argv: string[]): void {
       return;
     }
     case 'verdict': {
+      if (rest[1] === 'text-only' || rest[1] === 'skills') {
+        const a = args(rest, { note: { type: 'string' } });
+        const [task, kind, decision, ...extra] = a.positionals;
+        const t = q.task(db, task ?? '');
+        if (!t || (decision !== 'accept' && decision !== 'return') || extra.length) die('usage: verdict <task> text-only|skills accept|return [--note TEXT]');
+        if (t.closed_at) die(`${t.id} is closed (${t.outcome}); reopen it first: callboard reopen ${t.id}`);
+        try {
+          const snap = taskSnapshot(c, t);
+          for (const l of decideDocs(db, t, kind as 'text-only' | 'skills', decision, a.values.note?.trim() || null, snap)) say(l);
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       const [task, n, v] = rest;
       const t = q.task(db, task ?? '');
-      if (!task || !t || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings');
+      if (!task || !t || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> text-only|skills accept|return [--note TEXT]');
       // A round that carries its own verdict ignores yours: say so rather than record it.
       let own: { verdict: string; agent: string; written: string } | null = null;
       try {
@@ -1553,6 +1620,37 @@ function main(argv: string[]): void {
     case 'attention': {
       const a = args(rest, { client: { type: 'string' } });
       say(attentionText(c, a.values.client));
+      return;
+    }
+    case 'docs': {
+      const [sub, id] = rest;
+      const t = q.task(db, id ?? '');
+      if (!sub || !['readers', 'show', 'helped'].includes(sub) || !id) die('usage: docs readers <task> --reader TEXT... | docs show <task> [--full] | docs helped <task> yes|partly|no [--note TEXT]');
+      if (!t) die(`no task ${id}`);
+      if (sub === 'readers') {
+        if (process.env['CALLBOARD_PARTICIPANT']) die("a docs task's readers are the developer's call; a session Callboard launched cannot change them");
+        const a = args(rest.slice(2), { reader: { type: 'string', multiple: true } });
+        const readers = (a.values.reader ?? []).map((r) => r.trim()).filter(Boolean);
+        if (!readers.length || a.positionals.length) die('usage: docs readers <task> --reader "<reader and goal>"... (each --reader is one reader and what they want to do)');
+        setReaders(db, t.id, readers);
+        logEvent(db, 'readers', `readers set: ${readers.join('; ')}`, { task: t.id });
+        say(`${t.id} is written for ${readers.length} reader${readers.length === 1 ? '' : 's'}:`);
+        for (const r of readers) say(`  - ${r}`);
+        say(isDocsTask(db, t) ? 'A session started from now on gets them in its briefing.' : `${t.id} is not planned from a docs template, so its sessions do not use them; plan it with --template docs`);
+        return;
+      }
+      if (sub === 'show') {
+        const a = args(rest.slice(2), { full: { type: 'boolean' } });
+        for (const l of docsShow(db, t, !!a.values.full)) say(l);
+        return;
+      }
+      const a = args(rest.slice(2), { note: { type: 'string' } });
+      const helped = a.positionals[0];
+      if ((helped !== 'yes' && helped !== 'partly' && helped !== 'no') || a.positionals.length > 1) die('usage: docs helped <task> yes|partly|no [--note TEXT]');
+      if (!isDocsTask(db, t)) die(`${t.id} is not a docs task`);
+      const round = lastChecked(db, t.id);
+      if (round === null) die(`${t.id} has not converged yet; read it once the editor converges`);
+      say(recordRead(db, t, round, helped, a.values.note?.trim() || null));
       return;
     }
     case 'report': {

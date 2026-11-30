@@ -13,6 +13,8 @@ import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionR
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
+import { short } from './core/docs.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -66,11 +68,14 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
+    if (p.kind === 'docs-return') return 'fixing what you sent back';
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
   }
+  const task = q.task(db, part.task_id);
+  const other = task ? labelOf(db, task, part.role === 'reviewer' ? 'author' : 'reviewer') : part.role === 'reviewer' ? 'author' : 'reviewer';
   return part.role === 'reviewer'
-    ? (p.next === 'author' && !p.trigger ? 'waiting for the author to submit' : "waiting for the author's reply")
-    : 'waiting for the reviewer';
+    ? (p.next === 'author' && !p.trigger ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
+    : `waiting for the ${other}`;
 }
 
 /** " · L<id> <status> (<cause>)" for a participant's latest launch, or ''. */
@@ -115,9 +120,10 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         if (!opts.all) continue;
         out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
+        if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
         for (const part of q.participantsOf(c.db, t.id)) {
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
-          out.push(`    ${part.role.padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
+          out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
         }
         continue;
       }
@@ -142,11 +148,12 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         if (!waits) out.push('    (no participants assigned)');
       } else {
         for (const role of snap.solo ? (['worker'] as const) : (['author', 'reviewer'] as const)) {
-          if (!snap.parts.some((p) => p.role === role)) out.push(`    ${role.padEnd(8)} (none: callboard plan ${t.id} --role ${role}, or callboard assign)`);
+          if (!snap.parts.some((p) => p.role === role)) out.push(`    ${labelOf(c.db, t, role).padEnd(8)} (none: callboard plan ${t.id} --role ${role}, or callboard assign)`);
         }
       }
+      out.push(...docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null));
       for (const part of snap.parts) {
-        out.push(`    ${part.role.padEnd(8)} ${sessionLine(c.db, part)}`);
+        out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${sessionLine(c.db, part)}`);
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
@@ -288,10 +295,15 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const input = [questions && plural(questions, 'question'), verdicts && plural(verdicts, 'verdict'), relays && plural(relays, 'relay')].filter(Boolean);
   const yours = input.length ? `your input: ${input.join(', ')}` : t.delivery ? 'no input from you' : 'no recorded input from you, though delivery is off, so you relayed its prompts';
   const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? null;
+  // A docs task: what its docs were checked against, and the question only the developer can answer.
+  const against = trackedOf(c.db, t.id).some((x) => x.pinned) ? ` Checked against ${checkedAgainst(c.db, t, round.n)}.` : '';
+  const docs = isDocsTask(c.db, t);
+  const readers = docs ? readersOf(c.db, t.id) : [];
+  const ask = docs ? ` Read it as ${readers.length === 1 ? 'its reader' : 'each of its readers'} (${readers.join('; ')}): did it help?` : '';
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen,
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.`,
-    action: `callboard ack ${t.id}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}`,
+    action: docs ? `record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `callboard ack ${t.id}`,
   };
 }
 
@@ -359,7 +371,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     }
     for (const part of q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
-      const who = `${part.role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;
+      const role = labelOf(c.db, t, part.role);
+      const who = `${role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
         if (!chk.ok) {
@@ -381,7 +394,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
         items.push({
           key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
-          text: `${part.role} ${part.agent_name} (${part.id}) was typed into at ${held.at} (${held.event}), so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
+          text: `${role} ${part.agent_name} (${part.id}) was typed into at ${held.at} (${held.event}), so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
       }
@@ -407,11 +420,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
         items.push({
           key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
-          text: `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
+          text: `${p.target.agentName} (${labelOf(c.db, t, p.next)}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
           action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id} ${p.trigger}`,
         });
       }
-      if (p.next === 'waiting-on-yao' && p.why !== 'question') {
+      items.push(...docsItems(c, t, snap.rounds, p));
+      // A docs check that holds convergence is listed as its own [text-only] or [skills] item.
+      if (p.next === 'waiting-on-yao' && p.why !== 'question' && p.why !== 'docs-check') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
           p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
           p.why === 'missing-role' ? `fill the role: callboard plan ${t.id} --role <role> then callboard start ${t.id} --role <role>, or callboard assign ${t.id} --role <role> ... for a session started elsewhere` :
@@ -444,8 +459,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({
       key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at,
       text: exited
-        ? `${t.id} is closed; ${part.role} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) has since exited, and its tmux session and worktree wait for close to finish.`
-        : `${t.id} is closed, but ${part.role} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) is still running (${why}).`,
+        ? `${t.id} is closed; ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) has since exited, and its tmux session and worktree wait for close to finish.`
+        : `${t.id} is closed, but ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) is still running (${why}).`,
       action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
     });
   }
@@ -471,6 +486,49 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
   return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
+}
+
+/**
+ * A docs task's failed checks: [docs-scope] when a session changed a
+ * tracked worktree, [text-only] when a commit changes more than
+ * documentation and comments, [skills] when a round misses a skill its
+ * role always uses. The last two hold the editor's convergence.
+ */
+function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p: Prediction): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const atHold = p.next === 'waiting-on-yao' && p.why === 'docs-check';
+  const editor = labelOf(c.db, t, 'reviewer');
+  for (const ch of openChecks(c.db, t, rounds)) {
+    const decided = decisionOf(c.db, t.id, ch.kind, ch.subject);
+    if (decided?.decision === 'return') continue; // Back with the session that fixes it: its turn shows in status.
+    if (ch.kind === 'scope') {
+      items.push({
+        key: `docs-scope:${t.id}:${ch.subject}`, kind: 'docs-scope', initiative: t.ini_name, task: t.id, at: ch.at,
+        text: `${ch.subject} of ${t.id}: a session changed a tracked repository, which a docs task only reads.\n   ${ch.detail.split('\n').join('\n   ')}`,
+        brief: `${ch.subject} of ${t.id}: a session changed a tracked repository`,
+        action: `look at the change with git -C <worktree> status and git -C <worktree> log; tell the session in its terminal to move what belongs in the docs to the task branch and leave the tracked worktree as it was. The item clears when the next submission finds every tracked worktree unchanged`,
+      });
+    } else if (ch.kind === 'text-only') {
+      items.push({
+        key: `text-only:${t.id}:${ch.subject}`, kind: 'text-only', initiative: t.ini_name, task: t.id, at: ch.at,
+        text: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments, so the ${editor} cannot converge past it:\n   ${ch.detail.split('\n').join('\n   ')}`,
+        brief: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments`,
+        action: atHold
+          ? `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; to have the author revert it: callboard verdict ${t.id} text-only return [--note TEXT]`
+          : `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; otherwise wait: once the ${editor} converges you can send it back with callboard verdict ${t.id} text-only return`,
+      });
+    } else if (ch.kind === 'skills') {
+      items.push({
+        key: `skills:${t.id}:${ch.subject}`, kind: 'skills', initiative: t.ini_name, task: t.id, at: ch.at,
+        text: `${ch.detail}. A round without an always skill holds the ${editor}'s convergence.`,
+        brief: `${t.id}: ${ch.subject.replace(':', ' ')} misses a required skill`,
+        action: atHold
+          ? `to let it pass: callboard verdict ${t.id} skills accept; to have the session invoke it and answer again: callboard verdict ${t.id} skills return [--note TEXT]`
+          : `to let it pass: callboard verdict ${t.id} skills accept; otherwise, once the ${editor} converges, send it back with callboard verdict ${t.id} skills return`,
+      });
+    }
+  }
+  return items;
 }
 
 /** Minutes a turn may sit without a new round before it is listed as idle. */
@@ -503,7 +561,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
     const since = relayed ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
-    const who = `${part.agent_name} (${part.role}, ${part.harness}, profile ${part.profile})`;
+    const who = `${part.agent_name} (${labelOf(c.db, t, part.role)}, ${part.harness}, profile ${part.profile})`;
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
       if (part.state !== 'idle' || !part.state_at) continue;

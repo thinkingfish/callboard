@@ -47,12 +47,12 @@ test('a report finishes a solo task, whatever its outcome; a missing worker is t
   assert.match(none.reason, /no worker/);
 });
 
-test('templates declare their roles: pair and solo are built in; a template never mixes shapes', () => {
+test('templates declare their roles: pair, solo, and docs are built in; a template never mixes shapes', () => {
   const db = openDb(':memory:');
   assert.equal(shapeOf(getTemplate(db, 'pair')), 'pair');
   assert.deepEqual(getTemplate(db, 'solo'), { worker: { harness: 'claude', model: '', permission: '' } });
   saveTemplate(db, 'fakesolo', { worker: { harness: 'fake', model: 'm', permission: '' } });
-  assert.deepEqual(listTemplates(db).map((t) => `${t.name}:${shapeOf(t.template)}`), ['pair:pair', 'solo:solo', 'fakesolo:solo']);
+  assert.deepEqual(listTemplates(db).map((t) => `${t.name}:${shapeOf(t.template)}`), ['pair:pair', 'solo:solo', 'docs:pair', 'fakesolo:solo']);
   const spec = { harness: 'fake' as const, model: '', permission: '' };
   assert.throws(() => saveTemplate(db, 'mixed', { author: spec, reviewer: spec, worker: spec }), /either a worker, or an author and a reviewer/);
   assert.throws(() => saveTemplate(db, 'half', { author: spec }), /pair template needs a reviewer/);

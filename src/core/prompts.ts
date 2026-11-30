@@ -1,6 +1,7 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
 import { pushPolicy, renderPrefs, type Effective } from './prefs.ts';
+import { docsSection, type DocsCtx } from './docs.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -12,7 +13,12 @@ export interface TaskCtx {
   brief: string;
   /** The developer's preferences in effect for this task. */
   prefs: Effective[];
+  /** A docs task, or a task that tracks repositories: its charter, readers, tracked repositories, and skills. */
+  docs?: DocsCtx | null;
 }
+
+/** The docs section of a briefing, with the blank line before it, or ''. */
+const docsPart = (t: TaskCtx, p: PartCtx) => (t.docs ? `\n${docsSection(t.docs, p.role)}\n` : '');
 
 export interface PartCtx {
   role: 'author' | 'reviewer' | 'worker';
@@ -56,6 +62,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     (p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '') +
     `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
     (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+    docsPart(t, p) +
     `\n${renderPrefs(t.prefs)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
     `  callboard done --task ${t.taskId} --note-file <file>\n` +
@@ -101,6 +108,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       head +
       ctx +
       (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+      docsPart(t, p) +
       `\n${renderPrefs(t.prefs)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
@@ -117,6 +125,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
   return (
     head +
     ctx +
+    docsPart(t, p) +
     `\n${renderPrefs(t.prefs)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +

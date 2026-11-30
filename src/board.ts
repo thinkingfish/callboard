@@ -12,6 +12,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
 import { type InitiativeRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
@@ -50,6 +51,8 @@ export interface SessionView {
   id: string;
   task: string;
   role: string;
+  /** The role as the developer sees it: the template's label (editor for the docs template's reviewer), else the role. */
+  label: string;
   agent: string;
   harness: string;
   model: string;
@@ -101,6 +104,8 @@ export interface TaskView {
   state: TaskState;
   sessions: SessionView[];
   thread: ThreadRow[];
+  /** A docs task's lines as status prints them (readers, tracked repositories or what it was checked against, skills), as [key, text]. */
+  docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
   error: string | null;
@@ -262,7 +267,7 @@ function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questio
   const external = part.status === 'external';
   const held = typedHold(c.db, part);
   return {
-    id: part.id, task: part.task_id, role: part.role, agent: part.agent_name, harness: part.harness, model: part.model, profile: part.profile,
+    id: part.id, task: part.task_id, role: part.role, label: labelOf(c.db, q.task(c.db, part.task_id)!, part.role), agent: part.agent_name, harness: part.harness, model: part.model, profile: part.profile,
     status: part.status, state: part.state,
     line: sessionLine(c.db, part),
     waiting: p ? waitingFor(c.db, part, p, pending, questions) : '',
@@ -342,7 +347,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
     return {
       ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', error,
-      sessions: parts.map((p) => sessionView(c, p, null, questions, pending)), thread: [],
+      sessions: parts.map((p) => sessionView(c, p, null, questions, pending)), thread: [], docs: [],
     };
   }
   const mine = items.filter((i) => i.task === t.id);
@@ -357,6 +362,10 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     state: taskState(snap.prediction, false, mine),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending)),
     thread: threadRows(c, t, snap.rounds),
+    docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
+      const m = /^\s*(Checked against|\S+)\s+(.*)$/.exec(l);
+      return [m?.[1]?.toLowerCase() ?? '', m?.[2] ?? l.trim()] as [string, string];
+    }),
     error: null,
   };
 }
@@ -389,6 +398,9 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
       return { command: `cap ${i.task} `, run: null };
+    case 'text-only':
+    case 'skills':
+      return { command: `verdict ${i.task} ${i.kind} `, run: null };
     default:
       return { command: null, run: i.action };
   }
@@ -496,9 +508,26 @@ function worktreeViews(c: Ctx, root: string, parts: RepoPart[], client: string |
     // An open task's session first, then the most recent one.
     const owners = parts.filter((p) => real(p.worktree) === path);
     const p = owners.find((x) => !x.closed_at && x.status !== 'ended') ?? owners.at(-1) ?? null;
-    if (client && (!p || p.client !== client)) continue;
+    if (client && p && p.client !== client) continue;
     const created = !p ? null : p.worktree_created === 1 ? 'callboard' : p.worktree_created === 0 ? 'before' : 'unknown';
     const base = { path: w.path, name: basename(w.path), head: w.head || '(unknown head)', participant: p?.id ?? null, task: p?.task_id ?? null, created } as const;
+    // A docs task session's read-only worktree of a tracked repository.
+    const tw = !p ? all<{ path: string; participant_id: string; rev: string; created: number }>(c.db, 'SELECT path, participant_id, rev, created FROM tracked_worktrees')
+      .find((x) => existsSync(x.path) ? real(x.path) === path : x.path === w.path) : undefined;
+    const tp = tw ? one<ParticipantRow & { closed_at: string | null; client: string }>(c.db,
+      'SELECT p.*, t.closed_at, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', tw.participant_id) : undefined;
+    if (tw && tp) {
+      if (client && tp.client !== client) continue;
+      const live = !tp.closed_at && tp.status !== 'ended';
+      out.push({
+        ...base, participant: tp.id, task: tp.task_id, created: tw.created ? 'callboard' : 'before',
+        kind: live ? 'in-use' : 'left-over',
+        why: live ? `read-only copy at ${tw.rev.slice(0, 7)} for the ${tp.role} of ${tp.task_id}` : `read-only copy for ${tp.task_id}, kept because it changed or Callboard did not create it; callboard close ${tp.task_id} says why`,
+        tone: live ? 'go' : 'hold',
+      });
+      continue;
+    }
+    if (client && !p) continue;
     if (w.prunable) {
       out.push({ ...base, kind: p && !p.closed_at && p.status !== 'ended' ? 'in-use' : 'left-over', why: 'its directory is gone; git worktree prune clears the entry', tone: 'dim' });
     } else if (!p) {

@@ -1,0 +1,209 @@
+// Docs tasks without tmux: the comment lexer, the text-only check against a
+// real repository (with and without typescript to transpile), template
+// fields and their defaults, the docs briefing, and the convergence hold.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { classify, sameCode, stripComments, syntaxFor } from '../src/core/textonly.ts';
+import { DOCS_SKILLS, checkSkills, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
+import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
+import type { Round } from '../src/core/thread.ts';
+import { briefing } from '../src/core/prompts.ts';
+import { resolvePrefs } from '../src/core/prefs.ts';
+import { openDb, setSetting, type DB } from '../src/db.ts';
+import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
+import { checkTextOnly, hasTypescript } from '../src/docs.ts';
+import { q, run } from '../src/store.ts';
+import { tempDir } from './helpers.ts';
+
+const ts = syntaxFor('a.ts')!;
+
+test('a comment-only edit keeps the code; a code edit, or a comment opener that swallows code, does not', () => {
+  const before = 'const a = 1; // one\n/* block */\nfunction f() {\n  return "// not a comment";\n}\n';
+  const reworded = '/// A doc comment.\nconst a = 1; // the first\n/*\n * block, reworded\n */\n\nfunction f() {\n  //! inner\n  return "// not a comment";\n}\n';
+  assert.ok(sameCode(before, reworded, ts));
+  assert.ok(!sameCode(before, before.replace('= 1', '= 2'), ts));
+  assert.ok(!sameCode(before, before.replace('"// not a comment"', '"// changed"'), ts), 'a string that looks like a comment is code');
+  assert.ok(!sameCode(before, before.replace('function f() {', '/*\nfunction f() {').replace('}\n', '}\n*/\n'), ts), 'commenting out code');
+  // A regular expression holding /* is not a comment opener.
+  const re = 'const r = /[/*]/;\nconst b = 1;\n// end\n';
+  assert.ok(!sameCode(re, re.replace('b = 1', 'b = 2'), ts));
+  assert.ok(sameCode(re, re.replace('// end', '// the end'), ts));
+});
+
+test('each comment syntax: # in Python and shells, nested Rust blocks, char literals and lifetimes', () => {
+  const py = syntaxFor('x.py')!;
+  assert.ok(sameCode('x = "#no"  # yes\n', 'x = "#no"  # changed\n', py));
+  assert.ok(!sameCode('x = "#no"\n', 'x = "#changed"\n', py));
+  assert.ok(sameCode('def f():\n    """doc"""\n    return 1\n', 'def f():\n    """doc"""\n    # new\n    return 1\n', py));
+  const sh = syntaxFor('x.sh')!;
+  assert.equal(stripComments('echo a#b # c\n', sh), 'echo a#b    \n');
+  const rs = syntaxFor('x.rs')!;
+  assert.ok(sameCode("fn f<'a>(x: &'a str) {} /* outer /* inner */ still */\n", "fn f<'a>(x: &'a str) {}\n", rs));
+  assert.ok(!sameCode("let c = '/'; let d = 1;\n", "let c = '/'; let d = 2;\n", rs));
+  assert.equal(classify('docs/page.html'), 'docs');
+  assert.equal(classify('src/page.html'), 'other');
+  assert.equal(classify('README'), 'docs');
+  assert.equal(classify('docs/arch.mmd'), 'docs');
+  assert.equal(classify('src/a.go'), 'source');
+  assert.equal(classify('package.json'), 'other');
+});
+
+test('track specs, declared skills, and observed tool calls parse', () => {
+  assert.deepEqual(parseTrack('~/w/callboard@e6732e2:src,docs/'), { repo: '~/w/callboard', rev: 'e6732e2', paths: ['src', 'docs'] });
+  assert.deepEqual(parseTrack('/r'), { repo: '/r', rev: null, paths: [] });
+  assert.throws(() => parseTrack('@abc'), /expected <repo>\[@rev\]\[:paths\]/);
+  assert.deepEqual(parseDeclared('Findings\n\nSkills invoked: technical-prose, `sweep-comments`.\n'), ['technical-prose', 'sweep-comments']);
+  assert.deepEqual(parseDeclared('- Skills invoked: none'), []);
+  assert.equal(parseDeclared('no such line'), null);
+  assert.equal(skillOfTool('mcp__skills-mcp__technical-prose', {}), 'technical-prose');
+  assert.equal(skillOfTool('Skill', { skill: 'superpowers:brainstorming' }), 'superpowers:brainstorming');
+  assert.equal(skillOfTool('Bash', { command: 'ls' }), null);
+});
+
+test('templates: a saved one without the new fields keeps working; docs is Codex writing, Claude as editor', () => {
+  const db = openDb(':memory:');
+  // A template saved before labels, charter, and skills existed.
+  setSetting(db, 'template:old', JSON.stringify({ author: { harness: 'claude', model: '', permission: '' }, reviewer: { harness: 'codex', model: 'm', permission: '' } }));
+  const old = getTemplate(db, 'old');
+  assert.equal(describeTemplate(old), 'author claude, reviewer codex (model m)');
+  assert.equal(roleLabel(old, 'reviewer'), 'reviewer');
+  const docs = getTemplate(db, 'docs');
+  assert.equal(docs.author?.harness, 'codex');
+  assert.equal(docs.reviewer?.harness, 'claude');
+  assert.equal(roleLabel(docs, 'reviewer'), 'editor');
+  assert.match(describeTemplate(docs), /^author codex, editor \(reviewer\) claude; docs task/);
+  // Saving over docs changes harnesses and keeps what the template is for.
+  saveTemplate(db, 'docs', { author: { harness: 'fake', model: '', permission: '' }, reviewer: { harness: 'fake', model: '', permission: '' } });
+  const saved = getTemplate(db, 'docs');
+  assert.equal(saved.author?.harness, 'fake');
+  assert.equal(saved.charter, BUILTIN_TEMPLATES['docs']!.charter);
+  assert.equal(saved.labels?.reviewer, 'editor');
+  assert.throws(() => checkSkills({ author: [{ work: 'poetry', skill: 'x', when: 'always' }] }), /names work poetry/);
+  assert.throws(() => checkSkills({ editor: [] }), /names role editor/);
+});
+
+const prefs = resolvePrefs([{ layer: 'global', scope: '', key: 'skills.prose', value: 'house-prose' }]);
+const docsCtx = {
+  labels: { reviewer: 'editor' }, charter: BUILTIN_TEMPLATES['docs']!.charter!, readers: ['a new user who wants to run a first review exchange'],
+  tracked: [{ name: 'callboard', repo: '/w/callboard', rev: 'e6732e2'.padEnd(40, '0'), paths: ['src'], worktrees: { reviewer: '/w/callboard/.callboard-worktrees/track-docs-1-reviewer' } }],
+  skills: { author: resolveSkills(DOCS_SKILLS.author, prefs), reviewer: resolveSkills(DOCS_SKILLS.reviewer, prefs) }, textOnly: true,
+};
+const taskCtx = { taskId: 'docs.1', title: 'Tutorial', initiative: 'Docs', goal: '', branch: 'docs/tutorial', base: 'main', brief: 'Build a tutorial for the CLI.', prefs };
+
+test('a docs briefing carries the charter, readers, read-only tracked worktrees, and each role\'s skills', () => {
+  const editor = briefing({ ...taskCtx, docs: docsCtx }, { role: 'reviewer', agentName: 'claude-reviewer', worktree: '/w', context: [] });
+  assert.match(editor, /^You are the reviewer on Callboard task docs\.1/);
+  assert.match(editor, /On this task the reviewer is called the editor\. The review exchange still uses the role names: pass --role reviewer/);
+  assert.match(editor, /User-facing text in code, such as CLI output, help text, and error messages, is software authorship/);
+  assert.match(editor, /reader trial/);
+  assert.match(editor, /- a new user who wants to run a first review exchange/);
+  assert.match(editor, /- callboard@e6732e2 \(e6732e20+\) at \/w\/callboard\/\.callboard-worktrees\/track-docs-1-reviewer; the docs describe src/);
+  assert.match(editor, /Skills for you, the editor:\n- house-prose \(prose; the developer's preference, in place of technical-prose\): always\n- sweep-comments \(code comments\): when code comments changed/);
+  assert.doesNotMatch(editor, /sharable-artifact \(/);
+  const author = briefing({ ...taskCtx, docs: docsCtx }, { role: 'author', agentName: 'codex-author', worktree: '/w', context: [] });
+  assert.match(author, /- sweep-comments \(code comments\): always, for a round that changes code comments/);
+  assert.match(author, /- architecture-diagram \(diagrams\): when a structure or runtime diagram is created or materially changed/);
+  assert.match(author, /- sharable-artifact \(HTML pages\): when an HTML page is created or revised/);
+  assert.match(author, /declare it on one line of your round \(or of the --note of callboard submit\)/);
+  assert.match(author, /- callboard@e6732e2 \(e6732e20+\); the docs describe src/, 'no worktree of the author is listed before it launches');
+  // A pair task's briefing has no docs section.
+  const pair = briefing(taskCtx, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
+  assert.doesNotMatch(pair, /docs task|Tracked repositories|Skills for you/);
+});
+
+const author: Assigned = { participantId: 'd.author', agentName: 'codex-author', profile: '/p', harness: 'codex' };
+const editor: Assigned = { participantId: 'd.reviewer', agentName: 'claude-reviewer', profile: '/p', harness: 'claude' };
+const round = (n: number, role: string, verdict: Round['verdict'], commit: string): Round =>
+  ({ n, agent: role === 'author' ? 'codex-author' : 'claude-reviewer', role, verdict, branch: 'b', base: 'main', commit, mergeBase: 'm', repliesTo: null, written: '', body: '', hash: String(n) });
+const sub = { id: 1, revision: 'c1', commit: 'c1', roundsBefore: 0 };
+
+test('a failed docs check holds the editor\'s convergence until accepted; sent back, it is a turn', () => {
+  const rounds = [round(1, 'reviewer', 'converged', 'c1')];
+  const input = { rounds, author, reviewer: editor, submission: sub, submissions: [sub], openQuestions: [] };
+  assert.equal(predict(input).next, 'converged');
+  const block: DocsBlock = { kind: 'text-only', subject: 'c1', reason: 'commit c1 changes more than documentation and comments', detail: 'src/a.ts: changes code', returnTo: null, note: null };
+  const held = predict({ ...input, docs: [block] });
+  assert.ok(held.next === 'waiting-on-yao' && held.why === 'docs-check', JSON.stringify(held));
+  assert.match(held.reason, /round 1 converged, but commit c1 changes more/);
+  const back = predict({ ...input, docs: [{ ...block, returnTo: 'author' }] });
+  assert.ok(back.next === 'author' && back.kind === 'docs-return' && back.trigger === 'docs-return:text-only:c1', JSON.stringify(back));
+  const skills = predict({ ...input, docs: [{ ...block, kind: 'skills', subject: 'round:1', returnTo: 'reviewer' }] });
+  assert.ok(skills.next === 'reviewer' && skills.kind === 'docs-return');
+});
+
+function world(t: Parameters<typeof tempDir>[0]): { db: DB; repo: string; git: (...a: string[]) => string; commit: (files: Record<string, string>) => string } {
+  const repo = join(tempDir(t), 'target');
+  mkdirSync(repo);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  const commit = (files: Record<string, string>) => {
+    for (const [f, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, f)), { recursive: true });
+      writeFileSync(join(repo, f), text);
+    }
+    git('add', '-A');
+    git('commit', '-qm', 'c');
+    return git('rev-parse', 'HEAD');
+  };
+  commit({ 'src/a.ts': 'export const a: number = 1; // one\n', 'src/b.py': 'x = 1  # one\n', 'README.md': '# R\n' });
+  git('checkout', '-qb', 'docs/x');
+  const db = openDb(':memory:');
+  run(db, "INSERT INTO clients (name) VALUES ('c')");
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('d', 'D', 'c', 'now')");
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, created_at, template) VALUES ('d.1', 'd', ?, 'docs/x', 'main', 'now', 'docs')", repo);
+  return { db, repo, git, commit };
+}
+
+test('the text-only check passes documentation and comments, and lists the hunks that change code', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  const ok = w.commit({ 'README.md': '# R\n\nMore.\n', 'docs/guide.md': 'guide\n', 'src/b.py': 'x = 1  # the first\n' });
+  const r1 = checkTextOnly(w.db, task, ok);
+  assert.equal(r1.ok, 1, r1.detail);
+  const bad = w.commit({ 'src/b.py': 'x = 2  # the first\n', 'package.json': '{}\n' });
+  const r2 = checkTextOnly(w.db, task, bad);
+  assert.equal(r2.ok, 0);
+  assert.match(r2.detail, /src\/b\.py: changes code, not only comments\n  @@ -1 \+1 @@\n  -x = 1  # one\n  \+x = 2  # the first/);
+  assert.match(r2.detail, /package\.json: not documentation, and not a source file/);
+  assert.equal(checkTextOnly(w.db, task, bad).at, r2.at, 'cached by commit');
+});
+
+test('with typescript in the target repository, scripts are compared by transpiling with comments removed', (t) => {
+  let tsDir: string;
+  try {
+    tsDir = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
+  } catch {
+    t.skip('typescript is not installed');
+    return;
+  }
+  const w = world(t);
+  mkdirSync(join(w.repo, 'node_modules'));
+  symlinkSync(tsDir, join(w.repo, 'node_modules', 'typescript'));
+  writeFileSync(join(w.repo, '.git', 'info', 'exclude'), 'node_modules\n');
+  assert.ok(hasTypescript(w.repo));
+  const task = q.task(w.db, 'd.1')!;
+  const comment = w.commit({ 'src/a.ts': '/** The answer. */\nexport const a: number = 1; // one\n' });
+  const r1 = checkTextOnly(w.db, task, comment);
+  assert.equal(r1.ok, 1, r1.detail);
+  assert.match(r1.detail, /scripts compared by transpiling/);
+  const code = w.commit({ 'src/a.ts': '/** The answer. */\nexport const a: number = 2; // one\n' });
+  const r2 = checkTextOnly(w.db, task, code);
+  assert.equal(r2.ok, 0);
+  assert.match(r2.detail, /src\/a\.ts: changes code: its transpiled output differs/);
+});
+
+test('a target with no source file is not a code repository, so the check does not apply', (t) => {
+  const w = world(t);
+  w.git('rm', '-q', 'src/a.ts', 'src/b.py');
+  w.git('commit', '-qm', 'docs only');
+  w.git('branch', '-f', 'main');
+  const task = q.task(w.db, 'd.1')!;
+  const c = w.commit({ 'site.json': '{}\n', 'index.html': '<p>hi</p>\n' });
+  assert.equal(checkTextOnly(w.db, task, c).ok, 1);
+});
