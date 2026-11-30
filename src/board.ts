@@ -22,6 +22,7 @@ import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedLabel, isYours, notesOf } from './delegate.ts';
+import { nowIso } from './clock.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -667,7 +668,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
   return {
-    at: new Date().toISOString(),
+    at: nowIso(),
     client: o.client ?? null,
     idleAfter: idleAfterMinutes(c.db),
     streams: inis.map((i) => {

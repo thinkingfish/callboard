@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, advance, basicInitiative, rows, setup } from './helpers.ts';
 
 
 interface H { id: number; status: string; kind: string; hold_reason: string | null }
@@ -263,18 +263,21 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   e.git('commit', '-q', '--allow-empty', '-m', 'work');
   e.cb('tick');
   // The author working unprompted is not an idle turn, however long it takes.
-  e.cb('config', 'set', 'idle-after', '0.001');
+  advance(e, 31 * 60_000);
   assert.doesNotMatch(e.cb('attention'), /Idle turns/);
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');
   // Until it is relayed, the turn is a relay for you, not an idle agent.
   assert.doesNotMatch(e.cb('attention'), /Idle turns/);
   e.cb('shadow', 'relayed', task, 'submission:1');
+  assert.doesNotMatch(e.cb('attention'), /Idle turns/, 'a turn just relayed is not idle');
+  // Past idle-after (30 min by default) on Callboard's clock.
+  advance(e, 31 * 60_000);
   const idle = e.cb('attention');
-  assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 0\.001 min/);
+  assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 30 min/);
   assert.match(idle, /codex-reviewer \(reviewer, fake, profile .*\)'s turn has been open since .* external session/);
   assert.match(idle, /check the session yourself/);
-  // A new round ends the turn; the default threshold keeps a fresh turn off the list.
+  // A new round ends the turn; a fresh turn is off the list.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
   e.cb('tick');
   e.cb('config', 'set', 'idle-after', '30');

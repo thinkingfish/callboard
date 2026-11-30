@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
+import { nowMs } from './clock.ts';
 import { gh } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
 
@@ -95,7 +96,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
 /** The developer's own gh login, so their comments are not news to them; null when gh cannot say. Cached for a day. */
 function viewerLogin(db: DB): string | null {
   const [login, at] = getSetting(db, 'gh_login', '').split(' ');
-  if (at && Date.now() - Date.parse(at) < 24 * 3600 * 1000) return login && login !== '-' ? login : null;
+  if (at && nowMs() - Date.parse(at) < 24 * 3600 * 1000) return login && login !== '-' ? login : null;
   let found = '-';
   try {
     found = String((JSON.parse(gh(['api', 'user'])) as { login?: string }).login ?? '') || '-';
@@ -106,7 +107,7 @@ function viewerLogin(db: DB): string | null {
   return found === '-' ? null : found;
 }
 
-const later = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+const later = (s: number) => new Date(nowMs() + s * 1000).toISOString();
 
 function localPushed(repo: string, branch: string): string | null {
   try {

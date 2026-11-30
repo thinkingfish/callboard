@@ -1701,6 +1701,21 @@ exit (SIGKILL after 15 s), and only then sweeps the directory and frees
 its slot. A runner killed outright frees its slot with it, and the next
 run removes its directory.
 
+Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
+`nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
+`Date.now()` or `new Date()`. With `CALLBOARD_TEST_CLOCK=<file>`, the clock
+is the real one plus the offset in milliseconds in that file, read on every
+call, so the CLI, the watcher, the console, and the hooks of the sessions
+Callboard launched (which get the variable in their environment) all move
+together. A test calls `advance(e, ms)` instead of waiting out close-grace,
+idle-after, launch-timeout, the watcher-health limit, the sweep interval,
+or a PR poll's backoff; a wait on the clock (close waiting out its grace,
+`watch` between passes, the tick-lock wait) polls it in short real steps,
+so an advance ends it at once. The variable is ignored, with a warning,
+unless `CALLBOARD_HOME` is inside `CALLBOARD_TEST_TMP` or a `cb-run-*`
+directory, so it never moves a real home's clock; a session launched
+without it has it removed from its environment.
+
 ## Docs tasks (decided with Yao)
 
 Design overviews, READMEs, tutorials, and code comments drift, and no task

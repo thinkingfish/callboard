@@ -2,6 +2,7 @@
 // harness processes survive a Callboard restart and the developer can attach
 // and answer in the native TUI.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import type { DeliveryResult, LaunchCommand, RuntimeAdapter, SessionInfo } from './types.ts';
 
 function tmux(args: string[], input?: string): string {
@@ -156,7 +157,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   }
 
   deliver(ref: string, text: string): DeliveryResult {
-    const buf = `callboard-${process.pid}-${Date.now()}`;
+    const buf = `callboard-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
       tmux(['load-buffer', '-b', buf, '-'], text);
       // -p: bracketed paste, so newlines do not submit early.

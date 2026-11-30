@@ -1,5 +1,6 @@
 // The status overview and the attention list.
 import { type DB, getSetting } from './db.ts';
+import { nowMs } from './clock.ts';
 import {
   type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q,
@@ -22,7 +23,7 @@ import { type Delegated, delegatedLabel, delegatesOf, isYours, lastDelegatedActi
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
-  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  const s = Math.max(0, Math.round((nowMs() - Date.parse(iso)) / 1000));
   if (s < 90) return `${s}s ago`;
   if (s < 5400) return `${Math.round(s / 60)}m ago`;
   if (s < 129600) return `${Math.round(s / 3600)}h ago`;
@@ -38,7 +39,7 @@ export function clock(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso;
   const pad = (n: number) => String(n).padStart(2, '0');
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const today = new Date();
+  const today = new Date(nowMs());
   const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
   return sameDay ? hm : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
 }
@@ -653,7 +654,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
       if (part.state !== 'idle' || !part.state_at) continue;
       const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
-      if (Date.now() - Date.parse(quiet) < limitMs) continue;
+      if (nowMs() - Date.parse(quiet) < limitMs) continue;
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
         text: `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
@@ -661,7 +662,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
       });
     } else if (p.trigger && since) {
       // An external session: Callboard cannot see it, only how long the turn has been open.
-      if (Date.now() - Date.parse(since) < limitMs) continue;
+      if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,

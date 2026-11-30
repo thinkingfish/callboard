@@ -21,7 +21,9 @@
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
 //   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
-//                       does not exit, for the close-grace timeout)
+//                       does not exit, for the close-grace timeout); each one
+//                       ignored adds a line to <role>.exits-ignored, so a test
+//                       knows when a close has started waiting out its grace
 //   <role>.exit-delay   milliseconds to wait after /exit before exiting (a
 //                       harness that takes a while to shut down)
 //   <role>.exit-prompt  text to show on /exit instead of exiting, as Claude
@@ -237,6 +239,7 @@ function onExit(cmd: string): void {
   }
   if (existsSync(roleFile('ignore-exit'))) {
     log.push(`(${cmd} ignored)`);
+    appendFileSync(roleFile('exits-ignored'), `${cmd}\n`);
     draw('❯ ');
     return;
   }

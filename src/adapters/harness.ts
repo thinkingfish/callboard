@@ -4,6 +4,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand } from './types.ts';
+import { TEST_CLOCK, testClock } from '../clock.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
 export const HARNESSES: HarnessName[] = ['claude', 'codex', 'fake'];
@@ -93,6 +94,11 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     PATH: `${resolve(spec.callboardBin, '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
     TMPDIR: spec.tmpDir,
   };
+  // A test's clock reaches the session's hooks; any other is scrubbed, so a
+  // session never inherits one from the tmux server's environment.
+  const clock = testClock();
+  if (clock) env[TEST_CLOCK] = clock;
+  const unset = clock ? SCRUB : [...SCRUB, TEST_CLOCK];
   const hook = (h: string) => [spec.callboardBin, 'hook', h, '--launch', String(spec.launchId)];
   const spool = join(spec.callboardHome, 'spool');
   const briefing = `${launchNonce(spec.launchId)}\n${spec.briefing}`;
@@ -112,7 +118,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
     argv.push(briefing);
-    return { argv, env, unset: SCRUB, cwd: spec.worktree };
+    return { argv, env, unset, cwd: spec.worktree };
   }
 
   if (spec.harness === 'codex') {
@@ -127,7 +133,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     if (spec.model) argv.push('-m', spec.model);
     if (spec.permissionMode) argv.push(...codexPermission(spec.permissionMode));
     argv.push(briefing);
-    return { argv, env, unset: SCRUB, cwd: spec.worktree };
+    return { argv, env, unset, cwd: spec.worktree };
   }
 
   // Fake harness for tests: a scripted TUI stand-in.
@@ -135,7 +141,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   const argv = ['node', '--disable-warning=ExperimentalWarning', fake, '--launch', String(spec.launchId)];
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
-  return { argv, env, unset: SCRUB, cwd: spec.worktree };
+  return { argv, env, unset, cwd: spec.worktree };
 }
 
 function codexPermission(mode: string): string[] {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
@@ -326,14 +327,14 @@ function acquireLock(): { release: () => void } | { heldBy: number } {
  * one is still exiting.
  */
 function acquireLockWaiting(waitS: number, onWait: (pid: number) => void): ReturnType<typeof acquireLock> {
-  const end = Date.now() + waitS * 1000;
+  const end = nowMs() + waitS * 1000;
   let told = false;
   for (;;) {
     const lock = acquireLock();
-    if (!('heldBy' in lock) || Date.now() >= end) return lock;
+    if (!('heldBy' in lock) || nowMs() >= end) return lock;
     if (!told) onWait(lock.heldBy);
     told = true;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    sleepSync(500);
   }
 }
 
@@ -424,7 +425,7 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
         // A run still going touches its home's database every tick.
         const homes = [dir, join(dir, 'home'), ...safeDirs(dir).map((d) => join(dir, d, 'home'))];
         const touched = Math.max(...[dir, ...homes, ...homes.map((h) => join(h, 'callboard.db'))].map(mtimeMs));
-        if (Date.now() - touched < TEST_DIR_IDLE_MS) {
+        if (nowMs() - touched < TEST_DIR_IDLE_MS) {
           kept++;
           continue;
         }
@@ -2132,7 +2133,7 @@ function main(argv: string[]): void {
         for (;;) {
           tick(c);
           notifyPass(c);
-          await new Promise((r) => setTimeout(r, ms));
+          await sleep(ms);
         }
       })();
       return;
