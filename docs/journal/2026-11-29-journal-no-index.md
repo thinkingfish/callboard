@@ -123,6 +123,12 @@ branch's only conflict with `main`, in `docs/journal/README.md`, resolved
 by taking this branch's README. #21 and #22 were still open when this entry
 closed.
 
+The developer later moved this PR ahead of #21, to end the index
+conflicts sooner. That replaces the plan in Scope to merge after #21, #22,
+and #23. #22 merged first (`be63a19`), and `main` was merged into this
+branch. The README again kept this branch's version, and #22's entry
+carries `prs: [22]`.
+
 ## Derived Documents
 
 None.
@@ -132,9 +138,10 @@ None.
 - The engineering-journal skill's no-index mode (skills-mcp), a separate
   task. When it ships, the override line in `AGENTS.md` can name the mode
   instead.
-- When #21 and #22 merge before this branch, check that each of their
-  entries carries `prs:`, since the rows that named their PRs go with the
-  table. #23's entry does.
+- #21 merges after this branch, so its edit to the index table will
+  conflict with this branch's README. Resolve it by keeping the README with
+  no table, and by giving #21's entry `prs: [21]` in its frontmatter.
+  #22's and #23's entries already carry theirs.
 - `src/followup.ts` keeps its own `entryStatus` reader for the convergence
   prompts; `src/journal.ts` has a second frontmatter reader. They agree on
   `status:`; merging them was left out to keep this change small.
