@@ -609,6 +609,17 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   assert.equal((await http(c, 'GET', `/api/branch?repo=${encodeURIComponent(theirs)}&name=x`)).status, 404);
   assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id LIKE 'hush.%' OR branch = 'x'").length, 0);
 
+  // A repository both clients' initiatives use: refused whether named or left for task add to default to.
+  const shared = join(e.dir, 'shared');
+  execFileSync('git', ['init', '-q', '-b', 'main', shared]);
+  e.cb('initiative', 'add', 'pair', '--client', 'acme', '--name', 'Pair', '--repo', shared);
+  e.cb('initiative', 'add', 'gpair', '--client', 'globex', '--name', 'G pair', '--repo', shared);
+  const named = await action(c, 'task', ['add', 'pair', `--repo=${shared}`, '--branch=x', '--brief=x']);
+  const defaulted = await action(c, 'task', ['add', 'pair', '--branch=x', '--brief=x']);
+  assert.equal(named.status, 404);
+  assert.deepEqual([defaulted.status, defaulted.error], [named.status, named.error], 'the default repository gets the same check as a named one');
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE initiative_id = 'pair'").length, 0);
+
   // A new initiative of this client, in a repository no initiative used.
   const made = await action(c, 'initiative', ['add', 'tools', '--client=acme', '--name=Tools', `--repo=${free}`]);
   assert.equal(made.ok, true, made.output);

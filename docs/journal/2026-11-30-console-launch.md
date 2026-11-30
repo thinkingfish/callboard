@@ -150,6 +150,16 @@ harness and state.
    demo.6's branch"); a named `--branch` another task has is refused
    naming the task instead of the database error.
 
+**Review round 3** (codex-reviewer, findings, on `5b98a49`): both round-1
+fixes confirmed.
+
+1. *P2, fixed.* `task add` through the console with no `--repo` skipped
+   the repository check, so the CLI's default could pick a repository
+   another client's initiative also uses. The action now names the
+   initiative whose repository the CLI will default to, and the server
+   checks that repository as it checks a named one; the scope test
+   asserts the same 404 for both.
+
 ## Outcome
 
 Open: submitted for agent review. Against the criteria, on the

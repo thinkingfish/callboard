@@ -437,8 +437,9 @@ template writes to the first and tracks the rest, and another template
 adds one task in each, from each one's default branch. Under `--client`
 the search keeps that client's repositories and the ones no initiative
 uses; a repository another client's initiatives use is left out, and
-every action naming one (`--repo`, `--track`, and the branch check) is
-refused as if it did not exist. The check uses the repository the CLI
+every action naming one (`--repo`, `--track`, and the branch check), or
+`task add` with no `--repo` in an initiative whose one repository is such
+a repository, is refused as if it did not exist. The check uses the repository the CLI
 records, its root (`repoRoot`), so a subdirectory or a linked worktree of
 another client's repository is refused too.
 

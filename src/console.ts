@@ -32,7 +32,7 @@ import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
 import { parseTrack } from './core/docs.ts';
-import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, nextTaskId, validBranch } from './tasks.ts';
+import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
 import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
@@ -138,7 +138,11 @@ const ID = /^[\w.-]+$/;
  */
 type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
-type Planned = { argv: string[]; target: Target; input?: string; repos?: string[] };
+type Planned = {
+  argv: string[]; target: Target; input?: string; repos?: string[];
+  /** task add with no --repo: the initiative whose repository the CLI will use, which is checked like a named one. */
+  defaultRepoOf?: string;
+};
 
 /**
  * Flags given as --name=value, each only if named in `allowed` (a name ending
@@ -258,7 +262,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         if (f.name === 'after' && !ID.test(f.value)) throw new HttpError(400, `--after names a task, not ${f.value}`);
         argv.push(`--${f.name}=${f.value}`);
       }
-      return { argv, target: { kind: 'initiative', id }, input, repos };
+      return { argv, target: { kind: 'initiative', id }, input, repos, ...(flags.some((f) => f.name === 'repo') ? {} : { defaultRepoOf: id }) };
     }
     if (sub === 'brief') {
       const [brief] = rest;
@@ -672,6 +676,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const plan = action(argList);
       checkScope(plan.target);
       for (const r of plan.repos ?? []) checkRepo(r);
+      // Left out, --repo is the initiative's one repository (task add): the same check. With none or several, the CLI refuses.
+      if (plan.defaultRepoOf) {
+        const repos = initiativeRepos(db, plan.defaultRepoOf);
+        if (repos.length === 1) checkRepo(repos[0]!);
+      }
       const r = await runCli(plan.argv, plan.input);
       dirty = true;
       refresh();
