@@ -153,6 +153,16 @@ for minutes while the run waited, and the load average reached 34. Every
 other session's test runs failed until the lead asked for them to be
 stopped. The settings above are the ones the lead set for the redo.
 
+Review round 1 (codex-reviewer) found that an advance can cross midnight:
+`clock()` in `src/view.ts` then shows a recorded time with its date
+(`2026-11-29 23:45`), and the idle-cleanup and watcher assertions in
+`e2e-resources` expected `HH:MM` alone, so they would fail in the last 31
+and 16 minutes of each day. Both accept the date now, and
+`test/clock.test.ts` checks `clock()` on a test clock moved from 23:45 to
+00:16. Assertions of `HH:MM` that follow no advance (`e2e-solo`,
+`e2e-queued`, the waiting launch in `e2e-resources`) cross midnight only if
+real time does between recording and display, as before this change.
+
 Found while measuring, not caused by this change:
 
 - Under load, close reported "pane dead after 0.5s; tmux session killed"

@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { nowIso, nowMs, sleep, sleepSync, testClock } from '../src/clock.ts';
+import { clock } from '../src/view.ts';
 import { ROOT, tempDir } from './helpers.ts';
 
 function sources(dir: string): string[] {
@@ -137,4 +138,15 @@ test('without a test clock, a wait is a plain sleep of real time', async (t) => 
   t0 = Date.now();
   await sleep(150);
   assert.ok(Date.now() - t0 >= 140);
+});
+
+test("a recorded time is shown with its date once Callboard's clock has crossed midnight", (t) => {
+  const { root, home, clock: file } = testHome(t);
+  withEnv(t, { CALLBOARD_TEST_TMP: root, CALLBOARD_HOME: home, CALLBOARD_TEST_CLOCK: file });
+  // Recorded at 23:45 local time; the test clock is then advanced 31 minutes, to 00:16 the next day.
+  const recorded = new Date(2026, 10, 29, 23, 45);
+  writeFileSync(file, String(recorded.getTime() - Date.now()));
+  assert.equal(clock(recorded.toISOString()), '23:45', 'the same day: the time alone');
+  writeFileSync(file, String(recorded.getTime() + 31 * 60_000 - Date.now()));
+  assert.equal(clock(recorded.toISOString()), '2026-11-29 23:45', 'the next day on the test clock: with its date');
 });

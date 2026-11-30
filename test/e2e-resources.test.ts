@@ -110,8 +110,9 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
   assert.doesNotMatch(e.cb('attention'), /\[memory\]/);
 
   // An ended task idle for longer than idle-after (30 min by default) is listed for cleanup.
+  // The advance may cross midnight, and then the idle time carries its date.
   advance(e, 31 * 60_000);
-  assert.match(e.cb('attention'), /\[cleanup\] Initiative demo · demo\.1 · [^\n]*\n {3}demo\.1 is finished, and its 1 session has been idle since \d\d:\d\d, holding [\d.]+ [KMG]iB\.\n {3}→ if you are done with it: callboard close demo\.1/);
+  assert.match(e.cb('attention'), /\[cleanup\] Initiative demo · demo\.1 · [^\n]*\n {3}demo\.1 is finished, and its 1 session has been idle since (\d{4}-\d\d-\d\d )?\d\d:\d\d, holding [\d.]+ [KMG]iB\.\n {3}→ if you are done with it: callboard close demo\.1/);
   assert.match(e.cb('close', 'demo.1'), /temp files of demo\.1\.worker \(L1\): removed /);
   assert.doesNotMatch(e.cb('attention'), /\[cleanup\]/);
 });
@@ -169,11 +170,11 @@ test('status and attention say when the watcher has stopped while sessions run; 
   e.tickUntil(() => running(e, 'demo.1') === 1, 30000);
   assert.doesNotMatch(e.cb('status'), /watcher is not running/);
 
-  // No pass for 16 minutes, as on 2026-11-29.
+  // No pass for 16 minutes, as on 2026-11-29. Across midnight, the last pass carries its date.
   advance(e, 16 * 60_000);
   const cmd = `CALLBOARD_HOME=${e.home} callboard watch --interval 3`;
   const status = e.cb('status');
-  assert.match(status, /^! The watcher is not running: the last pass was at \d\d:\d\d \(16m ago\), while 1 Callboard session runs\. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered\.\n {2}To start it, for example in tmux: tmux new-session -d -s callboard-watch '([^']+)'/m);
+  assert.match(status, /^! The watcher is not running: the last pass was at (\d{4}-\d\d-\d\d )?\d\d:\d\d \(16m ago\), while 1 Callboard session runs\. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered\.\n {2}To start it, for example in tmux: tmux new-session -d -s callboard-watch '([^']+)'/m);
   assert.equal(/tmux new-session -d -s callboard-watch '([^']+)'/.exec(status)![1], cmd);
   assert.match(e.cb('attention'), /^1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
 
