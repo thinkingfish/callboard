@@ -495,7 +495,8 @@ checks them:
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `attention`, `shadow list|report`,
-  `derive list`, `pref show`, `template list`, `resources`, and `help`.
+  `derive list`, `pref show`, `template list`, `resources`, `docs show`,
+  and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
   `--client` that names any other client is refused with the same
   message whether that client exists or not. Scoping is the default: a
@@ -507,7 +508,10 @@ checks them:
   another client's `--client` is refused. `pref show` scopes itself: `--for` and
   `--initiative` must name a task or an initiative of the session's own
   client, and `--repo` is refused, because a repository layer applies to
-  every client with a task there. Some commands only read but are not
+  every client with a task there. `docs show <task>` scopes itself too:
+  another client's task is refused with the same message as one that does
+  not exist, so its tracked repositories and pins never show. `docs
+  readers` and `docs helped` are the developer's. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `client list`, and `config show`. They count as the developer's.
 - **Links to another client's work.** A task can wait for a task of
@@ -1468,6 +1472,11 @@ read is the final judgment.
   `[converged]` item. Until the change brief (a later task) gives PR bodies
   a template, the charter's rule to cite `repo@rev` is how that reaches a
   PR body.
+- **Lanes.** `task add --track` and `--template`, `plan`, `verdict`,
+  `docs readers`, and `docs helped` are the developer's actions; a skill
+  reaches Callboard from a session only as a hook event, a signal. `docs
+  show` is a read scoped to the session's own client, and a docs task's
+  tracked repositories appear only in views of its own client.
 - **Your read.** The `[converged]` item of a docs task asks whether it
   helped the readers it names; `callboard docs helped <task>
   yes|partly|no [--note TEXT]` records the answer with the round, and

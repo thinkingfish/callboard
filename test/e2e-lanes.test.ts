@@ -84,6 +84,10 @@ function customerIds(custRepo: string, custProfile: string): RegExp[] {
 
 test('a session of one client sees none of another client\'s identifiers in any read', (t) => {
   const { e, custRepo, custProfile } = twoClients(t);
+  // A customer docs task that tracks the customer's repository: its pin and tracked path show only to the developer and to customer.
+  e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'docs/cust-guide', '--title', 'CUST-DOCS', '--template', 'docs', '--track', `${custRepo}:src`, '--reader', 'CUST-READER');
+  e.cb('plan', 'custwork.2', '--author-harness', 'fake', '--reviewer-harness', 'fake');
+  assert.match(e.cb('status'), /custwork\.2[\s\S]*Readers CUST-READER[\s\S]*Tracks {2}customer-repo@[0-9a-f]{7} \[src\], read-only/);
   // Customer's session leaves traces in every view: a question, a derived task, and refusals.
   assert.equal(e.cbRaw(CUST, 'ask', '--task', 'custwork.1', 'CUST-QUESTION about the customer branch?').status, 0);
   writeFileSync(join(e.dir, 'cust-note.md'), 'CUST-NOTE\n');
@@ -104,7 +108,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
     ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
-    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'],
+    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -129,6 +133,13 @@ test('a session of one client sees none of another client\'s identifiers in any 
   const res = e.cbRaw(IOP, 'resources', '--client', 'customer');
   assert.equal(res.status, 2);
   assert.match(res.out, /a session Callboard launched sees only its own client's resources; run callboard resources without --client/);
+  // docs show names one task: another client's is refused as one that does not exist.
+  for (const r of [['docs', 'show', 'custwork.2'], ['docs', 'show', 'nosuch.1']]) {
+    const got = e.cbRaw(IOP, ...r);
+    assert.equal(got.status, 2, r.join(' '));
+    assert.match(got.out, /you can read only your own client's tasks; for your own, run: callboard docs show iopwork\.1/);
+    for (const id of ids) assert.doesNotMatch(got.out, id);
+  }
   const prefs = /you can read only your own client's preferences; for those in effect for your task, run: callboard pref show --for iopwork\.1/;
   for (const r of [['pref', 'show', '--for', 'custwork.1'], ['pref', 'show', '--for', 'nosuch.1'], ['pref', 'show', '--initiative', 'custwork'], ['pref', 'show', '--client', 'customer'], ['pref', 'show', '--repo', e.repo]]) {
     const got = e.cbRaw(IOP, ...r);
@@ -222,7 +233,7 @@ const DEVELOPER: string[][] = [
   ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['shadow', 'mark', 'P999', 'right'], ['shadow', 'review', '--next'],
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
-  ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'],
+  ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

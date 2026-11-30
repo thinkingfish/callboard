@@ -633,6 +633,8 @@ export const LANES: Record<string, LaneEntry> = {
   log: DEV,
   report: DEV,
   shadow: { subs: { list: READ, report: READ }, other: DEV },
+  // A docs task's readers and the developer's read of it are the developer's; show reads one task.
+  docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   tick: DEV,
   watch: DEV,
 };
@@ -721,6 +723,18 @@ function prefShowScope(args: string[], who: Agent & { client: string }, db: DB):
   }
   const named = ['client', 'for', 'initiative'].some((f) => flagValues(args, f).length);
   return named ? args : ['--client', who.client, ...args];
+}
+
+/**
+ * docs show <task>: only a task of the agent's own client. Another client's
+ * task is refused just as one that does not exist, so the refusal says
+ * nothing about it, its tracked repositories included.
+ */
+function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const task = args.find((a) => !a.startsWith('-'));
+  const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
+  if (client !== who.client) return { refuse: `you can read only your own client's tasks; for your own, run: callboard docs show ${who.task}` };
+  return args;
 }
 
 /** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its client in detail and refuses another's --client. */
