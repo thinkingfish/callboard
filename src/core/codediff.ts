@@ -93,19 +93,81 @@ export interface DiffLimits {
 
 export const DIFF_LIMITS: DiffLimits = { total: 4000, perFile: 1500 };
 
+/** A path as git prints it in a patch: as is, or C-quoted when it holds a quote, a backslash, or a control character. */
+export function unquotePath(s: string): string {
+  if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
+  const bytes: number[] = [];
+  const ESC: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  const enc = new TextEncoder();
+  for (let i = 1; i < s.length - 1; i++) {
+    const ch = s[i]!;
+    if (ch !== '\\') { bytes.push(...enc.encode(ch)); continue; }
+    const next = s[i + 1] ?? '';
+    if (/^[0-7]{3}$/.test(s.slice(i + 1, i + 4))) { bytes.push(parseInt(s.slice(i + 1, i + 4), 8)); i += 3; }
+    else if (next in ESC) { bytes.push(ESC[next]!); i += 1; }
+    else bytes.push(92);
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** `a/x` or `"a/x"` without its prefix; null for /dev/null or another prefix. */
+function sidePath(raw: string, prefix: 'a/' | 'b/'): string | null {
+  // git ends a name that holds a space with a tab, for patch(1).
+  const p = unquotePath(raw.replace(/\t$/, ''));
+  return p.startsWith(prefix) ? p.slice(prefix.length) : null;
+}
+
+/**
+ * The path a patch block is about: the new path, as numstat names the
+ * file. From the rename or copy target, else the +++ or --- line, else
+ * (a binary file or a mode change) the `diff --git a/P b/P` line.
+ */
+export function blockPath(block: string[]): string | null {
+  const at = block.findIndex((l) => l.startsWith('@@'));
+  const head = at < 0 ? block : block.slice(0, at);
+  for (const l of head) {
+    if (l.startsWith('rename to ')) return unquotePath(l.slice('rename to '.length));
+    if (l.startsWith('copy to ')) return unquotePath(l.slice('copy to '.length));
+  }
+  for (const l of head) if (l.startsWith('+++ ')) { const p = sidePath(l.slice(4), 'b/'); if (p !== null) return p; }
+  for (const l of head) if (l.startsWith('--- ')) { const p = sidePath(l.slice(4), 'a/'); if (p !== null) return p; }
+  const s = (block[0] ?? '').slice('diff --git '.length);
+  if (s.startsWith('"')) {
+    // A quoted name: the second, quoted, is the new one.
+    const m = /^(?:"(?:[^"\\]|\\.)*"|\S+) ("(?:[^"\\]|\\.)*")$/.exec(s);
+    return m ? sidePath(m[1]!, 'b/') : null;
+  }
+  const quoted = / ("(?:[^"\\]|\\.)*")$/.exec(s);
+  if (quoted) return sidePath(quoted[1]!, 'b/');
+  // a/P b/P: P is half of what is left once the prefixes go.
+  const n = (s.length - 5) / 2;
+  const p = s.slice(2, 2 + n);
+  return Number.isInteger(n) && s === `a/${p} b/${p}` ? p : null;
+}
+
 /**
  * The files of a diff: the numstat lists every file; the patch, which may
- * have been cut short, gives each one's lines, in the same order. A file
- * past the patch's end, or past the limits, shows fewer lines or none.
+ * have been cut short, gives each one's lines, matched to its file by path.
+ * A file whose type changed (a file that became a symlink) has two blocks
+ * in the patch, the old file deleted and the new one added, and is shown as
+ * those two. A file past the patch's end, or past the limits, shows fewer
+ * lines or none.
  */
 export function diffFiles(stats: Numstat[], patch: string, patchComplete: boolean, limits: DiffLimits = DIFF_LIMITS): { files: DiffFile[]; cut: boolean } {
   const blocks = splitPatch(patch);
   // A patch cut mid-way may end in a partial line, so its last block is not whole.
-  const whole = patchComplete ? blocks.length : blocks.length - 1;
+  if (!patchComplete) blocks.pop();
+  const byPath = new Map<string, string[][]>();
+  for (const b of blocks) {
+    const p = blockPath(b);
+    if (p === null) continue;
+    const list = byPath.get(p);
+    if (list) list.push(b);
+    else byPath.set(p, [b]);
+  }
   let left = limits.total;
   let cut = false;
-  const files = stats.map((s, i): DiffFile => {
-    const block = i < whole ? blocks[i]! : null;
+  const file = (s: Numstat, block: string[] | null, added: number | null, removed: number | null): DiffFile => {
     const at = block ? block.findIndex((l) => l.startsWith('@@')) : -1;
     const header = block ? (at < 0 ? block : block.slice(0, at)) : [];
     const hunks = block && at >= 0 ? block.slice(at) : [];
@@ -117,10 +179,16 @@ export function diffFiles(stats: Numstat[], patch: string, patchComplete: boolea
     const short = !block || (lines?.length ?? 0) < hunks.length;
     left -= lines?.length ?? 0;
     if (short) cut = true;
-    return {
-      path: s.path, from: s.from, status, added: s.added, removed: s.removed, binary: s.added === null,
-      generated: isGenerated(s.path), header, lines, cut: short,
-    };
-  });
+    return { path: s.path, from: s.from, status, added, removed, binary: s.added === null, generated: isGenerated(s.path), header, lines, cut: short };
+  };
+  const files: DiffFile[] = [];
+  for (const s of stats) {
+    const own = byPath.get(s.path) ?? [];
+    if (own.length === 2) {
+      // A type change: numstat's counts are the old file's lines removed and the new one's added.
+      files.push(file(s, own[0]!, s.added === null ? null : 0, s.removed));
+      files.push(file(s, own[1]!, s.added, s.removed === null ? null : 0));
+    } else files.push(file(s, own[0] ?? null, s.added, s.removed));
+  }
   return { files, cut };
 }

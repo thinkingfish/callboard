@@ -1763,7 +1763,9 @@ empty file, and one over 64 KiB.
   question as one that does not exist. The view names the commit, the
   round that converged on it, and the base; lists the files with lines
   added and removed; and shows each file's diff under its header, in a
-  section that collapses. Lockfiles and files that look generated
+  section that collapses. Each file's diff is found by its path, so a
+  file whose type changed (one that became a symlink) shows as its
+  deletion and its addition. Lockfiles and files that look generated
   (`src/core/codediff.ts`) start collapsed. Past 1,500 lines of one file,
   4,000 in all, or 4 MiB of output, the diff is cut off with a note
   naming the `git diff` command that shows all of it. A commit no longer

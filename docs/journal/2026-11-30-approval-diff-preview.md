@@ -47,11 +47,16 @@ questions, which the endpoint would serve but the dialog does not offer.
 
 ## Evidence
 
-- `test/codediff.test.ts` (5 tests, no tmux): the latest converged
+- `test/codediff.test.ts` (7 tests, no tmux): the latest converged
   commit; `--numstat -z` with binary files and renames; a patch split
   into files with header, hunk lines, and status (modified, added
   binary, deleted); cutting off per file, in all, and where git's
-  output was cut short; lockfile and generated-file names.
+  output was cut short; lockfile and generated-file names; a block's
+  path from renames, deletions, names with a space or a tab, and mode
+  changes; and, against a real repository, a file replaced by a
+  symlink shown as its deletion and its addition while the renamed,
+  binary, mode-changed, tab-named, and modified files after it keep
+  their own lines.
 - `test/e2e-console.test.ts`, one new test against a real repository
   and console process: an `ask --kind pr-body` on a converged task
   records the converged commit, and plain or unconverged questions
@@ -67,8 +72,9 @@ questions, which the endpoint would serve but the dialog does not offer.
   `p`, `d`, and `e` each show one view with its button pressed, `i`
   and a second press go back, the cursor is restored, the diff is
   fetched once per dialog, and the text and kept draft are unchanged;
-  `e` does nothing while the body is unchanged, and undoing your edits
-  from the edits view returns to the editor; the diff view's names,
+  `e` does nothing while the body is unchanged, undoing your edits
+  from the edits view returns to the editor, and undoing them from the
+  preview redraws it with the original; the diff view's names,
   counts, collapsed lockfile, colored lines, header, and cut-off notes,
   and the message for a missing commit; the brief dialog's edits view
   under `e`. The existing approval test now presses `e` for the edits
@@ -103,9 +109,20 @@ questions, which the endpoint would serve but the dialog does not offer.
   drivers, textconv) overridden. The commands run in the task's
   primary checkout; its worktrees share the objects. Nothing is written
   and the tick lock is never taken.
-- **Splitting and cutting.** `src/core/codediff.ts` is pure: it pairs
-  each numstat entry with its `diff --git` block (git emits both in
-  the same order), separates the header from the hunks, and cuts off
+- **Splitting and cutting.** `src/core/codediff.ts` is pure. The first
+  revision paired each numstat entry with the `diff --git` block at the
+  same position, on the claim that git emits one block per entry in the
+  same order. Review round 1 refuted that: a file that becomes a
+  symlink has one numstat entry and two blocks (the old file deleted,
+  the new one added), so every later file got its neighbour's lines,
+  and the last file's change went missing, with nothing marked cut.
+  Each block is now matched to its file by path (the rename or copy
+  target, else the `+++` or `---` name, else the `diff --git a/P b/P`
+  line, unquoting git's C-quoted names), and a file with two blocks is
+  shown as its two halves, numstat's removed lines on the deletion and
+  added lines on the addition. A file whose block cannot be found shows
+  as cut, never with another file's lines. It separates the header
+  from the hunks, and cuts off
   past 1,500 lines of one file or 4,000 in all. The patch read stops
   at 4 MiB; the block in progress then is dropped rather than shown
   partly. Each cut file carries a note naming `git -C <repo> diff <base>
@@ -117,7 +134,10 @@ questions, which the endpoint would serve but the dialog does not offer.
   — shows one at a time, and marks its button `aria-pressed`. Leaving
   the text box saves its selection and scroll position, and coming back
   restores them; the text box is hidden, never rebuilt, so its text and
-  the draft saved on each input are untouched. The approval dialog adds
+  the draft saved on each input are untouched. A change to the text
+  from outside the box (**undo my edits**) redraws the preview too:
+  review round 1 found the first revision left the edited body in the
+  preview while the original was the one Approve would send. The approval dialog adds
   the code-diff view, which asks the endpoint the first time it shows
   and keeps the answer for the dialog's life. Files are `<details>`
   sections, open unless the name looks like a lockfile or generated.

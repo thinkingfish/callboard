@@ -628,6 +628,13 @@ test('in the approval dialog p, d, and e each show one view, i goes back, and th
   keydown(p, 'e', dialog(p).children[0]!);
   button(p, 'undo my edits')!.fire('click');
   assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  // Undone from the preview: the preview shows the body you would approve.
+  type(body!, edited);
+  keydown(p, 'p', dialog(p).children[0]!);
+  button(p, 'undo my edits')!.fire('click');
+  assert.equal(body!.value, DOC);
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(preview.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['What', 'Why'], 'the preview follows the undo');
   assert.match(dialog(p).text, /p shows it rendered[\s\S]*d shows the code change it describes[\s\S]*e shows your edits/);
 });
 

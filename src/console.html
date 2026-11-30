@@ -764,13 +764,18 @@ function Editor(o) {
     // Your edits undone while they show: nothing is left to show.
     if (current === 'edits') { if (same) api.show('edit'); else drawEdits(); }
   }
-  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); refresh(); });
+  /** After the text changes: the view in place of the text box shows the text as it now is. */
+  function changed() {
+    refresh();
+    if (current === 'preview') previewEl.replaceChildren(MD.render(area.value));
+  }
+  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); changed(); });
 
   const api = {
     el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, views.map((v) => v.button)), views.map((v) => v.el)),
     area,
     value: () => area.value,
-    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); refresh(); },
+    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); changed(); },
     /** Forgets the kept draft: after the text was saved where it belongs. */
     dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
     /** The text box, with its cursor where you left it. */

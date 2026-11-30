@@ -3,7 +3,12 @@
 // files, and where a large diff is cut off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffFiles, isGenerated, latestConverged, parseNumstat, splitPatch } from '../src/core/codediff.ts';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { blockPath, diffFiles, isGenerated, latestConverged, parseNumstat, splitPatch, unquotePath } from '../src/core/codediff.ts';
+import { codeDiff } from '../src/codediff.ts';
+import { tempDir } from './helpers.ts';
 import type { Round } from '../src/core/thread.ts';
 
 const round = (n: number, role: string, verdict: Round['verdict'], commit: string): Round => ({
@@ -69,4 +74,56 @@ test('a large diff is cut off per file and in all, and a patch cut short leaves 
 test('lockfiles and generated files are recognized, ordinary sources are not', () => {
   for (const p of ['package-lock.json', 'web/yarn.lock', 'Cargo.lock', 'go.sum', 'dist/app.js', 'a/b.min.js', 'x.js.map', 'api_pb2.py', 'vendor/lib/x.go']) assert.equal(isGenerated(p), true, p);
   for (const p of ['src/console.ts', 'package.json', 'docs/lock.md', 'distance.ts']) assert.equal(isGenerated(p), false, p);
+});
+
+test('a patch block is matched to its file by path, however git prints the path', () => {
+  const block = (...l: string[]) => ['diff --git ' + l[0], ...l.slice(1)];
+  assert.equal(blockPath(block('a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@')), 'src/a.ts');
+  assert.equal(blockPath(block('a/old b/new', 'similarity index 90%', 'rename from old', 'rename to new')), 'new');
+  assert.equal(blockPath(block('a/gone b/gone', 'deleted file mode 100644', '--- a/gone', '+++ /dev/null')), 'gone');
+  assert.equal(blockPath(block('a/with space b/with space', '--- a/with space\t', '+++ b/with space\t')), 'with space');
+  assert.equal(blockPath(block('a/b b/x b/b b/x', 'old mode 100644', 'new mode 100755')), 'b b/x', 'a mode change: from the diff --git line');
+  assert.equal(blockPath(block('"a/t\\tab" "b/t\\tab"', 'Binary files "a/t\\tab" and "b/t\\tab" differ')), 't\tab');
+  assert.equal(unquotePath('"b/caf\\303\\251\\"q\\\\"'), 'b/café"q\\');
+});
+
+test('with real git: a file that became a symlink keeps both halves, and the files after it keep their own lines', async (t) => {
+  const repo = tempDir(t);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  const put = (f: string, text: string) => { mkdirSync(join(repo, f, '..'), { recursive: true }); writeFileSync(join(repo, f), text); };
+  put('a', 'a\n');
+  put('z', 'z\n');
+  put('old name.md', 'one\ntwo\nthree\nfour\n');
+  put('run.sh', 'echo\n');
+  put('t\tab', 'tab\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  git('checkout', '-q', '-b', 'feat');
+  rmSync(join(repo, 'a'));
+  symlinkSync('z', join(repo, 'a'));
+  put('z', 'z changed\n');
+  git('mv', 'old name.md', 'new name.md');
+  put('new name.md', 'one\ntwo\nthree\nfour, changed\n');
+  chmodSync(join(repo, 'run.sh'), 0o755);
+  put('t\tab', 'tab changed\n');
+  put('img.bin', '\0\x01binary');
+  git('add', '-A');
+  git('commit', '-qm', 'change');
+  const d = await codeDiff(repo, 'main', git('rev-parse', 'HEAD'));
+  if (d.missing !== null) throw new Error(d.missing);
+  assert.equal(d.cut, false);
+  const rows = d.files.map((f) => [f.path, f.status, f.added, f.removed, f.lines?.filter((l) => /^[-+]/.test(l)) ?? null]);
+  assert.deepEqual(rows, [
+    ['a', 'deleted', 0, 1, ['-a']],
+    ['a', 'added', 1, 0, ['+z']],
+    ['img.bin', 'added', null, null, []],
+    ['new name.md', 'renamed', 1, 1, ['-four', '+four, changed']],
+    ['run.sh', 'modified', 0, 0, []],
+    ['t\tab', 'modified', 1, 1, ['-tab', '+tab changed']],
+    ['z', 'modified', 1, 1, ['-z', '+z changed']],
+  ]);
+  assert.ok(d.files[1]!.header.includes('new file mode 120000'), 'the symlink half');
 });
