@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [36]
 ---
 
 # Mention journal entries only where the repository keeps a journal
