@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -60,9 +60,10 @@ once callboard.24 lands), and `ask --kind pr-body` (callboard.26).
 ## Evidence
 
 Run (by the author, in this worktree): `npm run check` passed on the
-first submission (87 unit, 69 end-to-end tests) again after review
+first submission (87 unit, 69 end-to-end tests), again after review
 round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s),
-and after round 3. The new end-to-end tests, with the fake
+after round 3, and after the rebase onto #16 (88 unit, 79 end-to-end
+tests, and the leftover check, in 201 s). The new end-to-end tests, with the fake
 harness and a fake `gh` (`test/fake-gh.ts`):
 
 - `test/e2e-followup.test.ts`: a task converges; the author closes the
@@ -164,9 +165,38 @@ missed. Reproduced by the author with git 2.53. The diff is now chosen by
 parent count: `--remerge-diff` for two parents, the first-parent diff for
 more. The unit test adds a three-parent merge whose new file holds a name.
 
+**Rebase onto #16 (agent lanes)**, after review converged at round 5 on
+`77cb3d8`. Conflicts in `docs/design.html`, `docs/journal/README.md`,
+`src/board.ts`, and `src/cli.ts` kept both sides. The new commands are
+classed in `LANES` (`src/cli.ts`): `pr --task` is a signal for the
+session's own task, like `submit`; `pr seen` and `private-name dismiss`
+are developer actions, as `pref set` (and so `privacy.names`) already
+was; `private-check` is a read with scope `none` that refuses another
+task's `--task` itself, because the gate's scoped reads open the
+database to write and would undo the sandbox fix. `test/e2e-lanes.test.ts`
+covers each; `test/e2e-followup.test.ts` checks that an agent's own
+`attention` and `pref show`, scoped to its client by #16, show the
+`[private-name]` item and never the name.
+
 ## Outcome
 
-Open: implemented, under review.
+Shipped on branch `convergence-prompt`. A converged pair task's author
+is told each next step through the handoff path, once per converged
+round: close the journal entry, ask for PR-body approval, and after the
+developer's one answer push, open the PR, record it with `callboard pr`,
+and name it in the journal; a later convergence pushes to the open PR.
+The watcher polls each recorded PR with `gh`: a merge tells the author to
+stop and raises `[merged]`; failing checks prompt a fix once per head; a
+conflict after another merge prompts a rebase reviewed with
+`git range-diff`; `[pr-closed]` and `[pr-review]` go to the developer
+only. `privacy.names` holds every push of a public repository whose
+commits, merges included, hold a listed name, and the names appear only
+in the developer's unscoped views. Agent review converged at round 5 on
+`77cb3d8`, after round 1's three findings and round 3's one were fixed;
+the rebase onto #16 goes to the reviewer as a catch-up. The decision
+criteria hold on the evidence above, with the fake harness and a fake
+`gh`: live GitHub polling and real Claude and Codex sessions were not
+exercised.
 
 ## Derived Documents
 
@@ -174,6 +204,9 @@ Open: implemented, under review.
   PR watcher.
 
 ## Deferred or Reopen Items
+
+- Watching PRs opened before this change: their authors or the developer
+  record each with `callboard pr --task T --url <url>`.
 
 - Switch the PR-body question to `ask --kind pr-body --file` once
   callboard.26 merges (one line in `prBodyQuestion`'s caller).
