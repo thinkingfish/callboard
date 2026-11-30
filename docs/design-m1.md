@@ -1427,14 +1427,17 @@ read is the final judgment.
   exchange under way. `status`, `docs show`, and the console's task view
   show each round's observed and declared skills.
 - **The text-only check** applies when the target is a code repository
-  (it has a source file whose comment syntax Callboard knows), on the
-  diff from the task base's merge base to the commit. Documentation
+  (it has a source file whose comment syntax Callboard knows, at the
+  merge base or at the commit, so removing the last source file cannot
+  switch the check off), on the diff from the task base's merge base to
+  the commit. Documentation
   passes: prose (`.md`, `.rst`, `.txt`, and the like), images, diagram
   sources, a README, and HTML under a `docs` or `doc` directory. A source
   file passes when what is left after removing comments is the same: a
   lexer for `//`, `/* */` (`///` and `//!` are line comments; Rust's
   nest), and `#` (only at a word start in shells, YAML, and TOML), that
-  keeps string literals, JavaScript regular expressions, and Rust char
+  keeps string literals (with every character of a multiline one,
+  whitespace included), JavaScript regular expressions, and Rust char
   literals as code. For TypeScript and JavaScript, when `typescript` is
   installed in the target repository, the transpiled output with comments
   removed decides instead, in a child process so the repository's code
@@ -1444,8 +1447,10 @@ read is the final judgment.
   hunks that touch code, and the editor cannot converge past it.
 - **Your decisions.** `callboard verdict <task> text-only accept` and
   `verdict <task> skills accept` record that you accept what attention
-  lists; an accepted set of code hunks stays accepted on later commits
-  that carry the same hunks. `... return [--note TEXT]` sends it back, and
+  lists; an acceptance carries over to a later commit only when its
+  changes are exactly the same (every changed code line, and the blobs of
+  every other changed file, hashed; hunk line numbers left out so moving
+  docs above them does not matter). `... return [--note TEXT]` sends it back, and
   is available once the editor has converged, because before that nobody
   waits on it: the code changes go to the author to revert and submit
   again, a missed skill to the role that missed it. The prediction for a

@@ -406,6 +406,7 @@ CREATE TABLE IF NOT EXISTS docs_checks (
   ok      INTEGER NOT NULL,
   detail  TEXT NOT NULL,
   at      TEXT NOT NULL,
+  identity TEXT,                     -- a failed text-only check's changes in full, hashed
   PRIMARY KEY (task_id, kind, subject)
 );
 
@@ -430,6 +431,15 @@ CREATE TABLE IF NOT EXISTS docs_checked (
   rev     TEXT NOT NULL,
   at      TEXT NOT NULL,
   PRIMARY KEY (task_id, round, repo)
+);
+
+-- Each convergence of a docs task Callboard saw, with or without tracked
+-- repositories: the developer's read of it is recorded against the round.
+CREATE TABLE IF NOT EXISTS docs_converged (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
 );
 
 -- The developer's read of a converged docs task: did it help the readers it names?
@@ -497,6 +507,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
+  addColumn(db, 'docs_checks', 'identity', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
   // The [done] attention kind is now [converged]: carry pushed keys over so

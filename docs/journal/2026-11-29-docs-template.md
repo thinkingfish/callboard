@@ -72,6 +72,13 @@ revisions, and the `docs` command namespace added here.
   comparing `transpileModule` output when the target has `typescript`,
   run in a child process (`src/transpile.ts`); `[skills]` per round and
   submission from observed and declared invocations (`skill_uses`).
+- Fixed in review round 1 (codex-reviewer), besides the acceptance
+  identity below: the text-only check applies when the merge base or the
+  commit has a source file, so deleting the last one cannot switch it
+  off; the lexer keeps every character of a multiline string, so a
+  whitespace change inside one is a code change; and each docs task's
+  convergence is recorded (`docs_converged`) whether or not it tracks a
+  repository, so `docs helped` works for one that tracks none.
 - A failed text-only or skills check holds the editor's converged round
   (`waiting-on-yao`, `docs-check`); `callboard verdict <task>
   text-only|skills accept|return` decides it, and a return is a
@@ -92,8 +99,11 @@ Choices made here that the brief left open or worded differently:
 - `return` is available only once the editor has converged; before that
   nobody waits on the check, so attention offers `accept` and says when
   `return` becomes available.
-- An accepted set of code hunks stays accepted on later commits that
-  carry the same hunks (compared without hunk line numbers).
+- An acceptance of code changes carries over to a later commit whose
+  changes are exactly the same: a hash of every changed code line and of
+  the blobs of every other changed file, without hunk line numbers. The
+  first revision compared attention's shortened text, which round 1 of
+  review showed could carry an acceptance to code the developer never saw.
 - With `typescript` available, the transpile comparison decides for
   TypeScript and JavaScript files, both ways. A change to a type alone
   therefore passes, as the brief's rule ("identical output passes")

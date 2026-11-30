@@ -4,6 +4,7 @@
 // code changes only in comments ([text-only]), and each round used the
 // skills its role always uses ([skills]). Results are cached in docs_checks.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type DB, logEvent, now } from './db.ts';
@@ -188,39 +189,38 @@ export interface CheckRow {
   ok: number;
   detail: string;
   at: string;
+  /** A failed text-only check's changes in full, hashed: what an acceptance carries over by. */
+  identity?: string | null;
 }
 
 const cached = (db: DB, taskId: string, kind: string, subject: string) =>
   one<CheckRow>(db, 'SELECT * FROM docs_checks WHERE task_id = ? AND kind = ? AND subject = ?', taskId, kind, subject);
 
-function store(db: DB, taskId: string, kind: string, subject: string, ok: boolean, detail: string): CheckRow {
+function store(db: DB, taskId: string, kind: string, subject: string, ok: boolean, detail: string, identity: string | null = null): CheckRow {
   const prev = cached(db, taskId, kind, subject);
   const at = now();
-  run(db, 'INSERT OR REPLACE INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES (?, ?, ?, ?, ?, ?)', taskId, kind, subject, ok ? 1 : 0, detail, at);
+  run(db, 'INSERT OR REPLACE INTO docs_checks (task_id, kind, subject, ok, detail, at, identity) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, kind, subject, ok ? 1 : 0, detail, at, identity);
   if (kind !== 'comments' && (!prev || prev.ok !== (ok ? 1 : 0))) logEvent(db, `docs-${kind}`, `${subject}: ${ok ? 'passed' : `failed: ${detail.split('\n')[0]}`}`, { task: taskId });
   return { task_id: taskId, kind: kind as CheckRow['kind'], subject, ok: ok ? 1 : 0, detail, at };
 }
 
 type Decision = { decision: 'accept' | 'return'; note: string | null; at: string };
 
-/** Hunks compared without their line numbers, which move when documentation above them changes. */
-const hunkText = (detail: string) => detail.split('\n').filter((l) => !/^\s*@@ /.test(l)).join('\n');
-
 /**
  * The developer's decision on a failed check. A text-only check the
- * developer did not decide inherits an earlier acceptance of the same code
- * changes, so accepted hunks stay accepted while the docs around them move.
+ * developer did not decide inherits an earlier acceptance of exactly the
+ * same changes (the check's identity, which covers every changed line and
+ * file, unlike the shortened detail attention shows), so accepted hunks
+ * stay accepted while the docs around them move.
  */
 export function decisionOf(db: DB, taskId: string, kind: string, subject: string): Decision | null {
   const own = one<Decision>(db, 'SELECT decision, note, at FROM docs_decisions WHERE task_id = ? AND kind = ? AND subject = ?', taskId, kind, subject);
   if (own || kind !== 'text-only') return own ?? null;
   const mine = cached(db, taskId, 'text-only', subject);
-  if (!mine || mine.ok) return null;
-  for (const d of all<Decision & { detail: string }>(db, `SELECT d.decision, d.note, d.at, c.detail FROM docs_decisions d JOIN docs_checks c ON c.task_id = d.task_id AND c.kind = d.kind AND c.subject = d.subject
-    WHERE d.task_id = ? AND d.kind = 'text-only' AND d.decision = 'accept' ORDER BY d.at DESC`, taskId)) {
-    if (hunkText(d.detail) === hunkText(mine.detail)) return { decision: 'accept', note: d.note, at: d.at };
-  }
-  return null;
+  if (!mine || mine.ok || !mine.identity) return null;
+  const d = one<Decision>(db, `SELECT d.decision, d.note, d.at FROM docs_decisions d JOIN docs_checks c ON c.task_id = d.task_id AND c.kind = d.kind AND c.subject = d.subject
+    WHERE d.task_id = ? AND d.kind = 'text-only' AND d.decision = 'accept' AND c.identity = ? ORDER BY d.at DESC LIMIT 1`, taskId, mine.identity);
+  return d ? { decision: 'accept', note: d.note, at: d.at } : null;
 }
 
 /**
@@ -321,20 +321,28 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
   const fork = forkPoint(task, commit);
   if (!fork) return store(db, task.id, 'text-only', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`);
   const files = changes(task.repo, fork, commit);
-  const tree = git(task.repo, ['ls-tree', '-r', '--name-only', '-z', commit]).split('\0').filter(Boolean);
-  const codeRepo = tree.some((f) => classify(f) === 'source');
+  // A code repository before or after: removing the last source file must not switch the check off.
+  const hasSource = (rev: string) => git(task.repo, ['ls-tree', '-r', '--name-only', '-z', rev]).split('\0').some((f) => f && classify(f) === 'source');
+  const codeRepo = hasSource(commit) || hasSource(fork);
   let comments = false;
-  const problems: { path: string; why: string; hunks: string }[] = [];
+  // hunks: what attention shows, shortened; whole: every changed line or blob, for the identity.
+  const problems: { path: string; why: string; hunks: string; whole: string }[] = [];
+  const blobs = (c: Change) => `${c.status} ${c.old} ${gitOr(task.repo, ['rev-parse', '--verify', '--quiet', `${fork}:${c.old}`]) ?? 'none'} ${c.path} ${gitOr(task.repo, ['rev-parse', '--verify', '--quiet', `${commit}:${c.path}`]) ?? 'none'}`;
   const scripts: { change: Change; before: string; after: string }[] = [];
   const root = repoRoot(task.repo);
   const ts = hasTypescript(root);
-  const hunksOf = (c: Change, before: string, after: string, onlyCode: boolean) => {
+  const hunksOf = (c: Change, before: string, after: string) => {
     const diff = gitOr(task.repo, ['diff', '-U0', '--no-ext-diff', '-M', fork, commit, '--', ...(c.old !== c.path ? [c.old] : []), c.path]) ?? '';
     const s = syntaxFor(c.path);
     const hunks = parseHunks(diff);
-    const shown = onlyCode && s ? codeHunks(hunks, before, after, s) : hunks;
-    return shown.slice(0, 6).map((h) => [`  ${h.header}`, ...h.oldLines.slice(0, 6).map((l) => `  -${l}`), ...h.newLines.slice(0, 6).map((l) => `  +${l}`)].join('\n')).join('\n') +
-      (shown.length > 6 ? `\n  … ${shown.length - 6} more hunk(s)` : '');
+    const shown = s ? codeHunks(hunks, before, after, s) : hunks;
+    const hunkLines = (h: (typeof shown)[number], max: number) => [...h.oldLines.slice(0, max).map((l) => `-${l}`), ...h.newLines.slice(0, max).map((l) => `+${l}`)];
+    return {
+      hunks: shown.slice(0, 6).map((h) => [`  ${h.header}`, ...hunkLines(h, 6).map((l) => `  ${l}`)].join('\n')).join('\n') +
+        (shown.length > 6 ? `\n  … ${shown.length - 6} more hunk(s)` : ''),
+      // Line numbers left out: they move when documentation above the code changes.
+      whole: shown.map((h) => hunkLines(h, Infinity).join('\n')).join('\n@@\n'),
+    };
   };
   for (const c of files) {
     const cls = classify(c.path);
@@ -344,13 +352,13 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
     const s = syntaxFor(c.path);
     if (cls !== 'source' || !s) {
       if (c.status === 'D' && oldCls === 'docs') continue;
-      problems.push({ path: c.path, why: c.status === 'D' ? 'deleted, and it is not documentation' : 'not documentation, and not a source file whose comments Callboard can read', hunks: '' });
+      problems.push({ path: c.path, why: c.status === 'D' ? 'deleted, and it is not documentation' : 'not documentation, and not a source file whose comments Callboard can read', hunks: '', whole: blobs(c) });
       continue;
     }
     const before = c.status === 'A' ? '' : show(task.repo, fork, c.old);
     const after = c.status === 'D' ? '' : show(task.repo, commit, c.path);
     if (c.status === 'R' && c.old !== c.path) {
-      problems.push({ path: c.path, why: `renamed from ${c.old}, which changes how code finds it`, hunks: '' });
+      problems.push({ path: c.path, why: `renamed from ${c.old}, which changes how code finds it`, hunks: '', whole: blobs(c) });
       continue;
     }
     if (commentsChanged(before, after, s)) comments = true;
@@ -360,7 +368,7 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
     }
     if (!sameCode(before, after, s)) {
       const why = c.status === 'A' ? 'a new source file with code in it' : c.status === 'D' ? 'a deleted source file that had code in it' : 'changes code, not only comments';
-      problems.push({ path: c.path, why, hunks: hunksOf(c, before, after, true) });
+      problems.push({ path: c.path, why, ...hunksOf(c, before, after) });
     }
   }
   if (scripts.length) {
@@ -369,15 +377,16 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
       const s = syntaxFor(x.change.path)!;
       // The lexer stands in when the transpile could not run.
       const ok = same ? same[k] : sameCode(x.before, x.after, s);
-      if (!ok) problems.push({ path: x.change.path, why: `changes code: its transpiled output${same ? '' : ' (compared by the comment lexer: transpiling failed)'} differs`, hunks: hunksOf(x.change, x.before, x.after, true) });
+      if (!ok) problems.push({ path: x.change.path, why: `changes code: its transpiled output${same ? '' : ' (compared by the comment lexer: transpiling failed)'} differs`, ...hunksOf(x.change, x.before, x.after) });
     });
   }
   store(db, task.id, 'comments', commit, comments, comments ? 'comments changed' : 'no comment changed');
   if (!codeRepo) return store(db, task.id, 'text-only', commit, true, `${task.repo} has no source file Callboard can read, so it is not a code repository and the check does not apply`);
   if (!problems.length) return store(db, task.id, 'text-only', commit, true, `${files.length} file(s): documentation and comments only${ts ? ' (scripts compared by transpiling)' : ''}`);
   let detail = problems.map((p) => `${p.path}: ${p.why}${p.hunks ? `\n${p.hunks}` : ''}`).join('\n');
-  if (detail.length > DETAIL_LIMIT) detail = `${detail.slice(0, DETAIL_LIMIT)}\n  … (callboard docs show ${task.id} --full, or git -C ${task.repo} diff ${short(fork)} ${short(commit)})`;
-  return store(db, task.id, 'text-only', commit, false, detail);
+  if (detail.length > DETAIL_LIMIT) detail = `${detail.slice(0, DETAIL_LIMIT)}\n  … (git -C ${task.repo} diff ${short(fork)} ${short(commit)})`;
+  const identity = createHash('sha256').update(problems.map((p) => `${p.path}\0${p.why}\0${p.whole}`).sort().join('\0\0')).digest('hex');
+  return store(db, task.id, 'text-only', commit, false, detail, identity);
 }
 
 /** Whether code comments changed in the commit's diff: computed with the text-only check. */
@@ -539,6 +548,8 @@ function currentUnits(rounds: Round[], submissions: SubmissionRef[]): Set<string
 
 /** Records what a converged docs task was checked against: each tracked repository's pinned commit. */
 export function recordChecked(db: DB, task: TaskRow, round: number): void {
+  // Every docs task's convergence, tracked repositories or not: the developer's read is keyed by it.
+  if (isDocsTask(db, task)) run(db, 'INSERT OR IGNORE INTO docs_converged (task_id, round, at) VALUES (?, ?, ?)', task.id, round, now());
   for (const t of trackedOf(db, task.id)) {
     if (!t.pinned) continue;
     const r = run(db, 'INSERT OR IGNORE INTO docs_checked (task_id, round, repo, rev, at) VALUES (?, ?, ?, ?, ?)', task.id, round, t.repo, t.pinned, now());
@@ -680,7 +691,7 @@ export function recordRead(db: DB, task: TaskRow, round: number, helped: 'yes' |
 
 /** The latest converged round Callboard recorded for a docs task, if any. */
 export function lastChecked(db: DB, taskId: string): number | null {
-  return one<{ round: number }>(db, 'SELECT MAX(round) AS round FROM docs_checked WHERE task_id = ?', taskId)?.round ?? null;
+  return one<{ round: number | null }>(db, 'SELECT MAX(round) AS round FROM docs_converged WHERE task_id = ?', taskId)?.round ?? null;
 }
 
 /** Everything Callboard holds about a docs task: readers, tracked repositories, checks, skills, and reads. */

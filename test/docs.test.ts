@@ -15,7 +15,7 @@ import { briefing } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
-import { checkTextOnly, hasTypescript } from '../src/docs.ts';
+import { checkTextOnly, decisionOf, hasTypescript, lastChecked, recordChecked } from '../src/docs.ts';
 import { q, run } from '../src/store.ts';
 import { tempDir } from './helpers.ts';
 
@@ -50,6 +50,15 @@ test('each comment syntax: # in Python and shells, nested Rust blocks, char lite
   assert.equal(classify('docs/arch.mmd'), 'docs');
   assert.equal(classify('src/a.go'), 'source');
   assert.equal(classify('package.json'), 'other');
+});
+
+test('whitespace inside a multiline string is code, and stays so across its line breaks', () => {
+  const py = syntaxFor('x.py')!;
+  assert.ok(!sameCode('x = """a\nb  c\n"""\n', 'x = """a\nb c\n"""\n', py));
+  assert.ok(!sameCode('x = """a\n\nb"""\n', 'x = """a\nb"""\n', py), 'a blank line inside the string');
+  assert.ok(!sameCode('x = """a  \nb"""\n', 'x = """a\nb"""\n', py), 'trailing spaces inside the string');
+  assert.ok(!sameCode('const t = `a\n  b`;\n', 'const t = `a\n b`;\n', ts));
+  assert.ok(sameCode('x = """a\nb  c\n"""  # one\n', 'x = """a\nb  c\n"""  # two\n', py));
 });
 
 test('track specs, declared skills, and observed tool calls parse', () => {
@@ -196,6 +205,50 @@ test('with typescript in the target repository, scripts are compared by transpil
   const r2 = checkTextOnly(w.db, task, code);
   assert.equal(r2.ok, 0);
   assert.match(r2.detail, /src\/a\.ts: changes code: its transpiled output differs/);
+});
+
+test('an accepted code change carries over only to exactly the same changes, every line and file of them', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  const lines = (f: (i: number) => string) => Array.from({ length: 20 }, (_, i) => `v${i} = ${f(i)}\n`).join('');
+  w.commit({ 'src/c.py': lines(() => '1'), 'package.json': '{}\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  const accept = (commit: string) => run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'text-only', ?, 'accept', NULL, 'now')", commit);
+  const all2 = w.commit({ 'src/c.py': lines(() => '2'), 'package.json': '{"a": 1}\n' });
+  assert.equal(checkTextOnly(w.db, task, all2).ok, 0);
+  accept(all2);
+  // The same changes, with the docs around them moved: still accepted.
+  const docs = w.commit({ 'README.md': '# R\n\nMore.\n' });
+  assert.equal(checkTextOnly(w.db, task, docs).ok, 0);
+  assert.equal(decisionOf(w.db, 'd.1', 'text-only', docs)?.decision, 'accept');
+  // One more change past the six lines attention shows: not accepted.
+  const more = w.commit({ 'src/c.py': lines((i) => (i === 19 ? '999' : '2')) });
+  const r = checkTextOnly(w.db, task, more);
+  assert.equal(r.detail, checkTextOnly(w.db, task, all2).detail, 'the shortened detail cannot tell them apart');
+  assert.equal(decisionOf(w.db, 'd.1', 'text-only', more), null);
+  // A file Callboard cannot read changed again at the same path: not accepted either.
+  w.commit({ 'src/c.py': lines(() => '2') });
+  const json = w.commit({ 'package.json': '{"a": 2}\n' });
+  checkTextOnly(w.db, task, json);
+  assert.equal(decisionOf(w.db, 'd.1', 'text-only', json), null);
+});
+
+test('deleting the last source file does not switch the check off', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('rm', '-q', 'src/a.ts', 'src/b.py');
+  w.git('commit', '-qm', 'remove the code');
+  const r = checkTextOnly(w.db, task, w.git('rev-parse', 'HEAD'));
+  assert.equal(r.ok, 0);
+  assert.match(r.detail, /src\/a\.ts: a deleted source file that had code in it/);
+});
+
+test('a docs task that tracks nothing records its convergence, so the developer can record a read', (t) => {
+  const w = world(t);
+  assert.equal(lastChecked(w.db, 'd.1'), null);
+  recordChecked(w.db, q.task(w.db, 'd.1')!, 1);
+  assert.equal(lastChecked(w.db, 'd.1'), 1);
 });
 
 test('a target with no source file is not a code repository, so the check does not apply', (t) => {

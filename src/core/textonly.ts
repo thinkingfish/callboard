@@ -99,11 +99,26 @@ export function classify(path: string): FileClass {
  * a line is code exactly when its stripped form is not blank.
  */
 export function stripComments(text: string, s: Syntax): string {
+  return lex(text, s).stripped;
+}
+
+/**
+ * The lexer behind stripComments: the stripped text, and for each of its
+ * characters whether it belongs to a string, character, or regular
+ * expression literal, so later passes leave literal contents exactly as
+ * they are, across line breaks too.
+ */
+function lex(text: string, s: Syntax): { stripped: string; literal: boolean[] } {
   const out: string[] = [];
+  const literal: boolean[] = [];
+  const keep = (chunk: string, lit: boolean) => {
+    out.push(chunk);
+    for (let k = 0; k < chunk.length; k++) literal.push(lit);
+  };
   let i = 0;
   const n = text.length;
   const blank = (from: number, to: number) => {
-    for (let k = from; k < to; k++) out.push(text[k] === '\n' ? '\n' : ' ');
+    for (let k = from; k < to; k++) keep(text[k] === '\n' ? '\n' : ' ', false);
   };
   const at = (tok: string) => text.startsWith(tok, i);
   // The last character of code before i that is not whitespace: decides whether a / opens a regex.
@@ -147,7 +162,7 @@ export function stripComments(text: string, s: Syntax): string {
       const start = i + 2 + hashes.length;
       const end = text.indexOf(close, start);
       const k = end < 0 ? n : end + close.length;
-      out.push(text.slice(i, k));
+      keep(text.slice(i, k), true);
       i = k;
       lastCode = '"';
       continue;
@@ -157,7 +172,7 @@ export function stripComments(text: string, s: Syntax): string {
       let k = i + 3;
       while (k < n && !text.startsWith(q, k)) k += text[k] === '\\' ? 2 : 1;
       k = Math.min(n, k + 3);
-      out.push(text.slice(i, k));
+      keep(text.slice(i, k), true);
       i = k;
       lastCode = '"';
       continue;
@@ -165,12 +180,12 @@ export function stripComments(text: string, s: Syntax): string {
     if (ch === "'" && s.charLiterals) {
       const m = /^'(?:\\[^']{1,10}|[^\\'\n])'/.exec(text.slice(i, i + 14));
       if (m) {
-        out.push(m[0]);
+        keep(m[0], true);
         i += m[0].length;
         lastCode = "'";
         continue;
       }
-      out.push(ch); // A lifetime or a label.
+      keep(ch, false); // A lifetime or a label.
       i++;
       lastCode = ch;
       continue;
@@ -184,7 +199,7 @@ export function stripComments(text: string, s: Syntax): string {
         k += !raw && text[k] === '\\' ? 2 : 1;
       }
       k = Math.min(n, k + 1);
-      out.push(text.slice(i, k));
+      keep(text.slice(i, k), true);
       i = k;
       lastCode = ch;
       continue;
@@ -192,13 +207,13 @@ export function stripComments(text: string, s: Syntax): string {
     if (s.regexLiterals && ch === '/' && regexCanStart(lastCode, lastWord)) {
       const m = /^\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*/.exec(text.slice(i, text.indexOf('\n', i) < 0 ? n : text.indexOf('\n', i)));
       if (m) {
-        out.push(m[0]);
+        keep(m[0], true);
         i += m[0].length;
         lastCode = '/';
         continue;
       }
     }
-    out.push(ch);
+    keep(ch, false);
     if (!/\s/.test(ch)) {
       if (/[A-Za-z0-9_$]/.test(ch)) lastWord = /[A-Za-z0-9_$]/.test(lastCode) ? lastWord + ch : ch;
       else lastWord = '';
@@ -206,7 +221,7 @@ export function stripComments(text: string, s: Syntax): string {
     }
     i++;
   }
-  return out.join('');
+  return { stripped: out.join(''), literal };
 }
 
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
@@ -219,44 +234,46 @@ function regexCanStart(lastCode: string, lastWord: string): boolean {
 
 /**
  * What a source file does, as far as comments go: its stripped lines with
- * blank ones dropped, each with its indentation kept, inner whitespace
- * outside strings collapsed, and trailing whitespace removed. Two versions
- * whose skeletons are equal differ only in comments and blank lines.
+ * blank ones dropped, each with its indentation kept, whitespace between
+ * code collapsed, and trailing whitespace removed. Literals are kept exactly,
+ * including the line breaks and whitespace inside a multiline string. Two
+ * versions whose skeletons are equal differ only in comments and blank
+ * lines outside literals.
  */
 export function skeleton(text: string, s: Syntax): string[] {
-  return stripComments(text, s).split('\n').map((l) => normalizeLine(l)).filter((l) => l !== '');
-}
-
-function normalizeLine(l: string): string {
-  const trimmed = l.replace(/\s+$/, '');
-  if (!trimmed.trim()) return '';
-  const indent = /^\s*/.exec(trimmed)![0];
-  // Collapsing inside a string would hide a change to it, so only runs between quotes collapse.
-  let out = indent;
-  let quote: string | null = null;
-  let prevSpace = false;
-  for (let k = indent.length; k < trimmed.length; k++) {
-    const c = trimmed[k]!;
-    if (quote) {
-      out += c;
-      if (c === '\\') {
-        out += trimmed[k + 1] ?? '';
-        k++;
-      } else if (c === quote) {
-        quote = null;
-      }
-      continue;
+  const { stripped, literal } = lex(text, s);
+  const lines: string[] = [];
+  let cur = '';
+  let atIndent = true;
+  let space = false;
+  let content = false;
+  for (let k = 0; k < stripped.length; k++) {
+    const c = stripped[k]!;
+    if (literal[k]) {
+      if (space) cur += ' ';
+      space = false;
+      atIndent = false;
+      content = true;
+      cur += c;
+    } else if (c === '\n') {
+      if (content) lines.push(cur);
+      cur = '';
+      atIndent = true;
+      space = false;
+      content = false;
+    } else if (/\s/.test(c)) {
+      if (atIndent) cur += c;
+      else space = true;
+    } else {
+      if (space) cur += ' ';
+      space = false;
+      atIndent = false;
+      content = true;
+      cur += c;
     }
-    if (c === '"' || c === "'" || c === '`') quote = c;
-    if (/\s/.test(c)) {
-      if (!prevSpace) out += ' ';
-      prevSpace = true;
-      continue;
-    }
-    prevSpace = false;
-    out += c;
   }
-  return out;
+  if (content) lines.push(cur);
+  return lines;
 }
 
 /** Per line (1-based index - 1): whether any code is on it, not only comments and whitespace. */
