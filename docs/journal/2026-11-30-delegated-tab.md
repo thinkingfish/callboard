@@ -111,13 +111,20 @@ full `npm run check` did not get the shared test slot, so its review
 rests on the author's end-to-end results below, which it did not rerun.
 The console was checked with the page tests' VM, not in a real browser.
 
-Every decision criterion holds, each shown by
+The four behavioral criteria hold, each shown by
 `test/e2e-delegated-tab.test.ts`: with a `lead` delegation and four
 delegated items, attention lists the developer's question and one
 summary line; `callboard delegated` lists the four with their notes; a
 stale item returns to attention and leaves the list; `callboard ack`
 clears a `[round-changed]` item, and a later change to the same round
-lists it again. `npm run check` is covered below.
+lists it again.
+
+The fifth criterion, a passing `npm run check`, was not met: no full run
+passed on the reviewed revision (see below). One `e2e-docs.test.ts` test
+failed in every run, and fails the same way on `main`. The developer
+decided on 2026-11-30 (Q32) to submit for review with that failure
+recorded rather than wait for a passing run. Nobody, author or reviewer,
+has rerun the full suite on `067ac47` since.
 
 Tests added:
 
@@ -139,7 +146,8 @@ Tests added:
 about 23): typecheck clean, 196 unit tests passed, 92 of 95 end-to-end
 tests passed. Of the three failures, one was this change's: `ack`'s
 refusal text had gained a clause that `e2e-ack-close-all.test.ts`
-matches, and the clause is reverted. `e2e-solo.test.ts` passed when
+matches, and the clause is reverted (`e2e-ack-close-all.test.ts` and the new
+tests then passed in a rerun of those files). `e2e-solo.test.ts` passed when
 rerun. `e2e-docs.test.ts` keeps failing one test under this load, with
 handoffs left unsubmitted in the fake harness's input box; the same test
 fails on `main` (`5f31fc3`) in a worktree of its own under the same load,
