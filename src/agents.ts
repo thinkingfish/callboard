@@ -739,11 +739,12 @@ export function profileViews(c: Ctx, client?: string | null, rows?: AgentRow[]):
     let report: Limits | null = null;
     let source: string;
     if (e.harness === 'codex') {
-      const reports = [...usages.flatMap((x) => Object.values(x.u.limits)), ...Object.values(newestRolloutLimits(e.path))];
+      // Each limit's latest report, whole: a window it no longer reports (a secondary now null) is gone.
+      const reports = [...usages.flatMap((x) => Object.entries(x.u.limits)), ...Object.entries(newestRolloutLimits(e.path))];
       const latest = new Map<string, Limits>();
-      for (const r of reports) for (const w of r.windows) {
-        const have = latest.get(w.key);
-        if (!have || have.at < r.at) latest.set(w.key, { at: r.at, windows: [w] });
+      for (const [id, r] of reports) {
+        const have = latest.get(id);
+        if (!have || have.at < r.at) latest.set(id, r);
       }
       const ws = [...latest.values()];
       report = ws.length ? { at: ws.map((x) => x.at).sort().at(-1)!, windows: ws.flatMap((x) => x.windows) } : null;

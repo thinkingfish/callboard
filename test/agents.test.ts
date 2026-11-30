@@ -163,7 +163,7 @@ test('background work: a shell the harness runs a command in, or a command with 
 
 test('the agents view: each session\'s type, state, context, and tokens; each profile of the client with its windows and Callboard\'s share', (t) => {
   const dir = tempDir(t);
-  const now = Date.parse('2026-11-30T12:00:00Z');
+  let now = Date.parse('2026-11-30T12:00:00Z');
   useClockSource({ nowMs: () => now, sleep: () => {} });
   const saved = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = join(dir, 'home');
@@ -247,4 +247,12 @@ test('the agents view: each session\'s type, state, context, and tokens; each pr
   assert.deepEqual(filterRows(v.sessions, { state: 'working' }).map((r) => r.id), ['a.1.reviewer']);
   assert.deepEqual(filterRows(v.sessions, { profile: codex }).map((r) => r.id), ['a.1.reviewer']);
   assert.deepEqual(filterRows(v.sessions, { sort: 'context' }).map((r) => r.id), ['a.1.author', 'a.1.reviewer']);
+
+  // A later launch's report of the same limit replaces an earlier launch's whole: the window it no longer reports is gone.
+  now += 31_000;
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (4, 'a.1.reviewer', 'confirmed', 'ref-a.1.reviewer', 'thread-2', ?, ?)", at, at);
+  writeFileSync(join(codex, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-00-00-thread-2.jsonl'), `${JSON.stringify({ timestamp: '2026-11-30T11:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', info: null,
+    rate_limits: { limit_id: 'codex', primary: { used_percent: 33, window_minutes: 10080, resets_at: now / 1000 + 86400 }, secondary: null } } })}\n`);
+  collectUsage(c);
+  assert.deepEqual(agentsView(c, { client: 'acme' }).profiles[1]!.windows.map((w) => [w.label, w.usedPct]), [['weekly', 33], ['GPT-6-Astra-Max weekly', 4]]);
 });
