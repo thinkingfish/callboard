@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -115,9 +115,44 @@ in one `VIEWS` list that numbers the tabs, `:N`, and the `Tab` cycle.
 
 ## Outcome
 
-Open. Implemented and tested in `test/shadow.test.ts`,
-`test/console-page.test.ts`, `test/e2e-console.test.ts`, and
-`test/e2e-restart.test.ts`; awaiting review.
+Shipped on branch `console-shadow-review`, which merges it, based on
+`main` at `be63a19`. Agent review converged at round 3 on `6a7a509`.
+Round 1 raised two P2 findings in the page, both fixed in `6a7a509`:
+`j`, `k`, and `s` moved focus to a prediction scrolled out of view, and a
+background refresh of the open timeline scrolled the pane and replaced
+a text selection in it. Focus is now scrolled into view after an
+explicit key, open, mark, or undo, and a background refresh never
+scrolls and waits while text is selected.
+
+Every decision criterion holds:
+
+- An end-to-end test against a running console (`test/e2e-console.test.ts`)
+  shows the board listing the task with 4 predictions to judge, the
+  timeline with what happened next and a suggestion for each, and marks
+  sent as `y`, as `n` with a reason and note, and as the suggestion
+  taken, which `callboard shadow report` then counts. Page tests
+  (`test/console-page.test.ts`) drive the same keys, plus `s`, `u`, and
+  `j`/`k`, in the page's own script.
+- Page tests show `:1` to `:4` switching views, `Tab` cycling all four,
+  and a bare digit still moving focus.
+- `test/e2e-restart.test.ts` shows `shadow review` grouping cards under
+  a heading per task, with `happened` and `suggests` lines, and `--task`
+  reviewing one.
+- `judge` in `src/core/shadow.ts` is pure; `test/shadow.test.ts` covers
+  a right prediction, a missed pause, a wrong role, and a prediction
+  whose next step has not happened (no suggestion, not judgeable).
+- With `--client`, another client's task is absent from the board, and
+  its timeline and marks get the same 404 as a task that does not exist.
+- `npm run check` passed on `cdc02bc` (251 tests, no new dependency). On
+  `6a7a509`, 161 unit tests and 90 of 91 end-to-end tests passed; the
+  one failure was `database is locked` in `e2e-converged.test.ts`'s
+  notify test, which this change does not touch, and that file passed
+  alone (measured 2026-11-29).
+
+A scratch script outside the suite drove the view in headless Chromium
+with real key events (`:4`, Enter, `y`, `n` with reason 4 and a typed
+note, Esc at both steps) and found the marks sent and focus as
+expected.
 
 ## Derived Documents
 
