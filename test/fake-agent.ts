@@ -43,7 +43,7 @@
 // a prompt of the harness's own mid-turn, as Claude Code does with a
 // <task-notification> when a background command finishes: it emits
 // UserPromptSubmit with that text and matches no rule.
-import { spawnSync, execFileSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -100,12 +100,28 @@ type Action =
   /** Claude's Skill tool, naming the skill in its input. */
   | { skillTool: string }
   /** Writes a file into the first tracked repository's worktree the briefing lists (a docs task must not). */
-  | { touchTracked: { file: string; text: string } };
+  | { touchTracked: { file: string; text: string } }
+  /** A reply's usage, written to the transcript as Claude Code writes an assistant message (with no text). */
+  | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
+  /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
+  | { background: string };
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
 let agentName = '';
 let taskId = process.env['CALLBOARD_TASK'] ?? '';
 let branch = '';
+
+/**
+ * Commands started in the background: ended when the fake agent exits. When
+ * tmux ends the session instead, they share its process group and get the
+ * same hangup. No signal handler here: the fake agent must die at once, as
+ * before, or a hook it is still sending could write into a test's
+ * directory after the test removed it.
+ */
+const backgroundKids: ChildProcess[] = [];
+process.on('exit', () => {
+  for (const k of backgroundKids) k.kill();
+});
 
 /** Hook events waiting for <role>.hooks-held to go, oldest first. */
 const heldHooks: string[] = [];
@@ -226,6 +242,19 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       if (!dir) throw new Error('the briefing lists no tracked worktree');
       writeFileSync(join(dir, x.touchTracked.file), x.touchTracked.text);
       log.push(`$ edit ${join(dir, x.touchTracked.file)}`);
+    } else if ('usage' in x) {
+      const u = x.usage;
+      appendFileSync(transcript, JSON.stringify({
+        type: 'assistant', timestamp: new Date().toISOString(), requestId: `req_${Date.now()}`, effort: u.effort,
+        message: { id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, model: u.model ?? 'fake-model', role: 'assistant', content: [],
+          usage: { input_tokens: u.input ?? 0, cache_read_input_tokens: u.cacheRead ?? 0, cache_creation_input_tokens: u.cacheCreate ?? 0, output_tokens: u.output ?? 0 } },
+      }) + '\n');
+      log.push(`● (${(u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheCreate ?? 0)} tokens in context)`);
+    } else if ('background' in x) {
+      // Claude Code's shape: a shell running the command, as a direct child, with no terminal.
+      const child = spawn('sh', ['-c', `${x.background}; true`], { stdio: 'ignore' });
+      backgroundKids.push(child);
+      log.push(`$ ${x.background} (in the background)`);
     } else if ('notify' in x) {
       if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
       hook('UserPromptSubmit', { prompt: x.notify });

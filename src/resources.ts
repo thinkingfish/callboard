@@ -7,7 +7,7 @@
 // or when a file cannot be read, a figure is unknown, and an unknown figure
 // never holds a launch.
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, statfsSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface ProcPaths {
@@ -235,4 +235,46 @@ export function diskUsage(paths: string[], timeoutMs = 60_000): Map<string, numb
     if (m) out.set(m[2]!, Number(m[1]) * 1024);
   }
   return out;
+}
+
+/** A process's command line, as its arguments; null when it has exited or cannot be read. */
+export function cmdline(t: ProcTable, pid: number): string[] | null {
+  try {
+    const raw = readFileSync(join(t.procDir, String(pid), 'cmdline'), 'utf8');
+    const args = raw.split('\0');
+    if (args.at(-1) === '') args.pop();
+    return args.length ? args : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clock ticks per second in /proc/<pid>/stat. Linux has reported 100 to
+ * user space on every architecture Node runs on (USER_HZ), whatever the
+ * kernel's own HZ.
+ */
+const USER_HZ = 100;
+
+/** How long a process has been running, in seconds, from its start time and the machine's uptime; null when unknown. */
+export function processAgeS(t: ProcTable, pid: number): number | null {
+  try {
+    const stat = readFileSync(join(t.procDir, String(pid), 'stat'), 'utf8');
+    // Field 22 is starttime; the fields after comm start at field 3.
+    const start = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    const up = Number(readFileSync(join(t.procDir, 'uptime'), 'utf8').split(' ')[0]);
+    if (!Number.isFinite(start) || !Number.isFinite(up)) return null;
+    return Math.max(0, up - start / USER_HZ);
+  } catch {
+    return null;
+  }
+}
+
+/** What a process's standard input is: a path such as /dev/pts/3 or /dev/null, or pipe:[n] or socket:[n]; null when unknown. */
+export function stdinOf(t: ProcTable, pid: number): string | null {
+  try {
+    return readlinkSync(join(t.procDir, String(pid), 'fd', '0'));
+  } catch {
+    return null;
+  }
 }

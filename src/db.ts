@@ -581,6 +581,23 @@ CREATE TABLE IF NOT EXISTS hook_events (
   payload        TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
+
+-- What the watcher read from a launch's transcript (Claude, fake) or rollout
+-- (Codex), for the agents view: the offset it reached, so the next read
+-- starts there, and the counts (src/agents.ts Usage, as JSON): the model,
+-- the effort, tokens in context, tokens used by 5-minute bucket, and Codex's
+-- rate limits. Never any prompt or response text.
+CREATE TABLE IF NOT EXISTS session_usage (
+  launch_id INTEGER NOT NULL REFERENCES launches(id),
+  path      TEXT NOT NULL,
+  ino       INTEGER NOT NULL,
+  offset    INTEGER NOT NULL,
+  state     TEXT NOT NULL,
+  read_at   TEXT NOT NULL,
+  PRIMARY KEY (launch_id, path)
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -113,7 +113,11 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // No --add-dir for the spool: Claude asks the developer to trust an added
     // directory (2.1.332), and `callboard ask/submit` write the spool as a
     // subprocess, which Claude's file permissions do not govern.
-    const argv = ['claude', '--settings', JSON.stringify({ hooks })];
+    // The status line hands Callboard the account's rate limits and the
+    // context window (src/agents.ts); callboard statusline then runs the
+    // profile's own status line, so the screen shows what it showed before.
+    const statusLine = { type: 'command', command: [spec.callboardBin, 'statusline', '--launch', String(spec.launchId)].map(shq).join(' ') };
+    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);

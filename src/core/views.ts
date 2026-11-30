@@ -9,6 +9,7 @@ export const CONSOLE_VIEWS = [
   { mode: 'delegated', label: 'delegated' },
   { mode: 'repos', label: 'repositories' },
   { mode: 'shadow', label: 'shadow' },
+  { mode: 'agents', label: 'agents' },
 ] as const;
 
 export type ConsoleMode = (typeof CONSOLE_VIEWS)[number]['mode'];

@@ -23,6 +23,8 @@ import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { nowIso } from './clock.ts';
+import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
+import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
@@ -76,6 +78,8 @@ export interface SessionView {
   state: string;
   /** Status's line for this session. */
   line: string;
+  /** While it is idle: the background work it waits on, in words ("waiting on background work: npm run check, 3m 10s"); else null. */
+  background: string | null;
   /** Status's second line: what it is doing or waiting for. */
   waiting: string;
   ref: string | null;
@@ -350,6 +354,8 @@ export interface Board {
   /** What the new-task form offers: every template, and the clients in view with their profile bindings. */
   templates: TemplateView[];
   clients: ClientView[];
+  /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
+  agents: AgentsView;
 }
 
 export interface BoardOpts {
@@ -382,13 +388,15 @@ function whoNext(p: Prediction): string {
   return ended(p) ?? p.next;
 }
 
-function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questions: ReturnType<typeof q.openQuestions>, pending: ReturnType<typeof openHandoffs>): SessionView {
+function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questions: ReturnType<typeof q.openQuestions>, pending: ReturnType<typeof openHandoffs>, procs: () => Procs): SessionView {
   const external = part.status === 'external';
   const held = typedHold(c.db, part);
+  const bg = idleBackground(procs, part);
   return {
     id: part.id, task: part.task_id, role: part.role, label: labelOf(c.db, q.task(c.db, part.task_id)!, part.role), agent: part.agent_name, harness: part.harness, model: part.model, profile: part.profile,
     status: part.status, state: part.state,
-    line: sessionLine(c.db, part),
+    line: sessionLine(c.db, part, bg),
+    background: bg ? backgroundText(bg) : null,
     waiting: p ? waitingFor(c.db, part, p, pending, questions) : '',
     ref: external ? null : part.adapter_ref,
     attach: !external && part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : null,
@@ -459,7 +467,7 @@ function prOf(c: Ctx, taskId: string): TaskView['pr'] {
   return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
 }
 
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client?: string): TaskView {
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs): TaskView {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -477,7 +485,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
     return {
       ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', error,
-      sessions: parts.map((p) => sessionView(c, p, null, questions, pending)), thread: [], docs: [],
+      sessions: parts.map((p) => sessionView(c, p, null, questions, pending, procs)), thread: [], docs: [],
     };
   }
   const mine = items.filter((i) => i.task === t.id);
@@ -490,7 +498,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     start: waits?.start ?? null,
     who: whoNext(snap.prediction),
     state: taskState(snap.prediction, false, mine),
-    sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending)),
+    sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
       const m = /^\s*(Checked against|\S+)\s+(.*)$/.exec(l);
@@ -554,7 +562,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
 /** How many of a delegate's notes on a task the delegated tab carries. */
 const NOTES_SHOWN = 3;
 
-function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
+function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs): AttentionView[] {
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
   const view = (i: AttentionItem, idle: boolean): AttentionView => ({
@@ -564,7 +572,7 @@ function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
       : [],
     takeRef: isHeld(i) ? takeRef(i, held) : null,
   });
-  return [...listed.map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
+  return [...listed.map((i) => view(i, false)), ...idleTurns(c, client, procs).map((i) => view(i, true))];
 }
 
 // ---------------------------------------------------------------- repositories
@@ -837,10 +845,12 @@ export function shadowDetail(c: Ctx, taskId: string, every = false): ShadowDetai
 export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const inis = all<InitiativeRow>(c.db, "SELECT * FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")
     .filter((i) => !o.client || i.client === o.client);
-  const items = attentionViews(c, o.client);
+  // One look at the sessions' process trees serves the whole board: the session lines and the agents view.
+  const procs = lazyProcs(() => c.adapter.sessions());
+  const items = attentionViews(c, o.client, procs);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client));
+  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client, procs));
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
@@ -891,6 +901,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
         profiles: ([['claude', x.claude_profile], ['codex', x.codex_profile], ['fake', x.fake_profile]] as const)
           .filter(([, p]) => p).map(([harness, profile]) => ({ harness, profile: profile! })),
       })),
+    agents: agentsView(c, { client: o.client, all: true }, procs),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };
