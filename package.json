@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning test/run.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "sim": "node --disable-warning=ExperimentalWarning test/sim/main.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

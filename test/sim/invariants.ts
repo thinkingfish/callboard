@@ -1,0 +1,229 @@
+// The design note's invariants 1, 2, 3, and 6 (.callboard-worktrees/briefs/
+// simulation-design.md), checked after every scheduler event. Each is a
+// function over the database and the simulated world's own record of what
+// happened, and returns the violations it finds, worded for the failure
+// message.
+//
+// What Callboard could know matters: it learns of a typed prompt only from
+// the harness's hook, so invariant 1 counts a typed prompt only once its hook
+// reached the spool before the pass (or command) that delivered. A lost hook
+// is a hold Callboard cannot keep, and no violation.
+import { resolve } from 'node:path';
+import { eventState, hasStarted, taskSnapshot } from '../../src/engine.ts';
+import { predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
+import { all, one, q, type HandoffRow } from '../../src/store.ts';
+import { spoolDir } from '../../src/paths.ts';
+import { readSpool } from '../../src/spool.ts';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Actor } from './harness.ts';
+import type { World } from './scheduler.ts';
+
+/** One time Callboard typed into a session. */
+export interface Delivery {
+  seq: number;
+  ref: string;
+  launchId: number;
+  participant: string;
+  text: string;
+  handoff: number | null;
+  /** Callboard last read the spool at this point before typing: the start of the pass or the command. */
+  knownSeq: number;
+  /** What the input box held when the paste landed. */
+  inputBefore: string;
+  accepted: boolean;
+  /** Violations of invariants 2 and 3 found against the database at the moment of the delivery. */
+  problems: { inv: InvariantName; text: string }[];
+}
+
+/** A prompt the developer typed and submitted into a session. */
+export interface Typed {
+  id: number;
+  seq: number;
+  ref: string;
+  launchId: number;
+  participant: string;
+  /** When the hook reporting it reached the spool; null while it has not. */
+  spooledSeq: number | null;
+}
+
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history';
+
+export const INVARIANTS: Record<InvariantName, string> = {
+  'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
+  'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice, and a delivery is never re-sent after it was confirmed',
+  'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
+  'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
+};
+
+export interface Violation {
+  inv: InvariantName;
+  text: string;
+}
+
+const REVIEW_KINDS = new Set(['first-review', 're-review', 'findings', 'catch-up', 'docs-return']);
+const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
+
+/**
+ * Invariants 2 and 3 at the moment Callboard types a handoff into a session:
+ * the database then says which handoff it is, who it is for, and what was
+ * predicted, before anything later changes it.
+ */
+export function checkAtDelivery(w: World, d: Delivery, actor: Actor): void {
+  if (d.handoff === null) return;
+  const nonce = `[callboard handoff H${d.handoff}]`;
+  const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = ?', d.handoff);
+  if (!h) {
+    d.problems.push({ inv: 'right-recipient', text: `${d.ref} was sent ${nonce}, which Callboard has no record of` });
+    return;
+  }
+  // Invariant 2: a second delivery needs the developer's resend since the last, and no confirmation before it.
+  const earlier = w.deliveries.filter((x) => x.handoff === d.handoff && x.accepted && x.seq < d.seq);
+  if (earlier.length) {
+    const last = earlier[earlier.length - 1]!;
+    if (!w.resends.some((r) => r.h === d.handoff && r.seq > last.seq)) {
+      d.problems.push({ inv: 'at-most-once', text: `H${d.handoff} (${h.kind}) delivered again to ${d.ref} with no resend from the developer since its delivery at event seq ${last.seq}` });
+    }
+    const confirmed = all<{ payload: string; event: string }>(w.db,
+      "SELECT payload, event FROM hook_events WHERE participant_id = ? AND event != 'delivered'", h.to_participant)
+      .some((e) => ((JSON.parse(e.payload) as { nonces?: string[] }).nonces ?? []).includes(nonce));
+    if (confirmed) d.problems.push({ inv: 'at-most-once', text: `H${d.handoff} re-sent to ${d.ref} after the harness had confirmed it (a hook carrying ${nonce} was recorded)` });
+  }
+  // Invariant 3: the participant, its confirmed session, its harness, and its client's profile.
+  const p = q.participant(w.db, h.to_participant);
+  if (!p) {
+    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} is for ${h.to_participant}, which Callboard has no record of` });
+    return;
+  }
+  if (actor.caller.participant !== p.id) d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} for ${p.id} was typed into ${d.ref}, the session of ${actor.caller.participant}` });
+  const launch = q.latestLaunch(w.db, p.id);
+  if (!launch || launch.adapter_ref !== d.ref || launch.id !== actor.launchId || launch.status !== 'confirmed') {
+    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} was typed into ${d.ref} (launch L${actor.launchId}), not ${p.id}'s confirmed latest launch (${launch ? `L${launch.id} ${launch.status} at ${launch.adapter_ref}` : 'none'})` });
+  }
+  if (actor.kind !== p.harness) d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} for a ${p.harness} participant reached a ${actor.kind} session` });
+  const bound = one<Record<string, string | null>>(w.db,
+    'SELECT c.* FROM clients c JOIN initiatives i ON i.client = c.name JOIN tasks t ON t.initiative_id = i.id WHERE t.id = ?', h.task_id);
+  const want = bound?.[`${p.harness}_profile`];
+  if (!want || resolve(want) !== resolve(actor.profile)) {
+    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} reached a session under profile ${actor.profile}, but the client is bound to ${want ?? 'nothing'} for ${p.harness}` });
+  }
+  if (REVIEW_KINDS.has(h.kind)) {
+    const pred = one<{ next: string; agent: string | null; profile: string | null }>(w.db,
+      'SELECT next, agent, profile FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', h.task_id);
+    if (!pred || pred.next !== p.role || pred.agent !== p.agent_name || pred.profile !== p.profile) {
+      d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} (${h.kind}) went to ${p.agent_name} (${p.role}), but the prediction in force names ${pred ? `${pred.agent ?? '-'} (${pred.next}, profile ${pred.profile ?? '-'})` : 'nobody'}` });
+    }
+  } else if (h.kind === 'answer') {
+    const qid = /^answer:Q(\d+)$/.exec(h.trigger_key)?.[1];
+    const raised = qid ? one<{ raised_by: string | null }>(w.db, 'SELECT raised_by FROM questions WHERE id = ?', Number(qid))?.raised_by : null;
+    if (raised !== p.id) d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} answers Q${qid ?? '?'}, raised by ${raised ?? 'nobody known'}, but went to ${p.id}` });
+  } else if (FOLLOW_UPS.has(h.kind) && p.role !== 'author') {
+    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff}, a ${h.kind} follow-up, went to ${p.id}, not the author` });
+  }
+}
+
+/** Every violation in the world's record so far; each delivery is judged once. */
+export function checkInvariants(w: World, checkPrediction: boolean): Violation[] {
+  const out: Violation[] = [];
+  for (const d of w.deliveries.slice(w.judged)) {
+    for (const p of d.problems) out.push(p);
+    out.push(...typedHold(w, d));
+  }
+  w.judged = w.deliveries.length;
+  if (checkPrediction) out.push(...predictionHistory(w));
+  return out;
+}
+
+/** Invariant 1, for one delivery. */
+function typedHold(w: World, d: Delivery): Violation[] {
+  const out: Violation[] = [];
+  if (d.inputBefore.trim()) {
+    out.push({ inv: 'typed-hold', text: `Callboard pasted into ${d.ref} while its input box held unsent text ("${d.inputBefore.slice(0, 40)}")` });
+  }
+  for (const t of w.typed) {
+    if (t.ref !== d.ref || t.seq > d.seq || t.spooledSeq === null || t.spooledSeq >= d.knownSeq) continue;
+    const released = w.releases.some((r) => r.participant === t.participant && r.seq > t.seq && r.seq < d.seq);
+    if (!released) {
+      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Invariant 6. The prediction Callboard makes now, from what it recorded as
+ * it ingested signals, against predict() given the same signals as they
+ * really happened: each submission with the rounds that were in the thread
+ * when the author submitted it, not when Callboard got round to reading it.
+ * Only signals Callboard has ingested count, so this compares the order the
+ * watcher saw things in, not how far behind it is.
+ */
+function predictionHistory(w: World): Violation[] {
+  const task = q.task(w.db, w.taskId);
+  if (!task || task.closed_at) return [];
+  // The prediction is a function of these: when none changed, neither did it.
+  const key = JSON.stringify([
+    w.threadKey(),
+    all(w.db, 'SELECT id, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id),
+    all(w.db, 'SELECT id, status FROM questions WHERE task_id = ? ORDER BY id', task.id),
+    all(w.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ? ORDER BY n', task.id),
+    all(w.db, 'SELECT id, status, agent_name, profile FROM participants WHERE task_id = ? ORDER BY id', task.id),
+    w.submits.length, task.cap,
+  ]);
+  if (w.predictionChecked === key) return [];
+  w.predictionChecked = key;
+  const snap = taskSnapshot(w.ctx, task);
+  const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(w.db,
+    'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id);
+  const rejected = new Set(all<{ spool_name: string }>(w.db, 'SELECT spool_name FROM rejected_signals').map((r) => r.spool_name));
+  const seen = w.submits.filter((s) => !existsSync(join(spoolDir(), s.spool)) && !rejected.has(s.spool));
+  if (seen.length !== rows.length) {
+    return [{ inv: 'prediction-history', text: `Callboard holds ${rows.length} submission(s) for ${task.id}, but the authors' ${seen.length} ingested submit(s) were accepted` }];
+  }
+  const truth: SubmissionRef[] = rows.map((r, i) => ({ id: r.id, revision: r.revision, commit: seen[i]!.commit, roundsBefore: seen[i]!.roundsBefore }));
+  const author = snap.parts.find((p) => p.role === 'author');
+  const reviewer = snap.parts.find((p) => p.role === 'reviewer');
+  const as = (p: typeof author) => (p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null);
+  const expected = predict({
+    rounds: snap.rounds,
+    author: as(author),
+    reviewer: as(reviewer),
+    submission: truth.at(-1) ?? null,
+    submissions: truth,
+    openQuestions: q.openQuestions(w.db, task.id).map((x) => ({ id: x.id, text: x.text })),
+    cap: task.cap ?? undefined,
+    started: hasStarted(w.db, snap.parts),
+  });
+  const got = predictionKey(snap.prediction);
+  const want = predictionKey(expected);
+  if (got === want) return [];
+  const diffs = rows.flatMap((r, i) => r.rounds_before === truth[i]!.roundsBefore ? []
+    : [`S${r.id} recorded with ${r.rounds_before} round(s) before it, submitted with ${truth[i]!.roundsBefore}`]);
+  return [{ inv: 'prediction-history', text: `Callboard predicts ${got} (${snap.prediction.reason}), but the history as it happened gives ${want} (${expected.reason})${diffs.length ? `; ${diffs.join('; ')}` : ''}` }];
+}
+
+/**
+ * A progress check, not one of the four above: a session that finished its
+ * turn and is idle at its prompt, with every hook it fired in the spool and
+ * none lost, which Callboard still holds to be working. Nothing will be
+ * delivered to it again. Returns what shows it, or null.
+ */
+export function stuckWorking(w: World): string | null {
+  for (const p of q.participantsOf(w.db, w.taskId)) {
+    if (p.status !== 'running') continue;
+    const ev = eventState(w.db, p);
+    if (ev.state !== 'working') continue;
+    const a = w.actorOf(p.role as 'author' | 'reviewer');
+    if (!a || !a.alive || a.busy || a.input || a.queue.length || a.inflight.length || w.lostHooks(a.ref)) continue;
+    const launch = q.latestLaunch(w.db, p.id);
+    // A hook still in the spool is one Callboard has not read yet.
+    if (readSpool().some((e) => e.data['kind'] === 'hook' && Number(e.data['launch']) === launch?.id)) continue;
+    const rows = all<{ event: string; at: string; spool_name: string }>(w.db,
+      'SELECT event, at, spool_name FROM hook_events WHERE launch_id = ? ORDER BY at, spool_name', launch?.id ?? -1);
+    const last = rows.at(-1);
+    const turn = [...rows].reverse().find((r) => r.event !== 'delivered');
+    return `${p.agent_name} is idle at its prompt with every hook it fired recorded, but Callboard holds it working: `
+      + `its last event is ${last?.spool_name ?? 'none'} at ${last?.at ?? '-'}, after the session's own ${turn?.event ?? 'none'} at ${turn?.at ?? '-'}`;
+  }
+  return null;
+}

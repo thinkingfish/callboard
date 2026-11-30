@@ -278,8 +278,22 @@ function idNum(s: string | undefined, prefix: string): number {
   return Number(m[1]);
 }
 
+/**
+ * What a command runs against. The CLI uses the defaults; the deterministic
+ * simulator (test/sim/) runs commands in its own process and passes its
+ * simulated runtime, a hook's input, and its open database.
+ */
+export interface CliIo {
+  adapter?: TmuxAdapter;
+  /** Standard input, for hook. */
+  stdin?: string;
+  db?: DB;
+}
+
+let io: CliIo = {};
+
 function ctx(db: DB): Ctx {
-  return { db, adapter: new TmuxAdapter(), out: (l) => process.stdout.write(`${l}\n`) };
+  return { db, adapter: io.adapter ?? new TmuxAdapter(), out: (l) => process.stdout.write(`${l}\n`) };
 }
 
 /** Takes the tick lock, or reports the live process that holds it. */
@@ -522,7 +536,7 @@ function hookCommand(argv: string[]): void {
     if (harness === 'codex') {
       payload = JSON.parse(a.positionals[a.positionals.length - 1] ?? '{}');
     } else {
-      payload = JSON.parse(readFileSync(0, 'utf8') || '{}');
+      payload = JSON.parse((io.stdin ?? readFileSync(0, 'utf8')) || '{}');
     }
     let event: string, session: unknown;
     let prompts: string[] = [];
@@ -948,7 +962,9 @@ function kindsOf(what: string | undefined, required: boolean): DelegationKind[] 
   return [...new Set(ks)] as DelegationKind[];
 }
 
-function main(argv: string[]): void {
+export function main(argv: string[], given: CliIo = {}): void {
+  io = given;
+  acting = null;
   argv = laneGate(argv);
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
@@ -1080,7 +1096,7 @@ function main(argv: string[]): void {
     return;
   }
 
-  const db = openDb(dbPath());
+  const db = io.db ?? openDb(dbPath());
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
 

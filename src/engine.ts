@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { nowMs } from './clock.ts';
+import { nowMs, sleepSync } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
@@ -1100,7 +1100,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     }
     // A TUI can take a paste as a draft and the Enter as a newline. If our
     // prompt is still in the input box, it was not submitted: say so.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+    sleepSync(1200);
     const after = c.adapter.inspect(target.adapter_ref!);
     const draft = after ? composerDraft(after.rawScreen) : null;
     if (draft && draft.includes(P.handoffNonce(h.id).slice(0, 20))) {

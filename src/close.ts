@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { nowMs } from './clock.ts';
+import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
@@ -30,8 +30,6 @@ export interface CloseOpts {
   reason?: string;
   force?: boolean;
 }
-
-const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** A participant Callboard launched, with the session its latest launch names. */
 interface Launched {
@@ -205,7 +203,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
     // After SessionEnd, give the process a moment to finish exiting on its own.
     if (hookAt !== null && nowMs() - hookAt > 2000) break;
     if (nowMs() > deadline) break;
-    sleepMs(200);
+    sleepSync(200);
   }
   if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = deadAt ?? nowMs();
 
