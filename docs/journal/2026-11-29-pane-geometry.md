@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [22]
 ---
 
 # Console panes in a grid, folded quiet workstreams, and one URL across restarts
@@ -193,7 +194,7 @@ developer set).
 ## Outcome
 
 Shipped on branch `pane-geometry`, which merges it, rebased onto `main` at
-`ca98dc6` (#18). Agent review converged at round 4 on `bde77f7`. Rounds
+`ca98dc6` (#18). Opened as #22 (`pane-geometry` into `main`). Agent review converged at round 4 on `bde77f7`. Rounds
 1 and 2 raised one finding, the same P2 both times: capping the grid's
 width shrank every track alike, so a 205-column session beside its
 thread on 4K came out 162.5 wide. It was fixed in `298f3b7`. The
