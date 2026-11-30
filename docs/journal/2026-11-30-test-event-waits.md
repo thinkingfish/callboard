@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -220,6 +220,12 @@ leaves a server the run sweeps by name.
 
 ## Outcome
 
+Shipped on branch `test-event-waits`, which merges this entry; review
+converged at round 5 (codex-reviewer, commit `1628a38`) after two
+findings were fixed: the watcher and console kept the tmux server they
+started with (`caeda1b`), and the console test for that failed on the
+shared tmux server (`1628a38`).
+
 Against the criteria: the fake agent writes the markers (1); `waitFor`
 is the one wait, polls every 75 ms, budgets 120 s stretched up to 6 times
 by the runner's busy report, and names the wait, the markers, and the
@@ -230,8 +236,11 @@ before on the default server and without the variable, and the new
 `config set tmux-server` is the only product addition (5). Five loaded
 runs of `6ecd907` passed, under load as heavy as the five of five that
 failed on `main`. No failure seen traced to Callboard's own timing, so
-nothing is named for `callboard.31` from these runs. The entry stays
-open until the branch `test-event-waits` merges.
+nothing is named for `callboard.31` from these runs. The two review
+fixes came after the loaded runs and were not run under load: at
+`1628a38`, `npm run check` passed (203 unit, 93 end-to-end, and the
+leftovers check), and so did a full `npm test` on the shared tmux server
+(91 end-to-end, 2 skipped that need a server of their own).
 
 ## Derived Documents
 
@@ -255,3 +264,4 @@ open until the branch `test-event-waits` merges.
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `review-exchange` — answering review rounds 1 and 3.
