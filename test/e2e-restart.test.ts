@@ -362,7 +362,7 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');
   const due = e.cb('attention');
-  assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[\s\S]*codex-reviewer \(reviewer, fake, profile .*\)'s turn: author submitted HEAD for review\. Delivery is off/);
+  assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[\s\S]*codex-reviewer \(reviewer, fake, profile .*\)'s turn: author submitted [0-9a-f]{10} \(HEAD\) for review\. Delivery is off/);
   assert.match(due, /callboard shadow prompt demo\.1, paste it into codex-reviewer's session, then: callboard shadow relayed demo\.1 submission:1/);
   assert.match(e.cb('shadow', 'prompt', task), /After pasting: callboard shadow relayed demo\.1 submission:1/);
   assert.match(e.cbRaw({}, 'shadow', 'relayed', task).out, /usage: shadow relayed <task> <trigger>/);

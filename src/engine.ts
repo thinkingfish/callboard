@@ -17,7 +17,7 @@ import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask } from './prefs.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
-import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
+import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
@@ -42,6 +42,15 @@ const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : 
 
 export function launchTimeout(db: DB): number {
   return Number(getSetting(db, 'launch_timeout_s', '60'));
+}
+
+/**
+ * How long a sent handoff may go without evidence that it arrived before the
+ * developer is told. It decides only when to tell: evidence that comes
+ * later still counts, and clears what was said.
+ */
+export function receiptTimeout(db: DB): number {
+  return Number(getSetting(db, 'receipt_timeout_s', '60'));
 }
 
 // ---------------------------------------------------------------- spool
@@ -277,7 +286,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const r = run(
     c.db,
     'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(), warning, rebaseOf,
+    // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
   );
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
@@ -391,7 +401,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)',
-      task.id, url, pr.repo, pr.number, now(), by?.id ?? (d['as'] as string | undefined) ?? null);
+      task.id, url, pr.repo, pr.number, String(d['at'] ?? now()), by?.id ?? (d['as'] as string | undefined) ?? null);
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
   });
   c.out(`PR #${pr.number} recorded for ${task.id}`);
@@ -1019,7 +1029,12 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   return current;
 }
 
-/** Evidence that a handoff reached its recipient, strongest first. */
+/**
+ * Evidence that a handoff reached its recipient, strongest first, or null.
+ * Every kind is an event, and none is judged by how long ago the prompt was
+ * typed: under load the recipient can answer before its prompt hook is
+ * read, so an answer is evidence on its own.
+ */
 export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
   const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
   if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
@@ -1027,10 +1042,13 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
     return `read: ${target.agent_name}'s read position passed round ${h.round}`;
   }
+  const signal = signalSince(c.db, target, h.sending_at);
+  if (signal) return `answered: ${target.agent_name} sent ${signal}`;
   const nonce = P.handoffNonce(h.id);
-  const launch = q.latestLaunch(c.db, target.id);
-  if (launch) {
-    const ev = all<{ payload: string; event: string }>(c.db, 'SELECT payload, event FROM hook_events WHERE launch_id = ?', launch.id);
+  // The session it was typed into; a handoff from before that was recorded, the latest.
+  const launchId = h.launch_id ?? q.latestLaunch(c.db, target.id)?.id;
+  if (launchId) {
+    const ev = all<{ payload: string; event: string }>(c.db, 'SELECT payload, event FROM hook_events WHERE launch_id = ?', launchId);
     if (ev.some((e) => e.event !== 'delivered' && ((JSON.parse(e.payload) as { nonces?: string[] }).nonces ?? []).includes(nonce))) {
       return `received: the harness reported a prompt carrying ${nonce}`;
     }
@@ -1038,6 +1056,23 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   const transcript = transcriptFor(target);
   if (transcript && readFileSync(transcript, 'utf8').includes(nonce)) return `received: ${nonce} is in ${transcript}`;
   return null;
+}
+
+/**
+ * A signal the recipient sent after Callboard began typing the handoff: a
+ * submission, a question, a report, or a PR. The recipient was idle when the
+ * handoff was typed, so whatever it sends after that answers a prompt. Each
+ * is compared by the time its sender wrote it, not when a pass read it.
+ */
+function signalSince(db: DB, target: ParticipantRow, since: string | null): string | null {
+  if (!since) return null;
+  const found = one<{ what: string }>(db, `
+    SELECT 'submission S' || id AS what, created_at AS at FROM submissions WHERE by_participant = ?1 AND created_at >= ?2
+    UNION ALL SELECT 'question Q' || id, created_at FROM questions WHERE raised_by = ?1 AND created_at >= ?2
+    UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at >= ?2
+    UNION ALL SELECT 'PR #' || number, recorded_at FROM prs WHERE recorded_by = ?1 AND recorded_at >= ?2
+    ORDER BY at LIMIT 1`, target.id, since);
+  return found?.what ?? null;
 }
 
 function transcriptFor(p: ParticipantRow): string | null {
@@ -1053,13 +1088,18 @@ function transcriptFor(p: ParticipantRow): string | null {
   return null;
 }
 
-/** A handoff left in 'sending' means Callboard stopped mid-delivery. */
+/**
+ * A handoff left in 'sending' means Callboard stopped mid-delivery: it may
+ * or may not have been typed. With evidence it was received, it is sent;
+ * without, it is uncertain, which the developer resolves. Never resent
+ * without the developer, since that could deliver it twice.
+ */
 function reconcileSending(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sending'", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
     const ev = deliveryEvidence(c, h, target, rounds);
     if (ev) {
-      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, ?), hold_reason = NULL WHERE id = ?", now(), h.id);
+      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, ?), hold_reason = NULL, received_at = ?, receipt = ? WHERE id = ?", now(), now(), ev, h.id);
       logEvent(c.db, 'handoff-reconciled', `H${h.id} delivery confirmed after interruption (${ev})`, { task: task.id, participant: target.id });
       c.out(`H${h.id} reconciled as delivered: ${ev}`);
     } else {
@@ -1069,6 +1109,45 @@ function reconcileSending(c: Ctx, task: TaskRow, rounds: Round[]): void {
       c.out(`H${h.id} delivery uncertain; shown in attention`);
     }
   }
+}
+
+/** Handoffs that may still be confirmed: sent with no receipt yet, or uncertain. Sends from before receipts were recorded are left alone. */
+function awaitingReceipt(db: DB, taskId: string): HandoffRow[] {
+  return all<HandoffRow>(db,
+    "SELECT * FROM handoffs WHERE task_id = ? AND received_at IS NULL AND (status = 'uncertain' OR (status = 'sent' AND sending_at >= ?)) ORDER BY id",
+    taskId, getSetting(db, 'receipts_since', ''));
+}
+
+/**
+ * Records the receipt of each handoff that has evidence now, however late it
+ * came. An uncertain handoff with evidence was delivered after all: it is
+ * sent, and no longer needs the developer.
+ */
+function confirmReceipts(c: Ctx, task: TaskRow, rounds: Round[]): void {
+  for (const h of awaitingReceipt(c.db, task.id)) {
+    const target = q.participant(c.db, h.to_participant)!;
+    const ev = deliveryEvidence(c, h, target, rounds);
+    if (!ev) continue;
+    if (h.status === 'uncertain') {
+      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = COALESCE(sent_at, sending_at, ?), hold_reason = NULL, received_at = ?, receipt = ? WHERE id = ?", now(), now(), ev, h.id);
+      logEvent(c.db, 'handoff-reconciled', `H${h.id} was delivered after all (${ev}); it no longer needs you`, { task: task.id, participant: target.id });
+      c.out(`H${h.id} reconciled as delivered: ${ev}`);
+    } else {
+      run(c.db, 'UPDATE handoffs SET received_at = ?, receipt = ? WHERE id = ?', now(), ev, h.id);
+      logEvent(c.db, 'handoff-received', `H${h.id} received (${ev})`, { task: task.id, participant: target.id });
+    }
+  }
+}
+
+/**
+ * A sent handoff with no evidence of arrival for longer than the receipt
+ * timeout, which attention and status report. The time decides only when to
+ * say so; the handoff stays sent, and evidence that arrives later clears it.
+ */
+export function receiptOverdue(db: DB, h: HandoffRow): boolean {
+  if (h.status !== 'sent' || h.received_at || !h.sending_at) return false;
+  if (h.sending_at < getSetting(db, 'receipts_since', '')) return false;
+  return sec(h.sending_at) > receiptTimeout(db);
 }
 
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
@@ -1120,7 +1199,8 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     // deliverable() checked that the latest launch is the confirmed one we type into.
     const prefs = prefsDue(c.db, task, target);
     const into = q.latestLaunch(c.db, target.id)!;
-    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", now(), prefs, into.id, h.id);
+    const sendingAt = now();
+    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
     const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
     const sentAt = now();
     crashPoint('after-send', target.role);
@@ -1128,23 +1208,17 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
       continue;
     }
-    // A TUI can take a paste as a draft and the Enter as a newline. If our
-    // prompt is still in the input box, it was not submitted: say so.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
-    const after = c.adapter.inspect(target.adapter_ref!);
-    const draft = after ? composerDraft(after.rawScreen) : null;
-    if (draft && draft.includes(P.handoffNonce(h.id).slice(0, 20))) {
-      run(c.db, "UPDATE handoffs SET status = 'uncertain', hold_reason = ? WHERE id = ?",
-        `the prompt is sitting unsubmitted in ${target.agent_name}'s input box; submit or clear it in ${c.adapter.attachCommand(target.adapter_ref!)}, then callboard handoff resolve H${h.id} --delivered|--resend`, h.id);
-      logEvent(c.db, 'handoff-uncertain', `H${h.id} pasted but not submitted`, { task: task.id, participant: target.id });
-      continue;
-    }
+    // Whether the prompt arrived is not judged here, from the screen a moment
+    // later: a busy machine can leave a submitted prompt on screen for
+    // seconds. Each pass looks for evidence instead (confirmReceipts), and
+    // attention says when none has come within the receipt timeout.
     tx(c.db, () => {
       run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
-      const launch = q.latestLaunch(c.db, target.id)!;
-      // Stamped at send time so the harness's own later events (Stop) order after it.
+      // Stamped when typing began: everything the session does about this
+      // prompt (its prompt hook, its Stop) comes after that, however long
+      // this process took to get here.
       run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
-        `delivered-H${h.id}`, sentAt, launch.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
+        `delivered-H${h.id}`, sendingAt, into.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
       run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
       logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
     });
@@ -1159,6 +1233,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
   if (snap.prediction.next === 'converged') recordChecked(c.db, task, snap.prediction.round.n);
   reconcileSending(c, task, snap.rounds);
+  confirmReceipts(c, task, snap.rounds);
   trackProgress(c, task, snap.rounds);
   recordPrediction(c, task, snap.prediction, snap.rounds.length);
   if (!delivery) return;
