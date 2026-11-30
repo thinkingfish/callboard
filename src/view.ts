@@ -18,6 +18,7 @@ import { short } from './core/docs.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
+import { type Delegated, delegatedLabel, delegatesOf, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes } from './delegate.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -124,6 +125,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
+        const last = lastDelegatedAction(c.db, t.id);
+        if (last) out.push(`    Last    ${last.detail}, ${ago(last.at)}`);
         for (const part of q.participantsOf(c.db, t.id)) {
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
           out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
@@ -162,10 +165,28 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
+      for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
     out.push('');
   }
   return out.join('\n');
+}
+
+/**
+ * What status says about a task's delegates: each agent holding a
+ * delegation that covers it and that has posted a status, with the latest
+ * one, and the latest action a delegate took on the task.
+ */
+export function delegateLines(db: DB, taskId: string): string[] {
+  const out: string[] = [];
+  // Only a delegate that has posted a status: a delegation over a whole initiative would otherwise add a line to every task.
+  for (const d of delegatesOf(db, taskId)) {
+    const n = latestNote(db, taskId, d.agent);
+    if (n) out.push(`Delegate ${d.agent} (${d.kinds.join(', ')}): "${n.text}", ${ago(n.at)}`);
+  }
+  const last = lastDelegatedAction(db, taskId);
+  if (last) out.push(`Last    ${last.detail}, ${ago(last.at)}`);
+  return out;
 }
 
 export interface AttentionItem {
@@ -181,6 +202,8 @@ export interface AttentionItem {
   at: string | null;
   /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
   secret?: string;
+  /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
+  delegated?: Delegated;
 }
 
 /** When the developer acknowledged relaying the prompt for this trigger, if ever. */
@@ -542,8 +565,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
-  // Two or more such tasks: one command acknowledges them all.
-  const ended = items.filter((i) => news(i.kind));
+  markDelegated(c.db, items);
+  // Two or more such tasks of the developer's: one command acknowledges them all.
+  const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
@@ -649,10 +673,21 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
 }
 
 export function attentionText(c: Ctx, client?: string): string {
-  const items = attention(c, client);
+  const listed = attention(c, client);
+  const items = listed.filter(isYours);
+  const delegated = listed.filter((i) => !isYours(i));
   const idle = idleTurns(c, client);
-  const fmt = (i: AttentionItem, label: string) => `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+  const fmt = (i: AttentionItem, label: string) => {
+    const d = i.delegated;
+    const tag = d ? ` · ${delegatedLabel(d)}` : '';
+    const status = d ? (d.note ? `\n   ${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `\n   ${d.agent} has posted no status yet`) : '';
+    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+  };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
+  if (delegated.length) {
+    out.push(`\nDelegated (${plural(delegated.length, 'item')}, not counted as yours; each comes back to you after ${staleAfterMinutes(c.db)} min with no status update):`);
+    out.push(delegated.map((i) => fmt(i, '-')).join('\n'));
+  }
   if (idle.length) {
     out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
     out.push(idle.map((i) => fmt(i, '-')).join('\n'));

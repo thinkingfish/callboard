@@ -1,0 +1,452 @@
+// Delegations: the developer lets a named agent take some developer actions,
+// and attention moves the items those actions answer out of the developer's
+// own list. Only the developer's shell sets or removes a delegation. An agent
+// names itself with --as, or, in a session Callboard launched, by its agent
+// name. That records who acted; it is not authentication, since every session
+// runs as the same Unix user (see "Delegations" in docs/design-m1.md).
+import { type DB, getSetting, logEvent, now } from './db.ts';
+import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { readyItem } from './queue.ts';
+import { resourceItems } from './gate.ts';
+import { isDocsTask, lastChecked, readOf } from './docs.ts';
+import type { AttentionItem } from './view.ts';
+
+/** What a delegation can cover. The list is fixed. */
+export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup'] as const;
+export type DelegationKind = (typeof DELEGATION_KINDS)[number];
+
+export function isDelegationKind(s: string): s is DelegationKind {
+  return (DELEGATION_KINDS as readonly string[]).includes(s);
+}
+
+/** Each kind: what it lets the delegate do, in the developer's words. */
+export const KIND_HELP: Record<DelegationKind, string> = {
+  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
+  ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force). Covers [ready]',
+  'own-holds': 'releasing a typed-prompt hold the delegate caused itself, announced first with callboard typing (callboard release). A hold you caused stays yours. Covers those [typed] items',
+  cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
+};
+
+/**
+ * Commands no delegation covers, whatever kinds it names: they stay the
+ * developer's. Matched on the command, and the subcommand where given.
+ */
+export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
+  { cmd: 'delivery', what: 'turning delivery on or off' },
+  { cmd: 'client', what: 'client and profile settings' },
+  { cmd: 'pref', sub: 'set', what: 'preferences' },
+  { cmd: 'pref', sub: 'unset', what: 'preferences' },
+  { cmd: 'answer', what: "answering a task's question" },
+  { cmd: 'answered', what: "answering a task's question" },
+  { cmd: 'verdict', what: 'the verdict on a round that has none' },
+  { cmd: 'docs', sub: 'helped', what: 'your read of a docs task' },
+  { cmd: 'docs', sub: 'readers', what: "a docs task's readers" },
+  { cmd: 'private-name', what: 'deciding that a name you marked private may be published' },
+  { cmd: 'pr', sub: 'seen', what: 'your read of review on a PR, or of a PR closed without merging' },
+  { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
+  { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
+];
+
+export function neverDelegated(argv: string[]): string | null {
+  const hit = NEVER_DELEGATED.find((n) => n.cmd === argv[0] && (n.sub === undefined || n.sub === argv[1]));
+  return hit ? hit.what : null;
+}
+
+/** Minutes a delegated item may go without a status update before it is the developer's again. */
+export const STALE_SETTING = 'delegate_stale_min';
+export function staleAfterMinutes(db: DB): number {
+  return Number(getSetting(db, STALE_SETTING, '30'));
+}
+
+/** How long before a typed hold a delegate's callboard typing still claims it. */
+export const CLAIM_WINDOW_MS = 10 * 60_000;
+
+export interface DelegationRow {
+  id: number;
+  agent: string;
+  kind: DelegationKind;
+  layer: 'client' | 'initiative' | 'repo';
+  scope: string;
+  client: string;
+  set_at: string;
+}
+
+export interface NoteRow {
+  id: number;
+  task_id: string;
+  agent: string;
+  text: string;
+  at: string;
+}
+
+/** Where a delegation applies: a client, an initiative, or a repository within one client. */
+export interface DelegationScope {
+  layer: DelegationRow['layer'];
+  scope: string;
+  client: string;
+}
+
+export function scopeLabel(d: { layer: string; scope: string; client: string }): string {
+  return d.layer === 'client' ? `client ${d.client}` : d.layer === 'initiative' ? `initiative ${d.scope}` : `repository ${d.scope} (client ${d.client})`;
+}
+
+/**
+ * The scope a delegate add or rm names. A repository can hold tasks of more
+ * than one client; then --client says whose, since a delegation never
+ * reaches another client's work unless it names that client.
+ */
+export function scopeOf(db: DB, f: { client?: string; initiative?: string; repo?: string }): DelegationScope {
+  const named = [f.initiative !== undefined, f.repo !== undefined].filter(Boolean).length;
+  if (named > 1) throw new Error('name one of --client, --initiative, or --repo (--client may go with --repo)');
+  if (f.initiative !== undefined) {
+    if (f.client !== undefined) throw new Error('--initiative already names its client; leave out --client');
+    const ini = q.initiative(db, f.initiative);
+    if (!ini) throw new Error(`no initiative ${f.initiative}`);
+    return { layer: 'initiative', scope: ini.id, client: ini.client };
+  }
+  if (f.repo !== undefined) {
+    const repo = f.repo;
+    const clients = all<{ client: string }>(db,
+      `SELECT DISTINCT i.client FROM initiatives i WHERE i.id IN (SELECT initiative_id FROM repos WHERE path = ? UNION SELECT initiative_id FROM tasks WHERE repo = ?) ORDER BY i.client`,
+      repo, repo).map((r) => r.client);
+    if (f.client !== undefined) {
+      if (!q.client(db, f.client)) throw new Error(`no client ${f.client}`);
+      return { layer: 'repo', scope: repo, client: f.client };
+    }
+    if (clients.length === 1) return { layer: 'repo', scope: repo, client: clients[0]! };
+    if (!clients.length) throw new Error(`no initiative or task uses ${repo}; add --client to say whose work there it covers`);
+    throw new Error(`${repo} holds work of clients ${clients.join(', ')}; add --client to name the one this covers`);
+  }
+  if (f.client !== undefined) {
+    if (!q.client(db, f.client)) throw new Error(`no client ${f.client}`);
+    return { layer: 'client', scope: f.client, client: f.client };
+  }
+  throw new Error('name what it covers: --client C, --initiative I, or --repo PATH. A delegation never covers every client at once');
+}
+
+export function addDelegation(db: DB, agent: string, kinds: DelegationKind[], s: DelegationScope): string {
+  const at = now();
+  const added: string[] = [];
+  for (const k of kinds) {
+    const r = run(db, 'INSERT OR IGNORE INTO delegations (agent, kind, layer, scope, client, set_at) VALUES (?, ?, ?, ?, ?, ?)', agent, k, s.layer, s.scope, s.client, at);
+    if (r.changes) added.push(k);
+  }
+  if (!added.length) return `${agent} already holds ${kinds.join(', ')} for ${scopeLabel(s)}`;
+  logEvent(db, 'delegation', `developer delegated ${added.join(', ')} to ${agent} for ${scopeLabel(s)}`);
+  const had = kinds.filter((k) => !added.includes(k));
+  return `${agent} now handles ${added.join(', ')} for ${scopeLabel(s)}${had.length ? ` (already held: ${had.join(', ')})` : ''}`;
+}
+
+export function removeDelegation(db: DB, agent: string, kinds: DelegationKind[] | null, s: DelegationScope | null): string {
+  const rows = all<DelegationRow>(db, 'SELECT * FROM delegations WHERE agent = ? ORDER BY id', agent)
+    .filter((d) => (!kinds || kinds.includes(d.kind)) && (!s || (d.layer === s.layer && d.scope === s.scope && d.client === s.client)));
+  if (!rows.length) return `${agent} holds no such delegation; nothing changed`;
+  for (const d of rows) {
+    run(db, 'DELETE FROM delegations WHERE id = ?', d.id);
+    logEvent(db, 'delegation', `developer removed ${d.kind} from ${agent} for ${scopeLabel(d)}`);
+  }
+  return `removed ${rows.map((d) => `${d.kind} for ${scopeLabel(d)}`).join('; ')} from ${agent}`;
+}
+
+export function delegations(db: DB, client?: string): DelegationRow[] {
+  return all<DelegationRow>(db, 'SELECT * FROM delegations ORDER BY agent, client, layer, scope, id').filter((d) => client === undefined || d.client === client);
+}
+
+export function delegationsText(db: DB, client?: string): string {
+  const rows = delegations(db, client);
+  if (!rows.length) return `No delegations${client ? ` for client ${client}` : ''}. Add one with: callboard delegate add <agent> --what <kind>[,<kind>...] --client C | --initiative I | --repo PATH`;
+  const groups = new Map<string, DelegationRow[]>();
+  for (const d of rows) {
+    const k = `${d.agent}\t${scopeLabel(d)}`;
+    groups.set(k, [...(groups.get(k) ?? []), d]);
+  }
+  const out = [...groups.values()].map((g) => `${g[0]!.agent}  ${scopeLabel(g[0]!)}: ${g.map((d) => d.kind).join(', ')} (since ${g.map((d) => d.set_at).sort()[0]})`);
+  out.push(`A delegated item that has no status update for ${staleAfterMinutes(db)} min is listed as yours again (callboard config set delegate-stale <minutes>).`);
+  return out.join('\n');
+}
+
+type TaskScope = Pick<TaskRow, 'id' | 'initiative_id' | 'repo'> & { client: string };
+
+export function taskScope(db: DB, taskId: string): TaskScope | null {
+  return one<TaskScope>(db, 'SELECT t.id, t.initiative_id, t.repo, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', taskId) ?? null;
+}
+
+export function covers(d: DelegationRow, t: TaskScope): boolean {
+  if (d.client !== t.client) return false;
+  return d.layer === 'client' || (d.layer === 'initiative' && d.scope === t.initiative_id) || (d.layer === 'repo' && d.scope === t.repo);
+}
+
+/** The delegations of a kind that cover a task, oldest first; narrowed to one agent when given. */
+export function coveringTask(db: DB, kind: DelegationKind, taskId: string, agent?: string): DelegationRow[] {
+  const t = taskScope(db, taskId);
+  if (!t) return [];
+  return all<DelegationRow>(db, 'SELECT * FROM delegations WHERE kind = ? ORDER BY set_at, id', kind)
+    .filter((d) => covers(d, t) && (agent === undefined || d.agent === agent));
+}
+
+/** Every agent with any delegation covering a task, and its kinds. */
+export function delegatesOf(db: DB, taskId: string): { agent: string; kinds: DelegationKind[] }[] {
+  const t = taskScope(db, taskId);
+  if (!t) return [];
+  const out = new Map<string, DelegationKind[]>();
+  for (const d of all<DelegationRow>(db, 'SELECT * FROM delegations ORDER BY set_at, id')) {
+    if (covers(d, t)) out.set(d.agent, [...new Set([...(out.get(d.agent) ?? []), d.kind])]);
+  }
+  return [...out].map(([agent, kinds]) => ({ agent, kinds }));
+}
+
+// ---------------------------------------------------------------- notes and claims
+
+export function addNote(db: DB, taskId: string, agent: string, text: string): void {
+  run(db, 'INSERT INTO delegate_notes (task_id, agent, text, at) VALUES (?, ?, ?, ?)', taskId, agent, text, now());
+}
+
+export function latestNote(db: DB, taskId: string, agent?: string): NoteRow | null {
+  return agent === undefined
+    ? one<NoteRow>(db, 'SELECT * FROM delegate_notes WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId) ?? null
+    : one<NoteRow>(db, 'SELECT * FROM delegate_notes WHERE task_id = ? AND agent = ? ORDER BY id DESC LIMIT 1', taskId, agent) ?? null;
+}
+
+export function notesOf(db: DB, taskId: string): NoteRow[] {
+  return all<NoteRow>(db, 'SELECT * FROM delegate_notes WHERE task_id = ? ORDER BY id', taskId);
+}
+
+/** A delegate is about to type into a session: the hold that typing causes is the delegate's. */
+export function claimTyping(db: DB, p: ParticipantRow, agent: string): void {
+  run(db, 'INSERT INTO typing_claims (participant_id, agent, at) VALUES (?, ?, ?)', p.id, agent, now());
+  logEvent(db, 'typing-claim', `${agent} is about to type into ${p.agent_name} (${p.id}) under delegation (own-holds)`, { task: p.task_id, participant: p.id });
+}
+
+/**
+ * Who caused the typed hold in force on a participant, as far as Callboard
+ * knows: the delegate whose callboard typing came at most CLAIM_WINDOW_MS
+ * before the hold began. Null when no claim fits, which makes the hold the
+ * developer's.
+ */
+export function holdCausedBy(db: DB, p: ParticipantRow): string | null {
+  const hold = typedHold(db, p);
+  if (!hold) return null;
+  const since = p.hold_since ?? p.typed_at!;
+  const claim = one<{ agent: string; at: string }>(db,
+    'SELECT agent, at FROM typing_claims WHERE participant_id = ? AND at <= ? ORDER BY at DESC, id DESC LIMIT 1', p.id, since);
+  if (!claim) return null;
+  if (p.released_at && claim.at < p.released_at) return null;
+  return Date.parse(since) - Date.parse(claim.at) <= CLAIM_WINDOW_MS ? claim.agent : null;
+}
+
+// ---------------------------------------------------------------- attention
+
+/** How an attention item is delegated: to whom, under which kind, and the delegate's latest status. */
+export interface Delegated {
+  agent: string;
+  kind: DelegationKind;
+  note: string | null;
+  noteAt: string | null;
+  /** Minutes since the latest status update, or since the item was delegated. */
+  quietMin: number;
+  /** No update for longer than delegate-stale: the item is the developer's again. */
+  stale: boolean;
+}
+
+/**
+ * A converged docs task asks for the developer's read of it (callboard docs
+ * helped), which is the developer's judgment: until it is recorded for that
+ * round, the convergence is not a delegate's to follow up.
+ */
+export function awaitsRead(db: DB, taskId: string, round: number): boolean {
+  const t = q.task(db, taskId);
+  return !!t && isDocsTask(db, t) && !readOf(db, taskId, round);
+}
+
+/** The kind and agent covering one item, or null when it stays the developer's. */
+function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
+  if (i.kind === 'converged') {
+    const round = Number(i.key.split(':').at(-1));
+    if (awaitsRead(db, i.task, round)) return null;
+    return coveringTask(db, 'converged', i.task)[0] ?? null;
+  }
+  // A merged PR's item asks only for closing the task, which is the converged follow-up's last step.
+  // A docs task's read still comes first, as for its [converged] item.
+  if (i.kind === 'merged') {
+    const round = lastChecked(db, i.task);
+    if (round !== null && awaitsRead(db, i.task, round)) return null;
+    return coveringTask(db, 'converged', i.task)[0] ?? null;
+  }
+  if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;
+  if (i.kind === 'typed') {
+    const p = q.participant(db, i.key.split(':')[1] ?? '');
+    const by = p ? holdCausedBy(db, p) : null;
+    return by ? coveringTask(db, 'own-holds', i.task, by)[0] ?? null : null;
+  }
+  if (i.kind === 'cleanup') {
+    if (i.key.startsWith('cleanup:idle:')) return coveringTask(db, 'cleanup', i.task)[0] ?? null;
+    const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
+    if (!f) return null;
+    return all<DelegationRow>(db, "SELECT * FROM delegations WHERE kind = 'cleanup' AND layer = 'client' AND client = ? ORDER BY set_at, id", f.client)[0] ?? null;
+  }
+  return null;
+}
+
+/**
+ * A sweep finding a cleanup delegation may act on: the temp files of a
+ * Callboard session whose client is known. Sessions and test directories
+ * belong to no client, so they stay the developer's.
+ */
+export function cleanupFinding(db: DB, key: string): { subject: string; client: string } | null {
+  const f = one<{ kind: string; subject: string; client: string | null }>(db, 'SELECT kind, subject, client FROM cleanup_findings WHERE key = ?', key);
+  return f && f.kind === 'temp' && f.client ? { subject: f.subject, client: f.client } : null;
+}
+
+/** Marks each item a delegation covers. Items it does not cover are left as they are. */
+export function markDelegated(db: DB, items: AttentionItem[]): void {
+  if (!one(db, 'SELECT 1 FROM delegations LIMIT 1')) return;
+  const limit = staleAfterMinutes(db);
+  for (const i of items) {
+    // A question is the developer's own decision, whoever asked it: a pr-body question from the
+    // author stays theirs even when a delegation covers the task's converged follow-up.
+    if (i.kind === 'decision') continue;
+    const d = coverOf(db, i);
+    if (!d) continue;
+    const note = i.task === '-' ? null : latestNote(db, i.task, d.agent);
+    const since = [note?.at, i.at, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
+    const quietMin = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
+    i.delegated = { agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null, quietMin, stale: Date.now() - Date.parse(since) > limit * 60_000 };
+  }
+}
+
+/** Whether an item is the developer's: not delegated, or delegated and gone quiet. */
+export function isYours(i: AttentionItem): boolean {
+  return !i.delegated || i.delegated.stale;
+}
+
+/** The label an item carries: "delegated to claude-lead", with how long it has gone quiet once stale. */
+export function delegatedLabel(d: Delegated): string {
+  return d.stale ? `delegated to ${d.agent}, no update for ${d.quietMin} min` : `delegated to ${d.agent}`;
+}
+
+// ---------------------------------------------------------------- actions
+
+/** A developer action taken by a delegate: who, under which kind, and the tasks it touches. */
+export interface Acting {
+  agent: string;
+  kind: DelegationKind;
+  tasks: string[];
+  participant?: string;
+}
+
+const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
+const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
+
+const COVERED = 'the kinds are converged (ack, close), ready (plan, start), own-holds (typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
+
+/**
+ * Whether a delegation lets agent take the action argv names (without
+ * --as), and under which kind. A launched session passes its client, and
+ * acts only within it.
+ */
+export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: string): Acting | { refuse: string } {
+  const db = c.db;
+  const [cmd, ...rest] = argv;
+  const words = [cmd, /^[a-z][a-z-]*$/.test(rest[0] ?? '') ? rest[0] : null].filter(Boolean).join(' ');
+  const never = neverDelegated(argv);
+  if (never) return { refuse: `${words}: ${never} stays the developer's; no delegation covers it, whatever kinds it names` };
+  const inLane = (taskId: string) => client === undefined || taskScope(db, taskId)?.client === client;
+  const mine = (kind: DelegationKind, taskId: string) => inLane(taskId) && coveringTask(db, kind, taskId, agent).length > 0;
+  const none = (what: string) => ({ refuse: `${words}: ${what}. No delegation of ${agent}'s covers it; ${COVERED}` });
+  const prediction = (taskId: string) => {
+    const t = q.task(db, taskId);
+    if (!t || t.closed_at) return null;
+    try {
+      return { t, p: taskSnapshot(c, t).prediction };
+    } catch {
+      return null;
+    }
+  };
+
+  switch (cmd) {
+    case 'note': {
+      const task = rest[0];
+      if (!task || !taskScope(db, task)) return { refuse: `note: no task ${task ?? ''}` };
+      if (!inLane(task) || !DELEGATION_KINDS.some((k) => mine(k, task))) return none(`${agent} holds no delegation for ${task}`);
+      const k = DELEGATION_KINDS.find((x) => mine(x, task))!;
+      return { agent, kind: k, tasks: [task] };
+    }
+    case 'typing':
+    case 'release': {
+      const p = q.participant(db, rest[0] ?? '');
+      if (!p) return { refuse: `${cmd}: no participant ${rest[0] ?? ''}` };
+      if (!mine('own-holds', p.task_id)) return none(`${agent} holds no own-holds delegation for ${p.task_id}`);
+      if (cmd === 'release') {
+        if (!typedHold(db, p)) return { refuse: `release: ${p.id} is not held; there is nothing to release` };
+        const by = holdCausedBy(db, p);
+        if (by !== agent) return { refuse: `release: the hold on ${p.id} is not one ${agent} caused (announced with callboard typing ${p.id} --as ${agent} before typing), so it stays the developer's to release` };
+      }
+      return { agent, kind: 'own-holds', tasks: [p.task_id], participant: p.id };
+    }
+    case 'ack':
+    case 'close': {
+      if (hasFlag(rest, 'all', 'client', 'initiative', 'yes')) return { refuse: `${cmd}: a delegate names each task; --all stays the developer's` };
+      if (hasFlag(rest, 'abandon', 'reason', 'force')) return { refuse: `${cmd}: --abandon and --force stay the developer's` };
+      const tasks = positionals(rest);
+      if (!tasks.length) return { refuse: `usage: ${cmd} <task>... --as ${agent}` };
+      let kind: DelegationKind = 'converged';
+      for (const id of tasks) {
+        const s = prediction(id);
+        if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
+        if (s.p.next === 'converged' && awaitsRead(db, id, s.p.round.n)) {
+          return { refuse: `${cmd}: ${id} is a docs task that converged at round ${s.p.round.n}, and the developer's read of it comes first (callboard docs helped ${id} yes|partly|no); it is not a delegate's to ${cmd} until then` };
+        }
+        if (s.p.next === 'converged' && mine('converged', id)) continue;
+        // cleanup closes an ended task only while attention lists its sessions as sitting idle.
+        if (cmd === 'close' && (s.p.next === 'converged' || s.p.next === 'finished') && mine('cleanup', id)
+          && resourceItems(c, client).some((i) => i.key.startsWith(`cleanup:idle:${id}:`))) {
+          kind = 'cleanup';
+          continue;
+        }
+        return none(s.p.next === 'converged' || s.p.next === 'finished' ? `${agent} holds no delegation to ${cmd} ${id}` : `${id} has not converged`);
+      }
+      return { agent, kind, tasks };
+    }
+    case 'plan':
+    case 'start': {
+      if (cmd === 'start' && hasFlag(rest, 'force')) return { refuse: 'start --force: starting past the memory gate stays the developer\'s' };
+      const id = cmd === 'plan' && rest[0] === 'show' ? rest[1] : rest[0];
+      if (!id) return { refuse: `usage: ${cmd} <task> --as ${agent}` };
+      const s = prediction(id);
+      if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
+      const ini = q.initiative(db, s.t.initiative_id);
+      if (!readyItem(db, { ...s.t, ini_name: ini?.name ?? '' }, s.p)) return none(`${id} is not [ready]: a delegate starts only a task whose waited-for tasks have all closed or merged`);
+      if (!mine('ready', id)) return none(`${agent} holds no ready delegation for ${id}`);
+      return { agent, kind: 'ready', tasks: [id] };
+    }
+    case 'cleanup': {
+      if (rest[0] !== 'temp' || !rest[1]) return none('only the temp files of a Callboard session are a delegate\'s to remove');
+      const f = all<{ key: string; subject: string; client: string | null }>(db, "SELECT key, subject, client FROM cleanup_findings WHERE kind = 'temp'")
+        .find((x) => x.subject === rest[1] || x.key === `temp:${rest[1]}`);
+      const found = f ? cleanupFinding(db, f.key) : null;
+      if (!found) return none(`${rest[1]} is not a listed temp directory of a Callboard session`);
+      if (client !== undefined && found.client !== client) return none(`${rest[1]} is another client's`);
+      const d = one(db, "SELECT 1 FROM delegations WHERE agent = ? AND kind = 'cleanup' AND layer = 'client' AND client = ?", agent, found.client);
+      if (!d) return none(`${agent} holds no cleanup delegation for client ${found.client}`);
+      return { agent, kind: 'cleanup', tasks: [] };
+    }
+    default:
+      return none(`${words} is not an action a delegation covers`);
+  }
+}
+
+/** "by claude-lead under delegation (converged)", or "by the developer". */
+export function byWhom(a: Acting | null): string {
+  return a ? `by ${a.agent} under delegation (${a.kind})` : 'by the developer';
+}
+
+/** Records a delegate's action on each task it touched, for status, the console, and callboard log. */
+export function logDelegated(db: DB, a: Acting, what: string, task: string | null, participant?: string | null): void {
+  logEvent(db, 'delegated', `${what} ${byWhom(a)}`, { task, participant: participant ?? null });
+}
+
+/** The latest action a delegate took on a task, if any. */
+export function lastDelegatedAction(db: DB, taskId: string): { at: string; detail: string } | null {
+  return one<{ at: string; detail: string }>(db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'delegated' ORDER BY id DESC LIMIT 1", taskId) ?? null;
+}

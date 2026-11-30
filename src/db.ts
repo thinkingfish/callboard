@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS participants (
   -- it, and delivery is held until callboard release. No prompt text is kept.
   typed_at        TEXT,                          -- when, per the hook event
   typed_hook      TEXT,                          -- hook_events.spool_name it came from
+  hold_since      TEXT,                          -- when the hold in force began (typed_at moves to the latest prompt)
   released_at     TEXT,                          -- prompts typed before this never hold
   -- 1: Callboard created the worktree; 0: it already existed at launch;
   -- NULL: not recorded (launched before Callboard kept track).
@@ -393,7 +394,7 @@ CREATE TABLE IF NOT EXISTS cleanup_findings (
   size     INTEGER,                 -- bytes: resident memory of a session, disk use of a path
   detail   TEXT NOT NULL,
   client   TEXT,                    -- the client it belongs to, when Callboard knows; NULL otherwise
-  found_at TEXT NOT NULL
+  found_at TEXT NOT NULL             -- first found; kept by every sweep that still finds it
 );
 
 -- Docs tasks (a template with docs set). A repository the task reads but
@@ -500,6 +501,41 @@ CREATE TABLE IF NOT EXISTS docs_reads (
   PRIMARY KEY (task_id, round)
 );
 
+-- The developer's delegations (callboard delegate): an agent, named as it
+-- passes --as or as a launched session's agent name, may take the developer
+-- actions of one kind for the work of one client: all of it, one initiative,
+-- or one repository. Only the developer's CLI writes here.
+CREATE TABLE IF NOT EXISTS delegations (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent  TEXT NOT NULL,
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup
+  layer  TEXT NOT NULL,              -- client | initiative | repo
+  scope  TEXT NOT NULL,              -- the client, initiative id, or repository root
+  client TEXT NOT NULL,              -- the client whose work it covers
+  set_at TEXT NOT NULL,
+  UNIQUE (agent, kind, layer, scope, client)
+);
+
+-- A delegate's status line for a task (callboard note), shown on its
+-- delegated attention items. An item with none for delegate-stale minutes
+-- is the developer's again.
+CREATE TABLE IF NOT EXISTS delegate_notes (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  agent   TEXT NOT NULL,
+  text    TEXT NOT NULL,
+  at      TEXT NOT NULL
+);
+
+-- A delegate announced it is about to type into a session (callboard
+-- typing): the typed hold that follows is the delegate's to release.
+CREATE TABLE IF NOT EXISTS typing_claims (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  agent          TEXT NOT NULL,
+  at             TEXT NOT NULL
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -546,7 +582,7 @@ export function openDb(path: string): DB {
   for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
   backfillTemplates(db);
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
-  for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
+  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');
