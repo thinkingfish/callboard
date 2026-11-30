@@ -22,6 +22,8 @@ export interface SessionInfo {
   screen: string;
   /** Visible output with colour codes, to tell placeholders from drafts. */
   rawScreen: string;
+  /** The terminal's width in columns, when the adapter knows it. */
+  width?: number;
 }
 
 export interface DeliveryResult {
