@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [32]
 ---
 
 # Start and queue new tasks from the console's repositories view
