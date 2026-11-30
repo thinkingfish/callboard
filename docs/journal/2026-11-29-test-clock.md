@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -176,10 +176,27 @@ Found while measuring, not caused by this change:
 
 ## Outcome
 
-Open, awaiting review. Implemented and converted. The converted tests pass
-under the background job above, the full suite passes, and the close tests
-run 3 to 7 s faster each. The full-run comparison is confounded by load
-(see Evidence).
+Shipped on branch `test-clock`, which merges this entry; review converged
+at round 3 (codex-reviewer, commit 0bcb470) after one finding, the
+cross-midnight assertion, was fixed.
+
+Against the criteria:
+
+1. One clock: met. `src/clock.ts`; `test/clock.test.ts` fails on a direct
+   read anywhere else in `src/`.
+2. A test clock shared across processes: met, with `advance(e, ms)`; the
+   launch environment carries it to hooks. Without the variable, the
+   waits are the same plain sleeps as before.
+3. Waits on the clock: met for close's grace, `watch`, and the tick-lock
+   wait.
+4. Tests converted: the eleven in the table under Evidence.
+5. The guard: met; covered by `test/clock.test.ts`.
+
+Done-when: the converted tests pass by advancing the clock (full suite
+227/227 at bd74042), and they pass under the background job described
+above (35/35). The close tests are 3 to 7 s faster each (measured). That a
+full run is faster is not shown by a clean measurement: the one pair of
+full runs differed too much in load.
 
 ## Derived Documents
 
@@ -196,4 +213,5 @@ run 3 to 7 s faster each. The full-run comparison is confounded by load
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry and its index row.
+- `engineering-journal` — this entry, its index row, and its close.
+- `review-exchange` — answering review round 1.
