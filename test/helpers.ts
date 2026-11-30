@@ -224,6 +224,7 @@ export function setup(t: Cleanup): Env {
       }
     }
     killSessions();
+    endProcessesOf(home);
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
     killSessions();
@@ -469,8 +470,50 @@ export function basicInitiative(e: Env, opts: { id?: string; profileDir: string;
   return `${id}.1`;
 }
 
+/** This user's processes started with this Callboard home: its tmux server, sessions, hooks, and notify runners. */
+export function processesOf(home: string): { pid: number; cmd: string }[] {
+  const want = `\0CALLBOARD_HOME=${home}\0`;
+  const found: { pid: number; cmd: string }[] = [];
+  for (const p of readdirSync('/proc')) {
+    if (!/^\d+$/.test(p) || Number(p) === process.pid) continue;
+    try {
+      if (!`\0${readFileSync(`/proc/${p}/environ`, 'utf8')}`.includes(want)) continue;
+      found.push({ pid: Number(p), cmd: readFileSync(`/proc/${p}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim() });
+    } catch {
+      /* gone, or not ours */
+    }
+  }
+  return found;
+}
+
+/**
+ * Waits for every process of a home to end once its tmux server is killed,
+ * then kills what is left and names it on stderr. A process that outlived
+ * the directory would write it back (a hook's spool file did once).
+ */
+function endProcessesOf(home: string): void {
+  const deadline = Date.now() + 5000 * busyFactor();
+  let left = processesOf(home);
+  while (left.length > 0 && Date.now() < deadline) {
+    sleep(50);
+    left = processesOf(home);
+  }
+  if (left.length === 0) return;
+  process.stderr.write(`# cleanup of ${home} killed processes still running: ${left.map((p) => `${p.pid} ${p.cmd}`).join('; ')}\n`);
+  for (const p of left) {
+    try {
+      process.kill(p.pid, 'SIGKILL');
+    } catch {
+      /* already gone */
+    }
+  }
+  const after = Date.now() + 2000;
+  while (processesOf(home).length > 0 && Date.now() < after) sleep(50);
+}
+
 export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[] {
-  const db = new DatabaseSync(join(e.home, 'callboard.db'), { readOnly: true });
+  // Callboard may be writing (a background notify runner, the watcher): wait for its lock as Callboard's own connections do.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'), { readOnly: true, timeout: 5000 });
   try {
     return db.prepare(sql).all(...params) as unknown as T[];
   } finally {
