@@ -21,6 +21,8 @@ import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
 import { recordPass, sweep, trackMemory } from './gate.ts';
+import { storeVersion } from './documents.ts';
+import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 
 export interface Ctx {
   db: DB;
@@ -365,12 +367,23 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   if (by && by.task_id !== task.id) {
     throw new Error(`question for ${task.id} came from ${by.id}, which is not a participant in that task`);
   }
-  const r = run(
-    c.db,
-    "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES (?, ?, ?, 'open', ?)",
-    task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()),
-  );
-  logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}: ${text}`, { task: task.id, participant: by?.id });
+  // A question that carries a document: its kind, and the file's text as the asker's ask read it.
+  // The spool's own kind is "ask", so the question's travels as question_kind.
+  const kind = d['question_kind'] === undefined || d['question_kind'] === null ? null : String(d['question_kind']);
+  if (kind !== null && !isQuestionKind(kind)) throw new Error(`question kind "${kind}" is not one of ${QUESTION_KINDS.join(', ')}`);
+  const doc = d['doc'] as { path?: unknown; text?: unknown } | undefined;
+  if (kind && (typeof doc?.text !== 'string' || typeof doc.path !== 'string')) throw new Error(`a ${kind} question needs the file's text`);
+  if (doc && typeof doc.text === 'string' && Buffer.byteLength(doc.text) > DOC_LIMIT) throw new Error(`the ${kind} file is larger than ${DOC_LIMIT} bytes`);
+  const r = tx(c.db, () => {
+    const r = run(
+      c.db,
+      "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind) VALUES (?, ?, ?, 'open', ?, ?)",
+      task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()), kind,
+    );
+    if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
+    logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
+    return r;
+  });
   c.out(`question Q${r.lastId} opened on ${task.id}`);
 }
 
@@ -786,8 +799,8 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
 }
 
 function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
-  const answered = all<{ id: number; raised_by: string | null; text: string; answer: string }>(c.db,
-    "SELECT id, raised_by, text, answer FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
+  const answered = all<{ id: number; raised_by: string | null; text: string; answer: string; kind: string | null }>(c.db,
+    "SELECT id, raised_by, text, answer, kind FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
   for (const qn of answered) {
     const key = `answer:Q${qn.id}`;
     if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
@@ -799,7 +812,7 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
          VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, rounds.length, now());
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
-        P.answerPrompt(taskCtx(c.db, task), { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer }), r.lastId);
+        P.answerPrompt(taskCtx(c.db, task), { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer, kind: qn.kind }), r.lastId);
       logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
     });
   }

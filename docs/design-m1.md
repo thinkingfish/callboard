@@ -1048,9 +1048,8 @@ its code, its checks, and its messages. `a` on an attention item puts the
 matching command on the command line, for example `:answer Q3 ` for a
 decision or `:release <participant>` for a typed hold; Enter runs it.
 `:delivery` and `:close` ask for `y` first. Agents' signals (`submit`,
-`ask`, `done`, `derive`) are not actions. A brief editor (change briefs
-and PR bodies, with Accept and Feedback) waits for the change-brief
-feature.
+`ask`, `done`, `derive`) are not actions. A question is the exception to
+`a`: it opens the answer dialog (below).
 
 **Session panes.** A pane for a session Callboard launched mirrors its
 tmux screen, captured with the adapter's `inspect`, refreshed every 1.5 s
@@ -1065,6 +1064,73 @@ typed-prompt hold; the pane then shows the hold and a **release** button,
 which runs `callboard release`. The console refuses text that the hook
 would not judge typed (one carrying a Callboard nonce, or a harness's own
 notification), since it would not hold.
+
+**Questions that carry a PR body (requested by Yao on 2026-11-29).** A
+converged task's author asks for the PR body's approval with
+`callboard ask --task T --kind pr-body --file <path> "<question>"`. The
+`ask` command reads the file when it runs and sends its text through the
+spool, so the developer reviews the body as it was when asked; later
+edits to the file reach nobody. When Callboard ingests the question it
+stores the text as version 1 of the question's document, in a
+`documents` row and in a read-only file,
+`<home>/documents/Q<n>/v1-agent.md`, which the author can read. A plain
+`ask` has no kind and works as before. The kind is the only one so far;
+`ask` refuses another, a kind without a file, a file without a kind, an
+empty file, and one over 64 KiB.
+
+- *The pane.* The attention pane of a PR-body question shows the
+  question's first line, the task, the stored copy's path as a small
+  detail, and the body rendered as Markdown: headings, lists, task
+  lists, code, tables, quotes, and links that open in a new tab. The
+  renderer is a small part of `src/console.html` with no dependency. It
+  builds every element itself and puts document text in text nodes; it
+  never parses the document as HTML. A link is one only when its target
+  is http(s) or mailto; any other target is shown beside its label as
+  text. Every search in it is bounded, so no input makes it rescan the
+  text. A page test feeds it hostile Markdown. The pane is wider than
+  its neighbours, so the body stays readable beside many items.
+- *The dialog.* `a` on any question opens a dialog. For a PR body it
+  holds the stored copy in an editor, with a diff toggle (`d`) that
+  shows the developer's edits against the copy, and a separate comment
+  box. **Approve** answers `open it`; when the body changed, the answer
+  also names the developer's version (saved as version 2,
+  `v2-developer.md`, marked as the developer's) and summarizes the diff
+  in lines removed and added, and the author is told to use that file
+  exactly. A comment written beside an approval goes with it as a note.
+  **Send comment** answers with the comment, so the author revises and
+  asks again; an edited body goes with it and is saved the same way. A
+  plain question gets the comment box only, with **Send answer**, which
+  replaces `:answer` for long answers. Keys typed in a box are the
+  text's; Esc leaves the box, and Esc again or Cancel closes the dialog.
+  Closing keeps both drafts, per question, in `localStorage` when the
+  browser allows it and in the page otherwise.
+- *One answer path.* The dialog runs `callboard answer` through the
+  console's action list, as `:answer` does:
+  `answer Q<n> --approve [--comment TEXT] [--body -]` or
+  `answer Q<n> --comment TEXT [--body -]`, the edited body on stdin. The
+  CLI composes the answer text (`src/core/document.ts`) and saves the
+  version in the same transaction that records the answer. `answer`
+  refuses to run in a session Callboard launched (`CALLBOARD_PARTICIPANT`
+  set), so only the developer answers; callboard.23's lanes cover the
+  other developer actions.
+- *The conversation afterwards.* Once the dialog submits, the question's
+  pane becomes the asker's session pane: the screen mirror and the input
+  box, as in the workstreams view, and `a` focuses the input. It keeps
+  the question's place after the item resolves. Typing there holds the
+  session as typing anywhere does, and the pane says how to release it.
+  The pane stays until the developer leaves the attention view or the
+  task's stage changes from what it was once the answer was recorded.
+- *The author's side.* The author's briefing says how to ask for the
+  approval and what an answer means, and the answer prompt for a
+  PR-body question repeats it: use the developer's version exactly when
+  the answer names one, otherwise revise and ask again; before pushing,
+  grep the body, the diff, and the commit messages for a customer's
+  name.
+- *The editor is reusable.* `Editor(o)` in `src/console.html` is a
+  multi-line text box with an optional diff against an original and a
+  small API (`value`, `set`, `focus`, `changed`, `diff`). Starting tasks
+  from the console (callboard.21) and the change brief's PR pane
+  (callboard.25) are to use it.
 
 **Live updates.** The page receives the board over Server-Sent Events. The
 console rebuilds it when SQLite's `data_version` shows another connection
@@ -1279,7 +1345,10 @@ SQLite holds:
 - each round's number, agent, role, verdict, commit, and sha256 hash
 - handoffs: trigger, round, commit, round hash, exact prompt, and the
   sent, read, and acted-on times
-- questions, predictions and your marks, and timestamped events
+- questions, with their kind, and the versions of a document a question
+  carries: the asker's copy and your edit, each also a read-only file
+  under `<home>/documents/`
+- predictions and your marks, and timestamped events
 - which tasks each task waits for (`task_after`)
 - acknowledged convergences (task and round), solo workers' reports and
   whether you acknowledged them, and the keys of attention items already

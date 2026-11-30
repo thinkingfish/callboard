@@ -27,6 +27,8 @@ import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, 
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
+import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { replyToDocument } from './documents.ts';
 import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -88,6 +90,9 @@ Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD)
   ask --task T "<question>" [--as NAME]
+  ask --task T --kind pr-body --file F "<question>" [--as NAME]
+                                        ask the developer to approve a PR body; Callboard keeps a copy
+                                        of F as it is now, which the developer reads and edits
   done --task T [--outcome done|no-go] --note-file F [--as NAME]
                                         a solo task's worker is finished; F is its report (at most 64 KiB).
                                         no-go: it could not do the chore. The default is done
@@ -96,6 +101,11 @@ Signals (run by agents)
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
+  answer Q<id> --approve [--body F|-] [--comment TEXT]
+                                        approve a PR-body question ("open it"). --body: your edited body
+                                        (- reads it from stdin), saved as a new version the asker must use
+  answer Q<id> --comment TEXT [--body F|-]
+                                        send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
   cap <task> <n>                        raise the reviewer-round cap for a task
@@ -176,6 +186,28 @@ function roleOpt(r: string | undefined): Role[] | undefined {
   if (r === undefined) return undefined;
   if (r !== 'author' && r !== 'reviewer' && r !== 'worker') die(`--role must be author, reviewer, or worker, not ${r}`);
   return [r];
+}
+
+/** The --approve, --comment, and --body form of answer, for a question that carries a document. */
+function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null } {
+  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' } });
+  if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
+  // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
+  if (!qn.kind && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
+  const comment = (a.values.comment ?? '').trim();
+  if (!a.values.approve && !comment) die('answer needs --approve, or --comment with your comment');
+  if (Buffer.byteLength(comment) > DOC_LIMIT) die(`the comment is larger than ${DOC_LIMIT} bytes`);
+  let body: string | null = null;
+  if (a.values.body !== undefined) {
+    try {
+      body = a.values.body === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.body, 'utf8');
+    } catch (e) {
+      die(`cannot read the body from ${a.values.body === '-' ? 'stdin' : a.values.body}: ${(e as Error).message}`);
+    }
+    if (!body.trim()) die('the body is empty: approve without --body to use the copy you reviewed');
+    if (Buffer.byteLength(body) > DOC_LIMIT) die(`the body is larger than ${DOC_LIMIT} bytes`);
+  }
+  return { approve: !!a.values.approve, comment, body };
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -765,11 +797,29 @@ function main(argv: string[]): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' } });
     const text = a.positionals.join(' ').trim();
     if (!a.values.task || !text) die('ask needs --task and the question text');
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
-    process.stdout.write(`question queued for the developer on ${a.values.task}. Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
+    const kind = a.values.kind;
+    if (kind !== undefined && !isQuestionKind(kind)) die(`--kind is ${QUESTION_KINDS.join(' or ')}, not "${kind}"; leave it out for a plain question`);
+    if (kind && !a.values.file) die(`--kind ${kind} needs --file <path>: the file the developer reviews`);
+    if (a.values.file && !kind) die('--file goes with --kind pr-body');
+    let doc: { path: string; text: string } | null = null;
+    if (a.values.file) {
+      // Read now: the developer reviews the file as it is when the question is raised.
+      const path = resolve(a.values.file);
+      let body: string;
+      try {
+        body = readFileSync(path, 'utf8');
+      } catch (e) {
+        die(`cannot read ${a.values.file}: ${(e as Error).message}`);
+      }
+      if (!body.trim()) die(`${a.values.file} is empty`);
+      if (Buffer.byteLength(body) > DOC_LIMIT) die(`${a.values.file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
+      doc = { path, text: body };
+    }
+    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc } : {}) });
+    process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
 
@@ -1247,7 +1297,12 @@ function main(argv: string[]): void {
       const id = idNum(rest[0], 'Q');
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id);
       if (!qn) die(`no question Q${id}`);
-      const text = cmd === 'answer' ? rest.slice(1).join(' ').trim() : '';
+      if (process.env['CALLBOARD_PARTICIPANT']) die(`answering is the developer's: a session Callboard launched cannot ${cmd} a question`);
+      // --approve, --comment, and --body answer a question that carries a document;
+      // anything else is the answer text, as always.
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
+      const doc = flags && qn.kind ? flags : null;
+      const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
       if (qn.status !== 'open') {
@@ -1260,8 +1315,13 @@ function main(argv: string[]): void {
         return;
       }
       if (cmd === 'answer') {
-        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
-        logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
+        tx(db, () => {
+          const reply = doc ? replyToDocument(db, qn, doc) : null;
+          const answer = reply ? reply.answer : text;
+          run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", answer, now(), id);
+          logEvent(db, 'answer', `Q${id} answered through Callboard${reply ? ` (${doc!.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''})` : ''}: ${answer}`, { task: qn.task_id });
+          if (reply?.saved) say(`your version of the body is saved as ${reply.saved.path}`);
+        });
         say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
-import { type InitiativeRow, type ParticipantRow, type TaskRow, all, one, q } from './store.ts';
+import { type InitiativeRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
 import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
@@ -112,11 +112,25 @@ export interface ConsoleAct {
   run: string | null;
 }
 
+/** A [decision] item's question, which the console answers in its dialog. */
+export interface QuestionView {
+  id: number;
+  /** plain, or pr-body: a PR body to approve, carried as doc. */
+  kind: string;
+  /** The question as the asker wrote it. */
+  text: string;
+  /** The participant that asked, when it is a session Callboard knows; its session is where the answer goes. */
+  asker: string | null;
+  /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
+  doc: { path: string; source: string | null; text: string } | null;
+}
+
 export interface AttentionView extends AttentionItem {
   ago: string;
   /** Listed under idle turns rather than as an item. */
   idle: boolean;
   act: ConsoleAct;
+  question: QuestionView | null;
 }
 
 export interface WorktreeView {
@@ -380,8 +394,20 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
   }
 }
 
+function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
+  const m = i.kind === 'decision' ? /^decision:Q(\d+)$/.exec(i.key) : null;
+  const qn = m ? one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', Number(m[1])) : undefined;
+  if (!qn) return null;
+  const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
+  const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
+  return {
+    id: qn.id, kind: qn.kind ?? 'plain', text: qn.text, asker: asker?.id ?? null,
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null,
+  };
+}
+
 function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
-  const view = (i: AttentionItem, idle: boolean): AttentionView => ({ ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i) });
+  const view = (i: AttentionItem, idle: boolean): AttentionView => ({ ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i) });
   return [...attention(c, client).map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
 }
 

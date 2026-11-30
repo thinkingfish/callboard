@@ -30,6 +30,15 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
+/** How an author asks for the PR body's approval, and what it does with the answer. */
+const PR_BODY = (t: TaskCtx) =>
+  `When the review converges, ask the developer to approve the PR body before you open the PR. Write the body to a file and run:\n` +
+  `  callboard ask --task ${t.taskId} --kind pr-body --file <path> "PR body ready for ${t.branch}: <one line on the change>"\n` +
+  `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
+  `An answer that starts with "open it" approves the body. When it names a file with the developer's version of the body, open the PR with that file's text exactly, without changes. ` +
+  `Any other answer is a comment: revise the body as it says, starting from the developer's version when it names one, and ask again the same way.\n` +
+  `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.\n`;
+
 /** Reports above this size are refused, by the done command and again when Callboard ingests the signal. */
 export const REPORT_LIMIT = 64 * 1024;
 
@@ -101,6 +110,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
+      PR_BODY(t) +
       SIGNALS(t)
     );
   }
@@ -200,13 +210,18 @@ export function findingsPrompt(
   );
 }
 
-export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string }): string {
+export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
-    `Continue the work that was waiting on this answer.`
+    (a.kind === 'pr-body'
+      ? `This question asked the developer to approve a PR body. An answer that starts with "open it" approves it: open the PR with the approved body, ` +
+        `and when the answer names the developer's version of the body, use that file's text exactly, without changes. ` +
+        `Any other answer is a comment: revise the body as it says and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
+        `Before you push, grep the PR body, the diff, and the commit messages for any customer's name: a public repository must not name one.`
+      : `Continue the work that was waiting on this answer.`)
   );
 }
 

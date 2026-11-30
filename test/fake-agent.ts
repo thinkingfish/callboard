@@ -70,6 +70,8 @@ type Action =
   | { commit: { file: string; text: string; message: string } }
   | { submit: { inputs: string[]; note?: string; revision?: string } }
   | { ask: string }
+  | { askDoc: { file: string; text: string; question: string } }
+  | { quote: string }
   | { done: string; outcome?: string }
   | { checkout: string }
   | { sleep: number }
@@ -129,6 +131,13 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`$ callboard submit → ${sh(bin, args)}`);
     } else if ('ask' in x) {
       log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
+    } else if ('askDoc' in x) {
+      // Asks with a document (a PR body), written to the file first.
+      writeFileSync(x.askDoc.file, x.askDoc.text);
+      log.push(`$ callboard ask --kind pr-body → ${sh(bin, ['ask', '--task', taskId, '--kind', 'pr-body', '--file', x.askDoc.file, x.askDoc.question]).split('.')[0]}`);
+    } else if ('quote' in x) {
+      // Shows the prompt's first line that matches, so a test can read it on the screen.
+      log.push(`● ${prompt.split('\n').find((l) => new RegExp(x.quote).test(l)) ?? `(no line matches ${x.quote})`}`);
     } else if ('done' in x) {
       const file = join(profile!, `report-${process.pid}.md`);
       writeFileSync(file, sub(x.done, replyRound));

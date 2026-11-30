@@ -1,0 +1,183 @@
+// Questions that carry a document, without tmux: ask --kind pr-body --file
+// keeps a fixed copy; answer --approve, --comment, and --body produce the
+// answer text and the developer's version; the answer prompt tells the
+// author what to do with it; and the pure diff and answer text.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { statSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
+import { answerPrompt, briefing } from '../src/core/prompts.ts';
+
+const BODY = '## Summary\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
+
+interface Doc { question_id: number; version: number; by: string; source: string | null; path: string; text: string }
+const docs = (e: Env, qid: number) => rows<Doc>(e, 'SELECT question_id, version, by, source, path, text FROM documents WHERE question_id = ? ORDER BY version', qid);
+const answer = (e: Env, qid: number) => rows<{ status: string; answer: string }>(e, 'SELECT status, answer FROM questions WHERE id = ?', qid)[0]!;
+
+/** An initiative with one task, and a PR-body question on it from a session Callboard does not know; returns the question's number. */
+function asked(e: Env, file: string, body = BODY): number {
+  writeFileSync(file, body);
+  const out = e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready for feat/demo: the answer dialog');
+  assert.match(out, /keeps a copy of .* as it is now/);
+  e.cb('tick');
+  return rows<{ id: number }>(e, 'SELECT id FROM questions ORDER BY id DESC LIMIT 1')[0]!.id;
+}
+
+function init(t: Parameters<typeof setup>[0]): Env {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  return e;
+}
+
+test('ask --kind pr-body --file keeps a copy that later edits to the file do not change', (t) => {
+  const e = init(t);
+  const file = join(e.dir, 'pr.md');
+  writeFileSync(file, BODY);
+  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready');
+  // Edited after asking, before Callboard's pass, and again after it.
+  writeFileSync(file, 'changed before the tick\n');
+  e.cb('tick');
+  writeFileSync(file, 'changed after the tick\n');
+  const [q] = rows<{ id: number; kind: string; status: string }>(e, 'SELECT id, kind, status FROM questions');
+  assert.deepEqual({ ...q }, { id: 1, kind: 'pr-body', status: 'open' });
+  const [v1] = docs(e, 1);
+  assert.equal(v1!.text, BODY);
+  assert.equal(v1!.by, 'agent');
+  assert.equal(v1!.source, file);
+  assert.equal(v1!.path, join(e.home, 'documents', 'Q1', 'v1-agent.md'));
+  assert.equal(readFileSync(v1!.path, 'utf8'), BODY);
+  assert.equal(statSync(v1!.path).mode & 0o222, 0, "Callboard's copy is read-only");
+  assert.match(e.cb('attention'), new RegExp(`PR body ready \\(the body to approve: ${v1!.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}\\)`));
+  assert.match(e.cb('attention'), /callboard answer Q1 --approve/);
+
+  // A plain ask works as before.
+  e.cb('ask', '--task', 'demo.1', 'Per request or per operation?');
+  e.cb('tick');
+  assert.deepEqual(rows(e, 'SELECT kind FROM questions WHERE id = 2').map((r) => ({ ...(r as object) })), [{ kind: null }]);
+  assert.equal(docs(e, 2).length, 0);
+});
+
+test('ask refuses a bad kind, a kind without a file, a file without a kind, and an empty file', (t) => {
+  const e = init(t);
+  const file = join(e.dir, 'pr.md');
+  writeFileSync(file, BODY);
+  const ask = (...a: string[]) => e.cbRaw({}, 'ask', '--task', 'demo.1', ...a, 'q?');
+  assert.match(ask('--kind', 'essay', '--file', file).out, /--kind is pr-body, not "essay"/);
+  assert.match(ask('--kind', 'pr-body').out, /--kind pr-body needs --file <path>/);
+  assert.match(ask('--file', file).out, /--file goes with --kind pr-body/);
+  writeFileSync(file, '  \n');
+  assert.match(ask('--kind', 'pr-body', '--file', file).out, /is empty/);
+  assert.match(ask('--kind', 'pr-body', '--file', join(e.dir, 'missing.md')).out, /cannot read/);
+  assert.notEqual(ask('--kind', 'pr-body', '--file', join(e.dir, 'missing.md')).status, 0);
+});
+
+test('Approve without edits answers "open it" and saves no version', (t) => {
+  const e = init(t);
+  const qid = asked(e, join(e.dir, 'pr.md'));
+  const out = e.cb('answer', `Q${qid}`, '--approve');
+  assert.match(out, /answered; Callboard delivers it/);
+  assert.deepEqual({ ...answer(e, qid) }, { status: 'answered', answer: 'open it' });
+  assert.equal(docs(e, qid).length, 1);
+});
+
+test("Approve with edits saves the developer's version and names it, with a diff summary", (t) => {
+  const e = init(t);
+  const qid = asked(e, join(e.dir, 'pr.md'));
+  const edited = BODY.replace('Adds the answer dialog.', 'Adds the answer dialog to the console.');
+  // The console sends the body on stdin.
+  const r = e.cbIn(edited, {}, 'answer', `Q${qid}`, '--approve', '--body', '-');
+  assert.equal(r.status, 0, r.out);
+  const [v1, v2] = docs(e, qid);
+  assert.equal(v2!.version, 2);
+  assert.equal(v2!.by, 'developer');
+  assert.equal(v2!.text, edited);
+  assert.equal(v2!.path, join(e.home, 'documents', `Q${qid}`, 'v2-developer.md'));
+  assert.equal(readFileSync(v2!.path, 'utf8'), edited);
+  assert.match(r.out, new RegExp(`your version of the body is saved as ${v2!.path}`));
+  assert.equal(answer(e, qid).answer,
+    `open it. Use the body at ${v2!.path} exactly, without changes: it is the developer's version of the body you asked about ` +
+    `(compared with the copy you asked about, ${v1!.path}: 1 line removed, 1 added).`);
+  // Answering again with the same body says what happened; a different answer is refused.
+  assert.match(e.cbIn(edited, {}, 'answer', `Q${qid}`, '--approve', '--body', '-').out, /already answered/);
+  assert.notEqual(e.cbRaw({}, 'answer', `Q${qid}`, '--approve').status, 0);
+  assert.equal(docs(e, qid).length, 2, 'no version from a refused answer');
+});
+
+test('Send comment answers with the comment; with edits, the answer carries both and the body is saved', (t) => {
+  const e = init(t);
+  const file = join(e.dir, 'pr.md');
+  const q1 = asked(e, file);
+  e.cb('answer', `Q${q1}`, '--comment', 'Say why in one sentence.');
+  assert.equal(answer(e, q1).answer, 'Say why in one sentence.');
+  assert.equal(docs(e, q1).length, 1);
+
+  const q2 = asked(e, file);
+  const edited = `${BODY}\nCloses #12.\n`;
+  writeFileSync(join(e.dir, 'mine.md'), edited);
+  e.cb('answer', `Q${q2}`, '--comment', 'Also shorten the summary.', '--body', join(e.dir, 'mine.md'));
+  const [v1, v2] = docs(e, q2);
+  assert.equal(v2!.text, edited);
+  assert.equal(answer(e, q2).answer,
+    `Also shorten the summary.\n\nThe developer also edited the body: their version is at ${v2!.path} ` +
+    `(compared with the copy you asked about, ${v1!.path}: 2 lines added). Start your revision from it.`);
+
+  // An unchanged body sent with a comment saves nothing.
+  const q3 = asked(e, file);
+  e.cbIn(BODY, {}, 'answer', `Q${q3}`, '--comment', 'ok, but later', '--body', '-');
+  assert.equal(answer(e, q3).answer, 'ok, but later');
+  assert.equal(docs(e, q3).length, 1);
+
+  // Approve with a comment: the comment goes along as a note.
+  const q4 = asked(e, file);
+  e.cb('answer', `Q${q4}`, '--approve', '--comment', 'Merge after #15.');
+  assert.equal(answer(e, q4).answer, 'open it\n\nA note from the developer: Merge after #15.');
+});
+
+test('a plain question takes a comment but not an approval; an agent session cannot answer', (t) => {
+  const e = init(t);
+  e.cb('ask', '--task', 'demo.1', 'Per request or per operation?');
+  e.cb('tick');
+  assert.match(e.cbRaw({}, 'answer', 'Q1', '--approve').out, /carries no document to approve or edit/);
+  assert.match(e.cbRaw({}, 'answer', 'Q1', '--comment').out, /--comment/);
+  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'answer', 'Q1', 'per request').out, /answering is the developer's/);
+  assert.equal(answer(e, 1).status, 'open');
+  e.cb('answer', 'Q1', '--comment', 'per request');
+  assert.deepEqual({ ...answer(e, 1) }, { status: 'answered', answer: 'per request' });
+  // Plain text still answers, flags or not.
+  e.cb('ask', '--task', 'demo.1', 'Next?');
+  e.cb('tick');
+  e.cb('answer', 'Q2', 'use', '--flagless', 'text');
+  assert.equal(answer(e, 2).answer, 'use --flagless text');
+});
+
+test("the author's briefing asks for approval with --kind pr-body; the answer prompt says to use the developer's version exactly", () => {
+  const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [] };
+  const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
+  assert.match(b, /callboard ask --task demo\.1 --kind pr-body --file <path> "PR body ready for feat\/x: /);
+  assert.match(b, /names a file with the developer's version of the body, open the PR with that file's text exactly/);
+  assert.match(b, /grep the PR body, the diff, and the commit messages for any customer's name/);
+  assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /--kind pr-body/);
+  const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body' });
+  assert.match(a, /^\[callboard handoff H9\]\n/);
+  assert.match(a, /use that file's text exactly, without changes/);
+  assert.match(a, /grep the PR body, the diff, and the commit messages/);
+  assert.match(answerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'a' }), /Continue the work that was waiting on this answer\.$/);
+});
+
+test('the line diff and the answer text', () => {
+  assert.deepEqual(lineDiff('a\nb\nc\n', 'a\nB\nc\nd\n'), [
+    { op: ' ', text: 'a' }, { op: '-', text: 'b' }, { op: '+', text: 'B' }, { op: ' ', text: 'c' }, { op: '+', text: 'd' },
+  ]);
+  assert.equal(diffSummary('a\n', 'a'), 'no line changed');
+  assert.equal(diffSummary('a\nb\n', 'a\n'), '1 line removed');
+  assert.equal(diffSummary('', 'x\ny\n'), '2 lines added');
+  // A large rewrite falls back to removing and adding the middle, quickly.
+  const big = Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\n');
+  const start = performance.now();
+  assert.equal(diffSummary(big, big.replaceAll('line', 'LINE')), '3000 lines removed, 3000 added');
+  assert.ok(performance.now() - start < 2000);
+  assert.equal(docAnswer({ approve: true, comment: '', edited: null }), 'open it');
+  assert.equal(docAnswer({ approve: false, comment: '  revise  ', edited: null }), 'revise');
+});
