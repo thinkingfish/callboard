@@ -238,7 +238,7 @@ that code under test in the test process read the author's
 
 ## Outcome
 
-Shipped on branch `resource-manager`: memory measured from `/proc`
+Shipped on branch `resource-manager` (PR #15): memory measured from `/proc`
 (`src/resources.ts`); launches that wait below the thresholds and start by
 themselves, or at once with `--force`, with per-client `max-sessions` and
 `resources.reserve`; `callboard resources`, the console's status line,
