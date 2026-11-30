@@ -166,6 +166,16 @@ export class TmuxAdapter implements RuntimeAdapter {
     }
   }
 
+  /** Types keys as keystrokes: no bracketed paste and no Enter, as a person picks a menu option. */
+  press(ref: string, keys: string): DeliveryResult {
+    try {
+      tmux(['send-keys', '-t', `=${ref}:`, '-l', keys]);
+      return { accepted: true, detail: 'typed' };
+    } catch (e) {
+      return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
+    }
+  }
+
   attachCommand(ref: string): string {
     return `tmux attach -t '=${ref}'`;
   }

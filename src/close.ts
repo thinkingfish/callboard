@@ -13,7 +13,7 @@ import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, endingOf, endingText } from './view.ts';
 import { composerDraft } from './adapters/tmux.ts';
-import { pathSlug } from './adapters/harness.ts';
+import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
@@ -113,6 +113,18 @@ export interface SessionOutcome {
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
+/**
+ * The last lines of a screen with text, quoted on one line: rules and
+ * blank lines dropped, runs of spaces collapsed, lines joined with " / ".
+ */
+export function screenQuote(screen: string, max = 8): string {
+  const lines = screen.split('\n').map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l !== '' && !/^[─━═▔▁▀▄-]+$/.test(l));
+  let text = lines.slice(-max).join(' / ');
+  if (text.length > 600) text = `…${text.slice(-600)}`;
+  return text ? `"${text}"` : '(nothing)';
+}
+
 /** Ends one launched session: /exit, wait for the harness to exit, then kill the tmux session. */
 function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOutcome {
   const { p, launch } = l;
@@ -169,6 +181,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   let hookAt: number | null = null;
   let deadAt: number | null = null;
   let exitStatus: number | null = null;
+  // What answering Claude Code's exit confirmation did, once it was answered.
+  let confirmed: string | null = null;
   const deadline = t0 + grace * 1000;
   for (;;) {
     const info = c.adapter.inspect(ref);
@@ -176,6 +190,15 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       deadAt = Date.now();
       exitStatus = info?.exitStatus ?? null;
       break;
+    }
+    // Answered once, and only when the screen is exactly that dialog.
+    const ask: { stopping: string[] } | null = confirmed === null ? exitConfirmation(info.screen) : null;
+    if (ask) {
+      const r = c.adapter.press(ref, EXIT_CONFIRM_KEY);
+      const stopping: string = `stopping ${ask.stopping.map((s) => `"${s}"`).join(', ')}`;
+      confirmed = r.accepted
+        ? `asked to confirm the exit after ${secs(Date.now() - t0)}; pressed ${EXIT_CONFIRM_KEY} (Exit and stop tasks), ${stopping}`
+        : `asked to confirm the exit; pressing ${EXIT_CONFIRM_KEY} failed (${r.detail})`;
     }
     if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = Date.now();
     // After SessionEnd, give the process a moment to finish exiting on its own.
@@ -185,19 +208,22 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   }
   if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = deadAt ?? Date.now();
 
+  const typed = `/exit typed${confirmed ? `; ${confirmed}` : ''}`;
   if (hookAt === null && deadAt === null) {
     const after = c.adapter.inspect(ref);
     const draft = after ? composerDraft(after.rawScreen) : null;
     const stuck = draft && /\/exit/.test(draft) ? '; /exit is sitting unsubmitted in the input box' : '';
+    // What the session shows, so the developer knows what it waits on without attaching.
+    const shows = after ? `; its screen ends with: ${screenQuote(after.screen)}` : '';
     if (o.force) {
       c.adapter.kill(ref);
-      return ended(`/exit typed; no exit within ${grace}s${stuck}; killed with --force`);
+      return ended(`${typed}; no exit within ${grace}s${stuck}; killed with --force${shows}`);
     }
-    const how = `/exit typed; no exit within ${grace}s${stuck}; left running`;
+    const how = `${typed}; no exit within ${grace}s${stuck}; left running${shows}`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}. Close it in ${c.adapter.attachCommand(ref)}, or: callboard close ${p.task_id} --force` };
   }
-  const parts = ['/exit typed'];
+  const parts = [typed];
   if (hookAt !== null) parts.push(`SessionEnd hook after ${secs(hookAt - t0)}`);
   if (deadAt !== null) parts.push(`pane dead after ${secs(deadAt - t0)}${exitStatus !== null ? ` (exit status ${exitStatus})` : ''}`);
   else parts.push('pane still alive 2s after SessionEnd');
