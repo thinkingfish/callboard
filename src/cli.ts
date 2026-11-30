@@ -26,7 +26,7 @@ import { journalCommand } from './journal.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
-import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines } from './review.ts';
+import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
@@ -204,10 +204,13 @@ Views
   docs helped <task> yes|partly|no [--note TEXT]
                                         your read of a converged docs task: did it help the readers it names?
   shadow list [task] [--client C] | shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
-  shadow review [task] [--client C] [--all] [--next]
-                                        judge unmarked predictions one at a time, [y/n/s/q],
-                                        once the step after each one has happened;
-                                        --next prints one card and the commands that answer it
+  shadow unmark P<id>                   take a mark back
+  shadow review [task | --task T] [--client C] [--all] [--next]
+                                        judge unmarked predictions one task at a time, oldest
+                                        task first, [y/n/s/q], once the step after each one has
+                                        happened; each card shows what happened next and a
+                                        suggested mark; --next prints one card and the commands
+                                        that answer it. The console's shadow view (:4) does the same
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]
@@ -1966,15 +1969,15 @@ export function main(argv: string[], given: CliIo = {}): void {
       // list and report take an optional task and --client, so one client's
       // predictions can be read without printing another's.
       const scoped = (unmarkedOnly = false): PredictionRow[] => {
-        const a = args(rest.slice(1), { client: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } });
-        const task = a.positionals[0];
+        const a = args(rest.slice(1), { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } });
+        const task = a.values.task ?? a.positionals[0];
         const where: string[] = [];
         const params: string[] = [];
         if (task) { where.push('p.task_id = ?'); params.push(task); }
         if (a.values.client) { where.push('i.client = ?'); params.push(a.values.client); }
         if (unmarkedOnly && !a.values.all) where.push('p.mark IS NULL');
         return all<PredictionRow>(db, `SELECT p.* FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.task_id, p.id`, ...params);
+          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.created_at, t.id, p.id`, ...params);
       };
       const x = rest[1];
       if (sub === 'list') {
@@ -1989,13 +1992,22 @@ export function main(argv: string[], given: CliIo = {}): void {
         const a = args(rest.slice(3), { reason: { type: 'string' }, note: { type: 'string' } });
         const reasons: readonly string[] = WRONG_REASONS;
         if (verdict === 'wrong' && (!a.values.reason || !reasons.includes(a.values.reason))) die(`a wrong mark needs --reason ${reasons.join('|')}`);
+        if (verdict === 'wrong' && a.values.reason === 'other' && !a.values.note?.trim()) die('a wrong mark for another reason needs --note saying what was wrong');
         if (!one(db, 'SELECT 1 FROM predictions WHERE id = ?', id)) die(`no prediction P${id}`);
         markPrediction(db, id, verdict, verdict === 'wrong' ? a.values.reason ?? null : null, a.values.note ?? null);
         say(`P${id} marked ${verdict}`);
         return;
       }
+      if (sub === 'unmark') {
+        const id = idNum(x, 'P');
+        const p = one<PredictionRow>(db, 'SELECT * FROM predictions WHERE id = ?', id);
+        if (!p) die(`no prediction P${id}`);
+        unmarkPrediction(db, id);
+        say(p.mark ? `P${id} unmarked (was ${p.mark}${p.mark_reason ? `, ${p.mark_reason}` : ''})` : `P${id} was not marked`);
+        return;
+      }
       if (sub === 'review') {
-        const flags = args(rest.slice(1), { client: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } }).values;
+        const flags = args(rest.slice(1), { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'boolean' } }).values;
         // A prediction is judged by what happened next, so a task's current
         // prediction waits until a later one replaces it. Converged is final.
         const candidates = scoped(true);
@@ -2011,6 +2023,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           return;
         }
         if (flags.next) {
+          say(`\n${taskHeading(db, preds[0]!.task_id, preds.filter((p) => p.task_id === preds[0]!.task_id).length)}`);
           say(reviewCard(db, preds[0]!, `1 of ${preds.length}`));
           say(`\n${answerHelp(preds[0]!.id)}`);
           if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
@@ -2059,7 +2072,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         reportLines(scoped()).forEach((l) => say(l));
         return;
       }
-      die('usage: shadow list|mark|review|prompt|relayed|report');
+      die('usage: shadow list|mark|unmark|review|prompt|relayed|report');
     }
     case 'delegate': {
       const [sub, agent] = rest;

@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning test/run.ts",
+    "sim:core": "CALLBOARD_SIM_BOUND=${CALLBOARD_SIM_BOUND:-7} node --disable-warning=ExperimentalWarning --test test/sim-predict.test.ts",
     "check": "npm run typecheck && npm test",
     "sim": "node --disable-warning=ExperimentalWarning test/sim/main.ts"
   },

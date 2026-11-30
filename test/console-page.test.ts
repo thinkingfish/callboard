@@ -833,3 +833,194 @@ test('after you answer, - returns from the conversation to the list, first turni
   assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3']);
   assert.equal(q.run('S.focus'), 0);
 });
+
+// ---------------------------------------------------------------- numbered views and the shadow view
+
+const shadowTask = (task: string, o: Record<string, unknown> = {}) => ({ task, title: `Title of ${task}`, initiative: 'demo', delivery: false, closed: false, toJudge: 2, right: 0, wrong: 0, waiting: 1, ...o });
+const predItem = (id: number, o: Record<string, unknown> = {}) => ({
+  id, at: '2026-11-29T10:00:00Z', rounds: 1, next: 'reviewer', predicted: `fake-reviewer (reviewer, profile ~/.codex): P${id}'s reason`, judgeable: true,
+  happened: { label: 'r2', text: 'round 2 by fake-reviewer (findings)', at: '2026-11-29T10:04:00Z', after: '4 min later' }, carried: null,
+  suggestion: { mark: 'right', reason: null, text: 'right: round 2 by fake-reviewer (findings), 4 min later' }, none: null,
+  mark: null, markReason: null, markNote: null, markedAt: null, ...o,
+});
+const REASONS = ['wrong-role', 'wrong-account', 'missed-pause', 'other'].map((name) => ({ name, help: `help for ${name}` }));
+
+/** A page whose /api/shadow answers with detail, which a test may change between fetches. */
+function withShadow(detail: { task: unknown; items: unknown[]; reasons: unknown[] }) {
+  const p = loadPage({
+    fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/shadow?task=') ? { ok: true, shadow: JSON.parse(JSON.stringify(detail)) } : { ok: false, error: 'no' }) }),
+  });
+  p.run(`B = ${JSON.stringify({ ...BOARD, shadow: [shadowTask('demo.2', { delivery: true }), shadowTask('demo.1')], counts: { ...BOARD.counts, shadow: 4 } })};`);
+  return p;
+}
+
+test(':1 to :4 open the numbered views, Tab cycles through all four, and bare digits still move between panes', () => {
+  const p = withBoard();
+  p.run(`B.shadow = []; B.counts.shadow = 0;`);
+  p.run("runCommand(':2');");
+  assert.equal(p.run('S.mode'), 'attention');
+  p.run("runCommand(':3');");
+  assert.equal(p.run('S.mode'), 'repos');
+  p.run("runCommand(':4');");
+  assert.equal(p.run('S.mode'), 'shadow');
+  assert.equal(p.run('S.msg'), 'No predictions to judge.');
+  p.run("render();");
+  assert.match(p.byId('panes').text, /No predictions to judge\. You can judge a prediction once the step after it has happened\./);
+  p.run("runCommand(':1');");
+  assert.equal(p.run('S.mode'), 'streams');
+  p.run("runCommand(':5');");
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :4 open a view: 1 workstreams, 2 attention, 3 repositories, 4 shadow/);
+  // Tab: workstreams → attention → repositories → shadow → workstreams.
+  const seen = [];
+  for (let i = 0; i < 4; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'repos', 'shadow', 'streams']);
+  // A bare digit focuses a pane, as before.
+  p.run("runCommand(':2'); render(); key('3');");
+  assert.equal(p.run('S.mode'), 'attention');
+  assert.equal(p.run('S.focus'), 2);
+  assert.equal(p.sent.length, 0);
+});
+
+test('the shadow view lists tasks with predictions to judge, shadow mode first as the board orders them', () => {
+  const p = withShadow({ task: shadowTask('demo.1'), items: [], reasons: REASONS });
+  p.run("runCommand(':shadow'); render();");
+  assert.equal(p.run('S.msg'), '4 predictions to judge in 2 tasks: Enter opens one');
+  const panes = p.panes();
+  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.2', 'shadow:demo.1']);
+  assert.match(panes[1]!.text, /2 to judge · 0 right · 0 wrong/);
+  assert.match(panes[1]!.text, /Delivery is off for this workstream\. Judge these before you turn it on\./);
+  assert.match(panes[1]!.text, /1 more prediction: you can judge it once the step it predicts has happened/);
+  assert.doesNotMatch(panes[0]!.text, /Delivery is off/);
+  assert.equal(p.run("S.focus = 1; focusedTask()"), 'demo.1');
+});
+
+test('Enter opens a task: its predictions in order with what happened next; y, n with a reason, and Enter on a suggestion mark them', async () => {
+  const detail: { task: unknown; reasons: unknown[]; items: Record<string, unknown>[] } = {
+    task: shadowTask('demo.1'), reasons: REASONS,
+    items: [
+      predItem(1, { mark: 'right', markedAt: '2026-11-29T11:00:00Z' }),
+      predItem(2),
+      predItem(3, { next: 'author', predicted: 'fake-author (author, profile ~/.claude): working', happened: { label: 'Q3', text: 'your answer to Q3', at: '2026-11-29T10:20:00Z', after: '10 min later' },
+        suggestion: { mark: 'wrong', reason: 'missed-pause', text: 'wrong, missed-pause: the next event was your answer to Q3, 10 min later' } }),
+      predItem(4, { suggestion: null, none: 'no suggestion: the next event was your close of the task' }),
+      predItem(5, { judgeable: false, happened: null, suggestion: null, none: 'no suggestion: the predicted step has not happened yet' }),
+    ],
+  };
+  const p = withShadow(detail);
+  p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+  await settle(); await settle();
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')), ['/api/shadow?task=demo.1']);
+  assert.equal(p.run('S.level'), 1);
+  assert.equal(p.run('S.sh.pick'), 2, 'focus starts on the first prediction to judge');
+  const text = p.panes()[0]!.text;
+  assert.match(text, /P1.*right/);
+  assert.match(text, /predictedfake-reviewer \(reviewer, profile ~\/\.codex\): P2's reason/);
+  assert.match(text, /thenround 2 by fake-reviewer \(findings\), 4 min later/);
+  assert.match(text, /suggestsright: round 2 by fake-reviewer/);
+  assert.match(text, /suggestsno suggestion: the next event was your close of the task/);
+  assert.match(text, /P5.*waiting: the step it predicts has not happened yet/);
+
+  // y: right. The task's counts and marks come back from the server, and focus moves to the next one to judge.
+  detail.items[1] = predItem(2, { mark: 'right', markedAt: '2026-11-29T11:01:00Z' });
+  p.run("key('y');");
+  await settle(); await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P2', 'right'] });
+  assert.equal(p.run('S.sh.pick'), 3);
+
+  // Enter takes the suggestion: wrong, missed-pause.
+  detail.items[2] = { ...(detail.items[2] as object), mark: 'wrong', markReason: 'missed-pause', markedAt: '2026-11-29T11:02:00Z' };
+  p.run("key('Enter');");
+  await settle(); await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P3', 'wrong', '--reason=missed-pause'] });
+  assert.equal(p.run('S.sh.pick'), 4);
+
+  // P4 has no suggestion: Enter says so and marks nothing.
+  p.run("key('Enter');");
+  assert.equal(p.sent.length, 2);
+  assert.match(String(p.run('S.msg')), /^no suggestion: the next event was your close of the task\. Press y or n\./);
+
+  // n: pick the reason by number, then the note; other needs one.
+  p.run("key('n');");
+  assert.match(p.panes()[0]!.text, /What was wrong with P4\? Press its number \(Esc cancels\):1wrong-role: help for wrong-role/);
+  p.run("key('9');");
+  assert.match(String(p.run('S.msg')), /^press 1 to 4 for the reason, or Esc/);
+  p.run("key('4');");
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(S.sh.ask)'))), { id: 4, step: 'note', reason: 'other', note: '' });
+  p.run("finishWrong();");
+  assert.match(String(p.run('S.msg')), /^other needs a note/);
+  assert.equal(p.sent.length, 2);
+  p.run("S.sh.ask.note = '  closed it to rebase  '; finishWrong();");
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P4', 'wrong', '--reason=other', '--note=closed it to rebase'] });
+
+  // Esc at the reason leaves it unmarked.
+  p.run("S.sh.pick = 2; key('n'); key('Escape');");
+  assert.equal(p.run('S.sh.ask'), null);
+  assert.equal(p.sent.length, 3);
+
+  // The current prediction cannot be judged yet.
+  p.run("S.sh.pick = 5; key('y');");
+  assert.equal(p.sent.length, 3);
+  assert.match(String(p.run('S.msg')), /^P5 is the task's current prediction/);
+
+  // j and k move; s skips to the next one to judge; u undoes the latest mark in this task (P3, at 11:02).
+  p.run("S.sh.pick = 1; key('j');");
+  assert.equal(p.run('S.sh.pick'), 2);
+  p.run("key('k'); key('k');");
+  assert.equal(p.run('S.sh.pick'), 1);
+  assert.equal(p.run('S.msg'), 'this is the first prediction');
+  p.run("SH.items[1].mark = null; key('s');");
+  assert.equal(p.run('S.sh.pick'), 2);
+  p.run("key('u');");
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['unmark', 'P3'] });
+  assert.equal(p.run('S.sh.pick'), 3, 'focus goes to the prediction whose mark was undone');
+
+  // - goes back to the list, on the task it came from.
+  p.run("key('-');");
+  assert.equal(p.run('S.level'), 0);
+  assert.equal(p.run('S.focus'), 1);
+});
+
+test('j, k, and s keep the prediction in focus in view in a timeline longer than its pane', async () => {
+  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: Array.from({ length: 20 }, (_, i) => predItem(i + 1)) });
+  const shown: string[] = [];
+  const proto = El.prototype as unknown as { scrollIntoView?: () => void };
+  proto.scrollIntoView = function (this: El) { if (this.className.split(' ').includes('pick')) shown.push(this.dataset['pred']!); };
+  try {
+    p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+    await settle(); await settle();
+    assert.equal(shown.at(-1), '1', 'opening a task shows the first one to judge');
+    for (let i = 0; i < 15; i++) p.run("key('j');");
+    assert.equal(p.run('S.sh.pick'), 16);
+    assert.equal(shown.at(-1), '16');
+    p.run("key('k');");
+    assert.equal(shown.at(-1), '15');
+    p.run("key('s');");
+    assert.equal(shown.at(-1), '16');
+    // A board push re-reads the timeline but leaves where you are reading alone.
+    const n = shown.length;
+    p.run('applyBoard(B);');
+    await settle(); await settle();
+    assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2);
+    assert.equal(shown.length, n);
+  } finally {
+    delete proto.scrollIntoView;
+  }
+});
+
+test('a background refresh of the timeline waits while you select text in it', async () => {
+  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: [predItem(1), predItem(2)] });
+  p.run("runCommand(':4'); S.focus = 1; render(); key('Enter');");
+  await settle(); await settle();
+  const before = p.panes();
+  const body = before[0]!.querySelector('.pane-body');
+  Object.assign(p.selection, { isCollapsed: false, anchorNode: body, focusNode: body });
+  p.run('applyBoard(B);');
+  await settle(); await settle();
+  assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2, 'the timeline was read again');
+  assert.deepEqual(p.panes(), before, 'but the pane keeps its text, and the selection');
+  p.selection.isCollapsed = true;
+  p.doc.fire('selectionchange');
+  assert.notEqual(p.panes()[0], before[0], 'the redraw that waited runs once the selection clears');
+});
