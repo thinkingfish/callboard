@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -181,14 +181,33 @@ CPU and disk use the test sets.
 
 ## Outcome
 
-Open. The brief's first done-when criterion now depends on what a full
-suite is measured to add: two suites start together on an idle 16-core
-machine when the projection fits twice within 12.8 busy cores, which the
-default of 8 does not. What the round tests instead: two runs started
-together on an idle fake machine both start; with the CPU, the disk, or
-memory pressure near its ceiling a second run waits and says why, and
-starts once it eases; a run that ends logs what it added and the next run
-projects from it; the cap; a run alone; and `kill -9`.
+Shipped on branch `adaptive-test-slots`, which merges this entry. Test
+runs no longer wait for one fixed slot: a run starts when projected CPU,
+disk, and memory use fit under their ceilings, with what a run adds
+learned from earlier runs. Review converged in round 3 (codex-reviewer,
+at `199d4af`), after one finding, fixed in `199d4af`: learn only from a
+baseline with no other run.
+
+Against the done-when criteria:
+
+- **Two suites at once.** Met on the real machine, not on an idle one: at
+  21:10 a full suite started 2 s after asking, beside another suite in
+  progress (5.5 busy cores, projected 4.3, within 12.8), and passed (see
+  Evidence). On an idle 16-core machine two full suites start together
+  once the learned footprint fits twice within 12.8 cores; the one
+  measured run (4.34 cores) does, the default of 8 does not. Tested on a
+  fake idle machine with small runs.
+- **The second waits and says why.** Met: tested for CPU, disk, memory
+  pressure, and the cap on a fake machine, and seen on the real one ("waiting
+  for the machine: CPU 8.9 of 16 cores busy …").
+- **The log shows each admission.** Met, with an `admitted` line per run and
+  a `finished` line with what it added.
+
+Verified by `npm run check` at `199d4af` (typecheck, 123 unit and 74
+end-to-end tests, leftover check) and by the reviewer (27 admission,
+resources, and runner tests). The orphan sweep's `EPERM` fix shipped with
+it; runners on branches without it can still sweep a live run's
+directory until they merge main.
 
 ## Derived Documents
 
@@ -197,10 +216,12 @@ projects from it; the cap; a run alone; and `kill -9`.
 
 ## Deferred or Reopen Items
 
-- Whether the thresholds are right after a day of use, from
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`.
+- Whether the 80% CPU and disk ceilings and the 8-core default are right
+  after a day of use, from `$XDG_RUNTIME_DIR/callboard-test-runs.log`.
+  Reopen if runs wait while the machine has room, or end-to-end tests fail
+  on timing while two runs overlap.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry, and updated it for the
-  developer's answer.
+- `engineering-journal` — opened this entry, updated it for the
+  developer's answer and review round 1, and closed it.
