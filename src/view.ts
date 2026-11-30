@@ -337,10 +337,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
       const from = `Q${qn.id} from ${asker?.agent_name ?? qn.raised_by ?? 'unknown'} (${asker ? `${asker.role}, ${asker.harness}, ${asker.profile}` : 'external'}), blocking task ${t.id} "${t.title || t.branch}"`;
+      // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
+      const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}`, brief: `${from}; the question is in callboard attention`,
-        action: `callboard answer Q${qn.id} "<answer>"${where}`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path})` : ''}`, brief: `${from}; the question is in callboard attention`,
+        action: doc
+          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          : `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
     // A submission that is not on the task's branch is accepted (it may be on

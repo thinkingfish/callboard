@@ -152,6 +152,19 @@ export interface QuestionRow {
   answered_via: string | null;
   created_at: string;
   answered_at: string | null;
+  /** null for a plain question; pr-body when it carries a PR body to approve. */
+  kind: string | null;
+}
+
+export interface DocumentRow {
+  id: number;
+  question_id: number;
+  version: number;
+  by: 'agent' | 'developer';
+  source: string | null;
+  path: string;
+  text: string;
+  created_at: string;
 }
 
 export interface SubmissionRow {
@@ -220,6 +233,9 @@ export const q = {
   client: (db: DB, name: string) => one<ClientRow>(db, 'SELECT * FROM clients WHERE name = ?', name),
   openQuestions: (db: DB, taskId: string) =>
     all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", taskId),
+  /** A question's document versions, oldest first; version 1 is the asker's. */
+  documents: (db: DB, questionId: number) =>
+    all<DocumentRow>(db, 'SELECT * FROM documents WHERE question_id = ? ORDER BY version', questionId),
   latestSubmission: (db: DB, taskId: string) =>
     one<SubmissionRow>(db, 'SELECT * FROM submissions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
   /** The worker's latest report that no reopen has superseded: a solo task is finished while there is one. */

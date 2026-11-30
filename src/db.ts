@@ -231,6 +231,22 @@ CREATE TABLE IF NOT EXISTS questions (
   answered_at  TEXT
 );
 
+-- A question that carries a document (callboard ask --kind pr-body --file):
+-- every version of it. Version 1 is the asker's file, copied when the
+-- question was raised; a later version is the developer's edit, saved when
+-- they answered. path is Callboard's own copy, which the asker reads.
+CREATE TABLE IF NOT EXISTS documents (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  version     INTEGER NOT NULL,
+  by          TEXT NOT NULL,       -- agent | developer
+  source      TEXT,                -- the file the asker named, for version 1
+  path        TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  UNIQUE (question_id, version)
+);
+
 -- Shadow mode: the developer's acknowledgement that a turn's prompt was
 -- relayed, keyed by the turn's trigger so it never covers a newer turn.
 CREATE TABLE IF NOT EXISTS relays (
@@ -380,6 +396,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
+  // NULL is a plain question; pr-body carries a document.
+  addColumn(db, 'questions', 'kind', 'TEXT');
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');

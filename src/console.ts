@@ -32,7 +32,8 @@ export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 const PR_TTL_MS = 60_000;
 /** A board is rebuilt at least this often while a page is connected, so ages and idle turns move. */
 const SLOW_MS = 10_000;
-const BODY_LIMIT = 64 * 1024;
+/** A request: room for a document and a comment (each at most DOC_LIMIT) in JSON. */
+const BODY_LIMIT = 512 * 1024;
 const TYPE_LIMIT = 16 * 1024;
 
 export interface ConsoleOpts {
@@ -66,9 +67,25 @@ const ID = /^[\w.-]+$/;
  * keep to its --client.
  */
 type Target = { kind: 'question'; id: number } | { kind: 'task' | 'participant' | 'initiative'; id: string };
-const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target }> = {
+/** input: what the command reads on stdin. */
+const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target; input?: string }> = {
   answer: (a) => {
     const n = qid(a[0]);
+    // The answer dialog's form: --approve, --comment=<text>, --body=<the edited body>.
+    // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
+    if (a.slice(1).some((x) => /^--(approve|comment|body)(=|$)/.test(x))) {
+      const argv = ['answer', `Q${n}`];
+      let input: string | undefined;
+      for (const x of a.slice(1)) {
+        if (x === '--approve') argv.push('--approve');
+        else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
+        else if (x.startsWith('--body=') && input === undefined) {
+          input = x.slice('--body='.length);
+          argv.push('--body', '-');
+        } else throw new HttpError(400, `answer takes --approve, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+      }
+      return { argv, target: { kind: 'question', id: n }, input };
+    }
     const text = a.slice(1).join(' ').trim();
     if (!text) throw new HttpError(400, 'answer needs the answer text: :answer Q<id> <text>');
     return { argv: ['answer', `Q${n}`, text], target: { kind: 'question', id: n } };
@@ -132,13 +149,13 @@ function childEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function runCli(argv: string[]): Promise<{ code: number; output: string }> {
+function runCli(argv: string[], input?: string): Promise<{ code: number; output: string }> {
   return new Promise((done) => {
     const child = execFile(callboardBin(), argv, { env: childEnv(), timeout: 300_000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
       done({ code, output: `${stdout}${stderr}`.trim() });
     });
-    child.stdin?.end();
+    child.stdin?.end(input ?? '');
   });
 }
 
@@ -368,7 +385,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!argList) throw new HttpError(400, 'args must be a list of strings');
       const plan = action(argList);
       checkScope(plan.target);
-      const r = await runCli(plan.argv);
+      const r = await runCli(plan.argv, plan.input);
       dirty = true;
       refresh();
       sendJson(res, 200, { ok: r.code === 0, command: `callboard ${plan.argv.map((x) => (/^[\w.:=/-]+$/.test(x) ? x : JSON.stringify(x))).join(' ')}`, output: r.output });

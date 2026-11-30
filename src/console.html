@@ -48,6 +48,9 @@ body {
 .pane:last-child { border-right: 0; }
 .pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
 .pane.only { flex: 1 1 100%; }
+/* A pane with a document or a live session to read takes the room it needs beside narrow ones. */
+.pane.wide { flex: 4 1 0; min-width: min(72ch, 55%); }
+.pane.wide.only { flex: 1 1 100%; min-width: 0; }
 .pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .pane.focus .pane-title { background: var(--sel); }
 .pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
@@ -100,6 +103,54 @@ a { color: var(--focus); }
 .help td { padding: 2px 8px 2px 0; vertical-align: top; }
 .help td:first-child { color: var(--focus); white-space: nowrap; width: 12ch; }
 
+/* Markdown a question's document renders to (MD below): text only, never markup from the document. */
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 4px; line-height: 1.3; }
+.md h1 { font-size: 17px; }
+.md h2 { font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+.md h3 { font-size: 14px; }
+.md h4, .md h5, .md h6 { font-size: 13px; color: var(--dim); }
+.md p { margin: 6px 0; }
+.md ul, .md ol { margin: 4px 0; padding-left: 2.5ch; }
+.md li > p { margin: 0; }
+.md code { background: var(--well); border: 1px solid var(--line); padding: 0 3px; }
+.md pre { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 6px 0; overflow: auto; white-space: pre; }
+.md pre code { border: 0; padding: 0; }
+.md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); }
+.md table { border-collapse: collapse; margin: 6px 0; display: block; overflow: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--sel); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.detail { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.summary { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The editor (Editor below) and the answer dialog. */
+.editor { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.editor-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.editor-head label { font-weight: 700; }
+.editor-head .grow { flex: 1; }
+.editor textarea { font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 6px 8px; resize: vertical; width: 100%; box-sizing: border-box; }
+.editor textarea:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
+.diff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 50vh; white-space: pre-wrap; word-break: break-word; }
+.diff .add { color: var(--go); }
+.diff .del { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(240, 122, 107, 0.4); }
+.diff .gap { color: var(--dim); font-style: italic; }
+button.small.fx { color: var(--focus); border-color: var(--focus); }
+button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); }
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 16px; z-index: 10; box-sizing: border-box; overflow: auto; }
+.overlay[hidden] { display: none; }
+.dialog { background: var(--pane); border: 1px solid var(--focus); width: 100%; max-width: 980px; padding: 12px 16px; box-sizing: border-box; }
+.dialog:focus { outline: none; }
+.dialog h2 { margin: 0 0 4px; font-size: 14px; }
+.dialog .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.dialog .buttons button { font: inherit; background: var(--pane); color: var(--fg); border: 1px solid var(--line); padding: 3px 12px; cursor: pointer; }
+.dialog .buttons button.primary { border-color: var(--go); color: var(--go); font-weight: 700; }
+.dialog .buttons button:disabled { opacity: 0.5; cursor: default; }
+.dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
+.dialog .err { margin-top: 8px; }
+.dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
+
 @media (max-width: 700px) {
   .panes { flex-direction: column; overflow: auto; }
   .pane { border-right: 0; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
@@ -131,6 +182,7 @@ a { color: var(--focus); }
     <button data-key=":"><kbd>:</kbd> command</button>
     <button data-key="?"><kbd>?</kbd> keys</button>
   </div>
+  <div class="overlay" id="dialog" hidden></div>
   <div class="help" id="help" hidden>
     <h2>Keys</h2>
     <table>
@@ -139,7 +191,7 @@ a { color: var(--focus); }
       <tr><td>- Backspace</td><td>Zoom out one level.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>Tab</td><td>Cycle workstreams → attention → repositories.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
@@ -151,7 +203,7 @@ a { color: var(--focus); }
       <tr><td>:repos</td><td>All repositories side by side (also :r).</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
-      <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer).</td></tr>
+      <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Raise the reviewer-round cap.</td></tr>
@@ -202,6 +254,375 @@ const row = (k, v, tone, kTone) => h('div', { class: 'row' }, h('span', { class:
 const sep = () => h('hr', { class: 'sep' });
 const heading = (t) => h('div', { class: 'h' }, t);
 
+// ---------------------------------------------------------------- markdown
+// MD.render(text) draws a document (a PR body) as Markdown: headings, lists,
+// code, tables, quotes, and links that open in a new tab. Every piece of the
+// document becomes a text node; the only markup is the elements built here.
+// A link is one only when its target is http(s) or mailto; any other target
+// stays visible as text. Every search is bounded, so no input takes long.
+
+const MD = (() => {
+  const SAFE = /^(https?:\/\/|mailto:)[^\s<>"']+$/i;
+  const MAX_DEPTH = 8;
+  const MAX_URL = 2048;
+  const MAX_LABEL = 1000;
+  const LIST = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
+  const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+  const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+  const QUOTE = /^ {0,3}> ?(.*)$/;
+  const TABLE_SEP = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/;
+  const blank = (l) => /^\s*$/.test(l);
+
+  function link(href, kids) {
+    return h('a', { href, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, kids);
+  }
+
+  /** Inline text: code spans, emphasis, links, autolinks, and backslash escapes. */
+  function inline(src, depth) {
+    const out = [];
+    let text = '';
+    const flush = () => { if (text) { out.push(text); text = ''; } };
+    // A closer looked for and not found is not there from that point on either: remember it.
+    const none = {};
+    const find = (s, from) => {
+      if (none[s] !== undefined && none[s] <= from) return -1;
+      const i = src.indexOf(s, from);
+      if (i < 0) none[s] = from;
+      return i;
+    };
+    let i = 0;
+    while (i < src.length) {
+      const c = src[i];
+      if (c === '\\' && i + 1 < src.length && /[!-/:-@[-`{-~]/.test(src[i + 1])) { text += src[i + 1]; i += 2; continue; }
+      if (c === '\n') { flush(); out.push(h('br')); i++; continue; }
+      if (c === '`') {
+        let n = 1;
+        while (src[i + n] === '`') n++;
+        const fence = '`'.repeat(n);
+        const end = find(fence, i + n);
+        if (end > 0) {
+          flush();
+          out.push(h('code', null, src.slice(i + n, end).replace(/\n/g, ' ')));
+          i = end + n;
+          continue;
+        }
+        text += fence;
+        i += n;
+        continue;
+      }
+      if (depth < MAX_DEPTH && (c === '*' || c === '_')) {
+        const strong = src[i + 1] === c;
+        const mark = strong ? c + c : c;
+        const after = src[i + mark.length];
+        // _ inside a word (snake_case) is a letter, not emphasis.
+        const wordy = c === '_' && i > 0 && /\w/.test(src[i - 1]);
+        if (after && !/\s/.test(after) && !wordy) {
+          const end = find(mark, i + mark.length);
+          if (end > i + mark.length && !/\s/.test(src[end - 1])) {
+            flush();
+            out.push(h(strong ? 'strong' : 'em', null, inline(src.slice(i + mark.length, end), depth + 1)));
+            i = end + mark.length;
+            continue;
+          }
+        }
+        text += mark;
+        i += mark.length;
+        continue;
+      }
+      if (c === '[' || (c === '!' && src[i + 1] === '[')) {
+        const image = c === '!';
+        const open = image ? i + 1 : i;
+        const close = closing(src, open);
+        if (close > 0 && src[close + 1] === '(') {
+          const at = src.slice(close + 2, close + 3 + MAX_URL).indexOf(')');
+          const end = at < 0 ? -1 : close + 2 + at;
+          const url = end > 0 ? src.slice(close + 2, end).trim() : null;
+          if (url !== null && !/\s/.test(url)) {
+            flush();
+            const label = src.slice(open + 1, close);
+            const kids = image ? [`image: ${label || url}`] : depth < MAX_DEPTH ? inline(label, depth + 1) : [label];
+            // A target that is not http(s) or mailto is shown, not followed.
+            out.push(SAFE.test(url) ? link(url, kids) : h('span', null, kids, h('span', { class: 'dim' }, ` (${url})`)));
+            i = end + 1;
+            continue;
+          }
+        }
+        text += c;
+        i++;
+        continue;
+      }
+      if (c === '<') {
+        const at = src.slice(i + 1, i + 2 + MAX_URL).indexOf('>');
+        const end = at < 0 ? -1 : i + 1 + at;
+        const url = end > 0 ? src.slice(i + 1, end) : '';
+        if (SAFE.test(url)) { flush(); out.push(link(url, url)); i = end + 1; continue; }
+        text += c;
+        i++;
+        continue;
+      }
+      if ((c === 'h' || c === 'H') && (i === 0 || !/\w/.test(src[i - 1])) && /^https?:\/\//i.test(src.slice(i, i + 8))) {
+        const m = /^https?:\/\/[^\s<>"'`]{1,2048}/i.exec(src.slice(i, i + 2100));
+        if (m) {
+          // Trailing punctuation ends the sentence, not the URL.
+          const url = m[0].replace(/[.,;:!?)\]]+$/, '');
+          flush();
+          out.push(link(url, url));
+          i += url.length;
+          continue;
+        }
+      }
+      text += c;
+      i++;
+    }
+    flush();
+    return out;
+  }
+
+  /** The ] that closes the [ at i, counting nesting, within a bounded distance; -1 if none. */
+  function closing(src, i) {
+    let depth = 0;
+    const stop = Math.min(src.length, i + MAX_LABEL);
+    for (let j = i; j < stop; j++) {
+      const c = src[j];
+      if (c === '\\') { j++; continue; }
+      if (c === '[') depth++;
+      else if (c === ']' && --depth === 0) return j;
+      else if (c === '\n' && src[j + 1] === '\n') return -1;
+    }
+    return -1;
+  }
+
+  const cells = (line) => {
+    let l = line.trim();
+    if (l.startsWith('|')) l = l.slice(1);
+    if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
+    const out = [];
+    let cur = '';
+    for (let i = 0; i < l.length; i++) {
+      if (l[i] === '\\' && l[i + 1] === '|') { cur += '|'; i++; } else if (l[i] === '|') { out.push(cur.trim()); cur = ''; } else cur += l[i];
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  const startsBlock = (l) => FENCE.test(l) || HEADING.test(l) || RULE.test(l) || QUOTE.test(l) || LIST.test(l);
+
+  function blocks(lines, depth) {
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (blank(line)) { i++; continue; }
+      if (depth >= MAX_DEPTH) {
+        out.push(h('pre', null, lines.slice(i).join('\n')));
+        break;
+      }
+      let m;
+      if ((m = FENCE.exec(line))) {
+        const mark = m[1];
+        const body = [];
+        i++;
+        while (i < lines.length && !(new RegExp(`^ {0,3}${mark[0] === '`' ? '`' : '~'}{${mark.length},}\\s*$`).test(lines[i]))) body.push(lines[i++]);
+        i++;
+        out.push(h('pre', null, h('code', null, body.join('\n'))));
+        continue;
+      }
+      if ((m = HEADING.exec(line))) {
+        out.push(h(`h${m[1].length}`, null, inline(m[2] || '', depth)));
+        i++;
+        continue;
+      }
+      if (RULE.test(line)) { out.push(h('hr')); i++; continue; }
+      if (QUOTE.test(line)) {
+        const body = [];
+        while (i < lines.length && !blank(lines[i])) {
+          const q = QUOTE.exec(lines[i]);
+          body.push(q ? q[1] : lines[i]);
+          i++;
+        }
+        out.push(h('blockquote', null, blocks(body, depth + 1)));
+        continue;
+      }
+      if ((m = LIST.exec(line))) {
+        const indent = m[1].length;
+        const ordered = /\d/.test(m[2]);
+        const items = [];
+        while (i < lines.length) {
+          const it = LIST.exec(lines[i]);
+          if (!it || it[1].length !== indent || /\d/.test(it[2]) !== ordered) break;
+          const inner = indent + it[2].length + Math.max(1, Math.min(it[3].length, 4));
+          const body = [it[4]];
+          i++;
+          while (i < lines.length) {
+            const l = lines[i];
+            const lead = /^ */.exec(l)[0].length;
+            if (blank(l)) {
+              let k = i;
+              while (k < lines.length && blank(lines[k])) k++;
+              if (k < lines.length && /^ */.exec(lines[k])[0].length > indent) { while (i < k) { body.push(''); i++; } continue; }
+              break;
+            }
+            if (lead > indent) { body.push(l.slice(Math.min(lead, inner))); i++; continue; }
+            if (startsBlock(l)) break;
+            body.push(l); // A lazy continuation of the item's paragraph.
+            i++;
+          }
+          items.push(body);
+        }
+        out.push(h(ordered ? 'ol' : 'ul', ordered && Number(m[2].slice(0, -1)) !== 1 ? { start: String(Number(m[2].slice(0, -1))) } : null,
+          items.map((body) => {
+            // A task list item's box starts its first line.
+            const task = /^\[([ xX])\] (.*)$/.exec(body[0]);
+            if (task) body = [`${task[1] === ' ' ? '☐' : '☑'} ${task[2]}`, ...body.slice(1)];
+            return h('li', null, blocks(body, depth + 1));
+          })));
+        continue;
+      }
+      if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+        const head = cells(line);
+        const rowsOut = [];
+        i += 2;
+        while (i < lines.length && !blank(lines[i]) && lines[i].includes('|')) rowsOut.push(cells(lines[i++]));
+        out.push(h('table', null,
+          h('thead', null, h('tr', null, head.map((c) => h('th', null, inline(c, depth))))),
+          h('tbody', null, rowsOut.map((r) => h('tr', null, head.map((_, k) => h('td', null, inline(r[k] || '', depth))))))));
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && !blank(lines[i]) && (para.length === 0 || !startsBlock(lines[i]))) para.push(lines[i++].trim());
+      out.push(h('p', null, inline(para.join('\n'), depth)));
+    }
+    return out;
+  }
+
+  // Each call builds new elements: one element can sit in only one pane, so
+  // two questions with the same body each need their own.
+  function render(text) {
+    return h('div', { class: 'md' }, blocks(String(text || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0));
+  }
+  return { render };
+})();
+
+// ---------------------------------------------------------------- line diff
+
+/** A line diff of b against a, as src/core/document.ts computes it: [{ op: ' ' | '-' | '+', text }]. */
+function lineDiff(a, b) {
+  const split = (s) => (s === '' ? [] : s.replace(/\n$/, '').split('\n'));
+  const x = split(a);
+  const y = split(b);
+  let head = 0;
+  while (head < x.length && head < y.length && x[head] === y[head]) head++;
+  let tail = 0;
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++;
+  const xs = x.slice(head, x.length - tail);
+  const ys = y.slice(head, y.length - tail);
+  const out = x.slice(0, head).map((text) => ({ op: ' ', text }));
+  if (xs.length * ys.length > 4000000) {
+    out.push(...xs.map((text) => ({ op: '-', text })), ...ys.map((text) => ({ op: '+', text })));
+  } else {
+    const w = ys.length + 1;
+    const len = new Uint32Array((xs.length + 1) * w);
+    for (let i = xs.length - 1; i >= 0; i--) {
+      for (let j = ys.length - 1; j >= 0; j--) len[i * w + j] = xs[i] === ys[j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1]);
+    }
+    let i = 0;
+    let j = 0;
+    while (i < xs.length || j < ys.length) {
+      if (i < xs.length && j < ys.length && xs[i] === ys[j]) { out.push({ op: ' ', text: xs[i] }); i++; j++; }
+      else if (i < xs.length && (j === ys.length || len[(i + 1) * w + j] >= len[i * w + j + 1])) { out.push({ op: '-', text: xs[i] }); i++; }
+      else { out.push({ op: '+', text: ys[j] }); j++; }
+    }
+  }
+  out.push(...x.slice(x.length - tail).map((text) => ({ op: ' ', text })));
+  return out;
+}
+
+function diffSummary(a, b) {
+  const d = lineDiff(a, b);
+  const removed = d.filter((l) => l.op === '-').length;
+  const added = d.filter((l) => l.op === '+').length;
+  const lines = (n) => `${n} line${n === 1 ? '' : 's'}`;
+  if (!removed && !added) return 'no line changed';
+  if (!removed) return `${lines(added)} added`;
+  if (!added) return `${lines(removed)} removed`;
+  return `${lines(removed)} removed, ${added} added`;
+}
+
+// ---------------------------------------------------------------- editor
+// Editor(o) is a multi-line text box for any console form: the answer dialog
+// uses it now, and the forms to start a task and to write a PR use it next.
+//   o: { label, value, original?, rows?, placeholder?, onInput?(value) }
+//   With original, the editor offers a diff of the text against it.
+// Returns { el, area, value(), set(text), focus(), changed(), diff(on?) }.
+// Keys typed in the box are the text's: the page's own keys wait until Esc
+// leaves the box (the box is marked data-edit, which the page's keys skip).
+
+function Editor(o) {
+  const area = h('textarea', { rows: String(o.rows || 10), spellcheck: 'true', autocomplete: 'off', 'aria-label': o.label, placeholder: o.placeholder || '', data: { edit: '' } });
+  area.value = o.value || '';
+  const view = h('div', { class: 'diff', hidden: true, 'aria-label': `${o.label}: your edits` });
+  const has = o.original !== undefined && o.original !== null;
+  const note = h('span', { class: 'dim' });
+  let showing = false;
+  const toggle = has ? h('button', { type: 'button', class: 'small fx', 'aria-pressed': 'false', title: 'Show your edits against the original (d)', onclick: () => api.diff() }, 'diff') : null;
+  const reset = has ? h('button', { type: 'button', class: 'small', title: 'Put back the original text', onclick: () => { api.set(o.original); if (o.onInput) o.onInput(area.value); } }, 'undo my edits') : null;
+
+  function drawDiff() {
+    const d = lineDiff(o.original, area.value);
+    const kids = [];
+    // A run of unchanged lines folds to the two lines next to each change.
+    for (let i = 0; i < d.length;) {
+      if (d[i].op === ' ') {
+        let j = i;
+        while (j < d.length && d[j].op === ' ') j++;
+        const run = d.slice(i, j);
+        const lead = i === 0 ? 0 : 2;
+        const trail = j === d.length ? 0 : 2;
+        if (run.length > lead + trail + 2) {
+          for (const l of run.slice(0, lead)) kids.push(h('div', null, `  ${l.text}`));
+          kids.push(h('div', { class: 'gap' }, `  … ${run.length - lead - trail} unchanged lines`));
+          for (const l of run.slice(run.length - trail)) kids.push(h('div', null, `  ${l.text}`));
+        } else for (const l of run) kids.push(h('div', null, `  ${l.text}`));
+        i = j;
+      } else {
+        kids.push(h('div', { class: d[i].op === '+' ? 'add' : 'del' }, `${d[i].op === '+' ? '+' : '−'} ${d[i].text}`));
+        i++;
+      }
+    }
+    view.replaceChildren(...(kids.length ? kids : [h('div', { class: 'gap' }, 'empty')]));
+  }
+  function refresh() {
+    if (!has) return;
+    const same = area.value === o.original;
+    note.textContent = same ? 'unchanged' : `your edits: ${diffSummary(o.original, area.value)}`;
+    note.className = same ? 'dim' : 'hold';
+    reset.hidden = same;
+    if (showing) drawDiff();
+  }
+  area.addEventListener('input', () => { if (o.onInput) o.onInput(area.value); refresh(); });
+
+  const api = {
+    el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, toggle), area, view),
+    area,
+    value: () => area.value,
+    set: (text) => { area.value = text; refresh(); },
+    focus: () => { if (showing) api.diff(false); area.focus(); },
+    changed: () => has && area.value !== o.original,
+    /** Shows the diff in place of the text box, or the text box again; no argument flips it. */
+    diff: (on) => {
+      if (!has) return;
+      showing = on === undefined ? !showing : !!on;
+      toggle.setAttribute('aria-pressed', String(showing));
+      view.hidden = !showing;
+      area.hidden = showing;
+      if (showing) drawDiff();
+    },
+  };
+  refresh();
+  return api;
+}
+
 // ---------------------------------------------------------------- lookups
 
 const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
@@ -245,7 +666,9 @@ function taskPane(t) {
   };
 }
 
-function sessionPane(t, s) {
+// releaseHow: how this pane tells you to hand a session back after you type into it.
+function sessionPane(t, s, releaseHow) {
+  const how = releaseHow || 'the release button that appears here, a, or :release';
   const body = () => {
     const out = [
       row('state', sessState(s), sessTone(s)),
@@ -272,8 +695,8 @@ function sessionPane(t, s) {
         onblur: () => { S.insert = false; renderStatus(); },
       });
       input.value = drafts[s.id] || '';
-      out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input); } }, input));
-      if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, 'If you send a message here, Callboard stops typing into this session so it doesn\'t talk over you. When you\'re done, release the session to hand it back: the release button that appears here, a, or :release.'));
+      out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input, releaseHow ? how : null); } }, input));
+      if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, `If you send a message here, Callboard stops typing into this session so it doesn't talk over you. When you're done, release the session to hand it back: ${how}.`));
     }
     return out;
   };
@@ -328,19 +751,34 @@ function streamPane(s) {
 }
 
 function attentionPane(i) {
+  const qn = i.question;
+  const doc = qn && qn.kind === 'pr-body' ? qn.doc : null;
+  const t = task(i.task);
+  const tail = () => [sep(), t ? h('div', { class: 'dim' }, `⏎ opens ${i.task}`) : ''];
+  // A question with a PR body: what is asked, of which task, then the body itself, rendered.
+  const docBody = () => [
+    h('div', { class: 'summary', title: qn.text }, qn.text.split('\n')[0]),
+    row('task', t ? `${i.task} "${t.title}"` : i.task, 'dim'),
+    h('div', { class: 'detail' }, `${doc.path}${doc.source ? ` · copied from ${doc.source} when it was asked` : ''}`),
+    sep(),
+    MD.render(doc.text),
+    sep(),
+    row('act', 'a → read and edit the body, then approve it or send a comment', 'fx'),
+    row('cli', i.action, 'dim'),
+    tail(),
+  ];
   return {
-    key: `att:${i.key}`, title: `[${i.idle ? 'idle' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}`,
+    key: `att:${i.key}`, title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}`, item: i, wide: !!doc,
     tone: i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
-    body: () => [
+    body: () => doc ? docBody() : [
       h('div', { class: 'v' }, i.text),
       sep(),
-      i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
+      qn ? row('act', 'a → answer it', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
-      sep(),
-      task(i.task) ? h('div', { class: 'dim' }, `⏎ opens ${i.task}`) : '',
+      tail(),
     ],
-    enter: task(i.task) ? () => openTask(i.task, 'streams') : null,
-    act: () => (i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    enter: t ? () => openTask(i.task, 'streams') : null,
+    act: () => (qn ? openDialog(i) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
   };
 }
 
@@ -374,7 +812,15 @@ function repoPane(r) {
 
 function panesNow() {
   if (!B) return [];
-  if (S.mode === 'attention') return B.attention.map(attentionPane);
+  if (S.mode === 'attention') {
+    // A question you answered here shows the asker's session in its place, and keeps that place once the item is gone.
+    const ps = B.attention.map((i) => {
+      const c = convos.find((x) => x.key === i.key);
+      return c ? convoPane(c) : attentionPane(i);
+    });
+    for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, convoPane(c));
+    return ps;
+  }
   if (S.level === 2) {
     const t = task(S.task);
     if (!t) return [];
@@ -417,6 +863,7 @@ function renderPanes() {
   // A full redraw draws every screen from the latest text, so nothing waits any more.
   heldBoard = false;
   heldScreens.clear();
+  pruneConvos();
   const ps = panesNow();
   S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
   const root = $('panes');
@@ -441,7 +888,7 @@ function renderPanes() {
   ps.forEach((p, i) => {
     if (S.only && i !== S.focus) return;
     const body = h('div', { class: 'pane-body' }, p.body());
-    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}${p.wide ? ' wide' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name ${p.tone || ''}` }, p.title), h('span', { class: 'tag' }, p.tag || '')),
       body);
     root.append(el);
@@ -564,11 +1011,14 @@ async function api(path, body) {
   return j;
 }
 
+/** Runs a Callboard command through the server; resolves to the server's reply, or null when it could not be reached. */
 async function runAction(cmd, args) {
-  say(`running callboard ${cmd} ${args.join(' ')}…`, 'dim');
+  // An answer's body can be long: show the command, not the text.
+  say(`running callboard ${cmd} ${args.map((a) => (a.startsWith('--body=') ? '--body=…' : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   render();
+  let r = null;
   try {
-    const r = await api('/api/action', { cmd, args });
+    r = await api('/api/action', { cmd, args });
     if (r.error) say(`E: ${r.error}`, 'bad');
     else {
       const lines = (r.output || '').split('\n');
@@ -579,9 +1029,11 @@ async function runAction(cmd, args) {
     say(`E: ${e.message}`, 'bad');
   }
   render();
+  return r;
 }
 
-async function sendTyped(s, input) {
+// note: what to tell you once the text is sent, in place of the server's words.
+async function sendTyped(s, input, note) {
   const text = input.value;
   if (!text.trim()) return;
   say(`sending to ${s.agent}…`, 'dim');
@@ -591,13 +1043,196 @@ async function sendTyped(s, input) {
     if (r.ok) {
       input.value = '';
       drafts[s.id] = '';
-      say(r.detail, 'hold');
+      say(note ? `sent to ${s.agent} as your own message. Callboard won't type into ${s.id} until you hand it back: ${note}.` : r.detail, 'hold');
       pollScreens();
     } else say(`E: ${r.error || r.detail}`, 'bad');
   } catch (e) {
     say(`E: ${e.message}`, 'bad');
   }
   renderCmd();
+}
+
+// ---------------------------------------------------------------- answer dialog
+// a on a question opens this dialog. A PR-body question shows the body in an
+// editor, with Approve, and a comment box, with Send comment; a plain question
+// shows the comment box only. Submitting runs callboard answer through the
+// server's action list, exactly as :answer does. Cancel or Esc closes it and
+// keeps both drafts, in localStorage when the browser allows it.
+
+const DRAFT_KEY = 'callboard.answer.Q';
+const memDrafts = {};
+let DLG = null;
+
+function loadDraft(id) {
+  try {
+    const v = localStorage.getItem(DRAFT_KEY + id);
+    if (v) return JSON.parse(v);
+  } catch {
+    /* no storage here: the page's own copy below */
+  }
+  return memDrafts[id] || null;
+}
+function saveDraft(id, d) {
+  memDrafts[id] = d;
+  try {
+    localStorage.setItem(DRAFT_KEY + id, JSON.stringify(d));
+  } catch {
+    /* kept for this page only */
+  }
+}
+function dropDraft(id) {
+  delete memDrafts[id];
+  try {
+    localStorage.removeItem(DRAFT_KEY + id);
+  } catch {
+    /* nothing stored */
+  }
+}
+
+function openDialog(item) {
+  const qn = item.question;
+  const doc = qn.kind === 'pr-body' && qn.doc ? qn.doc : null;
+  const t = task(item.task);
+  const asker = t && qn.asker ? t.sessions.find((s) => s.id === qn.asker) : null;
+  const who = asker ? asker.agent : 'the asker';
+  const draft = loadDraft(qn.id) || {};
+  const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
+  const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep }) : null;
+  const comment = Editor({
+    label: doc ? 'Comment' : 'Your answer', value: draft.comment || '', rows: doc ? 4 : 8, onInput: () => { keep(); sync(); },
+    placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
+  });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
+  const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); if (approve) approve.disabled = busy; };
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
+    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${item.task}` : `Q${qn.id} · answer ${who} on ${item.task}`),
+    h('div', { class: 'v' }, qn.text),
+    doc ? h('div', { class: 'detail' }, `You are editing Callboard's copy, ${doc.path}${doc.source ? `, made from ${doc.source} when ${who} asked` : ''}.`) : '',
+    body ? body.el : '',
+    comment.el,
+    err,
+    h('div', { class: 'buttons' }, approve, send, cancel),
+    h('div', { class: 'help-line' }, doc
+      ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it. A comment you wrote goes with the approval as a note. ` +
+        `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
+      : `Send answer types your answer into ${who}'s session.`,
+    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. In the dialog: i edits ${doc ? 'the body' : 'your answer'}, c ${doc ? 'the comment' : 'too'}${doc ? ', d shows your edits' : ''}.`,
+    asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
+  const root = $('dialog');
+  root.replaceChildren(el);
+  root.hidden = false;
+  DLG = { item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus };
+  sync();
+  (body || comment).focus();
+}
+
+function closeDialog() {
+  if (!DLG) return;
+  DLG.keep();
+  DLG = null;
+  $('dialog').hidden = true;
+  $('dialog').replaceChildren();
+}
+
+async function submitAnswer(approve) {
+  const d = DLG;
+  if (!d || d.busy) return;
+  const text = d.comment.value().trim();
+  if (!approve && !text) {
+    d.err.textContent = d.doc ? 'Write a comment first, or Approve.' : 'Write your answer first.';
+    return;
+  }
+  const args = [`Q${d.qn.id}`];
+  if (approve) args.push('--approve');
+  if (text) args.push(`--comment=${text}`);
+  if (d.body && d.body.changed()) args.push(`--body=${d.body.value()}`);
+  d.busy = true;
+  d.err.textContent = '';
+  d.sync();
+  const r = await runAction('answer', args);
+  d.busy = false;
+  if (DLG !== d) return;
+  if (!r || !r.ok) {
+    d.err.textContent = r ? (r.error ? r.error : r.output || 'callboard answer failed') : 'callboard answer failed';
+    d.sync();
+    return;
+  }
+  dropDraft(d.qn.id);
+  DLG = null;
+  $('dialog').hidden = true;
+  $('dialog').replaceChildren();
+  startConvo(d.item, d.at, approve ? (d.body && d.body.changed() ? 'approved your edited body' : 'approved the body') : d.doc ? 'sent a comment' : 'answered');
+  render();
+  pollScreens();
+}
+
+function dialogKey(e) {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.edit !== undefined) {
+    // Keys in a text box are the text's; Esc leaves the box, and the dialog stays.
+    if (e.key === 'Escape') { e.preventDefault(); DLG.el.focus(); }
+    return;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); closeDialog(); render(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'i') { e.preventDefault(); (DLG.body || DLG.comment).focus(); }
+  else if (e.key === 'c') { e.preventDefault(); DLG.comment.focus(); }
+  else if (e.key === 'd' && DLG.body) { e.preventDefault(); DLG.body.diff(); }
+  // Tab, Enter, and Space on a button are the browser's.
+}
+
+// ---------------------------------------------------------------- the conversation after an answer
+// Once you answer, the question's pane becomes the asker's live session, as a
+// session pane in the workstreams view: its mirror and a box to type into. It
+// stays in the attention view until you leave the view or the task moves to
+// another stage.
+
+const convos = [];
+
+function startConvo(item, at, did) {
+  const qn = item.question;
+  if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
+  const i = convos.findIndex((c) => c.qid === qn.id);
+  if (i >= 0) convos.splice(i, 1);
+  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null });
+  convos.sort((a, b) => a.at - b.at);
+  S.focus = at;
+  say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up.`, 'go');
+}
+
+/** Drops a conversation once you leave the attention view, its task closes, or the task moves to another stage. */
+function pruneConvos() {
+  if (S.mode !== 'attention' || !B) { if (S.mode !== 'attention') convos.length = 0; return; }
+  for (const c of [...convos]) {
+    const t = task(c.task);
+    const pending = B.attention.some((i) => i.key === c.key);
+    if (!t) convos.splice(convos.indexOf(c), 1);
+    else if (pending) continue;
+    else if (c.stage === null) c.stage = t.stage;
+    else if (t.stage !== c.stage) convos.splice(convos.indexOf(c), 1);
+  }
+}
+
+function convoPane(c) {
+  const t = task(c.task);
+  const s = t ? t.sessions.find((x) => x.id === c.participant) : null;
+  const intro = (agent) => h('div', { class: 'go' }, `You ${c.did} (Q${c.qid}). ${agent}'s session is below: watch it act on your answer, and type here to follow up (i or a).`);
+  if (!s) {
+    return { key: `convo:Q${c.qid}`, title: `Q${c.qid} answered`, tag: c.task, convo: c, body: () => [intro('The asker'), h('div', { class: 'dim' }, `${c.participant} is not a session of ${c.task} any more.`)], act: () => say('no session to type into', 'dim') };
+  }
+  const p = sessionPane(t, s, 'the release button that appears here, or :release');
+  return {
+    ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c, wide: true,
+    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you leave the attention view or the task moves to another stage.')],
+    act: () => {
+      const input = document.querySelector('.pane.focus input[data-say]');
+      if (input) input.focus();
+      else say(s.canType ? 'the session is not shown: focus this pane first' : `${s.agent} is ${sessState(s)}: there is nothing to type into`, 'dim');
+    },
+  };
 }
 
 // ---------------------------------------------------------------- commands
@@ -611,10 +1246,14 @@ function focusedPane() {
 // What a command acts on when it names no target: always judged from the
 // mode and pane in view, never from a zoom level left behind by another mode.
 function focusedItem() {
-  return S.mode === 'attention' && B ? B.attention[S.focus] || null : null;
+  if (S.mode !== 'attention') return null;
+  const p = focusedPane();
+  return p && p.item ? p.item : null;
 }
 function focusedTask() {
   if (S.mode === 'attention') {
+    const p = focusedPane();
+    if (p && p.convo) return p.convo.task;
     // A closed task's item (close-left) names it too; the server checks it exists.
     const i = focusedItem();
     return i && i.task !== '-' ? i.task : null;
@@ -627,6 +1266,7 @@ function focusedSession() {
   const i = focusedItem();
   if (i) return i.kind === 'typed' ? i.key.split(':')[1] : null;
   const p = focusedPane();
+  if (p && p.convo) return p.convo.participant;
   return p && p.session ? p.session.id : null;
 }
 function focusedStream() {
@@ -796,6 +1436,7 @@ function cmdKey(e) {
 // ---------------------------------------------------------------- keys
 
 function key(k) {
+  if (DLG) return;
   const ps = panesNow();
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
   if (k === 'Escape') { $('help').hidden = true; say(''); }
@@ -826,6 +1467,7 @@ function key(k) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (DLG) return dialogKey(e);
   const t = e.target;
   if (t && t.dataset && t.dataset.say !== undefined) {
     if (e.key === 'Escape') { e.preventDefault(); t.blur(); }
@@ -910,17 +1552,23 @@ function showScreen(id) {
 }
 
 function pollScreens() {
-  if (document.visibilityState !== 'visible' || S.level !== 2 || S.mode === 'attention') return;
-  const t = task(S.task);
-  if (!t) return;
-  for (const s of t.sessions) {
-    if (!s.canType) continue;
-    if (S.only && focusedSession() !== s.id) continue;
-    fetch(`/api/screen?participant=${encodeURIComponent(s.id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
+  if (document.visibilityState !== 'visible' || !B) return;
+  let ids = [];
+  if (S.mode === 'attention') {
+    // The sessions shown where you answered a question.
+    // Pane objects are built anew on each call, so compare places, not objects.
+    ids = panesNow().filter((p, i) => p.convo && p.session && p.session.canType && (!S.only || i === S.focus)).map((p) => p.session.id);
+  } else if (S.level === 2) {
+    const t = task(S.task);
+    if (!t) return;
+    ids = t.sessions.filter((s) => s.canType && (!S.only || focusedSession() === s.id)).map((s) => s.id);
+  }
+  for (const id of ids) {
+    fetch(`/api/screen?participant=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
       .then((r) => r.json())
       .then((j) => {
-        screens[s.id] = j.ok ? j.text : `(no mirror: ${j.error})`;
-        showScreen(s.id);
+        screens[id] = j.ok ? j.text : `(no mirror: ${j.error})`;
+        showScreen(id);
       })
       .catch(() => {});
   }
@@ -940,6 +1588,8 @@ function applyBoard(board) {
   B = board;
   S.conn = 'live';
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
+  // The question in the dialog was answered somewhere else, or its task closed.
+  if (DLG && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
   renderTabs();
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();

@@ -112,7 +112,7 @@ function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => b
 interface Board {
   streams: { id: string }[];
   tasks: { id: string; sessions: { id: string; typed: unknown; release: string | null; canType: boolean }[] }[];
-  attention: { key: string; kind: string; task: string; act: { command: string | null } }[];
+  attention: { key: string; kind: string; task: string; act: { command: string | null }; question: { id: number; kind: string; asker: string | null; doc: { path: string; text: string } | null } | null }[];
   counts: { decisions: number; typed: number };
 }
 
@@ -279,6 +279,53 @@ test('live: a question arrives after a tick, is answered from the console, and t
   assert.equal(released.ok, true, released.output);
   assert.match(released.output!, /released \(typed into at/);
   await sse.until((b) => b.tasks[0]?.sessions.find((s) => s.id === reviewer)?.typed === null && b.counts.typed === 0, 'the hold released');
+  sse.close();
+});
+
+test('a PR body asked with --kind pr-body is read, edited, and approved from the console, and the author gets the path of your version', async (t) => {
+  const e = setup(t);
+  const body = '## Summary\n\nAdds the answer dialog.\n';
+  const file = join(e.dir, 'pr-body.md');
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'You are the author', do: [{ askDoc: { file, text: body, question: 'PR body ready for feat/demo: the answer dialog' } }, { commit: { file: 'draft.md', text: 'later\n', message: 'edit after asking' } }] },
+      { match: 'The developer answered', do: [{ quote: '^Answer: ' }] },
+    ],
+    reviewer: [],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  const c = await startConsole(e, 'console');
+  const sse = subscribe(c);
+
+  // The author asks; the board carries the body Callboard copied, which the page renders.
+  await tickUntil(e, () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
+  writeFileSync(file, 'the author edited the file after asking\n');
+  const asked = await sse.until((b) => b.attention.some((i) => i.question?.kind === 'pr-body'), 'the PR-body question');
+  const q = asked.attention.find((i) => i.question?.kind === 'pr-body')!.question!;
+  assert.equal(q.doc!.text, body, 'the copy from when the author asked');
+  assert.equal(q.asker, `${task}.author`);
+
+  // The dialog's Approve, with an edited sentence: the console's answer action, the body on stdin.
+  const edited = body.replace('Adds the answer dialog.', 'Adds the answer dialog to the console.');
+  const r = await action(c, 'answer', [`Q${q.id}`, '--approve', `--body=${edited}`]);
+  assert.equal(r.ok, true, r.output ?? r.error);
+  const v2 = rows<{ path: string; text: string; by: string }>(e, 'SELECT path, text, by FROM documents WHERE question_id = ? AND version = 2', q.id)[0]!;
+  assert.deepEqual({ ...v2 }, { path: join(e.home, 'documents', `Q${q.id}`, 'v2-developer.md'), text: edited, by: 'developer' });
+  assert.match(r.output!, /answered/);
+  // A form the dialog does not send is refused.
+  const bad = await action(c, 'answer', [`Q${q.id}`, '--approve', '--force']);
+  assert.equal(bad.status, 400);
+  await sse.until((b) => !b.attention.some((i) => i.key === `decision:Q${q.id}`), 'the question resolved');
+
+  // The author receives "open it" and the path of your version, in its session, which the console mirrors.
+  const ref = rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM participants WHERE id = ?', `${task}.author`)[0]!.adapter_ref;
+  await tickUntil(e, () => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer' AND status = 'sent'").some((h) => h.prompt.includes(`Answer: open it. Use the body at ${v2.path} exactly`)));
+  waitForScreen(ref, (s) => s.includes(`● Answer: open it. Use the body at ${v2.path} exactly`));
+  const mirror = JSON.parse((await http(c, 'GET', `/api/screen?participant=${task}.author`)).body) as { ok: boolean; text: string };
+  assert.match(mirror.text, /v2-developer\.md exactly/);
   sse.close();
 });
 
