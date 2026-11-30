@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeRounds, predict, predictionKey, type Assigned } from '../src/core/predict.ts';
+import { exchangeRounds, predict, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 
 const author: Assigned = { participantId: 't.author', agentName: 'claude-author', profile: '/p/claude', harness: 'claude' };
@@ -211,4 +211,17 @@ test('a task that has started and lacks a role it needs still holds', () => {
   // The reviewer started, the author was never planned.
   const a = predict({ ...base, author: null, rounds: [], started: true });
   assert.ok(a.next === 'waiting-on-yao' && a.why === 'missing-role');
+});
+
+test('a reason names the submitted commit, with the revision as typed when it was not that commit', () => {
+  const sha = '3f2a9c1e07b5d4c3a2f1e0d9c8b7a6f5e4d3c2b1';
+  const sub = (revision: string) => ({ id: 1, revision, commit: sha, roundsBefore: 0 });
+  assert.equal(submitted(sub('HEAD')), '3f2a9c1e07 (HEAD)');
+  assert.equal(submitted(sub('feat/demo')), '3f2a9c1e07 (feat/demo)');
+  assert.equal(submitted(sub(sha)), '3f2a9c1e07');
+  assert.equal(submitted(sub('3F2A9C1')), '3f2a9c1e07');
+  const p = predict({ ...base, rounds: [], submission: sub('HEAD') });
+  assert.equal(p.reason, 'author submitted 3f2a9c1e07 (HEAD) for review');
+  const after = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings' }), round(2, 'author')], submission: { ...sub('HEAD'), roundsBefore: 2 } });
+  assert.equal(after.reason, 'author submitted 3f2a9c1e07 (HEAD) for review after round 2');
 });

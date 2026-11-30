@@ -99,7 +99,7 @@ test('a started task missing its reviewer still holds', () => {
   run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('cb.17', 'HEAD', ?, '[]', 0, ?)", tip, now());
   assert.deepEqual(itemsFor('cb.17'), ['hold-missing-role'], 'and no [ready] once it has started');
   assert.equal(boardTask('cb.17').state, 'you');
-  assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on Yao \(missing-role\): revision HEAD is submitted but no reviewer is assigned/);
+  assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on Yao \(missing-role\): revision [0-9a-f]{10} \(HEAD\) is submitted but no reviewer is assigned/);
 });
 
 test('with the branch gone, the newest recorded revision decides whether the task merged', () => {
