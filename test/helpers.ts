@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -253,4 +253,72 @@ export function typeInto(ref: string, text: string): void {
   execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, '-l', text]);
   sleep(200);
   execFileSync('tmux', ['send-keys', '-t', `=${ref}:`, 'Enter']);
+}
+
+export interface FakeGh {
+  /** What gh pr view answers for PR #n from now on. */
+  pr: (n: number, state: PrState) => void;
+  /** Make every gh call fail with this message, or work again with null. */
+  fail: (msg: string | null) => void;
+  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL') => void;
+  calls: () => string[];
+}
+
+export interface PrState {
+  state?: 'OPEN' | 'MERGED' | 'CLOSED';
+  /** A commit, or @<ref> resolved in the test's repository when gh is called. */
+  head: string;
+  checks?: 'passing' | 'failing' | 'pending';
+  /** With checks failing: they fail on this head only, as when a fix pushed after it passes. */
+  failingOn?: string;
+  mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  review?: 'CHANGES_REQUESTED' | 'APPROVED';
+  mergeCommit?: string;
+}
+
+/**
+ * A fake gh first on Callboard's PATH, and an origin on github.com for the
+ * test's repository, so Callboard treats it as a GitHub repository.
+ */
+export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): FakeGh {
+  const dir = join(e.dir, 'gh');
+  const bin = join(e.dir, 'gh-bin');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec node ${JSON.stringify(join(ROOT, 'test', 'fake-gh.ts'))} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'calls.log'), '');
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
+  e.env['FAKE_GH_DIR'] = dir;
+  e.env['FAKE_GH_REPO'] = e.repo;
+  e.git('remote', 'add', 'origin', origin);
+  return {
+    pr(n, s) {
+      const failing = s.checks === 'failing';
+      writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
+        state: s.state ?? 'OPEN',
+        mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
+        mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,
+        headRefOid: s.head,
+        mergeable: s.mergeable ?? 'MERGEABLE',
+        reviewDecision: s.review ?? '',
+        statusCheckRollup: [
+          { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4241/job/1' },
+          s.checks === 'pending'
+            ? { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' }
+            : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
+        ],
+        latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
+        ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
+        comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
+      }));
+    },
+    fail(msg) {
+      if (msg === null) rmSync(join(dir, 'fail'), { force: true });
+      else writeFileSync(join(dir, 'fail'), `${msg}\n`);
+    },
+    visibility(v) {
+      writeFileSync(join(dir, 'visibility'), v);
+    },
+    calls: () => readFileSync(join(dir, 'calls.log'), 'utf8').split('\n').filter(Boolean),
+  };
 }

@@ -1,0 +1,50 @@
+// A scripted stand-in for gh, for the end-to-end tests. It answers only what
+// Callboard asks, from files the test writes in FAKE_GH_DIR:
+//   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view
+//   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
+//                    headRefOid starting with @ is resolved with git rev-parse
+//                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
+//                    _failingOn, if set, makes failing checks fail on that head only
+//   fail             if present, its text goes to stderr and gh exits 1
+// Every call is appended to calls.log.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const dir = process.env['FAKE_GH_DIR']!;
+const args = process.argv.slice(2);
+appendFileSync(join(dir, 'calls.log'), `${args.join(' ')}\n`);
+const fail = join(dir, 'fail');
+if (existsSync(fail)) {
+  process.stderr.write(readFileSync(fail, 'utf8'));
+  process.exit(1);
+}
+const [a, b, target] = args;
+if (a === 'repo' && b === 'view') {
+  const v = existsSync(join(dir, 'visibility')) ? readFileSync(join(dir, 'visibility'), 'utf8').trim() : 'PUBLIC';
+  process.stdout.write(`${JSON.stringify({ visibility: v })}\n`);
+} else if (a === 'api' && b === 'user') {
+  process.stdout.write('{"login":"dev"}\n');
+} else if (a === 'pr' && b === 'view') {
+  const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
+  const file = join(dir, `pr-${n}.json`);
+  if (!n || !existsSync(file)) {
+    process.stderr.write(`no pull requests found for ${target}\n`);
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const head = pr['headRefOid'];
+  if (typeof head === 'string' && head.startsWith('@')) {
+    pr['headRefOid'] = execFileSync('git', ['rev-parse', head.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+  }
+  // _failingOn: the checks fail on that head only; any other head passes them.
+  const on = pr['_failingOn'];
+  delete pr['_failingOn'];
+  if (typeof on === 'string' && on !== pr['headRefOid'] && Array.isArray(pr['statusCheckRollup'])) {
+    for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
+  }
+  process.stdout.write(`${JSON.stringify(pr)}\n`);
+} else {
+  process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
+  process.exit(1);
+}

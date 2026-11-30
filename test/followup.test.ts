@@ -1,0 +1,101 @@
+// The pieces behind post-convergence prompts and the PR watcher, without
+// tmux: finding private names, reading a gh poll, the privacy.names
+// preference, journal entry status, and the prompt texts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { placesSummary, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
+import { parsePrUrl, prSummary, readPoll } from '../src/prwatch.ts';
+import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
+import { entryStatus } from '../src/followup.ts';
+import { checksPrompt, convergedPrompt, prBodyAnswerPrompt, prBodyQuestion, rebasePrompt, type TaskCtx } from '../src/core/prompts.ts';
+import { openDb } from '../src/db.ts';
+import { setPref } from '../src/prefs.ts';
+import { all } from '../src/store.ts';
+import type { PrRow } from '../src/store.ts';
+
+test('a private name is found in added lines, new paths, commit messages, and files, case-insensitively, and places never repeat it', () => {
+  const diff = [
+    'diff --git a/a.md b/a.md', '--- a/a.md', '+++ b/a.md', '@@ -3,0 +4,2 @@', '+fine', '+For ZANZIBAR only',
+    '@@ -10 +12 @@', '-removed zanzibar', '+kept',
+    'diff --git a/x b/zanzibar-notes.md', 'similarity index 90%', 'rename from x', 'rename to zanzibar-notes.md',
+    '--- a/x', '+++ b/zanzibar-notes.md',
+    'diff --git a/gone.md b/gone.md', '--- a/gone.md', '+++ /dev/null', '@@ -1 +0,0 @@', '-zanzibar',
+  ].join('\n');
+  const hits = scanDiff(diff, ['Zanzibar']);
+  assert.deepEqual(hits.map((h) => h.place), ['a.md:5', 'the path zanzibar-notes.md', 'the path zanzibar-notes.md']);
+  assert.ok(hits.every((h) => h.name === 'Zanzibar'));
+  assert.deepEqual(scanMessages('aaaaaaaaaa\0Fix it\n\x01\nbbbbbbbbbb\0Ship for zanzibar\n\x01', ['Zanzibar']).map((h) => h.place), ['the message of commit bbbbbbb']);
+  assert.deepEqual(scanText('body.md', 'one\nzanzibarian two\n', ['Zanzibar']).map((h) => h.place), ['body.md:2']);
+  assert.equal(placesSummary([{ place: 'a:1', name: 'x' }, { place: 'a:1', name: 'y' }, { place: 'b:2', name: 'x' }, { place: 'c:3', name: 'x' }, { place: 'd:4', name: 'x' }]), 'a:1, b:2, c:3, and 1 more place');
+});
+
+test('privacy.names takes a comma or line separated list, belongs to the global or client layer, and is shown only unscoped', () => {
+  const check = (v: string) => prefKey('privacy.names').check(v);
+  assert.equal(check(' Zanzibar, Atlantis ,\nZanzibar'), 'Zanzibar\nAtlantis');
+  assert.throws(() => check(' , '), /at least one name/);
+  assert.throws(() => check('Z'), /at least two characters/);
+  assert.equal(maskedValue('privacy.names', 'Zanzibar\nAtlantis'), '2 names (shown only in callboard pref show with no scope)');
+  assert.equal(maskedValue('notes', 'hi'), 'hi');
+  const db = openDb(':memory:');
+  assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'privacy.names', 'Zanzibar'), /set only on a global or client layer/);
+  setPref(db, { layer: 'client', scope: 'iop' }, 'privacy.names', 'Zanzibar');
+  const events = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'pref-set'");
+  assert.doesNotMatch(events.map((e) => e.detail).join('\n'), /Zanzibar/);
+  const eff = resolvePrefs([{ layer: 'client', scope: 'iop', key: 'privacy.names', value: 'Zanzibar' }]);
+  assert.deepEqual(privateNames(eff), ['Zanzibar']);
+  const section = renderPrefs(eff);
+  assert.match(section, /Before every push, run callboard private-check --task <this task>/);
+  assert.doesNotMatch(section, /Zanzibar/);
+});
+
+test('a gh poll reads as state, head, failing checks with their runs, conflicts, and human review activity', () => {
+  const p = readPoll(JSON.stringify({
+    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: 'abc', mergeable: 'CONFLICTING', reviewDecision: 'CHANGES_REQUESTED',
+    statusCheckRollup: [
+      { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/1' },
+      { __typename: 'StatusContext', context: 'ci/legacy', state: 'ERROR', targetUrl: 'https://ci.example/1' },
+    ],
+    latestReviews: [{ author: { login: 'renovate[bot]' }, submittedAt: '2026-11-29T12:00:00Z' }, { author: { login: 'maint' }, submittedAt: '2026-11-29T09:00:00Z' }],
+    comments: [{ author: { login: 'me' }, createdAt: '2026-11-29T13:00:00Z' }],
+  }), 'me');
+  assert.equal(p.checks, 'failing');
+  assert.deepEqual(p.failing, [{ name: 'test', run: '77' }, { name: 'ci/legacy', run: null }]);
+  assert.equal(p.humanAt, '2026-11-29T09:00:00Z', 'bots and the developer themself are not news');
+  assert.equal(p.mergeable, 'CONFLICTING');
+  const merged = readPoll(JSON.stringify({ state: 'MERGED', mergedAt: '2026-11-29T14:00:00Z', mergeCommit: { oid: 'def' }, statusCheckRollup: [] }), null);
+  assert.equal(merged.mergeCommit, 'def');
+  assert.equal(merged.checks, 'none');
+  assert.equal(readPoll(JSON.stringify({ state: 'OPEN', statusCheckRollup: [{ name: 't', status: 'IN_PROGRESS' }] }), null).checks, 'pending');
+  assert.deepEqual(parsePrUrl('https://github.com/Acme/demo/pull/98'), { repo: 'acme/demo', number: 98 });
+  assert.deepEqual(parsePrUrl('https://github.com/acme/demo/pull/98/files'), null);
+  assert.equal(parsePrUrl('https://gitlab.com/acme/demo/-/merge_requests/1'), null);
+  const row = { number: 98, state: 'OPEN', checks: 'failing', mergeable: 'CONFLICTING', review_decision: 'CHANGES_REQUESTED', error: null } as PrRow;
+  assert.equal(prSummary(row), 'PR #98 open · checks failing · conflicts with its base · changes requested');
+  assert.equal(prSummary({ ...row, state: 'MERGED', merge_commit: '0123456789abcdef' }), 'PR #98 merged as 0123456789');
+});
+
+test('a journal entry is closed when its frontmatter says shipped or no-go', () => {
+  assert.equal(entryStatus('---\nstatus: shipped\nopened: 2026-11-29\n---\n# X\n'), 'shipped');
+  assert.equal(entryStatus('---\nopened: 2026-11-29\nstatus: "no-go"\n---\n'), 'no-go');
+  assert.equal(entryStatus('# No frontmatter\nstatus: shipped\n'), null);
+});
+
+const t: TaskCtx = { taskId: 'cb.27', title: 'Prompts', initiative: 'M1', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: resolvePrefs([]) };
+
+test('each prompt names the next command, and the push approval follows the push policy', () => {
+  const base = { id: 9, round: 4, commit: 'c0ffee', reviewer: 'codex-reviewer' };
+  const body = convergedPrompt(t, { ...base, stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/feat-x.md' });
+  assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet, and this repository keeps no journal\./);
+  assert.match(body, /callboard ask --task cb\.27 "PR body for feat\/x is ready for your approval: \/w\/pr-bodies\/feat-x\.md\. Approving it also approves pushing feat\/x/);
+  const allowed = { ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }, { layer: 'global', scope: '', key: 'skills.pr-body', value: 'my-pr' }]) };
+  assert.doesNotMatch(prBodyQuestion(allowed, 'f.md'), /approves pushing/);
+  assert.match(convergedPrompt(allowed, { ...base, stage: 'pr-body', journal: 'closed' }), /with the my-pr skill/);
+  const push = convergedPrompt(t, { ...base, stage: 'push', pr: { number: 3, url: 'https://github.com/o/r/pull/3', force: true } });
+  assert.match(push, /git push --force-with-lease origin feat\/x/);
+  assert.match(push, /The developer approved this push when approving the PR body/);
+  assert.doesNotMatch(convergedPrompt(allowed, { ...base, stage: 'push', pr: { number: 3, url: 'u', force: false } }), /approved this push/);
+  assert.match(prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it' }), /4\. Record it, so Callboard watches it: callboard pr --task cb\.27 --url <the URL gh printed>/);
+  assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [{ name: 'test', run: null }] }), /gh pr checks 3 --repo o\/r, then gh run view <run id> --repo o\/r --log-failed/);
+  assert.match(rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' }), /--rebase-of abc/);
+});

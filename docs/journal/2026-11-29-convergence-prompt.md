@@ -1,0 +1,157 @@
+---
+status: open
+opened: 2026-11-29
+updated: 2026-11-29
+---
+
+# Tell the author what to do after convergence, through to an open PR, and watch the PR
+
+## Goal
+
+When a reviewer converges, nothing reaches the author today. The developer
+or the lead agent types each next step into the author's session by hand.
+On 2026-11-29 they did it more than ten times across callboard.11 to .18,
+.23, and skills-mcp.3: close the journal entry, draft the PR body and ask
+for approval, push and open the PR, name the PR in the journal, push again
+after the catch-up review, and rebase after an upstream merge. Each nudge
+also put a typed-prompt hold on the session, which then had to be
+released. Once the PR was open, nothing watched it: skills-mcp.3's author
+was still waiting after its PR had merged ("the author in skills-mcp.3 is
+not armed to monitor github PR activity", the developer).
+
+This is Callboard task `callboard.27`, taken ahead of the rest of the
+change-brief work (callboard.25) by the developer's agreement on
+2026-11-29. Lifecycle mode: single-PR.
+
+## Decision Criteria
+
+From the task brief and the developer's addition, written before the
+work (kept outside the repository; summarized here):
+
+1. A pair task runs from convergence to an open PR with its number in the
+   journal, and nobody types into the author's session. The developer
+   answers one question: the PR body approval.
+2. The convergence prompt goes once per converged round, through the
+   handoff path (with a nonce, so no typed hold), and its content follows
+   where the task stands: journal entry, PR body, or push to an open PR.
+3. After the developer answers a PR-body question, the author is told to
+   push, open the PR, record its URL (`callboard pr`), name it in the
+   journal, and submit.
+4. `privacy.names`, set only by the developer on the global or client
+   layer, blocks a push of a public repository whose branch holds a listed
+   name. A listed name appears only in the developer's unscoped view.
+5. Callboard polls each task PR with `gh`, read-only, at most once per two
+   minutes, plus once right after the task's own push. It tells the author
+   when the PR merges or its checks fail (once per head), prompts a rebase
+   when another merge makes it conflict, and raises `[merged]`,
+   `[pr-closed]`, and `[pr-review]` for the developer only. A failing `gh`
+   is shown once and backs off.
+6. `npm run check` passes, with end-to-end tests for each of these.
+
+## Scope
+
+In: the prompts, the engine's decision, the `pr` signal and PR watcher,
+`privacy.names` with `private-check` and `[private-name]`,
+`submit --rebase-of`, status and console lines, docs. Out: forwarding PR
+review comments to the author as rounds (the PR workflow task decides
+that), closing a merged task by itself (the developer's, or a delegate's
+once callboard.24 lands), and `ask --kind pr-body` (callboard.26).
+
+## Evidence
+
+Run (by the author, in this worktree, on the submitted revision's tree):
+`npm run check` passed: typecheck, 87 unit tests, 69 end-to-end tests,
+and the leftover check, in 186 s. The new end-to-end tests, with the fake
+harness and a fake `gh` (`test/fake-gh.ts`):
+
+- `test/e2e-followup.test.ts`: a task converges; the author closes the
+  journal entry, asks for PR-body approval, and after the developer's one
+  answer pushes, opens PR #7, records it, names it in the journal, and
+  pushes the catch-up. Exactly one `journal`, `pr-body`, and `push`
+  follow-up, each sent once, and no typed hold. `privacy.names` turns the
+  convergence prompt into `private` (no PR-body ask) until the author
+  rewrites the commit. The name appears only in the unscoped `attention`
+  and `pref show`, never in the prompt, the log, a scoped view, or
+  `private-check`'s output.
+- `test/e2e-prwatch.test.ts`: failing checks prompt once per head, with
+  `gh run view 4242 --log-failed`. Changes requested raises `[pr-review]`
+  in client acme's view only and sends the author nothing. A merge tells
+  its author to stop and raises `[merged]`, and the other open PR,
+  reported conflicting, gets a rebase prompt. Its `--rebase-of`
+  submission's review prompt carries the `git range-diff`, and the push
+  prompt uses `--force-with-lease`. A closed PR raises `[pr-closed]` only.
+  A failing `gh` is reported once (one `pr-watch-failed` event over three
+  passes) and backs off.
+
+Two existing tests listed every handoff kind and now see the `pr-body`
+follow-up after convergence. `e2e-exchange` asserts that it is the only
+thing sent after convergence; `e2e-prefs` filters to the exchange's own
+kinds.
+
+## Design and Implementation
+
+- **Where the decision lives.** `ensureFollowUps` in `src/engine.ts` runs
+  after the usual handoff. It works out the stage from git and the
+  database, and creates one handoff per trigger key (`converged:<round>`,
+  `pr-merged:<n>`, `checks:<head>`, `rebase:<head>`). `deliverPending`
+  cancels a follow-up whose key is no longer current, so a new submission
+  supersedes a pending convergence prompt. The text is in
+  `src/core/prompts.ts`.
+- **Stages at convergence.** In order: a private name in the converged
+  commit holds every push (`private`); an open PR gets the reviewed
+  commits pushed (`push`, with `--force-with-lease` when the commit does
+  not descend from the PR's head); a journal entry the branch changed whose
+  status is not terminal is closed first (`journal`); otherwise the author
+  drafts the PR body with `skills.pr-body` (default `pr-guide`), runs
+  `private-check`, and asks (`pr-body`).
+- **Only new convergences.** `followups_since`, recorded when the database
+  is first opened by this version, keeps Callboard from prompting authors
+  of tasks that converged before it existed.
+- **The PR-body question** is recognized by `--kind pr-body` once
+  callboard.26 adds it, or by the exact text the prompt gave the author
+  (`PR body for <branch> is ready for your approval: …`). Its answer comes
+  with the push-and-open steps, and with "revise and ask again" for an
+  answer that asks for changes. Callboard does not interpret the answer.
+- **Push approval.** Under `push.policy ask`, the PR-body question says
+  that approving it also approves pushing after each converged review of
+  the PR, so the PR-number commit needs no second question.
+- **PR watcher** (`src/prwatch.ts`). It polls with `gh pr view --json
+  state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments`.
+  `mergeable`, `latestReviews`, and `comments` are additions to the brief's
+  field list: conflicts and human comments need them. A push shows as a
+  move of the local `refs/remotes/origin/<branch>`. An unchanged poll
+  (same fingerprint) only reschedules. A merge sets the other open task
+  PRs in that repository due at once, so a new conflict is found on the
+  same pass or the next. Bots and the developer's own `gh` login are not
+  review news.
+- **Private names** (`src/privacy.ts`, `src/core/privacy.ts`). The global
+  and client lists are joined, not overridden. Every commit's own diff
+  since the fork point is checked, because a push publishes every commit,
+  as are commit messages and the branch name. The origin's visibility
+  comes from `gh repo view` and is cached for an hour. A remote `gh`
+  cannot answer for counts as possibly public. Places are reported
+  without the name; the names appear only in the unscoped CLI
+  `attention`, in a `secret` field that `notify-command` never pushes.
+
+## Outcome
+
+Open: implemented, under review.
+
+## Derived Documents
+
+- `docs/design-m1.md` and `docs/design.html`: after convergence, and the
+  PR watcher.
+
+## Deferred or Reopen Items
+
+- Switch the PR-body question to `ask --kind pr-body --file` once
+  callboard.26 merges (one line in `prBodyQuestion`'s caller).
+- A Codex author runs `private-check` from its sandbox, which reads the
+  database; if the sandbox cannot open it read-only, the check needs a
+  signal path instead.
+- Shadow mode (delivery off) records no follow-ups and does not relay
+  them.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

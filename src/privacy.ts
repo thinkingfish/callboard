@@ -1,0 +1,194 @@
+// Private names (privacy.names) against what a task's branch would publish:
+// whether its origin is public, which places of a commit hold a name, and the
+// check Callboard records per commit. Names never go into events, prompts, or
+// any text an agent reads; only the developer's unscoped views show them.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
+import { remoteOf } from './derive.ts';
+import { placesOf, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
+import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
+
+/** Runs gh read-only; throws with gh's own first line of error. */
+export function gh(args: string[], cwd?: string): string {
+  try {
+    return execFileSync('gh', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 });
+  } catch (e) {
+    const err = e as { code?: string; stderr?: string; message: string };
+    if (err.code === 'ENOENT') throw new Error('gh is not installed or not on PATH');
+    const first = (err.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+    throw new Error(first ?? err.message.split('\n')[0] ?? 'gh failed');
+  }
+}
+
+/** owner/name for a github.com remote (as normalizeRemote gives it), or null. */
+export function githubSlug(remote: string | null): string | null {
+  const m = remote ? /^github\.com\/([^/]+\/[^/]+)$/.exec(remote) : null;
+  return m ? m[1]! : null;
+}
+
+export type Visibility = 'public' | 'private' | 'internal' | 'none' | 'unknown';
+
+const VISIBILITY_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a repository's origin is public, from gh. No origin is none; a
+ * remote gh cannot answer for is unknown, which counts as possibly public.
+ * With a database, an answer is reused for an hour.
+ */
+export function visibilityOf(remote: string | null, db?: DB): { visibility: Visibility; why: string | null } {
+  if (!remote) return { visibility: 'none', why: null };
+  const slug = githubSlug(remote);
+  if (!slug) return { visibility: 'unknown', why: `${remote} is not on GitHub, so Callboard cannot ask whether it is public` };
+  const key = `visibility:${slug}`;
+  if (db) {
+    const [v, at] = getSetting(db, key, '').split(' ');
+    if (v && at && Date.now() - Date.parse(at) < VISIBILITY_TTL_MS) return { visibility: v as Visibility, why: null };
+  }
+  try {
+    const v = String((JSON.parse(gh(['repo', 'view', slug, '--json', 'visibility'])) as { visibility?: string }).visibility ?? '').toLowerCase();
+    if (v !== 'public' && v !== 'private' && v !== 'internal') return { visibility: 'unknown', why: `gh reported visibility "${v}" for ${slug}` };
+    if (db) setSetting(db, key, `${v} ${now()}`);
+    return { visibility: v, why: null };
+  } catch (e) {
+    return { visibility: 'unknown', why: `gh could not tell whether ${slug} is public: ${(e as Error).message}` };
+  }
+}
+
+/** Public, or possibly public: a name there must be reported. */
+export function mayBePublic(v: Visibility): boolean {
+  return v === 'public' || v === 'unknown';
+}
+
+function git(repo: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where the branch at `commit` forked from its base: the newer of its merge
+ * bases with origin/<base> and <base>, so a stale local base adds nothing.
+ */
+export function forkPoint(repo: string, base: string, commit: string): string | null {
+  const bases = [`refs/remotes/origin/${base}`, base]
+    .map((ref) => git(repo, ['merge-base', ref, commit])?.trim())
+    .filter((x): x is string => !!x);
+  if (!bases.length) return null;
+  return bases.reduce((a, b) => (git(repo, ['merge-base', '--is-ancestor', a, b]) !== null ? b : a));
+}
+
+/**
+ * The places in a branch that hold a name: each commit's own diff since the
+ * fork point (a push publishes every commit, so a name a later commit removed
+ * still counts), its commit messages, and its name.
+ */
+export function scanBranch(repo: string, base: string, commit: string, branch: string, names: readonly string[]): Hit[] {
+  const fork = forkPoint(repo, base, commit);
+  const range = fork ? `${fork}..${commit}` : commit;
+  const hits: Hit[] = [];
+  for (const sha of (git(repo, ['rev-list', '--no-merges', range]) ?? '').split('\n').filter(Boolean).reverse()) {
+    const diff = git(repo, ['show', '--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M', sha]) ?? '';
+    hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha.slice(0, 7)}` })));
+  }
+  const log = git(repo, ['log', '--format=%H%x00%B%x01', range]) ?? '';
+  hits.push(...scanMessages(log, names));
+  if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
+  return hits;
+}
+
+/**
+ * The private names for a task: the global list and its client's, together.
+ * A client's list adds to the global one rather than replacing it.
+ */
+export function privateNamesFor(db: DB, t: TaskRow): string[] {
+  const ini = q.initiative(db, t.initiative_id)!;
+  const rows = all<{ value: string }>(db,
+    "SELECT value FROM prefs WHERE key = 'privacy.names' AND ((layer = 'global' AND scope = '') OR (layer = 'client' AND scope = ?))", ini.client);
+  return [...new Set(rows.flatMap((r) => r.value.split('\n')).filter(Boolean))];
+}
+
+function namesKey(names: readonly string[]): string {
+  return createHash('sha256').update(names.join('\n')).digest('hex').slice(0, 16);
+}
+
+/**
+ * Checks one commit of a task's branch, once per commit and list of names,
+ * and records the result. Null when no names are marked private.
+ */
+export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow | null {
+  const names = privateNamesFor(db, t);
+  if (!names.length) return null;
+  const key = namesKey(names);
+  const had = one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit);
+  if (had && had.names_key === key) return had;
+  const remote = remoteOf(t.repo);
+  const vis = visibilityOf(remote, db);
+  const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, t.base, commit, t.branch, names) : [];
+  run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT(task_id, commit_sha) DO UPDATE SET names_key = excluded.names_key, remote = excluded.remote, visibility = excluded.visibility,
+             why = excluded.why, hits_json = excluded.hits_json, checked_at = excluded.checked_at, dismissed_at = NULL`,
+  t.id, commit, key, remote, vis.visibility, vis.why, JSON.stringify(hits), now());
+  if (hits.length) {
+    // The event names the places, never the names: the log is shown in scoped views.
+    logEvent(db, 'private-name', `commit ${commit.slice(0, 10)} holds a private name in ${placesOf(hits).length} place(s), and ${remote ?? 'its origin'} is ${vis.visibility === 'public' ? 'public' : 'possibly public'}`, { task: t.id });
+  }
+  return one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit)!;
+}
+
+export function hitsOf(row: PrivateCheckRow): Hit[] {
+  return JSON.parse(row.hits_json) as Hit[];
+}
+
+/** A check that holds back a push: names found, and the developer has not said it is fine. */
+export function blocks(row: PrivateCheckRow | null | undefined): boolean {
+  return !!row && !row.dismissed_at && hitsOf(row).length > 0;
+}
+
+/** The task's latest check that blocks, for attention. */
+export function blockingCheck(db: DB, taskId: string): PrivateCheckRow | null {
+  const row = one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? ORDER BY checked_at DESC LIMIT 1', taskId);
+  return blocks(row) ? row! : null;
+}
+
+/**
+ * callboard private-check: the author's own check before it pushes or asks,
+ * run in its checkout. It reports places, never names, and exits 1 when it
+ * finds any in a repository that may be public.
+ */
+export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): { code: number; text: string } {
+  const names = privateNamesFor(db, t);
+  if (!names.length) return { code: 0, text: `No names are marked private for ${t.id}; nothing to check.` };
+  const remote = remoteOf(t.repo);
+  const vis = visibilityOf(remote);
+  if (!mayBePublic(vis.visibility)) {
+    return { code: 0, text: `${remote ?? 'This repository'} is ${vis.visibility === 'none' ? 'not pushed anywhere (it has no origin)' : vis.visibility}, so private names may appear in it. Nothing to fix.` };
+  }
+  const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
+  if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
+  const hits = scanBranch(t.repo, t.base, head, t.branch, names);
+  for (const f of files) {
+    let text: string;
+    try {
+      text = readFileSync(f, 'utf8');
+    } catch (e) {
+      return { code: 2, text: `cannot read ${f}: ${(e as Error).message}` };
+    }
+    hits.push(...scanText(f, text, names));
+  }
+  const checked = `each commit of ${t.branch} since ${t.base}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`;
+  if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
+  const where = vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`;
+  return {
+    code: 1,
+    text: `A name the developer marked private (not shown here) appears in:\n${placesOf(hits).map((p) => `  - ${p}`).join('\n')}\n` +
+      `${where}, so it must not be pushed. A push publishes every commit, so remove the name from the commits themselves, not only from the latest files: ` +
+      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${t.base} and commit again, ` +
+      `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
+      `Then run this check again.`,
+  };
+}

@@ -862,6 +862,102 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
 
 `callboard config show` prints the command and timeout.
 
+## After convergence: to an open PR, and watching it (callboard.27)
+
+When Callboard accepts a reviewer's convergence on a pair task, including
+the catch-up check, it tells the author the next step. The prompt goes
+through the handoff path, with a nonce, so it creates no typed hold, and
+it goes once per converged round: its trigger key is `converged:<round>`.
+A typed hold delays it as usual. A new submission before delivery
+supersedes it. Convergences that Callboard saw before this version
+(`followups_since`, recorded when the database is first opened) get no
+convergence prompt, since their authors were nudged by hand. Their
+recorded PRs are still watched, and a merge, failing checks, or a
+conflict still reaches the author.
+
+What the prompt asks for depends on where the task stands, checked in
+this order:
+
+1. **A private name in the converged commit** (`private`). Do not push.
+   The prompt lists where the name is, without the name, and asks the
+   author to rewrite those commits and submit again.
+2. **A PR is open** (`push`). Push the reviewed commits, with
+   `--force-with-lease` when the commit does not descend from the PR's
+   head, and update the PR body if the change affects it. Then stop.
+3. **The branch changes a journal entry that is not closed** (`journal`).
+   Close it (`shipped`, naming the branch) in one docs-only commit and
+   submit it. The reviewer gets it as a catch-up, and the next
+   convergence brings the next prompt. Callboard reads the entry's
+   `status` from its frontmatter in the converged commit.
+4. **Otherwise** (`pr-body`). Draft the PR body with `skills.pr-body`
+   (default `pr-guide`) into `pr-bodies/<branch>.md` next to the
+   worktree, run `callboard private-check --task T --file <path>`, and ask:
+   `callboard ask --task T "PR body for <branch> is ready for your approval: <path>. …"`.
+   Then stop and wait. Under `push.policy ask`, the question also says
+   that approving it approves pushing after each converged review of the
+   PR, so the PR-number commit needs no second question.
+
+**The answer.** Callboard recognizes the PR-body question by that exact
+text (by `--kind pr-body` once callboard.26 adds it). Its answer arrives
+with the next steps: if the answer approves the body, push, open the PR
+with `gh pr create --body-file`, record it with
+`callboard pr --task T --url <url>`, add the PR number to the journal
+entry in one docs-only commit, submit, and stop. If the answer asks for
+changes, revise and ask again. Callboard never interprets the answer
+itself. From convergence to an open PR with its number in the journal,
+the developer answers one question.
+
+**The PR watcher.** A task with a recorded PR is polled with `gh pr view
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments`,
+read-only. It polls at most every `pr-poll` seconds (default 120;
+`callboard config set pr-poll <s>`), and at once after the task's own
+push, which shows as a move of the local `origin/<branch>`. A poll that
+returns the same thing as the last only reschedules. A `gh` that fails is
+logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
+twice the interval each time, up to 30 minutes. A merged PR is no longer
+polled; a closed one is polled every 10 minutes.
+
+- **Merged.** The author is told "PR #N merged as <sha>; your work is
+  done: stop here" (`pr-merged:<n>`), and `[merged]` asks the developer
+  to `callboard close <task>`. Callboard does not close by itself. Every
+  other open task PR in the repository is polled at once.
+- **Conflicts.** When the PR reports `CONFLICTING` and its head is the
+  converged commit, the author is told to rebase, rerun the checks, and
+  `callboard submit … --rebase-of <old head>` (`rebase:<head>`). That
+  submission's review prompt says it is a rebase and gives
+  `git range-diff <fork>..<old> <base>..<new>`.
+- **Failing checks.** When a check on the head (the converged commit)
+  concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
+  author gets the failing check names and `gh run view <run> --log-failed`,
+  to fix and submit as a normal round (`checks:<head>`, once per head).
+- **Closed without merging.** `[pr-closed]` for the developer; the author
+  is told nothing.
+- **Review activity.** Changes requested, or a review or comment by a
+  person (not a bot, not the developer's own `gh` login), raises
+  `[pr-review]` with the PR link. Nothing goes to the author; the PR
+  workflow task decides how review threads become rounds.
+  `callboard pr seen <task>` clears `[pr-review]` and `[pr-closed]` until
+  newer activity.
+- **Status and console.** The task's line shows the PR on one line, for
+  example `PR #98 open · checks failing · changes requested`.
+
+**Private names.** `privacy.names` is a list of names that must not
+appear in a public repository, set by the developer on the global or
+client layer only. For a task, the global and client lists are joined.
+Callboard checks each submission's commit and each converged commit:
+every commit's own diff since the fork point (a push publishes every
+commit, so a name a later commit removed still counts), the commit
+messages, and the branch name. The check applies when the origin is
+public according to `gh repo view`, cached for an hour, or when
+Callboard cannot tell. A hit raises `[private-name]` and turns the
+convergence prompt into `private`. `callboard private-name dismiss <task>`
+says the name is fine to publish there. Callboard's own text reports
+places, never names: prompts, events, `notify-command` pushes, scoped
+views, and agents' views. The names appear only in the developer's
+unscoped `attention` and `pref show`. The author checks with
+`callboard private-check --task T [--file <path>]`, which prints places
+and exits 1 on a hit; briefings mention it when a list is set.
+
 ## Closing a task
 
 `callboard close <task>` ends a converged or finished task; it is the
@@ -1510,6 +1606,8 @@ SQLite holds:
   tracked worktree, readers, skill invocations (observed or declared, with
   the launch and time), cached check results with your decisions, what
   each convergence was checked against, and your read of it
+- each task's PR as last polled (`prs`), and each private-name check by
+  commit (`private_checks`), whose names only the unscoped views show
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a
@@ -1518,8 +1616,9 @@ store no prompt text and no environment values.
 
 ## Not in M1
 
-- PR tracking, artifacts, knowledge capture, repo norms, TODOs, and the
-  cold-project view, as the letter scoped them out.
+- Artifacts, knowledge capture, repo norms, TODOs, and the cold-project
+  view, as the letter scoped them out. A task's own PR is watched (see
+  After convergence), but review threads are not yet rounds.
 - Enrolling sessions started elsewhere. `callboard assign` records an
   external session for shadow predictions, but it never makes that
   session deliverable.

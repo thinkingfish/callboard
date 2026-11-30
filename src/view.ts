@@ -15,6 +15,9 @@ import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
+import { blockingCheck, hitsOf } from './privacy.ts';
+import { placesSummary } from './core/privacy.ts';
+import { prSummary } from './prwatch.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -144,6 +147,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
+      const pr = q.pr(c.db, t.id);
+      if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
       if (snap.parts.length === 0) {
         if (!waits) out.push('    (no participants assigned)');
       } else {
@@ -174,6 +179,8 @@ export interface AttentionItem {
   brief?: string;
   action: string;
   at: string | null;
+  /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
+  secret?: string;
 }
 
 /** When the developer acknowledged relaying the prompt for this trigger, if ever. */
@@ -330,6 +337,59 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
   };
 }
 
+/**
+ * The task's PR and private names, for the developer: a merged PR to close,
+ * a PR closed without merging, review activity from a human, a gh that
+ * fails, and a private name that holds back the push. The names appear only
+ * in the unscoped view, in the item's secret.
+ */
+function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const base = { initiative: t.ini_name, task: t.id };
+  const check = blockingCheck(c.db, t.id);
+  if (check) {
+    const hits = hitsOf(check);
+    const where = check.visibility === 'public' ? `${check.remote} is public` : `Callboard cannot tell whether ${check.remote ?? 'its origin'} is public (${check.why})`;
+    items.push({
+      ...base, key: `private-name:${t.id}:${check.commit_sha}`, kind: 'private-name', at: check.checked_at,
+      text: `Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`,
+      action: `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
+      ...(unscoped ? { secret: `Names found: ${[...new Set(hits.map((h) => h.name))].join(', ')}` } : {}),
+    });
+  }
+  const pr = q.pr(c.db, t.id);
+  if (!pr) return items;
+  const seen = pr.seen_at ?? '';
+  if (pr.state === 'MERGED') {
+    items.push({
+      ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.`,
+      action: `callboard close ${t.id}: it ends the sessions and removes the worktrees`,
+    });
+  } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
+    items.push({
+      ...base, key: `pr-closed:${t.id}:${pr.number}:${pr.state_at}`, kind: 'pr-closed', at: pr.state_at,
+      text: `PR #${pr.number} (${pr.url}) was closed without merging. Its author has not been told.`,
+      action: `decide: reopen it on GitHub, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
+    });
+  } else if (pr.state === 'OPEN' && pr.review_at && pr.review_at > seen) {
+    const what = pr.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented';
+    items.push({
+      ...base, key: `pr-review:${t.id}:${pr.review_at}`, kind: 'pr-review', at: pr.review_at,
+      text: `PR #${pr.number}: ${what} (${pr.url}). The comments are not forwarded to the author.`,
+      action: `read them on GitHub and decide what the author does; then callboard pr seen ${t.id}`,
+    });
+  }
+  if (pr.error) {
+    items.push({
+      ...base, key: `pr-watch:${t.id}:${pr.error_at}`, kind: 'pr-watch', at: pr.error_at,
+      text: `Callboard cannot read PR #${pr.number} (${pr.url}): ${pr.error}. It keeps trying, less often (next after ${clock(pr.due_at ?? '')}).`,
+      action: `check that gh works and is logged in: gh pr view ${pr.url}`,
+    });
+  }
+  return items;
+}
+
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
@@ -369,6 +429,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         action: `check that this is the commit to review; the item clears when ${t.id}'s author submits again`,
       });
     }
+    items.push(...prItems(c, t, !client && !process.env['CALLBOARD_PARTICIPANT']));
     for (const part of q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
       const role = labelOf(c.db, t, part.role);
@@ -588,7 +649,7 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
 export function attentionText(c: Ctx, client?: string): string {
   const items = attention(c, client);
   const idle = idleTurns(c, client);
-  const fmt = (i: AttentionItem, label: string) => `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`;
+  const fmt = (i: AttentionItem, label: string) => `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
   if (idle.length) {
     out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);

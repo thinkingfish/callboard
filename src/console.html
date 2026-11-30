@@ -658,6 +658,7 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
+      t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
       t.sessions.length ? t.sessions.map((s) => row(s.label || s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),

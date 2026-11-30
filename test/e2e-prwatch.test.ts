@@ -1,0 +1,146 @@
+// Callboard watches each task's PR with a fake gh: failing checks prompt the
+// author once per head, review activity and a closed PR go to the developer
+// only, a merge tells the author to stop and asks the developer to close, and
+// another task's PR that now conflicts gets a rebase, which its reviewer
+// compares with git range-diff.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { basicInitiative, fakeGh, rows, setup, sleep, type Env } from './helpers.ts';
+
+const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
+
+function followUps(e: Env, task: string): { kind: string; trigger_key: string; status: string; prompt: string }[] {
+  return rows(e, `SELECT kind, trigger_key, status, prompt FROM handoffs WHERE task_id = ? AND kind IN ${FOLLOW_UPS} ORDER BY id`, task);
+}
+
+const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((h) => h.kind === kind && h.status === 'sent');
+
+/** Two tasks in one repository, each converged with a PR body approved and its PR open and pushed. */
+function twoOpenPrs(e: Env): { gh: ReturnType<typeof fakeGh>; one: string; two: string } {
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'You are the author', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}\n', message: 'Draft {taskn}' } }, { submit: { inputs: [] } }] },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+      { match: 'answered your PR-body question', do: [{ push: true }, { pr: 'https://github.com/acme/demo/pull/{taskn}' }] },
+      { match: 'Checks failed on PR', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}, fixed\n', message: 'Fix the test' } }, { submit: { inputs: [] } }] },
+      { match: 'now conflicts with main', do: [{ rebaseOnto: 'main' }, { submit: { inputs: [], rebaseOf: '{rebase-of}' } }] },
+      { match: 'is open, and the reviewed commits now go to it', do: [{ push: true }] },
+      { match: 'merged as', do: [{ say: 'stopping' }] },
+    ],
+    reviewer: [
+      { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
+      ...[1, 2, 3].map(() => ({ match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Reviewed; nothing actionable.' } }] })),
+    ],
+  });
+  const one = basicInitiative(e, { profileDir: prof });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task');
+  const two = 'demo.2';
+  e.cb('config', 'set', 'pr-poll', '0');
+  for (const n of [1, 2]) gh.pr(n, { head: `@refs/remotes/origin/feat/${n === 1 ? 'demo' : 'two'}` });
+  e.cb('delivery', 'on', 'demo');
+  for (const t of [one, two]) {
+    e.cb('plan', t, '--template', 'fakepair');
+    e.cb('start', t);
+  }
+  e.tickUntil(() => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 2, 90000);
+  for (const q of rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")) e.cb('answer', `Q${q.id}`, 'open it');
+  e.tickUntil(() => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 2, 60000);
+  return { gh, one, two };
+}
+
+test('failing checks prompt once per head; review activity goes to the developer of that client only', (t) => {
+  const e = setup(t);
+  const { gh, one } = twoOpenPrs(e);
+  const head = e.git('rev-parse', 'refs/remotes/origin/feat/demo');
+  gh.pr(1, { head: '@refs/remotes/origin/feat/demo', checks: 'failing', failingOn: head });
+  e.tickUntil(() => sent(e, one, 'checks').length === 1, 30000);
+  assert.match(e.cb('status'), /PR\s+PR #1 open · checks failing/);
+  // GitHub reports the same failing head on every poll until the author pushes its fix: one prompt.
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(followUps(e, one).filter((h) => h.trigger_key === `checks:${head}`).length, 1, 'one prompt for the head');
+  const checks = sent(e, one, 'checks')[0]!.prompt;
+  assert.match(checks, new RegExp(`Checks failed on PR #1 \\(https://github\\.com/acme/demo/pull/1\\) at ${head}: test\\.`));
+  assert.match(checks, /gh run view 4242 --repo acme\/demo --log-failed/);
+  assert.match(checks, /callboard submit --task demo\.1 --revision HEAD/);
+  // The fix is reviewed and pushed: the push is noticed at once, and the new head passes.
+  e.tickUntil(() => sent(e, one, 'push').length === 1 && e.git('rev-parse', 'refs/remotes/origin/feat/demo') !== head
+    && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid != ?', one, head).length === 1, 60000);
+  assert.match(e.cb('status'), /PR\s+PR #1 open · checks passing/);
+  assert.deepEqual(followUps(e, one).filter((h) => h.kind === 'checks').map((h) => h.trigger_key), [`checks:${head}`], 'the fixed head passes, so no second prompt');
+
+  // Changes requested: the developer of that client hears of it; the author is told nothing.
+  const before = followUps(e, one).length;
+  gh.pr(1, { head: '@refs/remotes/origin/feat/demo', review: 'CHANGES_REQUESTED' });
+  e.tickUntil(() => /\[pr-review\]/.test(e.cb('attention')), 20000);
+  assert.match(e.cb('attention', '--client', 'acme'), /\[pr-review\] Initiative demo · demo\.1[^\n]*\n {3}PR #1: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/1\)\. The comments are not forwarded to the author\./);
+  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /pr-review/);
+  assert.match(e.cb('status'), /changes requested/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(followUps(e, one).length, before, 'nothing is sent to the author');
+  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pr', 'seen', one).out, /developer's acknowledgement/);
+  e.cb('pr', 'seen', one);
+  assert.doesNotMatch(e.cb('attention'), /pr-review/);
+});
+
+test('a merge tells its author to stop and asks the developer to close; the other PR that now conflicts is rebased and compared', (t) => {
+  const e = setup(t);
+  const { gh, one, two } = twoOpenPrs(e);
+  const old = e.git('rev-parse', 'refs/remotes/origin/feat/two');
+  e.git('merge', '-q', '--no-ff', '-m', 'Merge feat/demo', 'feat/demo');
+  gh.pr(1, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: e.git('rev-parse', 'main') });
+  gh.pr(2, { head: '@refs/remotes/origin/feat/two', mergeable: 'CONFLICTING' });
+  e.tickUntil(() => sent(e, one, 'pr-merged').length === 1 && sent(e, two, 'rebase').length === 1, 30000);
+  // The author is rebasing; GitHub reports the conflict until its push.
+  gh.pr(2, { head: '@refs/remotes/origin/feat/two' });
+  const merged = sent(e, one, 'pr-merged')[0]!.prompt;
+  assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
+  const att = e.cb('attention', '--client', 'acme');
+  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\.\n {3}→ callboard close demo\.1: it ends the sessions and removes the worktrees/);
+  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /merged/);
+  assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);
+  assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it by itself');
+  const rebase = sent(e, two, 'rebase')[0]!.prompt;
+  assert.match(rebase, new RegExp(`PR #2 \\(https://github\\.com/acme/demo/pull/2\\) now conflicts with main: .* The PR's head is ${old}\\.`));
+  assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
+
+  // The rebased branch is reviewed as a rebase, then pushed with --force-with-lease.
+  e.tickUntil(() => sent(e, two, 'push').length === 1, 60000);
+  const review = rows<{ prompt: string }>(e, "SELECT h.prompt FROM handoffs h JOIN submissions s ON h.trigger_key = 'submission:' || s.id WHERE s.rebase_of = ?", old)[0]!.prompt;
+  assert.match(review, new RegExp(`This revision is a rebase: the author rebased the branch, which was at ${old}, onto main`));
+  assert.match(review, /git range-diff [0-9a-f]{12}\.\.[0-9a-f]{12} [0-9a-f]{12}\.\.[0-9a-f]{12}/);
+  assert.match(sent(e, two, 'push')[0]!.prompt, /git push --force-with-lease origin feat\/two/);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(followUps(e, one).filter((h) => h.kind === 'pr-merged').length, 1, 'the merge is told once');
+  assert.equal(followUps(e, two).filter((h) => h.kind === 'rebase').length, 1);
+});
+
+test('a PR closed without merging goes to the developer only; a failing gh is shown once and backs off', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  assert.match(e.cbRaw({}, 'pr', '--task', task, '--url', 'https://github.com/other/repo/pull/3').out, /queued/);
+  e.cb('tick');
+  assert.match(e.cb('attention'), /pr for demo\.1: https:\/\/github\.com\/other\/repo\/pull\/3 is in other\/repo, but the task's repository is acme\/demo/);
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  gh.fail('HTTP 502: Bad Gateway');
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'pr-watch-failed'").length, 1, 'reported once');
+  const watch = e.cb('attention', '--client', 'acme');
+  assert.match(watch, /\[pr-watch\] Initiative demo · demo\.1[^\n]*\n {3}Callboard cannot read PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\): HTTP 502: Bad Gateway\./);
+  assert.equal(watch.match(/\[pr-watch\]/g)?.length, 1);
+  assert.ok(gh.calls().filter((c) => c.startsWith('pr view')).length <= 2, 'backs off instead of calling every pass');
+
+  gh.fail(null);
+  gh.pr(5, { state: 'CLOSED', head: e.git('rev-parse', 'main') });
+  sleep(2100);
+  e.tickUntil(() => /\[pr-closed\]/.test(e.cb('attention')), 20000);
+  assert.doesNotMatch(e.cb('attention'), /pr-watch/);
+  assert.match(e.cb('attention', '--client', 'acme'), /\[pr-closed\] Initiative demo · demo\.1[^\n]*\n {3}PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\) was closed without merging\. Its author has not been told\./);
+  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /pr-closed/);
+  assert.equal(rows(e, `SELECT 1 FROM handoffs WHERE kind IN ${FOLLOW_UPS}`).length, 0, 'the author is told nothing');
+  assert.match(e.cb('status'), /PR\s+PR #5 closed without merging/);
+  e.cb('pr', 'seen', task);
+  assert.doesNotMatch(e.cb('attention'), /pr-closed/);
+});

@@ -20,6 +20,7 @@ import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts'
 import { bridgeVersion, OBSERVER } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
+import { prSummary } from './prwatch.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -108,6 +109,8 @@ export interface TaskView {
   docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
+  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; null without one. */
+  pr: { summary: string; url: string } | null;
   error: string | null;
 }
 
@@ -331,6 +334,11 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[])
   return 'live';
 }
 
+function prOf(c: Ctx, taskId: string): TaskView['pr'] {
+  const pr = q.pr(c.db, taskId);
+  return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
+}
+
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client?: string): TaskView {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
@@ -339,6 +347,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     id: t.id, initiative: t.initiative_id, title: t.title || t.branch, repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from,
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
+    pr: prOf(c, t.id),
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {
@@ -390,6 +399,7 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
     case 'no-go':
       return { command: `ack ${i.task}`, run: null };
     case 'close-left':
+    case 'merged':
       return { command: `close ${i.task}`, run: null };
     case 'waiting: memory':
       // waiting:<task>.<role>:<since>
