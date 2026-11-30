@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [25]
 ---
 
 # Judge shadow predictions in the console, one workstream at a time
@@ -116,7 +117,7 @@ in one `VIEWS` list that numbers the tabs, `:N`, and the `Tab` cycle.
 ## Outcome
 
 Shipped on branch `console-shadow-review`, which merges it, based on
-`main` at `be63a19`. Agent review converged at round 3 on `6a7a509`.
+`main` at `be63a19`. Opened as #25 (`console-shadow-review` into `main`). Agent review converged at round 3 on `6a7a509`.
 Round 1 raised two P2 findings in the page, both fixed in `6a7a509`:
 `j`, `k`, and `s` moved focus to a prediction scrolled out of view, and a
 background refresh of the open timeline scrolled the pane and replaced
