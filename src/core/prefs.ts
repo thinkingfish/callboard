@@ -25,6 +25,7 @@ export type Layer = (typeof LAYERS)[number];
 /** Keys that belong to some layers only, with the reason. */
 export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
+  'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
 };
 
@@ -147,6 +148,17 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: 'temp directories at least this large are listed for cleanup in attention',
     default: '500MiB',
     check: (v) => formatBytes(parseBytes('resources.cleanup-size', v)).replace(' ', ''),
+  },
+  {
+    key: 'repos.roots',
+    help: 'directories, comma-separated, where the console\'s repository search (/) also finds git repositories, at most two levels down',
+    default: null,
+    check: (v) => {
+      const roots = v.split(',').map((x) => x.trim()).filter(Boolean);
+      if (!roots.length) throw new Error('repos.roots is one or more directories, comma-separated, such as ~/workspace');
+      for (const r of roots) if (!/^(~|\/)/.test(r)) throw new Error(`repos.roots: ${r} is not an absolute path or one under ~`);
+      return roots.join(',');
+    },
   },
 ];
 

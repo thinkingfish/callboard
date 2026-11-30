@@ -1,0 +1,257 @@
+// Making and changing tasks before they start: the default repository and
+// branch of `task add`, a queued task's brief and title, and discarding a task
+// no session has worked on. The CLI runs these; the console's new-task form
+// runs the CLI, so both follow one rule.
+import { execFile, execFileSync } from 'node:child_process';
+import { type DB, logEvent, tx } from './db.ts';
+import { all, one, q, run } from './store.ts';
+
+// Never wait for a password or a host key: a remote that asks is treated as unreachable.
+const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
+
+function git(cwd: string, args: string[], timeout = 15_000): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, env: gitEnv() }).trim();
+}
+
+/** git, without blocking: the console asks origin this way while it keeps serving. */
+function gitAsync(cwd: string, args: string[], timeout = 15_000): Promise<string> {
+  return new Promise((ok, fail) => {
+    execFile('git', args, { cwd, encoding: 'utf8', timeout, env: gitEnv() }, (err, stdout) => (err ? fail(err) : ok(String(stdout).trim())));
+  });
+}
+
+/** The task ID after every ID the initiative has used, its discarded tasks' included, so no ID is used twice. */
+export function nextTaskId(db: DB, initiative: string): string {
+  const prefix = `${initiative}.`;
+  const used = [
+    ...all<{ id: string }>(db, 'SELECT id FROM tasks WHERE initiative_id = ?', initiative).map((r) => r.id),
+    ...all<{ id: string }>(db, 'SELECT DISTINCT task_id AS id FROM events WHERE task_id LIKE ? ESCAPE \'\\\'', `${prefix.replace(/[\\%_]/g, '\\$&')}%`).map((r) => r.id),
+  ];
+  let n = 0;
+  for (const id of used) {
+    const m = /^(\d+)$/.exec(id.slice(prefix.length));
+    if (id.startsWith(prefix) && m) n = Math.max(n, Number(m[1]));
+  }
+  return `${prefix}${n + 1}`;
+}
+
+/** The initiative's repositories, in the order they were added: the one given to initiative add comes first. */
+export function initiativeRepos(db: DB, initiative: string): string[] {
+  return all<{ path: string }>(db, 'SELECT path FROM repos WHERE initiative_id = ? ORDER BY rowid', initiative).map((r) => r.path);
+}
+
+/** "Mentions journal entries only to…" → "mentions-journal-entries": the first few words, lowercase, joined by hyphens. */
+export function branchSlug(title: string, words = 3): string {
+  return title.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .split(/[^a-z0-9]+/).filter(Boolean).slice(0, words).join('-').slice(0, 48).replace(/-+$/, '');
+}
+
+/** The branch a task gets when --branch is left out: from its title, or from its ID ("hub-3"). */
+export function branchFor(title: string, taskId: string): string {
+  return branchSlug(title) || taskId.replace(/[^A-Za-z0-9_-]+/g, '-');
+}
+
+/** Whether git takes the name as a branch name. */
+export function validBranch(repo: string, name: string): boolean {
+  try {
+    git(repo, ['check-ref-format', '--branch', name]);
+    return !name.startsWith('-');
+  } catch {
+    return false;
+  }
+}
+
+export interface BranchUse {
+  local: boolean;
+  remote: boolean;
+  /** False when origin could not be asked: remote then says only whether a fetched copy of origin has it. */
+  remoteChecked: boolean;
+}
+
+function hasRef(repo: string, ref: string): boolean {
+  try {
+    git(repo, ['rev-parse', '--verify', '--quiet', ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a branch exists in the repository: locally, or on origin. Origin is
+ * asked with git ls-remote; when that fails, its last fetched branches stand in.
+ */
+export function branchUse(repo: string, name: string): BranchUse {
+  const local = hasRef(repo, `refs/heads/${name}`);
+  let remote = hasRef(repo, `refs/remotes/origin/${name}`);
+  let remoteChecked = true;
+  if (hasOrigin(repo)) {
+    try {
+      remote = remote || git(repo, ['ls-remote', '--heads', 'origin', `refs/heads/${name}`]).length > 0;
+    } catch {
+      remoteChecked = false;
+    }
+  }
+  return { local, remote, remoteChecked };
+}
+
+function hasOrigin(repo: string): boolean {
+  try {
+    return git(repo, ['remote']).split('\n').includes('origin');
+  } catch {
+    return false;
+  }
+}
+
+/** branchUse, asking origin without blocking. */
+export async function branchUseAsync(repo: string, name: string): Promise<BranchUse> {
+  const local = hasRef(repo, `refs/heads/${name}`);
+  let remote = hasRef(repo, `refs/remotes/origin/${name}`);
+  let remoteChecked = true;
+  if (hasOrigin(repo)) {
+    try {
+      remote = remote || (await gitAsync(repo, ['ls-remote', '--heads', 'origin', `refs/heads/${name}`])).length > 0;
+    } catch {
+      remoteChecked = false;
+    }
+  }
+  return { local, remote, remoteChecked };
+}
+
+/** freeBranch, asking origin without blocking. */
+export async function freeBranchAsync(db: DB, repo: string, name: string): Promise<string> {
+  for (let i = 1; i < 100; i++) {
+    const b = i === 1 ? name : `${name}-${i}`;
+    if (!branchTask(db, repo, b) && !branchWhere(await branchUseAsync(repo, b))) return b;
+  }
+  throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name another branch`);
+}
+
+/** Where a branch already is, as text: "here and on origin", "on origin", or null when it is free. */
+export function branchWhere(u: BranchUse): string | null {
+  return u.local && u.remote ? 'here and on origin' : u.local ? 'here' : u.remote ? 'on origin' : null;
+}
+
+/**
+ * The task that has this branch in this repository, open or closed, or null.
+ * A queued task holds its branch before git has it, and one task per branch
+ * is all the tasks table takes.
+ */
+export function branchTask(db: DB, repo: string, name: string): string | null {
+  return one<{ id: string }>(db, 'SELECT id FROM tasks WHERE repo = ? AND branch = ?', repo, name)?.id ?? null;
+}
+
+/** Why a new task cannot have this branch, after "already exists": "here", "on origin", "as demo.3's branch"; null when it can. */
+export function branchTaken(db: DB, repo: string, name: string, u: BranchUse): string | null {
+  const task = branchTask(db, repo, name);
+  return task ? `as ${task}'s branch` : branchWhere(u);
+}
+
+/** name, or name-2, name-3, ...: the first that no task has and that exists neither locally nor on origin. */
+export function freeBranch(db: DB, repo: string, name: string): string {
+  for (let i = 1; i < 100; i++) {
+    const b = i === 1 ? name : `${name}-${i}`;
+    if (!branchTask(db, repo, b) && !branchWhere(branchUse(repo, b))) return b;
+  }
+  throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; pass --branch`);
+}
+
+/** The repository's default branch: origin's HEAD, else main or master if present, else the checked-out branch, else main. */
+export function defaultBranch(repo: string): string {
+  try {
+    return git(repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).replace(/^origin\//, '');
+  } catch {
+    /* no origin HEAD: look at the local branches */
+  }
+  for (const b of ['main', 'master']) if (hasRef(repo, `refs/heads/${b}`)) return b;
+  try {
+    return git(repo, ['branch', '--show-current']) || 'main';
+  } catch {
+    return 'main';
+  }
+}
+
+/**
+ * Why the task's brief now belongs to its exchange, or null while it does
+ * not: once a session has started (or was recorded with assign), or the task
+ * has a submission or a report, the developer talks to the author instead.
+ */
+export function startedReason(db: DB, taskId: string): string | null {
+  for (const p of q.participantsOf(db, taskId)) {
+    if (p.status === 'external') return `${p.id} was recorded with callboard assign`;
+    const l = q.latestLaunch(db, p.id);
+    if (l) return `${p.id} has started (L${l.id} ${l.status})`;
+  }
+  if (one(db, 'SELECT 1 FROM submissions WHERE task_id = ?', taskId)) return `${taskId} has a submission`;
+  if (one(db, 'SELECT 1 FROM reports WHERE task_id = ?', taskId)) return `${taskId} has a report`;
+  return null;
+}
+
+/** Replaces a task's brief while no session has started; the event keeps the previous text. */
+export function setBrief(db: DB, taskId: string, text: string): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  if (t.closed_at) throw new Error(`${taskId} is closed (${t.outcome}); its brief stays as it was`);
+  const why = startedReason(db, taskId);
+  if (why) throw new Error(`${taskId}'s brief can no longer change: ${why}, so the brief belongs to the running exchange. Tell the author what changed instead`);
+  if (!text.trim()) throw new Error('the brief is empty; a task needs one to start');
+  if (text === t.brief) return `${taskId}'s brief is unchanged`;
+  tx(db, () => {
+    run(db, 'UPDATE tasks SET brief = ? WHERE id = ?', text, taskId);
+    logEvent(db, 'brief', `brief changed (${t.brief.length} to ${text.length} characters); the previous text:\n${t.brief}`, { task: taskId });
+  });
+  return `${taskId}'s brief changed (${t.brief.length} to ${text.length} characters); the previous text is in callboard log ${taskId}`;
+}
+
+/** Replaces a task's title, at any time: it is only shown. The event keeps both texts. */
+export function setTitle(db: DB, taskId: string, text: string): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  const title = text.replace(/\s+/g, ' ').trim();
+  if (!title) throw new Error('the title is empty: give a one-sentence tagline of what the task does');
+  if (title.length > 200) throw new Error(`the title is ${title.length} characters; keep it to one sentence of at most 200`);
+  if (title === t.title) return `${taskId}'s title is unchanged`;
+  tx(db, () => {
+    run(db, 'UPDATE tasks SET title = ? WHERE id = ?', title, taskId);
+    logEvent(db, 'title', `title changed from "${t.title}" to "${title}"`, { task: taskId });
+  });
+  return `${taskId}'s title is now "${title}"`;
+}
+
+/** Every table with the column, which a discarded task's rows are removed from; the event log keeps its history. */
+function tablesWith(db: DB, column: string): string[] {
+  return all<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .map((r) => r.name)
+    .filter((name) => name !== 'events' && all<{ name: string }>(db, `PRAGMA table_info(${JSON.stringify(name)})`).some((c) => c.name === column));
+}
+
+/**
+ * Removes a task no session has worked on, with its plan. The ID is not used
+ * again (nextTaskId), and the event log keeps its history. Refused once a
+ * session has started, and while another task waits for it.
+ */
+export function discardTask(db: DB, taskId: string): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  const why = startedReason(db, taskId);
+  if (why) throw new Error(`${taskId} cannot be discarded: ${why}. Close it instead: callboard close ${taskId} --abandon --reason "<why>"`);
+  if (t.derived_from) throw new Error(`${taskId} was derived from ${t.derived_from}; close it instead, which keeps the record of the handoff: callboard close ${taskId} --abandon --reason "<why>"`);
+  const waiting = all<{ task_id: string }>(db, 'SELECT task_id FROM task_after WHERE after = ?', taskId).map((r) => r.task_id);
+  if (waiting.length) {
+    throw new Error(`${waiting.join(', ')} ${waiting.length === 1 ? 'waits' : 'wait'} for ${taskId}; first: ${waiting.map((w) => `callboard task after ${w} --clear ${taskId}`).join('; ')}`);
+  }
+  if (one(db, 'SELECT 1 FROM tasks WHERE derived_from = ?', taskId)) throw new Error(`a task was derived from ${taskId}; close it instead: callboard close ${taskId} --abandon --reason "<why>"`);
+  const parts = q.participantsOf(db, taskId).map((p) => p.id);
+  tx(db, () => {
+    db.exec('PRAGMA defer_foreign_keys = ON');
+    for (const p of parts) {
+      run(db, 'DELETE FROM handoffs WHERE to_participant = ?', p);
+      // A launch waiting for memory, which has not started.
+      for (const table of tablesWith(db, 'participant_id')) run(db, `DELETE FROM ${JSON.stringify(table)} WHERE participant_id = ?`, p);
+    }
+    for (const table of tablesWith(db, 'task_id')) run(db, `DELETE FROM ${JSON.stringify(table)} WHERE task_id = ?`, taskId);
+    run(db, 'DELETE FROM tasks WHERE id = ?', taskId);
+    logEvent(db, 'discard', `${taskId} discarded before any session started (branch ${t.branch}${t.title ? `, "${t.title}"` : ''})`, { task: taskId });
+  });
+  return `${taskId} discarded: nothing had started, and its plan is gone. Branch ${t.branch} was not touched`;
+}

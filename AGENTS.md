@@ -69,6 +69,11 @@ text. Change it here, not in a harness-specific copy.
   engine's post-convergence prompts depend on. `test/fake-gh.ts` stands in
   for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/tasks.ts` holds what `task add` defaults to (repository, branch,
+  ID) and the changes to a task before it starts (brief, title, discard);
+  `src/reposearch.ts` is the console's repository search;
+  `src/core/views.ts` is the console's view order, which text names
+  through `viewKey`.
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.

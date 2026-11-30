@@ -29,6 +29,7 @@ import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIME
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
+import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
@@ -40,6 +41,7 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
+import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -52,6 +54,7 @@ callboard ask --task <your task> "<what you need>".
 Setup
   client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
   client list
+  initiative list [--client C]          the active initiatives: id, name, client, delivery, open tasks
   initiative add <id> --client C --name N [--goal G] [--repo PATH]
   initiative archive <id> [--close-tasks] [--force]
                                         archive; refused while it has open tasks, unless
@@ -61,9 +64,13 @@ Setup
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
-  task add <initiative> --repo PATH --branch B [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
+  task add <initiative> [--repo PATH] [--branch B] [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
            [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]...
-                                        a new task is queued until you plan and start it. --after: it waits for
+                                        a new task is queued until you plan and start it. --repo: the
+                                        initiative's repository when left out. --branch: left out, a new
+                                        branch named from the title's first words (or <initiative>-<n>),
+                                        with -2, -3... if that exists here or on origin; named, an existing
+                                        branch is continued. --brief-file -: the brief from stdin. --after: it waits for
                                         TASK; attention lists it as [ready] once TASK closes or merges.
                                         --template: the template plan uses unless you name another.
                                         --track: a repository the task reads and never changes (another
@@ -72,6 +79,11 @@ Setup
                                         --reader: one reader and their goal; a docs task needs at least one
   task after <task> <other>             make a task wait for another
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
+  task brief <task> --brief-file F | --brief TEXT
+                                        replace a task's brief until a session of it starts (- reads stdin);
+                                        callboard log <task> keeps the old text
+  task title <task> "<text>"            a one-sentence tagline of what the task does; any time
+  task discard <task>                   remove a task no session has started, with its plan
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
                                         a pair template: an author and a reviewer exchange review rounds
   template set <name> --worker H [--worker-model M] [--worker-permission P]
@@ -193,8 +205,9 @@ Preferences (the developer's settings; agents never set them)
 Views
   status [--all] [--client C]           every initiative and participant
   console [--port N] [--client C] [--new-token]
-                                        a web console on 127.0.0.1: workstreams, attention, repositories,
-                                        shadow predictions, and delegated items.
+                                        a web console on 127.0.0.1: workstreams, attention, delegated items,
+                                        repositories (where n starts a new task and / searches), and
+                                        shadow predictions.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
@@ -225,7 +238,7 @@ Views
                                         that answer it. Only predictions made while delivery was
                                         off, so you can trust them before you turn it on; --all
                                         adds those made while it was on; --marked revisits marked
-                                        ones. The console's shadow view (:4) does the same
+                                        ones. The console's shadow view (${viewKey('shadow')}) does the same
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]     every prediction's tally and the wrong ones, whatever
@@ -681,7 +694,8 @@ export const LANES: Record<string, LaneEntry> = {
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
   client: DEV,
-  initiative: DEV,
+  // initiative list is a view, scoped to the session's client like status; the rest is the developer's.
+  initiative: { subs: { list: READ }, other: DEV },
   delivery: DEV,
   task: DEV,
   template: { subs: { list: { lane: 'read', scope: 'none' } }, other: DEV },
@@ -983,6 +997,31 @@ function kindsOf(what: string | undefined, required: boolean): DelegationKind[] 
   return [...new Set(ks)] as DelegationKind[];
 }
 
+/** The active initiatives the caller may see: all of them for the developer, its own client's for a session Callboard launched. */
+function visibleInitiatives(db: DB, client?: string): { id: string; name: string; client: string; delivery: number }[] {
+  const who = resolveCaller(db);
+  const mine = who.kind === 'agent' ? who.client ?? null : null;
+  return all<{ id: string; name: string; client: string; delivery: number }>(db, "SELECT id, name, client, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at, id")
+    .filter((i) => (who.kind !== 'agent' || i.client === mine) && (!client || i.client === client));
+}
+
+/** Refuses a command that names an initiative there is none of, naming the ones there are. */
+function noInitiative(db: DB, id: string): never {
+  const ids = visibleInitiatives(db).map((i) => i.id);
+  die(ids.length
+    ? `no initiative ${id}. The active initiatives: ${ids.join(', ')} (callboard initiative list shows each one's client)`
+    : `no initiative ${id}, and no initiative is active. Add one first: callboard initiative add <id> --client C --name N [--repo PATH]`);
+}
+
+/** Reads a brief: from the file, or from stdin when the file is -. */
+function readBrief(file: string): string {
+  try {
+    return file === '-' ? io.stdin ?? readFileSync(0, 'utf8') : readFileSync(file, 'utf8');
+  } catch (e) {
+    die(`cannot read the brief from ${file === '-' ? 'stdin' : file}: ${(e as Error).message}`);
+  }
+}
+
 export function main(argv: string[], given: CliIo = {}): void {
   io = given;
   acting = null;
@@ -1142,10 +1181,25 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'initiative': {
       const [sub, id] = rest;
-      if (!id) die('initiative needs an id');
+      if (sub === 'list') {
+        const a = args(rest.slice(1), { client: { type: 'string' } });
+        if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+        const list = visibleInitiatives(db, a.values.client);
+        if (!list.length) {
+          say(`No active initiatives${a.values.client ? ` for client ${a.values.client}` : ''}. Add one: callboard initiative add <id> --client C --name N [--repo PATH]`);
+          return;
+        }
+        const open = (ini: string) => one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ? AND closed_at IS NULL', ini)!.n;
+        const rows = list.map((i) => [i.id, i.name, i.client, i.delivery ? 'delivery on' : 'shadow', plural(open(i.id), 'open task')]);
+        const w = [0, 1, 2, 3].map((k) => Math.max(...rows.map((r) => r[k]!.length)));
+        for (const r of rows) say(r.map((x, k) => (k < 4 ? x.padEnd(w[k]!) : x)).join('  '));
+        return;
+      }
+      if (!id) die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
         const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true } });
         if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
+        if (q.initiative(db, id)) die(`initiative ${id} exists already; pick another id, or see it with callboard initiative list`);
         tx(db, () => {
           run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', now());
           for (const r of a.values.repo ?? []) {
@@ -1162,7 +1216,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'archive') {
-        if (!q.initiative(db, id)) die(`no initiative ${id}`);
+        if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
         const open = q.tasksOf(db, id).filter((t) => !t.closed_at);
         if (open.length && !a.values['close-tasks']) {
@@ -1192,17 +1246,19 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'reopen') {
+        if (!q.initiative(db, id)) noInitiative(db, id);
         run(db, "UPDATE initiatives SET lifecycle = 'active' WHERE id = ?", id);
         say(`initiative ${id} reopened`);
         return;
       }
       if (sub === 'progress') {
+        if (!q.initiative(db, id)) noInitiative(db, id);
         run(db, 'UPDATE initiatives SET progress = ?, progress_at = ? WHERE id = ?', rest.slice(2).join(' '), now(), id);
         say('progress noted');
         return;
       }
       if (sub === 'scope') {
-        if (!q.initiative(db, id)) die(`no initiative ${id}`);
+        if (!q.initiative(db, id)) noInitiative(db, id);
         const [op, raw] = rest.slice(2);
         if (op === 'add' || op === 'rm') {
           const pattern = normalizePattern(raw ?? '');
@@ -1217,11 +1273,12 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`scope of ${id}: ${[...scopeOf(db, id), ...repos].join(', ') || '(empty)'}`);
         return;
       }
-      die('usage: initiative add|archive|reopen|progress|scope');
+      die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
     }
     case 'delivery': {
       const [mode, id] = rest;
-      if ((mode !== 'on' && mode !== 'off') || !id || !q.initiative(db, id)) die('usage: delivery on|off <initiative>');
+      if ((mode !== 'on' && mode !== 'off') || !id) die('usage: delivery on|off <initiative>');
+      if (!q.initiative(db, id)) noInitiative(db, id);
       run(db, 'UPDATE initiatives SET delivery = ? WHERE id = ?', mode === 'on' ? 1 : 0, id);
       logEvent(db, 'delivery', `delivery turned ${mode} for ${id}`);
       say(`delivery ${mode} for ${id}`);
@@ -1241,13 +1298,56 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini || !q.initiative(db, ini)) die('usage: task add <initiative> --repo PATH --branch B | task after <task> <other>');
+      if (sub === 'brief') {
+        const a = args(rest.slice(1), { brief: { type: 'string' }, 'brief-file': { type: 'string' } });
+        const [id, ...extra] = a.positionals;
+        if (!id || extra.length || (a.values.brief === undefined) === (a.values['brief-file'] === undefined)) die('usage: task brief <task> --brief-file F (- reads stdin) | task brief <task> --brief TEXT');
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(setBrief(db, id, a.values.brief ?? readBrief(a.values['brief-file']!)));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'title') {
+        const [id, ...words] = rest.slice(1);
+        if (!id || !words.length) die('usage: task title <task> "<one-sentence tagline of what the task does>"');
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(setTitle(db, id, words.join(' ')));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'discard') {
+        const [id, ...extra] = rest.slice(1);
+        if (!id || extra.length) die('usage: task discard <task>');
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(discardTask(db, id));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|brief|title|discard <task> ... (see callboard help)');
+      if (!q.initiative(db, ini)) noInitiative(db, ini);
       const a = args(rest.slice(2), {
         repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
         after: { type: 'string', multiple: true }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
       });
-      if (!a.values.repo || !a.values.branch) die('task add needs --repo and --branch');
+      // Left out, the repository is the initiative's own.
+      let repoArg = a.values.repo;
+      if (repoArg === undefined) {
+        const repos = initiativeRepos(db, ini);
+        if (!repos.length) die(`initiative ${ini} has no repository, so name one: callboard task add ${ini} --repo PATH. (callboard initiative add --repo records one with an initiative.)`);
+        if (repos.length > 1) die(`initiative ${ini} has ${repos.length} repositories (${repos.join(', ')}), so name the one this task works in with --repo PATH`);
+        repoArg = repos[0]!;
+      }
       for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
+      if (a.values.brief !== undefined && a.values['brief-file'] !== undefined) die('pass --brief or --brief-file, not both');
       let tpl: Template | null = null;
       if (a.values.template !== undefined) {
         try {
@@ -1273,13 +1373,34 @@ export function main(argv: string[], given: CliIo = {}): void {
         return { ...t, repo: root };
       });
       const readers = (a.values.reader ?? []).map((r) => r.trim()).filter(Boolean);
-      const repo = repoRoot(resolve(a.values.repo));
-      const n = (one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ?', ini)?.n ?? 0) + 1;
-      const id = `${ini}.${n}`;
-      const brief = a.values['brief-file'] ? readFileSync(a.values['brief-file'], 'utf8') : (a.values.brief ?? '');
+      let repo: string;
+      try {
+        repo = repoRoot(resolve(expandHome(repoArg)));
+      } catch {
+        die(`${repoArg} is not a git repository`);
+      }
+      const id = nextTaskId(db, ini);
+      const brief = a.values['brief-file'] ? readBrief(a.values['brief-file']) : (a.values.brief ?? '');
+      const title = (a.values.title ?? '').replace(/\s+/g, ' ').trim();
+      // Left out, the branch is new: named from the title, or from the task's ID, and never one that exists here or on origin.
+      let branch = a.values.branch;
+      let named = '';
+      if (branch === undefined) {
+        try {
+          branch = freeBranch(db, repo, branchFor(title, id));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        const wanted = branchFor(title, id);
+        named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+      } else {
+        // A named branch may be continued, but by one task at a time.
+        const holder = branchTask(db, repo, branch);
+        if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
+      }
       tx(db, () => {
         run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, ini, repo, a.values.branch!, a.values.base ?? 'main', a.values.title ?? '', a.values.origin ?? '', brief, now(), a.values.template ?? null);
+          id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, now(), a.values.template ?? null);
         run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
         for (const x of a.values.after ?? []) addAfter(db, id, x);
         addTracked(db, id, tracks);
@@ -1287,7 +1408,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       });
       const v = bridgeVersion(repo);
       // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
-      say(`task ${id} added (branch ${a.values.branch}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+      say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
       if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
       for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
       if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
@@ -1527,6 +1648,10 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (acting) logDelegated(db, acting, `plan of ${task} (${parts.map((p) => `${p.role} ${p.harness}`).join(', ')})`, task);
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
       const t = q.task(db, task)!;
+      const use = branchUse(t.repo, t.branch);
+      say(`Branch ${t.branch} in ${t.repo}: ${use.local ? 'exists here, so the session continues it'
+        : use.remote ? `exists on origin only. The session would start a new branch from ${t.base}; to continue origin's, first run: git -C ${t.repo} fetch origin ${t.branch}:${t.branch}`
+        : `new, made from ${t.base} when the session starts`}\n`);
       if (parts.some((p) => p.role === 'reviewer') && !bridgeVersion(t.repo)) {
         say(`warning: ${t.repo} has no review bridge, and this plan has a reviewer. Install it (bridge/install.sh), or plan the task with a solo template.\n`);
       }
@@ -1535,7 +1660,8 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'start': {
       const task = rest[0];
-      if (!task || !q.task(db, task)) die('usage: start <task> [--role author|reviewer]');
+      if (!task) die('usage: start <task> [--role author|reviewer|worker] [--force]');
+      if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force });
@@ -1575,7 +1701,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       const task = rest[0];
       const a = args(rest.slice(1), { role: { type: 'string' }, agent: { type: 'string' }, harness: { type: 'string' }, profile: { type: 'string' } });
       const t = q.task(db, task ?? '');
-      if (!t || !a.values.role || !a.values.agent || !a.values.harness || !a.values.profile) die('usage: assign <task> --role R --agent NAME --harness H --profile DIR');
+      if (!task || !a.values.role || !a.values.agent || !a.values.harness || !a.values.profile) die('usage: assign <task> --role R --agent NAME --harness H --profile DIR');
+      if (!t) die(`no task ${task}`);
       if (a.values.role !== 'author' && a.values.role !== 'reviewer') die('role must be author or reviewer');
       if (isSolo(db, t.id)) die(`${t.id} is a solo task: it has a worker, and no ${a.values.role}`);
       const id = `${t.id}.${a.values.role}`;
@@ -1643,7 +1770,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         const a = args(rest, { note: { type: 'string' } });
         const [task, kind, decision, ...extra] = a.positionals;
         const t = q.task(db, task ?? '');
-        if (!t || (decision !== 'accept' && decision !== 'return') || extra.length) die('usage: verdict <task> text-only|skills accept|return [--note TEXT]');
+        if (!task || (decision !== 'accept' && decision !== 'return') || extra.length) die('usage: verdict <task> text-only|skills accept|return [--note TEXT]');
+        if (!t) die(`no task ${task}`);
         if (t.closed_at) die(`${t.id} is closed (${t.outcome}); reopen it first: callboard reopen ${t.id}`);
         try {
           const snap = taskSnapshot(c, t);
@@ -1655,7 +1783,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       const [task, n, v] = rest;
       const t = q.task(db, task ?? '');
-      if (!task || !t || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> text-only|skills accept|return [--note TEXT]');
+      if (!task || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> text-only|skills accept|return [--note TEXT]');
+      if (!t) die(`no task ${task}`);
       // A round that carries its own verdict ignores yours: say so rather than record it.
       let own: { verdict: string; agent: string; written: string } | null = null;
       try {
@@ -1682,7 +1811,8 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'cap': {
       const [task, n] = rest;
-      if (!task || !q.task(db, task) || !n || !(Number(n) > 0)) die('usage: cap <task> <n>');
+      if (!task || !n || !(Number(n) > 0)) die('usage: cap <task> <n>');
+      if (!q.task(db, task)) die(`no task ${task}`);
       run(db, 'UPDATE tasks SET cap = ? WHERE id = ?', Number(n), task);
       logEvent(db, 'cap', `developer set the reviewer-round cap to ${n}`, { task });
       say(`cap for ${task}: ${n} reviewer rounds`);
@@ -1889,7 +2019,8 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'pr': {
       // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
       const t = q.task(db, rest[1] ?? '');
-      if (rest[0] !== 'seen' || !t) die('usage: pr seen <task>');
+      if (rest[0] !== 'seen' || !rest[1]) die('usage: pr seen <task>');
+      if (!t) die(`no task ${rest[1]}`);
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
@@ -1899,7 +2030,8 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'private-name': {
       const t = q.task(db, rest[1] ?? '');
-      if (rest[0] !== 'dismiss' || !t) die('usage: private-name dismiss <task>');
+      if (rest[0] !== 'dismiss' || !rest[1]) die('usage: private-name dismiss <task>');
+      if (!t) die(`no task ${rest[1]}`);
       const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
       if (!r.changes) {
         say(`${t.id} has no private name waiting on you; nothing changed`);
@@ -2130,7 +2262,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'prompt') {
         const t = q.task(db, x ?? '');
-        if (!t) die('usage: shadow prompt <task>');
+        if (!x) die('usage: shadow prompt <task>');
+        if (!t) die(`no task ${x}`);
         const w = wouldSend(c, t);
         if (!w) {
           say('No prompt is due: nobody is to be prompted for this task right now.');
@@ -2148,7 +2281,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         // prompt, and is checked against the live turn from the thread.
         const t = q.task(db, x ?? '');
         const named = rest[2];
-        if (!t || !named) die('usage: shadow relayed <task> <trigger>, as printed by callboard shadow prompt');
+        if (!x || !named) die('usage: shadow relayed <task> <trigger>, as printed by callboard shadow prompt');
+        if (!t) die(`no task ${x}`);
         const w = wouldSend(c, t);
         if (!w) die(`${t.id} has no agent turn to relay right now; nothing recorded`);
         if (named !== w.trigger) {

@@ -98,14 +98,19 @@ export function openHandoffs(db: DB, taskId: string): HandoffRow[] {
   return all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", taskId);
 }
 
-/** What status says about an open task's session: who, where, how it was last seen, its launch, and any typed hold. */
+/**
+ * What status says about an open task's session: who, its harness, how it
+ * was last seen, its launch, and any typed hold. The profile is left out:
+ * plan shows the account a launch binds to, and a profile problem is its own
+ * warning.
+ */
 export function sessionLine(db: DB, part: ParticipantRow): string {
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
   const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
   const w = waitOf(db, part.id);
   const waiting = w ? ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}` : '';
-  return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
+  return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {

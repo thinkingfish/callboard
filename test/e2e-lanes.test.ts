@@ -109,7 +109,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
-    ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'],
+    ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);

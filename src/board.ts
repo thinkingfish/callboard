@@ -23,6 +23,8 @@ import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { nowIso } from './clock.ts';
+import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
+import { defaultBranch, startedReason } from './tasks.ts';
 import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
 import { REASON_HELP, WRONG_REASONS, predictedText } from './core/shadow.ts';
 
@@ -99,7 +101,12 @@ export interface ThreadRow {
 export interface TaskView {
   id: string;
   initiative: string;
+  /** The title, or the branch when the task has none. */
   title: string;
+  /** The title as set, '' for none: what "edit title" starts from. */
+  ownTitle: string;
+  /** The brief, while it can still change (no session has started); null after. */
+  brief: string | null;
   repo: string;
   repoKey: string;
   branch: string;
@@ -241,6 +248,27 @@ export interface RepoView {
   sessions: RepoSession[];
   primary: PrimaryView;
   prs: PrSection;
+  /** The branch a new task starts from unless the developer names another. */
+  defaultBranch: string;
+  /** No open task and no running session: the repositories view folds it. */
+  quiet: boolean;
+}
+
+/** A template as the new-task form offers it. */
+export interface TemplateView {
+  name: string;
+  shape: 'pair' | 'solo';
+  /** Its roles as template list prints them: "author claude, reviewer codex". */
+  roles: string;
+  /** The roles a plan names, by their labels: ["author", "reviewer"], or ["author", "editor"] for docs. */
+  labels: string[];
+  docs: boolean;
+}
+
+/** A client and the profile each harness launches under, as client set bound them. */
+export interface ClientView {
+  name: string;
+  profiles: { harness: string; profile: string }[];
 }
 
 /** A task's shadow predictions, as the shadow view lists it: one pane per task with predictions to judge. */
@@ -319,6 +347,9 @@ export interface Board {
   delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
+  /** What the new-task form offers: every template, and the clients in view with their profile bindings. */
+  templates: TemplateView[];
+  clients: ClientView[];
 }
 
 export interface BoardOpts {
@@ -433,7 +464,8 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
   const base = {
-    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, repo: t.repo, repoKey, branch: t.branch, base: t.base,
+    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, ownTitle: t.title, brief: startedReason(c.db, t.id) ? null : t.brief,
+    repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t.id),
@@ -709,6 +741,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
         tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
         primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
         prs: { status: 'unavailable', note: 'the repository is not there', prs: [] },
+        defaultBranch: 'main', quiet: !mine.length,
       });
       continue;
     }
@@ -730,6 +763,8 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
       tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
       worktrees, sessions, primary: primaryView(path),
       prs: prs ? prs(remote, mine) : NO_PRS,
+      defaultBranch: defaultBranch(path),
+      quiet: !mine.length && !sessions.length,
     });
   }
   return out;
@@ -845,6 +880,17 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       shadowHidden: shadowScoped.reduce((n, t) => n + t.hidden, 0),
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
+    templates: listTemplates(c.db).map((x) => ({
+      name: x.name, shape: shapeOf(x.template), roles: describeTemplate(x.template),
+      labels: SHAPE_ROLES[shapeOf(x.template)].map((r) => roleLabel(x.template, r)), docs: !!x.template.docs,
+    })),
+    clients: all<{ name: string; claude_profile: string | null; codex_profile: string | null; fake_profile: string | null }>(c.db, 'SELECT * FROM clients ORDER BY name')
+      .filter((x) => !o.client || x.name === o.client)
+      .map((x) => ({
+        name: x.name,
+        profiles: ([['claude', x.claude_profile], ['codex', x.codex_profile], ['fake', x.fake_profile]] as const)
+          .filter(([, p]) => p).map(([harness, profile]) => ({ harness, profile: profile! })),
+      })),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };

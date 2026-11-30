@@ -7,6 +7,7 @@
 // Callboard starts a derived task itself only when the target repo is in the
 // initiative's scope and delivery is on. Anything else waits for the
 // developer, who can approve it and widen the scope in one step.
+import { nextTaskId } from './tasks.ts';
 import { execFileSync } from 'node:child_process';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { type DerivationRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
@@ -76,11 +77,6 @@ export function scopeMatch(db: DB, initiative: string, repo: string, remote: str
     if (remote === p || remote.startsWith(`${p}/`)) return `${remote} matches ${p}`;
   }
   return null;
-}
-
-function nextTaskId(db: DB, initiative: string): string {
-  const n = (one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ?', initiative)?.n ?? 0) + 1;
-  return `${initiative}.${n}`;
 }
 
 function resolves(repo: string, ref: string): boolean {

@@ -164,12 +164,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 <body>
 <div class="app" id="app">
   <div class="banner" id="banner" role="alert" hidden></div>
-  <div class="tabline" role="tablist" aria-label="Mode">
-    <button class="tab" role="tab" data-mode="streams">workstreams</button>
-    <button class="tab" role="tab" data-mode="attention">attention</button>
-    <button class="tab" role="tab" data-mode="repos">repositories</button>
-    <button class="tab" role="tab" data-mode="shadow">shadow</button>
-    <button class="tab" role="tab" data-mode="delegated">delegated</button>
+  <div class="tabline" id="tabs" role="tablist" aria-label="Mode">
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
@@ -199,15 +194,17 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>- Backspace</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
-      <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
+      <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: workstreams → attention → repositories → shadow → delegated. :1 to :5 jump to one.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → shadow</span>. <span id="help-jump">:1 to :5</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
+      <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, or Discard.</td></tr>
+      <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
-    <h2 style="margin-top:12px">Judging predictions (:4 shadow, then Enter on a task)</h2>
+    <h2 style="margin-top:12px">Judging predictions (<span class="vk" data-view="shadow">:5</span> shadow, then Enter on a task)</h2>
     <table>
       <tr><td>y</td><td>Callboard predicted right: that party acted next, under that account.</td></tr>
       <tr><td>n</td><td>It predicted wrong: press the number of the reason, then type a note (optional, except for other) and press Enter. Esc cancels.</td></tr>
@@ -220,16 +217,21 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     </table>
     <h2 style="margin-top:12px">Commands</h2>
     <table>
-      <tr><td>:1 :streams</td><td>All workstreams side by side (also :ws).</td></tr>
-      <tr><td>:2 :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td>:3 :repos</td><td>All repositories side by side (also :r).</td></tr>
-      <tr><td>:5 :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
-      <tr><td>:4 :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
+      <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
+      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td><span class="vk" data-view="shadow">:5</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
-      <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream, the focused one or NAME, or all of them (zc, zM).</td></tr>
-      <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task or something that needs you.</td></tr>
+      <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
+      <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream or repository as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task, a session, or something that needs you.</td></tr>
+      <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
+      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief); after that, tell the author instead. a on a queued task's pane does the same.</td></tr>
+      <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
+      <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
+      <tr><td>:rescan</td><td>Look again for repositories under your roots, for the search.</td></tr>
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
@@ -252,12 +254,14 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
-/* @layout: the console puts layoutPanes and SESSION_COLS here */
+/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */
 
 let B = null;
 const S = {
   mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
+  /** The repository search: its query, results, and marked paths; searching while its bar has focus. */
+  search: null, searching: false,
   /** The first key of a two-key command (z), while the second is awaited. */
   pending: null,
   /** The shadow view's open task; pick: the prediction in focus; ask: a wrong mark being asked for (reason, then note). */
@@ -268,15 +272,7 @@ const S = {
 /** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
 let SH = null;
 
-/** The views, numbered in this order on the tabs and by :1, :2, and so on. A new view goes at the end. */
-const VIEWS = [
-  { mode: 'streams', label: 'workstreams' },
-  { mode: 'attention', label: 'attention' },
-  { mode: 'repos', label: 'repositories' },
-  { mode: 'shadow', label: 'shadow' },
-  { mode: 'delegated', label: 'delegated' },
-];
-/** The number of a view on the tabs, for text that sends you there: ":5". */
+/** The number of a view on the tabs, for text that sends you there: ":5". Text names a view through this, never by its number. */
 const viewKey = (mode) => `:${VIEWS.findIndex((v) => v.mode === mode) + 1}`;
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
@@ -290,12 +286,13 @@ const expanded = new Set();
 
 const VIEW_KEY = 'callboard.view';
 const LAYOUT_RULES = ['auto', 'columns', 'rows', 'grid'];
-const P = { rule: 'auto', equal: false, open: [] };
+const P = { rule: 'auto', equal: false, open: [], openRepos: [] };
 try {
   const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null');
   if (v && LAYOUT_RULES.includes(v.rule)) P.rule = v.rule;
   if (v && v.equal === true) P.equal = true;
   if (v && Array.isArray(v.open)) P.open = v.open.filter((x) => typeof x === 'string');
+  if (v && Array.isArray(v.openRepos)) P.openRepos = v.openRepos.filter((x) => typeof x === 'string');
 } catch {
   /* no storage here: the defaults */
 }
@@ -624,18 +621,56 @@ function diffSummary(a, b) {
   return `${lines(removed)} removed, ${added} added`;
 }
 
+// ---------------------------------------------------------------- drafts
+// What you type into a form is kept in this browser's localStorage, when it
+// allows, so it survives a redraw and a reload; when it does not, for this
+// page only. Each form keeps its draft under its own key.
+
+const memDrafts = {};
+const Drafts = {
+  load(key) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v) return JSON.parse(v);
+    } catch {
+      /* no storage here: the page's own copy below */
+    }
+    return memDrafts[key] === undefined ? null : memDrafts[key];
+  },
+  save(key, value) {
+    memDrafts[key] = value;
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      /* kept for this page only */
+    }
+  },
+  drop(key) {
+    delete memDrafts[key];
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* nothing stored */
+    }
+  },
+};
+
 // ---------------------------------------------------------------- editor
-// Editor(o) is a multi-line text box for any console form: the answer dialog
-// uses it now, and the forms to start a task and to write a PR use it next.
-//   o: { label, value, original?, rows?, placeholder?, onInput?(value) }
+// Editor(o) is a multi-line text box for any console form: the answer dialog,
+// the new-task form's brief, a queued task's brief, and next the PR-body
+// editor of the change-brief task.
+//   o: { label, value, original?, rows?, placeholder?, onInput?(value), draft? }
 //   With original, the editor offers a diff of the text against it.
-// Returns { el, area, value(), set(text), focus(), changed(), diff(on?) }.
+//   With draft (a key), the editor keeps its own text in Drafts: it starts
+//   from the draft when there is one, and saves each change.
+// Returns { el, area, value(), set(text), focus(), changed(), diff(on?), dropDraft() }.
 // Keys typed in the box are the text's: the page's own keys wait until Esc
 // leaves the box (the box is marked data-edit, which the page's keys skip).
 
 function Editor(o) {
   const area = h('textarea', { rows: String(o.rows || 10), spellcheck: 'true', autocomplete: 'off', 'aria-label': o.label, placeholder: o.placeholder || '', data: { edit: '' } });
-  area.value = o.value || '';
+  const kept = o.draft ? Drafts.load(o.draft) : null;
+  area.value = typeof kept === 'string' ? kept : o.value || '';
   const view = h('div', { class: 'diff', hidden: true, 'aria-label': `${o.label}: your edits` });
   const has = o.original !== undefined && o.original !== null;
   const note = h('span', { class: 'dim' });
@@ -675,13 +710,15 @@ function Editor(o) {
     reset.hidden = same;
     if (showing) drawDiff();
   }
-  area.addEventListener('input', () => { if (o.onInput) o.onInput(area.value); refresh(); });
+  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); refresh(); });
 
   const api = {
     el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, toggle), area, view),
     area,
     value: () => area.value,
-    set: (text) => { area.value = text; refresh(); },
+    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); refresh(); },
+    /** Forgets the kept draft: after the text was saved where it belongs. */
+    dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
     focus: () => { if (showing) api.diff(false); area.focus(); },
     changed: () => has && area.value !== o.original,
     /** Shows the diff in place of the text box, or the text box again; no argument flips it. */
@@ -732,6 +769,7 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
+      row('edit', t.brief !== null ? 'a or :brief edits the brief (until a session starts), :title the title' : ':title edits the title', 'dim'),
       t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
@@ -740,7 +778,7 @@ function taskPane(t) {
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
-    act: () => (t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : show(`the thread: ${t.peek}`, t.peek)),
+    act: () => (t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : waiting(t) && t.brief !== null ? openBrief(t.id) : show(`the thread: ${t.peek}`, t.peek)),
   };
 }
 
@@ -779,7 +817,7 @@ function sessionPane(t, s, releaseHow) {
     return out;
   };
   return {
-    key: `session:${s.id}`, title: `${s.label || s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${s.profile || 'no profile'}`,
+    key: `session:${s.id}`, title: `${s.label || s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${sessState(s)}`,
     body, session: s, kind: 'session',
     // A mirror is as wide as its terminal, plus the pane's padding, so it wraps as little as the room allows.
     minCol: s.ref && !s.external ? (screenCols[s.id] || SESSION_COLS) + 5 : undefined,
@@ -966,17 +1004,149 @@ function repoPane(r) {
       r.worktrees.length ? r.worktrees.map((w) => row(w.kind === 'in-use' ? 'in use' : w.kind === 'left-over' ? 'left' : 'other', [w.name, h('span', { class: 'dim' }, ` · ${w.head}${w.created ? ` · ${w.created === 'callboard' ? 'made by Callboard' : w.created === 'before' ? 'existed before launch' : 'maker not recorded'}` : ''}`), h('div', { class: w.tone }, w.why)], '', w.tone)) : h('div', { class: 'dim' }, 'none'),
       heading(`sessions (${r.sessions.length})`),
       r.sessions.length ? r.sessions.map((s) => row(s.role, [`${s.participant} `, h('span', { class: s.closed ? 'hold' : 'go' }, `${s.status}/${s.state}${s.closed ? ', task closed' : ''}`), h('div', { class: 'dim' }, s.attach || '')])) : h('div', { class: 'dim' }, 'none running'),
-      heading('pull requests'),
-      h('div', { class: r.prs.status === 'error' ? 'bad' : 'dim' }, r.prs.note),
-      r.prs.prs.map((p) => row(`#${p.number}`, [
-        /^https:\/\//.test(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.title) : p.title,
-        h('span', { class: 'dim' }, ` · ${p.branch}${p.draft ? ' · draft' : ''}${p.task ? ` · ${p.task}` : ''}`),
-        h('span', { class: p.ci === 'passing' ? 'go' : p.ci === 'failing' ? 'bad' : p.ci === 'pending' ? 'hold' : 'dim' }, ` · CI ${p.ci}`),
-      ])),
+      prRows(r.prs),
+      sep(),
+      h('div', { class: 'fx' }, 'n starts a new task here · / searches every repository'),
     ],
+    repo: r,
     enter: () => { S.repo = r.key; S.level = 1; S.focus = 0; },
     act: () => show(`the repository: ${r.path}`, r.path),
   };
+}
+
+/** A repository's open pull requests, each with its CI state. */
+function prRows(prs) {
+  return [
+    heading('pull requests'),
+    h('div', { class: prs.status === 'error' ? 'bad' : 'dim' }, prs.note),
+    prs.prs.map((p) => row(`#${p.number}`, [
+      /^https:\/\//.test(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.title) : p.title,
+      h('span', { class: 'dim' }, ` · ${p.branch}${p.draft ? ' · draft' : ''}${p.task ? ` · ${p.task}` : ''}`),
+      h('span', { class: p.ci === 'passing' ? 'go' : p.ci === 'failing' ? 'bad' : p.ci === 'pending' ? 'hold' : 'dim' }, ` · CI ${p.ci}`),
+    ])),
+  ];
+}
+
+// Repositories with no open task and no running session fold into one pane at the end, as quiet workstreams do.
+const repoFolded = (r) => r.quiet && !P.openRepos.includes(r.key);
+
+function repoFoldPane(quiet) {
+  const n = quiet.length;
+  return {
+    key: 'fold:repos', kind: 'repo', fold: quiet, title: `${n} quiet repositor${n === 1 ? 'y' : 'ies'}`, tag: 'zo shows them',
+    body: () => [
+      h('div', { class: 'dim' }, `No open task and no running session. zo shows ${n === 1 ? 'it' : 'them'} as panes; one also shows by itself when it gets a task or a session. / searches them, and every other repository.`),
+      sep(),
+      quiet.map((r) => row(r.key, [r.path, h('div', { class: 'dim' }, `in ${r.initiatives.join(', ') || '—'}`)])),
+    ],
+    act: () => unfold(quiet.map((r) => r.key)),
+  };
+}
+
+// ---------------------------------------------------------------- repository search
+// / in the repositories view opens a search bar. It matches the names and
+// paths of every repository Callboard knows and the git repositories under
+// repos.roots, as you type (GET /api/repos, which keeps to --client). The
+// results replace the repositories while the search is open: Enter shows a
+// result's repository, space marks results, n starts a task in the focused
+// result or the marked ones, and Esc closes the search.
+
+let searchTimer = null;
+let searchSeq = 0;
+
+function openSearch() {
+  if (!S.search) S.search = { q: '', hits: null, roots: [], marked: [] };
+  S.searching = true;
+  S.focus = 0;
+  S.only = false;
+  say('');
+  fetchSearch(false);
+}
+
+function closeSearch(msg) {
+  S.search = null;
+  S.searching = false;
+  S.focus = 0;
+  say(msg || '');
+}
+
+async function fetchSearch(rescan) {
+  const sr = S.search;
+  if (!sr) return;
+  const n = ++searchSeq;
+  const j = await getJson(`/api/repos?q=${encodeURIComponent(sr.q)}${rescan ? '&rescan=1' : ''}`);
+  if (n !== searchSeq || S.search !== sr) return;
+  if (!j.ok) { say(`E: cannot search: ${j.error}`, 'bad'); renderCmd(); return; }
+  sr.hits = j.results;
+  sr.roots = j.roots;
+  if (rescan) say(`rescanned ${j.roots.length ? j.roots.join(', ') : 'no roots (callboard pref set repos.roots ~/workspace)'}`, 'dim');
+  if (holds($('panes'))) heldBoard = true;
+  else renderPanes();
+  renderStatus();
+  if (!S.searching) renderCmd();
+}
+
+function searchKey(e) {
+  const input = e.target;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeSearch('search closed');
+    input.blur();
+    render();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    S.searching = false;
+    S.focus = 0;
+    say(S.search && S.search.hits && S.search.hits.length ? '⏎ shows a result\'s repository · space marks · n starts a task · / searches again · Esc closes' : 'nothing found: / searches again, Esc closes', 'dim');
+    input.blur();
+    render();
+  } else if (e.key === 'Backspace' && input.value === '/') {
+    e.preventDefault();
+    closeSearch();
+    input.blur();
+    render();
+  }
+}
+
+function hitPane(x) {
+  const marked = S.search.marked.includes(x.path);
+  const board = B.repos.find((r) => r.path === x.path);
+  return {
+    key: `hit:${x.path}`, kind: 'repo', hit: x, title: `${marked ? '✓ ' : ''}${x.name}`,
+    tag: x.initiatives.length ? x.initiatives.map((i) => `${i.id} (${i.client})`).join(', ') : 'no initiative uses it yet',
+    tone: marked ? 'fx' : '',
+    body: () => [
+      h('div', { class: 'dim' }, x.path),
+      row('in', x.initiatives.length ? x.initiatives.map((i) => `${i.id} · client ${i.client}${i.active ? '' : ' · archived'}`).join(', ') : 'no initiative uses it yet: n starts a task in it, in an initiative you choose or a new one', 'dim'),
+      x.there ? '' : row('repo', 'the repository is not there', 'bad'),
+      row('remote', x.remote || 'none', 'dim'),
+      row('bridge', x.bridge ? `format ${x.bridge}` : 'not installed: only solo tasks run here', x.bridge >= 3 ? 'dim' : 'hold'),
+      prRows(x.prs),
+      sep(),
+      h('div', { class: 'fx' }, `${board ? '⏎ shows it · ' : ''}space ${marked ? 'unmarks' : 'marks'} it · n starts a task in ${S.search.marked.length > 1 ? 'the marked ones' : 'it'}`),
+    ],
+    enter: () => showHit(x),
+    act: () => openNewTask([x]),
+  };
+}
+
+/** Enter on a result: its repository's pane, unfolded if it was quiet. */
+function showHit(x) {
+  const r = B.repos.find((y) => y.path === x.path);
+  if (!r) return say(`${x.name} is not in the repositories view: no open initiative uses it in view. n starts a task in it`, 'dim');
+  closeSearch();
+  if (r.quiet && !P.openRepos.includes(r.key)) { P.openRepos.push(r.key); savePrefs(); }
+  focusKey(`repo:${r.key}`);
+  say(`${r.key}: n starts a new task here`);
+}
+
+function toggleMark() {
+  const p = focusedPane();
+  if (!p || !p.hit) return say('focus a result to mark it', 'dim');
+  const m = S.search.marked;
+  const i = m.indexOf(p.hit.path);
+  if (i >= 0) m.splice(i, 1); else m.push(p.hit.path);
+  say(m.length ? `${m.length} marked: n starts a task in them (a docs task writes to the first and tracks the rest; another template adds one task in each)` : 'nothing marked', 'dim');
 }
 
 // ---------------------------------------------------------------- shadow
@@ -1276,7 +1446,11 @@ function panesNow() {
     return [...t.sessions.map((s) => sessionPane(t, s)), threadPane(t)];
   }
   if (S.mode === 'repos') {
-    if (S.level === 0) return B.repos.map(repoPane);
+    if (S.level === 0 && S.search) return (S.search.hits || []).map(hitPane);
+    if (S.level === 0) {
+      const quiet = B.repos.filter(repoFolded);
+      return [...B.repos.filter((r) => !repoFolded(r)).map(repoPane), ...(quiet.length ? [repoFoldPane(quiet)] : [])];
+    }
     const r = repo(S.repo);
     return r ? B.tasks.filter((t) => t.repo === r.path).map(taskPane) : [];
   }
@@ -1298,7 +1472,12 @@ function emptyText() {
     return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}${S.shAll ? '' : ' among those made while delivery was off'}. You can judge a prediction once the step after it has happened.${n ? ` ${hiddenText(n)}, if you want to audit ${n === 1 ? 'it' : 'them'}.` : ''}`;
   }
   if (S.level === 2) return `${S.task} is not open any more.`;
-  if (S.mode === 'repos') return S.level === 0 ? 'No repositories: add a task with callboard task add.' : 'No open tasks in this repository.';
+  if (S.mode === 'repos' && S.level === 0 && S.search) {
+    if (!S.search.hits) return 'searching…';
+    const roots = S.search.roots.length ? `and those under ${S.search.roots.join(', ')}` : 'and, once you set them, those under your roots (callboard pref set repos.roots ~/workspace)';
+    return `No repository matches "${S.search.q}". The search covers every repository Callboard knows ${roots}${B.client ? `, for client ${B.client}` : ''}.`;
+  }
+  if (S.mode === 'repos') return S.level === 0 ? 'No repositories in view: / searches for one, and n on a result starts a task in it.' : 'No open tasks in this repository: n starts one.';
   return S.level === 0 ? `No active workstreams${B.client ? ` for client ${B.client}` : ''}.` : 'No open tasks in this workstream.';
 }
 
@@ -1503,7 +1682,9 @@ function tabLabel(mode) {
 }
 
 function renderTabs() {
-  for (const t of document.querySelectorAll('.tab')) {
+  // The search belongs to the repositories view: leaving it closes the search.
+  if (S.search && (S.mode !== 'repos' || S.level !== 0)) { S.search = null; S.searching = false; }
+  for (const t of TABS) {
     t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
     const l = tabLabel(t.dataset.mode);
     t.textContent = l.text;
@@ -1514,7 +1695,7 @@ function renderTabs() {
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
-    S.mode === 'repos' ? ['all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
+    S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
   const parts = trail.filter(Boolean);
   parts.forEach((p, i) => { if (i) c.append(' ▸ '); c.append(i === parts.length - 1 ? h('b', null, p) : p); });
@@ -1522,8 +1703,9 @@ function renderTabs() {
 
 function renderStatus() {
   const ps = panesNow();
-  const mode = S.cmd !== null ? 'COMMAND' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level] : S.mode === 'repos' ? ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level] : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
+  const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
+    : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
     h('span', { class: `mode ${mode.toLowerCase()}` }, mode),
@@ -1552,6 +1734,25 @@ function renderStatus() {
 
 function renderCmd() {
   const el = $('cmd');
+  if (S.searching && S.search) {
+    if (!el.querySelector('input')) {
+      const input = h('input', {
+        id: 'searchline', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'search repositories', onkeydown: searchKey,
+        oninput: (e) => {
+          const v = e.target.value.replace(/^\//, '');
+          S.search.q = v;
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => fetchSearch(false), 150);
+        },
+        onblur: () => { if (S.searching) { S.searching = false; renderStatus(); } },
+      });
+      el.replaceChildren(input, h('div', { class: 'dim' }, 'type to match repository names and paths · Enter goes to the results · Esc closes'));
+      input.value = `/${S.search.q}`;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+    return;
+  }
   if (S.cmd !== null) {
     if (!el.querySelector('input')) {
       const input = h('input', { id: 'cmdline', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'command line', onkeydown: cmdKey, onblur: () => { if (S.cmd !== null) { S.cmd = null; render(); } } });
@@ -1565,7 +1766,7 @@ function renderCmd() {
   const kids = [];
   if (S.confirm) kids.push(h('span', { class: 'hold' }, `${S.confirm.text} (y/n)`));
   else if (S.msg) kids.push(h('span', { class: S.tone }, S.msg));
-  else kids.push(h('span', { class: 'dim' }, 'try :2 for attention, :4 for shadow, :e <task> · ? for keys'));
+  else kids.push(h('span', { class: 'dim' }, `try ${viewKey('attention')} for attention, ${viewKey('shadow')} for shadow, :e <task> · ? for keys`));
   if (S.out) kids.push(h('pre', null, S.out));
   el.replaceChildren(...kids);
 }
@@ -1610,7 +1811,7 @@ async function api(path, body) {
 /** Runs a Callboard command through the server; resolves to the server's reply, or null when it could not be reached. */
 async function runAction(cmd, args) {
   // An answer's body can be long: show the command, not the text.
-  say(`running callboard ${cmd} ${args.map((a) => (a.startsWith('--body=') ? '--body=…' : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
+  say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   render();
   let r = null;
   try {
@@ -1656,33 +1857,23 @@ async function sendTyped(s, input, note) {
 // keeps both drafts, in localStorage when the browser allows it.
 
 const DRAFT_KEY = 'callboard.answer.Q';
-const memDrafts = {};
+/**
+ * The open dialog, or null. Every dialog has el, keep() (saves its drafts
+ * when it closes), and may have keys(e), its own keys while no text box has
+ * focus; the answer dialog also has kind 'answer', item, and qn.
+ */
 let DLG = null;
 
-function loadDraft(id) {
-  try {
-    const v = localStorage.getItem(DRAFT_KEY + id);
-    if (v) return JSON.parse(v);
-  } catch {
-    /* no storage here: the page's own copy below */
-  }
-  return memDrafts[id] || null;
-}
-function saveDraft(id, d) {
-  memDrafts[id] = d;
-  try {
-    localStorage.setItem(DRAFT_KEY + id, JSON.stringify(d));
-  } catch {
-    /* kept for this page only */
-  }
-}
-function dropDraft(id) {
-  delete memDrafts[id];
-  try {
-    localStorage.removeItem(DRAFT_KEY + id);
-  } catch {
-    /* nothing stored */
-  }
+const loadDraft = (id) => Drafts.load(DRAFT_KEY + id);
+const saveDraft = (id, d) => Drafts.save(DRAFT_KEY + id, d);
+const dropDraft = (id) => Drafts.drop(DRAFT_KEY + id);
+
+/** Shows a dialog: el is its content. */
+function showDialog(d) {
+  const root = $('dialog');
+  root.replaceChildren(d.el);
+  root.hidden = false;
+  DLG = d;
 }
 
 function openDialog(item) {
@@ -1717,16 +1908,20 @@ function openDialog(item) {
       : `Send answer types your answer into ${who}'s session.`,
     ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. In the dialog: i edits ${doc ? 'the body' : 'your answer'}, c ${doc ? 'the comment' : 'too'}${doc ? ', d shows your edits' : ''}.`,
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  const root = $('dialog');
-  root.replaceChildren(el);
-  root.hidden = false;
-  DLG = { item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus };
+  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus, keys: (e) => {
+    if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
+    if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
+    if (e.key === 'd' && body) { e.preventDefault(); body.diff(); return true; }
+    return false;
+  } });
   sync();
   (body || comment).focus();
 }
 
 function closeDialog() {
   if (!DLG) return;
+  // A dialog whose closing means something (the plan step's Esc is Queue) does that.
+  if (DLG.close) return DLG.close();
   DLG.keep();
   DLG = null;
   $('dialog').hidden = true;
@@ -1774,10 +1969,407 @@ function dialogKey(e) {
   }
   if (e.key === 'Escape') { e.preventDefault(); closeDialog(); render(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'i') { e.preventDefault(); (DLG.body || DLG.comment).focus(); }
-  else if (e.key === 'c') { e.preventDefault(); DLG.comment.focus(); }
-  else if (e.key === 'd' && DLG.body) { e.preventDefault(); DLG.body.diff(); }
+  if (DLG.keys) DLG.keys(e);
   // Tab, Enter, and Space on a button are the browser's.
+}
+
+// ---------------------------------------------------------------- the new-task form
+// n on a repository, or :new, opens this dialog: the initiative, the title,
+// the branch and its base, the template, what the task waits for, and the
+// brief. Add and plan runs callboard task add and callboard plan, and shows
+// the plan as callboard plan prints it; then Start now, Queue, or Discard.
+// Each step is a Callboard command through the server's action list, so the
+// profiles come from the client's binding (client set) as on the CLI, and
+// nothing here names one. What you type is kept as a draft per repository
+// until the task is added.
+
+const NEW_KEY = 'callboard.new.';
+const BRIEF_KEY = 'callboard.brief.';
+
+/** A repository as the form takes it, from a repository pane or a search result. */
+function repoTarget(r) {
+  return {
+    path: r.path, name: r.name || r.key,
+    initiatives: (r.initiatives || []).map((i) => (typeof i === 'string' ? i : i.id)),
+    defaultBranch: r.defaultBranch || 'main', bridge: r.bridge || 0,
+  };
+}
+
+/** The initiatives offered for these repositories: those that use them; for a repository none uses yet, every active one in view. */
+function initiativeChoices(repos) {
+  const using = B.streams.filter((s) => repos.some((r) => r.initiatives.includes(s.id)));
+  return using.length ? using : B.streams;
+}
+
+/** The profiles a client's sessions run under, as client set bound them. */
+function profilesOf(client) {
+  const c = (B.clients || []).find((x) => x.name === client);
+  return c && c.profiles.length ? c.profiles.map((p) => `${p.harness} ${p.profile}`).join(', ') : 'none bound yet (callboard client set)';
+}
+
+const lines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+
+async function getJson(path) {
+  try {
+    const r = await fetch(path, { headers: { 'X-Callboard-Token': TOKEN } });
+    return await r.json();
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/** A labelled field: one line of the form. */
+function field(label, input, note) {
+  return h('div', { class: 'row', style: 'margin-top:6px; align-items:baseline' }, h('label', { class: 'k', style: 'min-width:10ch' }, label), h('div', { class: 'v', style: 'flex:1' }, input, note || ''));
+}
+function textInput(o) {
+  const { value, ...rest } = o;
+  const el = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', data: { edit: '' }, style: 'width:100%; box-sizing:border-box; font:inherit; color:var(--fg); background:var(--well); border:1px solid var(--line); padding:2px 6px', ...rest });
+  el.value = value || '';
+  return el;
+}
+const selectInput = (o, options) => h('select', { data: { edit: '' }, style: 'font:inherit; color:var(--fg); background:var(--well); border:1px solid var(--line); max-width:100%', ...o },
+  options.map(([value, text]) => h('option', { value }, text)));
+
+/**
+ * Opens the form for one repository, or for several marked in search: with a
+ * docs template the first is the repository the task writes to and the rest
+ * are tracked; with another template, one task is added in each.
+ */
+function openNewTask(targets) {
+  if (!B) return;
+  const repos = targets.map(repoTarget);
+  const first = repos[0];
+  const key = NEW_KEY + first.path;
+  const saved = Drafts.load(`${key}.form`) || {};
+  const choices = initiativeChoices(repos);
+  const clients = [...new Set(choices.map((s) => s.client))];
+  const manyClients = clients.length > 1;
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const NT = { repos, busy: false, ids: [], plans: [], branchEdited: !!saved.branchEdited, check: 0 };
+
+  // Initiative: picked for you only when one initiative uses the repository. Never across clients.
+  const iniOpts = [['', manyClients ? 'choose: the initiative decides the client and its profiles' : 'choose the initiative'],
+    ...choices.map((s) => [s.id, `${s.id} · ${s.name} · client ${s.client}${manyClients ? ` (${profilesOf(s.client)})` : ''}`]),
+    ['+new', 'a new initiative…']];
+  const ini = selectInput({ 'aria-label': 'Initiative' }, iniOpts);
+  ini.value = saved.ini !== undefined && iniOpts.some(([v]) => v === saved.ini) ? saved.ini : choices.length === 1 ? choices[0].id : '';
+  const binds = h('div', { class: 'detail' });
+  const newId = textInput({ 'aria-label': 'New initiative id', placeholder: 'id, e.g. hub', value: saved.newId || '' });
+  const newName = textInput({ 'aria-label': 'New initiative name', placeholder: 'its name', value: saved.newName || '' });
+  const newGoal = textInput({ 'aria-label': 'New initiative goal', placeholder: 'its goal, in one sentence (optional)', value: saved.newGoal || '' });
+  const clientOpts = [['', 'choose the client: its profiles run the sessions'], ...(B.clients || []).map((c) => [c.name, `${c.name} (${profilesOf(c.name)})`])];
+  const newClient = selectInput({ 'aria-label': 'New initiative client' }, clientOpts);
+  newClient.value = saved.newClient || ((B.clients || []).length === 1 ? B.clients[0].name : '');
+  const newBox = h('div', null, field('id', newId), field('name', newName), field('goal', newGoal), field('client', newClient));
+
+  const tpls = B.templates || [];
+  const tpl = selectInput({ 'aria-label': 'Template' }, tpls.map((t) => [t.name, `${t.name} · ${t.roles}`]));
+  tpl.value = saved.tpl && tpls.some((t) => t.name === saved.tpl) ? saved.tpl : tpls.some((t) => t.name === 'pair') ? 'pair' : (tpls[0] || {}).name || '';
+  const swap = h('input', { type: 'checkbox', 'aria-label': 'Swap the roles', data: { edit: '' } });
+  swap.checked = !!saved.swap;
+  const swapBox = h('label', { class: 'dim' }, swap, ' swap the two roles\' harnesses (--swap)');
+
+  const title = textInput({ 'aria-label': 'Title', placeholder: 'one sentence: what the task does, e.g. "Lets you start tasks from the console"', value: saved.title || '' });
+  const branch = textInput({ 'aria-label': 'Branch', value: saved.branch || '' });
+  const branchNote = h('div', { class: 'detail' });
+  const base = textInput({ 'aria-label': 'Base', value: saved.base || first.defaultBranch });
+  const open = B.tasks.filter((t) => !t.closed);
+  const after = selectInput({ 'aria-label': 'Waits for' }, [['', 'nothing: it can start at once'], ...open.map((t) => [t.id, `${t.id} · ${t.title}`])]);
+  after.value = saved.after && open.some((t) => t.id === saved.after) ? saved.after : '';
+
+  const readers = Editor({ label: 'Readers', rows: 3, draft: `${key}.readers`, placeholder: 'One per line: who the docs are for, and what each wants to do with them.' });
+  const tracks = Editor({ label: 'Tracked repositories', rows: 2, draft: `${key}.tracks`, value: repos.slice(1).map((r) => r.path).join('\n'),
+    placeholder: 'One per line: REPO[@REV][:PATHS], a repository the docs describe and never change.' });
+  const brief = Editor({ label: 'Brief', rows: 14, draft: `${key}.brief`, placeholder: 'What the author should do and why, and what done means. The author reads only this, the title, and the files you name in it.' });
+  const docsBox = h('div', null, readers.el, tracks.el);
+  const each = h('div', { class: 'hold' });
+
+  const template = () => tpls.find((t) => t.name === tpl.value) || null;
+  const keep = () => Drafts.save(`${key}.form`, {
+    ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newClient: newClient.value,
+    tpl: tpl.value, swap: swap.checked, title: title.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
+  });
+  const iniId = () => (ini.value === '+new' ? newId.value.trim() : ini.value);
+  const clientNow = () => (ini.value === '+new' ? newClient.value : (B.streams.find((s) => s.id === ini.value) || {}).client || '');
+  const docs = () => !!(template() && template().docs);
+  const targetsNow = () => (docs() ? [first] : repos);
+
+  function sync() {
+    newBox.hidden = ini.value !== '+new';
+    const c = clientNow();
+    binds.textContent = c ? `Its sessions run as client ${c}, under: ${profilesOf(c)}. callboard client set changes that, never this form.` : '';
+    const t = template();
+    swapBox.hidden = !t || t.shape !== 'pair';
+    docsBox.hidden = !docs();
+    base.disabled = targetsNow().length > 1;
+    each.textContent = targetsNow().length > 1 ? `Adds one task in each of ${targetsNow().map((r) => r.name).join(', ')}, each from its own default branch.` : '';
+    addBtn.disabled = NT.busy;
+  }
+
+  /** Suggests a branch from the title until you edit it, and says whether the name is free here and on origin. */
+  async function checkBranch() {
+    const n = ++NT.check;
+    const name = NT.branchEdited ? branch.value.trim() : '';
+    const out = [];
+    for (const r of targetsNow()) {
+      const j = await getJson(`/api/branch?repo=${encodeURIComponent(r.path)}&name=${encodeURIComponent(name || (r === first ? '' : branch.value.trim()))}&title=${encodeURIComponent(title.value)}&initiative=${encodeURIComponent(iniId())}`);
+      if (n !== NT.check) return null;
+      if (!j.ok) { out.push({ r, problem: j.error }); continue; }
+      if (r === first && !NT.branchEdited) branch.value = j.name;
+      const shown = r === first ? j.name : branch.value.trim();
+      if (!j.valid) out.push({ r, problem: `${shown} is not a name git takes for a branch` });
+      else if (j.where) out.push({ r, problem: `${shown} already exists ${j.where}${targetsNow().length > 1 ? ` in ${r.name}` : ''}: name a new branch. To continue an existing branch, add the task with callboard task add --branch` });
+      else if (!j.remoteChecked) out.push({ r, note: `${shown} is free here; origin could not be asked, so it may exist there` });
+    }
+    const problems = out.filter((x) => x.problem);
+    branchNote.className = problems.length ? 'detail bad' : 'detail';
+    branchNote.textContent = problems.length ? problems.map((x) => x.problem).join('; ')
+      : out.length ? out.map((x) => x.note).join('; ') : NT.branchEdited ? 'free here and on origin' : 'named from the title; free here and on origin. Type to name it yourself';
+    keep();
+    return problems.map((x) => x.problem);
+  }
+  let timer = null;
+  const later = () => { clearTimeout(timer); timer = setTimeout(checkBranch, 400); };
+
+  /** What is missing or wrong, before anything runs; null when the form can be submitted. */
+  function problem() {
+    if (!ini.value) return 'Choose the initiative: it decides the client, and so the profiles the sessions run under.';
+    if (ini.value === '+new') {
+      if (!/^[\w.-]+$/.test(newId.value.trim())) return 'Give the new initiative an id: letters, digits, dots, dashes, or underscores.';
+      if (B.streams.some((s) => s.id === newId.value.trim())) return `Initiative ${newId.value.trim()} exists already: choose it from the list.`;
+      if (!newName.value.trim()) return 'Give the new initiative a name.';
+      if (!newClient.value) return 'Choose the new initiative\'s client: its profiles run the sessions.';
+    }
+    if (!template()) return 'Choose a template.';
+    if (!branch.value.trim()) return 'Name the branch, or write a title to name it from.';
+    if (docs() && !lines(readers.value()).length) return 'A docs task names its readers: write at least one, with what they want to do.';
+    if (!brief.value().trim()) return 'Write the brief: the author reads only the brief, the title, and the files it names.';
+    return null;
+  }
+
+  async function submit() {
+    if (NT.busy) return;
+    const p = problem();
+    if (p) { err.textContent = p; return; }
+    NT.busy = true;
+    err.textContent = 'checking the branch…';
+    sync();
+    const taken = await checkBranch();
+    if (!taken || taken.length) {
+      NT.busy = false;
+      err.textContent = taken ? taken.join('; ') : '';
+      sync();
+      return;
+    }
+    err.textContent = '';
+    let id = ini.value;
+    if (id === '+new') {
+      id = newId.value.trim();
+      const r = await runAction('initiative', ['add', id, `--client=${newClient.value}`, `--name=${newName.value.trim()}`,
+        ...(newGoal.value.trim() ? [`--goal=${newGoal.value.trim()}`] : []), `--repo=${first.path}`]);
+      if (!r || !r.ok) return fail(r, 'callboard initiative add failed');
+    }
+    const t = template();
+    for (const r of targetsNow()) {
+      const args = ['add', id, `--repo=${r.path}`, `--branch=${branch.value.trim()}`, `--base=${targetsNow().length > 1 ? r.defaultBranch : base.value.trim() || r.defaultBranch}`,
+        `--template=${t.name}`, `--brief=${brief.value()}`];
+      if (title.value.trim()) args.push(`--title=${title.value.trim()}`);
+      if (after.value) args.push(`--after=${after.value}`);
+      if (t.docs) {
+        for (const x of lines(tracks.value())) args.push(`--track=${x}`);
+        for (const x of lines(readers.value())) args.push(`--reader=${x}`);
+      }
+      const a = await runAction('task', args);
+      const m = a && a.ok ? /task (\S+) added/.exec(a.output || '') : null;
+      if (!m) return fail(a, `callboard task add failed in ${r.name}`);
+      NT.ids.push(m[1]);
+      const pl = await runAction('plan', [m[1], `--template=${t.name}`, ...(t.shape === 'pair' && swap.checked ? ['--swap'] : [])]);
+      NT.plans.push({ id: m[1], ok: !!(pl && pl.ok), text: pl ? pl.output || pl.error || '' : 'no reply from the console' });
+    }
+    for (const x of [`${key}.form`]) Drafts.drop(x);
+    brief.dropDraft();
+    readers.dropDraft();
+    tracks.dropDraft();
+    NT.busy = false;
+    showPlan();
+  }
+
+  function fail(r, what) {
+    NT.busy = false;
+    err.textContent = `${r ? r.error || r.output || what : what}${NT.ids.length ? `. Already added: ${NT.ids.join(', ')}` : ''}`;
+    sync();
+    if (NT.ids.length) showPlan();
+  }
+
+  /** The second step: the plan, then Start now, Queue, or Discard. */
+  function showPlan() {
+    const ids = NT.ids;
+    const failed = NT.plans.filter((x) => !x.ok);
+    const said = h('div', { class: 'err bad', role: 'alert' }, err.textContent);
+    const startBtn = h('button', { type: 'button', class: 'primary', disabled: failed.length > 0, onclick: () => finish('start') }, 'Start now');
+    const queueBtn = h('button', { type: 'button', onclick: () => finish('queue') }, 'Queue');
+    const discardBtn = h('button', { type: 'button', onclick: () => finish('discard') }, 'Discard');
+    const waits = after.value;
+    const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Launch plan for ${ids.join(', ')}`, tabindex: '-1' },
+      h('h2', null, `${ids.join(', ')} added · review the launch plan`),
+      NT.plans.map((x) => [h('div', { class: x.ok ? 'h' : 'h bad' }, x.ok ? `callboard plan ${x.id}` : `callboard plan ${x.id} failed`), h('pre', { class: 'body' }, x.text)]),
+      said,
+      h('div', { class: 'buttons' }, startBtn, queueBtn, discardBtn),
+      h('div', { class: 'help-line' },
+        `Start now launches the sessions (callboard start). If memory is short, ${ids.length === 1 ? 'the task waits' : 'each waits'} as [waiting: memory] and starts by itself once memory is available. `,
+        `Queue leaves ${ids.length === 1 ? 'it' : 'them'} planned${waits ? `, waiting for ${waits}: attention lists ${ids.length === 1 ? 'it' : 'them'} as [ready] once ${waits} closes or merges` : ''}; start ${ids.length === 1 ? 'it' : 'one'} later with :start ${ids[0]}. `,
+        `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
+        failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
+    NT.step = { startBtn, queueBtn, discardBtn, said };
+    showDialog({ kind: 'plan', el, keep: () => {}, ids, close: () => finish('queue') });
+    el.focus();
+  }
+
+  async function finish(how) {
+    const st = NT.step;
+    if (NT.busy) return;
+    if (how === 'queue') {
+      DLG = null;
+      $('dialog').hidden = true;
+      $('dialog').replaceChildren();
+      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ''}. Start ${NT.ids.length === 1 ? 'it' : 'one'} when you choose: :start ${NT.ids[0]}`, 'go');
+      render();
+      return;
+    }
+    NT.busy = true;
+    for (const b of [st.startBtn, st.queueBtn, st.discardBtn]) b.disabled = true;
+    const outs = [];
+    for (const id of NT.ids) {
+      const r = await runAction(how === 'start' ? 'start' : 'task', how === 'start' ? [id] : ['discard', id]);
+      outs.push(r ? r.output || r.error || '' : 'no reply from the console');
+      if (!r || !r.ok) {
+        NT.busy = false;
+        st.said.textContent = outs.join('\n');
+        for (const b of [st.startBtn, st.queueBtn, st.discardBtn]) b.disabled = false;
+        return;
+      }
+    }
+    NT.busy = false;
+    DLG = null;
+    $('dialog').hidden = true;
+    $('dialog').replaceChildren();
+    say(how === 'start' ? `started ${NT.ids.join(', ')}` : `discarded ${NT.ids.join(', ')}`, 'go');
+    S.out = outs.join('\n');
+    render();
+  }
+
+  for (const x of [ini, newClient, tpl, after]) x.addEventListener('change', () => { sync(); keep(); later(); });
+  swap.addEventListener('change', keep);
+  for (const x of [newId, newName, newGoal, base]) x.addEventListener('input', keep);
+  title.addEventListener('input', () => { keep(); if (!NT.branchEdited) later(); });
+  branch.addEventListener('input', () => { NT.branchEdited = branch.value.trim() !== ''; keep(); later(); });
+
+  const addBtn = h('button', { type: 'button', class: 'primary', onclick: submit }, 'Add and plan');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  const where = repos.length > 1 ? `${first.name} and ${repos.slice(1).map((r) => r.name).join(', ')}` : first.name;
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `New task in ${where}`, tabindex: '-1' },
+    h('h2', null, `New task in ${where}`),
+    h('div', { class: 'detail' }, repos.map((r) => r.path).join(' · ')),
+    field('initiative', ini, binds), newBox,
+    field('title', title),
+    field('branch', branch, branchNote),
+    field('base', base),
+    field('template', tpl, swapBox),
+    field('waits for', after),
+    each,
+    docsBox,
+    brief.el,
+    err,
+    h('div', { class: 'buttons' }, addBtn, cancel),
+    h('div', { class: 'help-line' },
+      'Add and plan adds the task (callboard task add) and shows its launch plan (callboard plan); nothing starts until you choose Start now. ',
+      'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief and t the title.'));
+  showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+    if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
+    if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
+    return false;
+  } });
+  sync();
+  checkBranch();
+  (ini.value ? title : ini).focus();
+}
+
+/** :new: the form for the repository in focus, or the repositories marked in search. */
+function newTaskHere() {
+  if (S.mode !== 'repos') return say(`n starts a new task from the repositories view (${viewKey('repos')}): focus a repository, then press n`, 'dim');
+  if (S.search) {
+    const marked = S.search.marked.map((p) => S.search.hits.find((x) => x.path === p)).filter(Boolean);
+    const p = focusedPane();
+    const hits = marked.length ? marked : p && p.hit ? [p.hit] : [];
+    if (!hits.length) return say('focus a result, or mark some with space, then press n', 'dim');
+    return openNewTask(hits);
+  }
+  const r = S.level === 0 ? (focusedPane() || {}).repo : repo(S.repo);
+  if (!r) return say('focus a repository, then press n', 'dim');
+  openNewTask([r]);
+}
+
+// ---------------------------------------------------------------- a queued task's brief and title
+
+/** :brief: edit a task's brief while no session has started; after that, the brief belongs to the exchange. */
+function openBrief(id) {
+  const t = task(id);
+  if (!t) return say(`no open task ${id}`, 'bad');
+  if (t.brief === null) return say(`${id} has started, so its brief belongs to the running exchange: tell the author what changed instead (Enter on ${id}, then i types into its session)`, 'hold');
+  const ed = Editor({ label: 'Brief', value: t.brief, original: t.brief, rows: 18, draft: BRIEF_KEY + id });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const save = h('button', { type: 'button', class: 'primary' }, 'Save');
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
+    h('h2', null, `${id} · edit the brief`), h('div', { class: 'v' }, t.title),
+    ed.el, err,
+    h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i edits, d shows your edits.`));
+  const d = { kind: 'brief', el, keep: () => {}, busy: false, keys: (e) => {
+    if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
+    if (e.key === 'd') { e.preventDefault(); ed.diff(); return true; }
+    return false;
+  } };
+  save.addEventListener('click', async () => {
+    if (d.busy) return;
+    if (!ed.value().trim()) { err.textContent = 'The brief is empty: a task needs one to start.'; return; }
+    if (!ed.changed()) { err.textContent = 'Nothing changed.'; return; }
+    d.busy = true;
+    const r = await runAction('task', ['brief', id, `--brief=${ed.value()}`]);
+    d.busy = false;
+    if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task brief failed' : 'callboard task brief failed'; return; }
+    ed.dropDraft();
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    render();
+  });
+  showDialog(d);
+  ed.focus();
+}
+
+/** :title: a one-sentence tagline of what the task does. It changes at any time: it is only shown. */
+function openTitle(id) {
+  const t = task(id);
+  if (!t) return say(`no open task ${id}`, 'bad');
+  const input = textInput({ 'aria-label': `Title of ${id}`, value: t.ownTitle, placeholder: 'one sentence: what the task does' });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'title', el: null, keep: () => {}, busy: false };
+  const save = async () => {
+    if (d.busy) return;
+    if (!input.value.trim()) { err.textContent = 'Write the title: one sentence on what the task does.'; return; }
+    d.busy = true;
+    const r = await runAction('task', ['title', id, input.value.trim()]);
+    d.busy = false;
+    if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task title failed' : 'callboard task title failed'; return; }
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    render();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the title of ${id}`, tabindex: '-1' },
+    h('h2', null, `${id} · edit the title`), input, err,
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, 'Enter or Save sets it (callboard task title). A title is a one-sentence tagline of what the task does; the workstream panes show it.'));
+  showDialog(d);
+  input.focus();
 }
 
 // ---------------------------------------------------------------- the conversation after an answer
@@ -1857,41 +2449,56 @@ function focusKey(k) {
   if (i >= 0) S.focus = i;
 }
 
-/** Shows quiet workstreams as their own panes. */
+/**
+ * The two lists that fold their quiet entries: workstreams, and repositories.
+ * Each names its entries, where the opened ones are kept, and its panes' keys.
+ */
+const FOLDS = {
+  streams: { noun: 'workstream', busy: 'has an open task or an item that needs you', list: () => B.streams, id: (s) => s.id, opened: () => P.open, set: (v) => { P.open = v; }, pane: 'stream:', foldPane: 'fold:quiet', entry: (p) => p.stream },
+  repos: { noun: 'repository', busy: 'has an open task or a running session', list: () => B.repos, id: (r) => r.key, opened: () => P.openRepos, set: (v) => { P.openRepos = v; }, pane: 'repo:', foldPane: 'fold:repos', entry: (p) => p.repo },
+};
+const foldsHere = () => FOLDS[S.mode === 'repos' ? 'repos' : 'streams'];
+
+/** Shows quiet workstreams, or quiet repositories in the repositories view, as their own panes. */
 function unfold(ids) {
-  const add = ids.filter((id) => !P.open.includes(id));
+  const F = foldsHere();
+  const add = ids.filter((id) => !F.opened().includes(id));
   if (!add.length) return say(ids.length === 1 ? `${ids[0]} is not folded` : 'nothing is folded', 'dim');
-  P.open.push(...add);
+  F.opened().push(...add);
   savePrefs();
-  focusKey(`stream:${add[0]}`);
+  focusKey(`${F.pane}${add[0]}`);
   say(`${add.join(', ')} shown as ${add.length === 1 ? 'a pane' : 'panes'}; zc folds ${add.length === 1 ? 'it' : 'one'} again`);
 }
 
-/** Folds quiet workstreams into the pane at the end. Only a quiet one folds. */
+/** Folds quiet entries into the pane at the end. Only a quiet one folds. */
 function fold(ids) {
-  const quiet = ids.filter((id) => { const st = stream(id); return st && st.quiet; });
+  const F = foldsHere();
+  const quiet = ids.filter((id) => { const x = F.list().find((y) => F.id(y) === id); return x && x.quiet; });
   const busy = ids.filter((id) => !quiet.includes(id));
-  P.open = P.open.filter((id) => !quiet.includes(id));
+  F.set(F.opened().filter((id) => !quiet.includes(id)));
   savePrefs();
-  if (quiet.length) focusKey('fold:quiet');
-  if (busy.length === 1 && !quiet.length) return say(`${busy[0]} has an open task or an item that needs you, so it stays open`, 'dim');
-  say(quiet.length ? `folded ${quiet.join(', ')}; zo shows ${quiet.length === 1 ? 'it' : 'them'} again` : 'no quiet workstream to fold', quiet.length ? '' : 'dim');
+  if (quiet.length) focusKey(F.foldPane);
+  if (busy.length === 1 && !quiet.length) return say(`${busy[0]} ${F.busy}, so it stays open`, 'dim');
+  say(quiet.length ? `folded ${quiet.join(', ')}; zo shows ${quiet.length === 1 ? 'it' : 'them'} again` : `no quiet ${F.noun} to fold`, quiet.length ? '' : 'dim');
 }
 
-/** zo, zc, za, zR, zM, :fold, and :unfold. what: open, close, or toggle; all: every quiet workstream; name: one. */
+/** zo, zc, za, zR, zM, :fold, and :unfold. what: open, close, or toggle; all: every quiet entry; name: one. */
 function foldCmd(what, all, name) {
   if (!B) return;
-  if (S.mode !== 'streams' || S.level !== 0) return say('folds are in the list of workstreams: :ws shows it', 'dim');
-  const quiet = B.streams.filter((s) => s.quiet).map((s) => s.id);
+  if ((S.mode !== 'streams' && S.mode !== 'repos') || S.level !== 0 || S.search) return say(`folds are in the lists of workstreams and repositories: ${viewKey('streams')} or ${viewKey('repos')} shows one`, 'dim');
+  const F = foldsHere();
+  const quiet = F.list().filter((x) => x.quiet).map(F.id);
   if (all) return what === 'open' ? unfold(quiet) : fold(quiet);
   if (name) {
-    if (!stream(name)) return say(`E94: no workstream named "${name}"`, 'bad');
-    return what === 'open' || (what === 'toggle' && folded(stream(name))) ? unfold([name]) : fold([name]);
+    const x = F.list().find((y) => F.id(y) === name);
+    if (!x) return say(`E94: no ${F.noun} named "${name}"`, 'bad');
+    return what === 'open' || (what === 'toggle' && x.quiet && !F.opened().includes(name)) ? unfold([name]) : fold([name]);
   }
   const p = focusedPane();
   if (!p) return;
-  if (p.fold) return what === 'close' ? say('already folded: zo shows them', 'dim') : unfold(p.fold.map((s) => s.id));
-  if (p.stream) return what === 'open' ? say(`${p.stream.id} is not folded`, 'dim') : fold([p.stream.id]);
+  if (p.fold) return what === 'close' ? say('already folded: zo shows them', 'dim') : unfold(p.fold.map(F.id));
+  const x = F.entry(p);
+  if (x) return what === 'open' ? say(`${F.id(x)} is not folded`, 'dim') : fold([F.id(x)]);
 }
 
 /** :layout [auto|columns|rows|grid]. */
@@ -1917,7 +2524,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close'];
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -1971,7 +2578,10 @@ function names(head) {
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
   if (head === 'layout') return LAYOUT_RULES;
-  if (head === 'fold' || head === 'unfold') return ['all', ...B.streams.filter((s) => s.quiet).map((s) => s.id)];
+  if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
+  if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
+  if (head === 'title') return B.tasks.map((t) => t.id);
+  if (head === 'start') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
 }
 
@@ -2018,6 +2628,30 @@ function runCommand(line) {
       S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; return;
     case 'repos': case 'r':
       S.mode = 'repos'; S.level = 0; S.focus = 0; S.only = false; return;
+    case 'new':
+      return newTaskHere();
+    case 'rescan':
+      if (S.mode !== 'repos') return say(`:rescan looks again under your roots for the repository search: ${viewKey('repos')}, then /`, 'dim');
+      if (!S.search) openSearch();
+      return fetchSearch(true);
+    case 'brief': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return openBrief(t);
+    }
+    case 'title': {
+      const named = args[0] && task(args[0]) ? args[0] : null;
+      const t = named || focusedTask();
+      if (!t) return need('task');
+      const text = (named ? rest.slice(named.length) : rest).trim();
+      return text ? runAction('task', ['title', t, text]) : openTitle(t);
+    }
+    case 'start': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      S.confirm = { text: `Start ${t}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
+      return;
+    }
     case 'delegated': case 'del':
       openDelegated();
       return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
@@ -2085,7 +2719,7 @@ function runCommand(line) {
     case 'take': {
       const i = focusedItem();
       const ref = args[0] || (S.mode === 'delegated' && i && i.takeRef) || null;
-      if (!ref) return say('E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (:5)', 'bad');
+      if (!ref) return say(`E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (${viewKey('delegated')})`, 'bad');
       return runAction('take', [ref]);
     }
     case 'release': {
@@ -2164,7 +2798,7 @@ function key(k) {
     S.pending = null;
     const f = FOLD_KEYS[k];
     if (f) foldCmd(f[0], f[1], null);
-    else if (k !== 'Escape') say(`z${k} is not a console key: zo zc za zR zM fold workstreams`, 'bad');
+    else if (k !== 'Escape') say(`z${k} is not a console key: zo zc za zR zM fold workstreams and repositories`, 'bad');
     else say('');
     render();
     return;
@@ -2177,7 +2811,12 @@ function key(k) {
     if (note) note.focus();
     return;
   }
-  if (k === 'Escape') { $('help').hidden = true; say(''); }
+  const inSearch = S.mode === 'repos' && S.level === 0 && S.search;
+  if (k === 'Escape' && inSearch && $('help').hidden) closeSearch('search closed');
+  else if (k === 'Escape') { $('help').hidden = true; say(''); }
+  else if (k === '/' && S.mode === 'repos' && S.level === 0) openSearch();
+  else if (k === ' ' && inSearch) toggleMark();
+  else if (k === 'n') newTaskHere();
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
@@ -2197,7 +2836,7 @@ function key(k) {
   else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {
     S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + 1) % VIEWS.length].mode;
-    S.level = 0; S.focus = 0; S.only = false; say('');
+    S.level = 0; S.focus = 0; S.only = false; S.search = null; S.searching = false; say('');
   } else if (k === 'a') {
     const f = ps[S.focus];
     if (f && f.act) f.act(); else say('nothing to act on here');
@@ -2217,7 +2856,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); t.blur(); }
     return;
   }
-  if (t && t.id === 'cmdline') return;
+  if (t && (t.id === 'cmdline' || t.id === 'searchline')) return;
   if (S.confirm) {
     e.preventDefault();
     const c = S.confirm;
@@ -2226,7 +2865,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoai1-9]$/.test(e.key)) e.preventDefault();
+  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   key(e.key);
 });
@@ -2242,9 +2881,14 @@ $('panes').addEventListener('click', (e) => {
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
-for (const t of document.querySelectorAll('.tab')) {
-  t.addEventListener('click', () => { S.mode = t.dataset.mode; S.level = 0; S.focus = 0; S.only = false; say(''); render(); });
-}
+/** The tabs, one per view in the order of VIEWS, before the crumbs. */
+const TABS = VIEWS.map((v) => h('button', { class: 'tab', role: 'tab', data: { mode: v.mode },
+  onclick: () => { S.mode = v.mode; S.level = 0; S.focus = 0; S.only = false; S.search = null; S.searching = false; say(''); render(); } }, v.label));
+for (const t of TABS) $('tabs').insertBefore(t, $('crumbs'));
+// The help names each view by its number on the tabs.
+for (const el of document.querySelectorAll('.vk')) el.textContent = viewKey(el.dataset.view);
+$('help-cycle').textContent = VIEWS.map((v) => v.label).join(' → ');
+$('help-jump').textContent = `:1 to :${VIEWS.length}`;
 
 // ---------------------------------------------------------------- live data
 
@@ -2388,12 +3032,13 @@ function applyBoard(board) {
   setConn('live');
   // A quiet workstream you opened folds again once it is busy and then quiet again.
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
-  if (open.length !== P.open.length) { P.open = open; savePrefs(); }
+  const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });
+  if (open.length !== P.open.length || openRepos.length !== P.openRepos.length) { P.open = open; P.openRepos = openRepos; savePrefs(); }
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The open task's predictions may have changed: a new one, or a mark made elsewhere.
   if (S.mode === 'shadow' && S.level === 1) loadShadow(true);
   // The question in the dialog was answered somewhere else, or its task closed.
-  if (DLG && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+  if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
   renderTabs();
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();
