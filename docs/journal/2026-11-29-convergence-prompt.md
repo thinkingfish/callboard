@@ -62,8 +62,8 @@ once callboard.24 lands), and `ask --kind pr-body` (callboard.26).
 Run (by the author, in this worktree): `npm run check` passed on the
 first submission (87 unit, 69 end-to-end tests), again after review
 round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s),
-after round 3, and after the rebase onto #16 (88 unit, 79 end-to-end
-tests, and the leftover check, in 201 s). The new end-to-end tests, with the fake
+after round 3, after the rebase onto #16 (88 unit, 79 end-to-end
+tests, and the leftover check, in 201 s), and after the rebase onto #17. The new end-to-end tests, with the fake
 harness and a fake `gh` (`test/fake-gh.ts`):
 
 - `test/e2e-followup.test.ts`: a task converges; the author closes the
@@ -178,13 +178,40 @@ covers each; `test/e2e-followup.test.ts` checks that an agent's own
 `attention` and `pref show`, scoped to its client by #16, show the
 `[private-name]` item and never the name.
 
+**Rebase onto #17 (the decision dialog)**, after review converged at
+round 6 on `6db0f42`. Conflicts in `src/db.ts`, `src/engine.ts`,
+`test/fake-agent.ts`, and `docs/journal/README.md` kept both sides. #17
+added `ask --kind pr-body --file`, with Callboard's copy of the body and
+the console's approve dialog, and put PR-body steps in the author's
+briefing and its answer prompt. The two halves are now one flow, each
+instruction in one place:
+
+- The convergence prompt asks with `--kind pr-body --file`. The text
+  match that recognized the question before #17 is gone, so a PR-body
+  question is the one `kind` says.
+- The briefing only says that the steps to an open PR arrive as prompts
+  after convergence; its own copy of the asking steps is gone.
+- `answerPrompt` hands a `pr-body` answer to `prBodyAnswerPrompt`, which
+  keeps #17's rules (the copy the answer names is the one to use,
+  exactly; any other answer is a comment) and adds the steps: check that
+  copy with `private-check`, push, `gh pr create --body-file <copy>`,
+  `callboard pr --url`, and the PR number in the journal.
+- #17's "grep for the name of any client" became a sentence beside
+  `private-check`, so the rule holds before the developer lists any
+  names.
+
+`test/e2e-followup.test.ts` now checks that the asked question has kind
+`pr-body` and a stored copy, and that the answer opens the PR with that
+copy.
+
 ## Outcome
 
 Shipped on branch `convergence-prompt`. A converged pair task's author
 is told each next step through the handoff path, once per converged
-round: close the journal entry, ask for PR-body approval, and after the
-developer's one answer push, open the PR, record it with `callboard pr`,
-and name it in the journal; a later convergence pushes to the open PR.
+round: close the journal entry, ask for PR-body approval with
+`--kind pr-body`, and after the developer's one answer (from the console's
+dialog or `callboard answer`) push, open the PR with the approved copy,
+record it with `callboard pr`, and name it in the journal; a later convergence pushes to the open PR.
 The watcher polls each recorded PR with `gh`: a merge tells the author to
 stop and raises `[merged]`; failing checks prompt a fix once per head; a
 conflict after another merge prompts a rebase reviewed with
