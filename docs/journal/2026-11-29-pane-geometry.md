@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -192,11 +192,32 @@ developer set).
 
 ## Outcome
 
-Open: implemented on branch `pane-geometry`, rebased onto `main` at `ca98dc6` (#18), with the
-zoom-out fix in `bde08b3` and review round 1's fix in `298f3b7`; in review. `npm run check` on
-`298f3b7`: 134 unit and 77 end-to-end tests, all pass (measured 2026-11-29). One earlier full
-run, on `bde08b3`, had one failure, `database is locked` in `e2e-converged.test.ts`'s notify
-test, which this change does not touch; that file passed twice alone and the next full run passed.
+Shipped on branch `pane-geometry`, which merges it, rebased onto `main` at
+`ca98dc6` (#18). Agent review converged at round 4 on `bde77f7`. Rounds
+1 and 2 raised one finding, the same P2 both times: capping the grid's
+width shrank every track alike, so a 205-column session beside its
+thread on 4K came out 162.5 wide. It was fixed in `298f3b7`. The
+developer's zoom-out bug in the attention view was fixed in `bde08b3`,
+and round 2 found nothing more in it.
+
+Every decision criterion holds:
+
+- In headless Chromium on a laptop (1440×900), three panes sit side by
+  side at 60.5 characters each and six form a 3×2 grid. Thirteen form a
+  scrolling 2×7 grid at 89.8 characters, none under 60. One pane on 4K
+  is 120 wide, or 488.3 with `:layout columns`.
+- `src/core/layout.ts` is pure. Its unit tests cover the laptop, 4K, and
+  phone sizes for 1, 2, 3, 4, 6, 9, and 13 panes.
+- Page tests cover `:layout` and `=` changing the grid. They also cover
+  folding (a quiet initiative folded, `zo`, a new task unfolding it, the
+  fold counted as one pane) and the banner on a refused stream.
+- An end-to-end test covers a restart keeping the token.
+- `npm run check` passes on `298f3b7`, with no new dependency: 134 unit
+  and 77 end-to-end tests (measured 2026-11-29).
+
+One full run on `bde08b3` failed once, with `database is locked` in
+`e2e-converged.test.ts`'s notify test, which this change does not touch.
+That file passed twice alone, and the next full run passed.
 
 ## Derived Documents
 
