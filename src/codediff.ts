@@ -71,8 +71,9 @@ const shellWord = (s: string) => (/^[\w./~:@+-]+$/.test(s) ? s : `'${s.replace(/
  * The diff of `commit` against its merge base with `base` in `repo`. The
  * base is the local branch or origin's, whichever the commit joined last.
  * When the commit or the base is not there, says so in `missing`.
+ * patchBytes: the most of the patch read (tests set it low).
  */
-export async function codeDiff(repo: string, base: string, commit: string): Promise<CodeDiff> {
+export async function codeDiff(repo: string, base: string, commit: string, o: { patchBytes?: number } = {}): Promise<CodeDiff> {
   if (!existsSync(repo)) return { missing: `The repository ${repo} is not there, so the change cannot be shown.` };
   if (!(await git(repo, ['cat-file', '-e', `${commit}^{commit}`])).ok) {
     return { missing: `Commit ${short(commit)} is not in ${repo}, so its change cannot be shown. Its branch may have been deleted.` };
@@ -88,7 +89,7 @@ export async function codeDiff(repo: string, base: string, commit: string): Prom
   const range = [mergeBase, commit];
   const stat = await git(repo, ['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--no-textconv', ...range, '--']);
   if (!stat.ok) return { missing: `git diff failed in ${repo}, so the change cannot be shown.` };
-  const patch = await gitCapped(repo, ['diff', '-M', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', ...range, '--'], PATCH_BYTES);
+  const patch = await gitCapped(repo, ['diff', '-M', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', ...range, '--'], o.patchBytes ?? PATCH_BYTES);
   if (!patch.ok) return { missing: `git diff failed in ${repo}, so the change cannot be shown.` };
   const { files, cut } = diffFiles(parseNumstat(stat.out), patch.out, patch.complete);
   return {

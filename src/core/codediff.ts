@@ -152,11 +152,17 @@ export function blockPath(block: string[]): string | null {
  * in the patch, the old file deleted and the new one added, and is shown as
  * those two. A file past the patch's end, or past the limits, shows fewer
  * lines or none.
+ *
+ * A patch cut short ends inside a block, which is dropped. When that block
+ * is the second half of a type change whose first half survived, the file
+ * still shows as two, the second marked cut. When the block's first line
+ * did not survive whole, which file it began cannot be told, so the file
+ * of the last whole block is marked cut too. Either way the diff is cut.
  */
 export function diffFiles(stats: Numstat[], patch: string, patchComplete: boolean, limits: DiffLimits = DIFF_LIMITS): { files: DiffFile[]; cut: boolean } {
   const blocks = splitPatch(patch);
   // A patch cut mid-way may end in a partial line, so its last block is not whole.
-  if (!patchComplete) blocks.pop();
+  const partial = patchComplete ? undefined : blocks.pop();
   const byPath = new Map<string, string[][]>();
   for (const b of blocks) {
     const p = blockPath(b);
@@ -165,18 +171,25 @@ export function diffFiles(stats: Numstat[], patch: string, patchComplete: boolea
     if (list) list.push(b);
     else byPath.set(p, [b]);
   }
+  // What the cut block leaves unknown about the file of the last whole block: its second half, or whether it is whole.
+  const last = blocks.at(-1);
+  const lastPath = last ? blockPath(last) : null;
+  // A block's first line is whole when a second line follows it; two blocks of one file share that line.
+  const partialHead = partial && partial.length > 1 ? partial[0] : null;
+  const secondHalfCut = partial !== undefined && last !== undefined && partialHead === last[0] ? lastPath : null;
+  const maybeCut = partial !== undefined && partialHead === null ? lastPath : null;
   let left = limits.total;
-  let cut = false;
-  const file = (s: Numstat, block: string[] | null, added: number | null, removed: number | null): DiffFile => {
+  let cut = partial !== undefined;
+  const file = (s: Numstat, block: string[] | null, added: number | null, removed: number | null, missing?: DiffFile['status']): DiffFile => {
     const at = block ? block.findIndex((l) => l.startsWith('@@')) : -1;
     const header = block ? (at < 0 ? block : block.slice(0, at)) : [];
     const hunks = block && at >= 0 ? block.slice(at) : [];
-    const status = header.some((l) => l.startsWith('new file mode')) ? 'added'
+    const status = missing ?? (header.some((l) => l.startsWith('new file mode')) ? 'added'
       : header.some((l) => l.startsWith('deleted file mode')) ? 'deleted'
-      : s.from !== null ? 'renamed' : 'modified';
+      : s.from !== null ? 'renamed' : 'modified');
     // A file with no lines (binary, or a mode change) has nothing to cut.
     const lines = !block || (hunks.length && left <= 0) ? null : hunks.slice(0, Math.min(left, limits.perFile));
-    const short = !block || (lines?.length ?? 0) < hunks.length;
+    const short = !block || (lines?.length ?? 0) < hunks.length || (s.path === maybeCut && block === last);
     left -= lines?.length ?? 0;
     if (short) cut = true;
     return { path: s.path, from: s.from, status, added, removed, binary: s.added === null, generated: isGenerated(s.path), header, lines, cut: short };
@@ -184,10 +197,10 @@ export function diffFiles(stats: Numstat[], patch: string, patchComplete: boolea
   const files: DiffFile[] = [];
   for (const s of stats) {
     const own = byPath.get(s.path) ?? [];
-    if (own.length === 2) {
-      // A type change: numstat's counts are the old file's lines removed and the new one's added.
+    if (own.length === 2 || (own.length === 1 && s.path === secondHalfCut)) {
+      // A type change: numstat's counts are the old file's lines removed and the new one's added; git prints the deletion first.
       files.push(file(s, own[0]!, s.added === null ? null : 0, s.removed));
-      files.push(file(s, own[1]!, s.added, s.removed === null ? null : 0));
+      files.push(file(s, own[1] ?? null, s.added, s.removed === null ? null : 0, own[1] ? undefined : 'added'));
     } else files.push(file(s, own[0] ?? null, s.added, s.removed));
   }
   return { files, cut };

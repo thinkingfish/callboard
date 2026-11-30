@@ -47,7 +47,7 @@ questions, which the endpoint would serve but the dialog does not offer.
 
 ## Evidence
 
-- `test/codediff.test.ts` (7 tests, no tmux): the latest converged
+- `test/codediff.test.ts` (9 tests, no tmux): the latest converged
   commit; `--numstat -z` with binary files and renames; a patch split
   into files with header, hunk lines, and status (modified, added
   binary, deleted); cutting off per file, in all, and where git's
@@ -56,7 +56,10 @@ questions, which the endpoint would serve but the dialog does not offer.
   changes; and, against a real repository, a file replaced by a
   symlink shown as its deletion and its addition while the renamed,
   binary, mode-changed, tab-named, and modified files after it keep
-  their own lines.
+  their own lines; a type change cut inside its addition, inside the
+  addition's first line, and before it; and, against a real repository
+  with a lowered byte cap, a symlink replaced by a large file, alone and
+  before another file, with the addition marked cut.
 - `test/e2e-console.test.ts`, one new test against a real repository
   and console process: an `ask --kind pr-body` on a converged task
   records the converged commit, and plain or unconverged questions
@@ -125,9 +128,16 @@ questions, which the endpoint would serve but the dialog does not offer.
   from the hunks, and cuts off
   past 1,500 lines of one file or 4,000 in all. The patch read stops
   at 4 MiB; the block in progress then is dropped rather than shown
-  partly. Each cut file carries a note naming `git -C <repo> diff <base>
-  <commit> -- <path>`, and the whole view names the command without a
-  path.
+  partly. Review round 3 found that dropping it could hide a cut: when
+  the dropped block was the second half of a type change, the first
+  half alone looked like the whole change, and nothing was marked cut.
+  The dropped block's first line, when whole, now names its file: if
+  it repeats the last whole block's line, that file shows both halves,
+  the second cut with no lines. When even that line was cut, the file
+  of the last whole block is marked cut. A patch cut short always
+  marks the whole view cut. Each cut file carries a note naming
+  `git -C <repo> diff <base> <commit> -- <path>`, and the whole view
+  names the command without a path.
 - **The views.** `Editor` (`src/console.html`) now holds a list of
   views — edit, an optional Markdown preview (`MD.render` on the text
   as it is), any views the dialog adds, and edits against the original

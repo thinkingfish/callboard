@@ -127,3 +127,57 @@ test('with real git: a file that became a symlink keeps both halves, and the fil
   ]);
   assert.ok(d.files[1]!.header.includes('new file mode 120000'), 'the symlink half');
 });
+
+test('a patch cut inside the second half of a type change shows that half as cut, and a cut first line marks the file before it', () => {
+  const TYPE = [
+    'diff --git a/a b/a', 'deleted file mode 120000', 'index 1..0', '--- a/a', '+++ /dev/null', '@@ -1 +0,0 @@', '-target', '\\ No newline at end of file',
+    'diff --git a/a b/a', 'new file mode 100644', 'index 0..2', '--- /dev/null', '+++ b/a', '@@ -0,0 +1,3 @@', '+1', '+2', '+3', '',
+  ].join('\n');
+  const stats = [{ path: 'a', from: null, added: 3, removed: 1 }];
+  const whole = diffFiles(stats, TYPE, true);
+  assert.deepEqual(whole.files.map((f) => [f.status, f.added, f.removed, f.cut]), [['deleted', 0, 1, false], ['added', 3, 0, false]]);
+  assert.equal(whole.cut, false);
+  // Cut inside the addition: the deletion shows, the addition is marked cut with no lines.
+  let r = diffFiles(stats, TYPE.slice(0, TYPE.indexOf('+2')), false);
+  assert.equal(r.cut, true);
+  assert.deepEqual(r.files.map((f) => [f.status, f.added, f.removed, f.lines?.length ?? null, f.cut]), [['deleted', 0, 1, 3, false], ['added', 3, 0, null, true]]);
+  // Cut at the end of the addition's first line: which file it began is unknown, so the last whole block's file is marked cut.
+  r = diffFiles(stats, TYPE.slice(0, TYPE.lastIndexOf('diff --git') + 'diff --git a/a b/a'.length), false);
+  assert.equal(r.cut, true);
+  assert.deepEqual(r.files.map((f) => [f.status, f.lines?.length ?? null, f.cut]), [['deleted', 3, true]]);
+  // Cut before "diff --git" is whole: the fragment ends the deletion's block, which is dropped as partial.
+  r = diffFiles(stats, TYPE.slice(0, TYPE.lastIndexOf('diff --git') + 8), false);
+  assert.equal(r.cut, true);
+  assert.deepEqual(r.files.map((f) => [f.lines, f.cut]), [[null, true]]);
+  // Cut inside another file's block: the type change before it is whole.
+  const more = [{ ...stats[0]! }, { path: 'z', from: null, added: 1, removed: 1 }];
+  r = diffFiles(more, `${TYPE}diff --git a/z b/z\nindex 3..4 100644\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n-z`, false);
+  assert.deepEqual(r.files.map((f) => [f.path, f.status, f.cut]), [['a', 'deleted', false], ['a', 'added', false], ['z', 'modified', true]]);
+});
+
+test('with real git: a symlink that became a large file, cut off by the byte cap, says the addition is cut, alone or before another file', async (t) => {
+  for (const after of [false, true]) {
+    const repo = tempDir(t);
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.invalid');
+    git('config', 'user.name', 'T');
+    writeFileSync(join(repo, 'target'), 't\n');
+    writeFileSync(join(repo, 'z'), 'z\n');
+    symlinkSync('target', join(repo, 'a'));
+    git('add', '.');
+    git('commit', '-qm', 'init');
+    git('checkout', '-q', '-b', 'feat');
+    rmSync(join(repo, 'a'));
+    writeFileSync(join(repo, 'a'), 'line\n'.repeat(5000));
+    if (after) writeFileSync(join(repo, 'z'), 'z changed\n');
+    git('add', '-A');
+    git('commit', '-qm', 'change');
+    const d = await codeDiff(repo, 'main', git('rev-parse', 'HEAD'), { patchBytes: 4096 });
+    if (d.missing !== null) throw new Error(d.missing);
+    assert.equal(d.cut, true, `cut, with z changed: ${after}`);
+    const expect: unknown[] = [['a', 'deleted', 0, 1, false], ['a', 'added', 5000, 0, true]];
+    if (after) expect.push(['z', 'modified', 1, 1, true]);
+    assert.deepEqual(d.files.map((f) => [f.path, f.status, f.added, f.removed, f.cut]), expect, `with z changed: ${after}`);
+  }
+});
