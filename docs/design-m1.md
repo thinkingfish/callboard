@@ -899,7 +899,9 @@ this order:
    sure nothing names a client the work is for, and ask with the decision
    dialog's question kind:
    `callboard ask --task T --kind pr-body --file <path> "PR body for <branch> is ready for your approval. …"`.
-   Then stop and wait. Under `push.policy ask`, the question also says
+   For a docs task, the prompt also says that the PR body states what
+   the docs were checked against, in one line (`Checked against
+   <repo>@<rev>`). Then stop and wait. Under `push.policy ask`, the question also says
    that approving it approves pushing after each converged review of the
    PR, so the PR-number commit needs no second question.
 

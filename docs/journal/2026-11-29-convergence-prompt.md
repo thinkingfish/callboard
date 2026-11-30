@@ -63,7 +63,9 @@ Run (by the author, in this worktree): `npm run check` passed on the
 first submission (87 unit, 69 end-to-end tests), again after review
 round 1 (88 unit, 70 end-to-end tests, and the leftover check, in 187 s),
 after round 3, after the rebase onto #16 (88 unit, 79 end-to-end
-tests, and the leftover check, in 201 s), and after the rebase onto #17. The new end-to-end tests, with the fake
+tests, and the leftover check, in 201 s), after the rebase onto #17 (108 unit, 80 end-to-end tests, and
+the leftover check, in 210 s), and after the rebase onto #18 (122 unit, 82 end-to-end tests, and the
+leftover check, in 228 s). The new end-to-end tests, with the fake
 harness and a fake `gh` (`test/fake-gh.ts`):
 
 - `test/e2e-followup.test.ts`: a task converges; the author closes the
@@ -203,6 +205,15 @@ instruction in one place:
 `test/e2e-followup.test.ts` now checks that the asked question has kind
 `pr-body` and a stored copy, and that the answer opens the PR with that
 copy.
+
+**Rebase onto #18 (docs tasks, stage 1).** Conflicts in imports, the
+stored-data lists of both design docs, `test/prefs.test.ts`'s key list,
+`test/e2e-lanes.test.ts`, and the journal index kept both sides. #18 put a
+docs task's "Checked against" line in the author's briefing. A docs
+task's author also gets the convergence prompt, and that prompt is
+where the PR body is drafted, so the line moved there, with the same
+words. #18's tests now check the prompt (`test/docs.test.ts`) and, after
+convergence, the author's transcript (`test/e2e-docs.test.ts`).
 
 ## Outcome
 
