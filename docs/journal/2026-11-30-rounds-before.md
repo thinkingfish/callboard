@@ -139,8 +139,10 @@ session on 2026-11-30:
   The 52 seeds that hit the known issue now run to a close. The stalled
   seeds and stuck sessions are the sim-engine entry's deferred items (a
   lost `Stop` hook, a crash mid-turn), not this change.
-- **`npm run check`**: typecheck clean; unit files 246 passed, 0 todo;
-  end-to-end 100 passed, 0 failed (265 s); nothing left behind.
+- **`npm run check`** at `504e68c`: typecheck clean; unit files 246
+  passed, 0 todo; end-to-end 100 passed, 0 failed (265 s); nothing left
+  behind. At `ced18a7`, after review round 1: unit files 246 passed;
+  end-to-end 101 passed, 0 failed (255 s); nothing left behind.
 
 ## Deferred or Reopen Items
 
