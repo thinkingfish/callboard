@@ -422,7 +422,10 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
   sse.close();
 });
 
-test('a watcher and console started before the tmux-server setting changes follow it to the new server', async (t) => {
+// Needs a server of the test's own to move to; on the shared default server there is none.
+const shared = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' && 'runs only on a tmux server of its own';
+
+test('a watcher and console started before the tmux-server setting changes follow it to the new server', { skip: shared }, async (t) => {
   const e = setup(t);
   // Without the variable, Callboard here takes its server from the setting
   // alone, as it does outside tests. The setting names the test's own server
