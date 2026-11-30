@@ -217,7 +217,7 @@ convergence, the author's transcript (`test/e2e-docs.test.ts`).
 
 ## Outcome
 
-Shipped on branch `convergence-prompt`. A converged pair task's author
+Shipped on branch `convergence-prompt` (PR #19). A converged pair task's author
 is told each next step through the handoff path, once per converged
 round: close the journal entry, ask for PR-body approval with
 `--kind pr-body`, and after the developer's one answer (from the console's
