@@ -1,5 +1,6 @@
 ---
 status: shipped
+prs: [21]
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -181,7 +182,7 @@ CPU and disk use the test sets.
 
 ## Outcome
 
-Shipped on branch `adaptive-test-slots`, which merges this entry. Test
+Shipped on branch `adaptive-test-slots` (#21), which merges this entry. Test
 runs no longer wait for one fixed slot: a run starts when projected CPU,
 disk, and memory use fit under their ceilings, with what a run adds
 learned from earlier runs. Review converged in round 3 (codex-reviewer,
