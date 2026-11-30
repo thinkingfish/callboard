@@ -191,7 +191,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
-      <tr><td>- Backspace</td><td>Zoom out one level.</td></tr>
+      <tr><td>- Backspace</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
@@ -1389,7 +1389,25 @@ function startConvo(item, at, did) {
   convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
-  say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up.`, 'go');
+  say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
+}
+
+/**
+ * - and Backspace in the attention view: show every pane again after o; or
+ * close the conversation in focus and focus the item that follows it, or
+ * the last one.
+ */
+function attentionOut() {
+  if (S.only) { S.only = false; return say('every pane shown again'); }
+  const p = focusedPane();
+  if (!p || !p.convo) return say('nothing to zoom out of: attention has one level, and this pane is not a conversation', 'dim');
+  const c = p.convo;
+  convos.splice(convos.indexOf(c), 1);
+  // Until the next board, the question you answered is still an item, in the conversation's place: skip it.
+  const ps = panesNow();
+  const at = ps[S.focus] && ps[S.focus].key === `att:${c.key}` ? S.focus + 1 : S.focus;
+  S.focus = Math.max(0, Math.min(at, ps.length - 1));
+  say(`closed the conversation with ${c.participant} (Q${c.qid}); back to the list`);
 }
 
 /** Drops a conversation once you leave the attention view, its task closes, or the task moves to another stage. */
@@ -1408,14 +1426,14 @@ function pruneConvos() {
 function convoPane(c) {
   const t = task(c.task);
   const s = t ? t.sessions.find((x) => x.id === c.participant) : null;
-  const intro = (agent) => h('div', { class: 'go' }, `You ${c.did} (Q${c.qid}). ${agent}'s session is below: watch it act on your answer, and type here to follow up (i or a).`);
+  const intro = (agent) => h('div', { class: 'go' }, `You ${c.did} (Q${c.qid}). ${agent}'s session is below: watch it act on your answer, and type here to follow up (i or a). - goes back to the list.`);
   if (!s) {
     return { key: `convo:Q${c.qid}`, kind: 'item', title: `Q${c.qid} answered`, tag: c.task, convo: c, body: () => [intro('The asker'), h('div', { class: 'dim' }, `${c.participant} is not a session of ${c.task} any more.`)], act: () => say('no session to type into', 'dim') };
   }
   const p = sessionPane(t, s, 'the release button that appears here, or :release');
   return {
     ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c,
-    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you leave the attention view or the task moves to another stage.')],
+    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you close it with - (Esc first if you are typing), leave the attention view, or the task moves to another stage.')],
     act: () => {
       const input = document.querySelector('.pane.focus input[data-say]');
       if (input) input.focus();
@@ -1725,7 +1743,7 @@ function key(k) {
     if (f && f.enter) { f.enter(); S.only = false; say(''); }
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
   } else if (k === '-' || k === 'Backspace') {
-    if (S.mode === 'attention') say('attention has one level');
+    if (S.mode === 'attention') attentionOut();
     else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
   } else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {

@@ -781,3 +781,55 @@ test('a refused event stream puts a banner across the top and dims the board; re
   again.fire('board', { data: JSON.stringify(BOARD) });
   assert.equal(banner.hidden, true);
 });
+
+test('after you answer, - returns from the conversation to the list, first turning off o', async () => {
+  const p = withQuestions();
+  p.run(LAPTOP);
+  const keys = () => p.panes().map((e) => e.dataset['key']);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(p.panes()[1]!.dataset['key'], 'convo:Q7');
+  // The conversation spans its row; the other items stay in the grid, and k and j reach them.
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(L.cells.map((c) => c !== null))'))), [true, true, true]);
+  p.run("key('k');");
+  assert.equal(p.run('S.focus'), 0);
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 1);
+  assert.match(p.panes()[1]!.text, /- goes back to the list/);
+
+  // With o on, - first shows every pane again; the conversation stays.
+  p.run("key('o');");
+  assert.deepEqual(keys(), ['convo:Q7']);
+  p.run("key('-');");
+  assert.equal(p.run('S.only'), false);
+  assert.deepEqual(keys(), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  // Then - closes it. The board has not caught up yet, so Q7 is still an item there: focus goes to the one after it.
+  p.run("key('-');");
+  assert.deepEqual(keys(), ['att:converged:demo.2:3', 'att:decision:Q7', 'att:decision:Q8']);
+  assert.equal(p.run('S.focus'), 2);
+  assert.match(String(p.run('S.msg')), /closed the conversation with demo\.1\.author \(Q7\); back to the list/);
+  // On a pane that is no conversation, there is nothing to zoom out of.
+  p.run("key('-');");
+  assert.match(String(p.run('S.msg')), /^nothing to zoom out of/);
+
+  // Once the board has the answer, the item that follows takes the conversation's place, and focus.
+  const q = withQuestions();
+  q.run("key('a');");
+  button(q, 'Approve')!.fire('click');
+  await settle();
+  q.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]] })});`);
+  q.run("key('Backspace');");
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(q.run('S.focus'), 1);
+  // A conversation last in the list leaves focus on the last item.
+  q.run("S.focus = 1; key('a');");
+  type(areas(q)[0]!, 'per request');
+  button(q, 'Send answer')!.fire('click');
+  await settle();
+  q.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: [QBOARD.attention[0]] })});`);
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'convo:Q8']);
+  q.run("key('-');");
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3']);
+  assert.equal(q.run('S.focus'), 0);
+});

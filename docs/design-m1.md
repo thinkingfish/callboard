@@ -1188,8 +1188,15 @@ empty file, and one over 64 KiB.
   box, as in the workstreams view, and `a` focuses the input. It keeps
   the question's place after the item resolves. Typing there holds the
   session as typing anywhere does, and the pane says how to release it.
-  The pane stays until the developer leaves the attention view or the
+  The pane stays until the developer closes it with `-` or Backspace
+  (Esc first, from the input box), leaves the attention view, or the
   task's stage changes from what it was once the answer was recorded.
+  Closing it focuses the item that followed it, or the last one. In the
+  attention view, which has one level, `-` first turns off `o`; on any
+  other pane it says there is nothing to zoom out of. In the grid the
+  conversation is a session pane: it asks for its terminal's width and
+  may take a row of its own, and the other items stay in the grid below
+  it, reached with `j` and `k` or by scrolling.
 - *The author's side.* The author's briefing says how to ask for the
   approval and what an answer means. The answer prompt for a PR-body
   question names Callboard's copy of the body the developer answered

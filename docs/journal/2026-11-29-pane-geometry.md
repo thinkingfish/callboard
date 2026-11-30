@@ -19,6 +19,14 @@ its event stream was refused with the old token.
 
 Mode: single-PR. The entry opens and closes in the implementation PR.
 
+After the first submission the developer reported a bug for this task:
+zooming out after answering a question in the attention view did not
+work. In the attention view `-` and Backspace only said "attention has one
+level", and the conversation pane #17 puts in a question's place after an
+answer went away only when the developer left the view or the task's
+stage changed, so nothing led back to the list, and `-` did not even turn
+off `o`.
+
 ## Decision Criteria
 
 From the task brief, written before the work (kept outside the repository;
@@ -81,6 +89,15 @@ developer set).
   new task and an attention item each unfolding a workstream); the banner
   on a refused stream (token check returns 403), the board dimmed, a retry
   that clears it on open, and the reconnecting text when the stream drops.
+- `test/console-page.test.ts`, for the zoom-out bug: after an answer the
+  conversation spans its row with both other items still placed, and `k`
+  and `j` move between them; with `o` on, `-` turns it off and keeps the
+  conversation; `-` then closes it and focuses the item after the
+  answered question, which stays an item until the next board; `-` on an
+  item says there is nothing to zoom out of; once the board has the
+  answer, Backspace closes the conversation and focuses the item that took
+  its place; a conversation last in the list leaves focus on the last
+  item.
 - `test/board.test.ts`, one new test: an initiative whose only task is
   closed is `quiet`, with `closed` 1 and `last` the close time; one with
   an open task is not; a new task makes the quiet one busy and its last
@@ -147,6 +164,12 @@ developer set).
   key (`*` for all). A start reuses both; when the remembered port is
   taken it takes any free one. The state is written after the server
   listens, through a temporary file and a rename, with mode 0600.
+- **Zooming out of attention.** `-` and Backspace there turn off `o`
+  first; otherwise, on a conversation pane, they drop the conversation and
+  focus the item that follows it, or the last one. Until the next board
+  the answered question is still an item in the conversation's place, so
+  focus skips it. On any other pane they say there is nothing to zoom out
+  of. Esc in the conversation's input box still only leaves the box.
 - **Banner.** An `EventSource` that loses the server retries by itself;
   the page shows the banner while it does. A refused stream closes it, so
   the page asks `/api/board` for the status: 403 means the token changed
