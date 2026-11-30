@@ -102,3 +102,32 @@ test('a started task missing its reviewer still holds', () => {
   assert.equal(boardTask('cb.17').state, 'you');
   assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on Yao \(missing-role\): revision HEAD is submitted but no reviewer is assigned/);
 });
+
+test('with the branch gone, the newest recorded revision decides whether the task merged', () => {
+  const round1 = (taskId: string, commit: string) =>
+    run(db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, seen_at) VALUES (?, 1, 'fake-author', 'author', NULL, ?, 'h1', ?)", taskId, commit, now());
+  const submit = (taskId: string, commit: string) =>
+    run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES (?, 'HEAD', ?, '[]', 1, ?)", taskId, commit, now());
+  const commitOn = (from: string, msg: string) => {
+    git('checkout', '-q', '--detach', from);
+    git('commit', '-q', '--allow-empty', '-m', msg);
+    const sha = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'main');
+    return sha;
+  };
+  // Round 1 at A; the amended B, submitted after it, is what merged. A never did.
+  task('cb.20', 'amended');
+  const a = commitOn('main', 'first try');
+  const b = commitOn('main', 'amended');
+  round1('cb.20', a);
+  submit('cb.20', b);
+  git('merge', '-q', '--ff-only', b);
+  assert.equal(mergedInto(db, q.task(db, 'cb.20')!), 'merged into main', 'the later submission, not the earlier round');
+
+  // The other way round: round 1 at a merged commit, and a newer submission that is not merged.
+  task('cb.21', 'resubmitted');
+  const c = commitOn('main', 'not merged');
+  round1('cb.21', b);
+  submit('cb.21', c);
+  assert.equal(mergedInto(db, q.task(db, 'cb.21')!), null, 'the newer submission is not in main');
+});

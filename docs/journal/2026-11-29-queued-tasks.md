@@ -91,6 +91,16 @@ small: the dependency logic lives in a new module, `src/queue.ts`.
   5dae53a, run the same way in a temporary worktree, failed it too, with
   two other end-to-end tests, so it is load-sensitive and predates this
   change; this change does not touch delivery.
+- **Review round 1** (codex-reviewer, findings): with the branch deleted, the
+  merge check always took the last round's commit, even when a later
+  submission had replaced it. Fixed: the newest of the last round and the
+  latest submission, ordered by `rounds_before`. `with the branch gone, the
+  newest recorded revision decides whether the task merged`
+  (`test/queue.test.ts`) covers both directions; it fails against 350006c
+  and passes with the fix (measured by the author). `npm run check` after
+  the fix: 130 of 131, with the same load-sensitive exchange test failing;
+  it and the two others the reviewer saw fail under load passed in a
+  sequential run (`--test-concurrency=1`).
 
 ## Design and Implementation
 
@@ -106,8 +116,9 @@ small: the dependency logic lives in a new module, `src/queue.ts`.
   asks the developer to judge a non-turn.
 - `src/queue.ts` holds the dependencies (`task_after` table), the done check,
   the status lines (`Stage`, and a new `Start` line), and the `[ready]` item.
-  A task waited for is done when it is closed, or when its branch tip (or its
-  last round's or submission's commit) is an ancestor of the local base or
+  A task waited for is done when it is closed, or when its branch tip (or,
+  with the branch gone, the commit of its newest round or submission, ordered
+  by the submission's `rounds_before`) is an ancestor of the local base or
   `origin/<base>`, and only if it has work recorded. Callboard does not
   fetch, and a squash merge counts only once the task is closed.
 - The console's `TaskState` drops `unplanned` and gains `queued`. A `[ready]`

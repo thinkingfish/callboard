@@ -281,8 +281,8 @@ showed "the author is working" with no session running.
   auto-start preference can come later.
 - **Done.** A task waited for is done when it is closed (any outcome), or
   when its work is merged into its base as the repository's refs show it:
-  the branch tip (or, with the branch gone, its last round's or
-  submission's commit) is an ancestor of the local base branch or of
+  the branch tip (or, with the branch gone, the commit of its newest
+  round or submission, whichever came later) is an ancestor of the local base branch or of
   `origin/<base>`. So a merge counts once it is pulled or fetched;
   Callboard does not fetch. Only a task with work recorded (a submission,
   a round, or a report) can have merged, since an empty branch is in its

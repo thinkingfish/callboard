@@ -49,11 +49,14 @@ function gitOut(cwd: string, args: string[]): string | null {
  * task is closed.
  */
 export function mergedInto(db: DB, t: TaskRow): string | null {
-  const round = one<{ commit_sha: string }>(db, 'SELECT commit_sha FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id)?.commit_sha;
-  const sub = q.latestSubmission(db, t.id)?.commit_sha;
+  const round = one<{ n: number; commit_sha: string }>(db, 'SELECT n, commit_sha FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
+  const sub = q.latestSubmission(db, t.id);
   const report = !!q.currentReport(db, t.id);
   if (!round && !sub && !report) return null;
-  const tip = gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]) ?? round ?? sub;
+  // With the branch gone, the newest recorded revision stands for it: a
+  // submission made after round n has rounds_before >= n.
+  const recorded = sub && (!round || sub.rounds_before >= round.n) ? sub.commit_sha : round?.commit_sha;
+  const tip = gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]) ?? recorded;
   if (!tip) return null;
   for (const ref of [`refs/heads/${t.base}`, `refs/remotes/origin/${t.base}`]) {
     if (!gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])) continue;
