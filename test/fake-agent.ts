@@ -114,9 +114,17 @@ type Action =
 
 const events = join(profile, 'events', `${role}-${sessionId}.log`);
 mkdirSync(dirname(events), { recursive: true });
-/** Appends a progress marker for the test to wait on. */
+/**
+ * Appends a progress marker for the test to wait on. Never throws: once the
+ * test's directory is gone, the agent must live on to end its own session
+ * (below), not die on a marker and leave a dead pane.
+ */
 function mark(event: string, detail = ''): void {
-  appendFileSync(events, `${Date.now()}\t${event}\t${detail.replace(/[\t\n]+/g, ' ')}\n`);
+  try {
+    appendFileSync(events, `${Date.now()}\t${event}\t${detail.replace(/[\t\n]+/g, ' ')}\n`);
+  } catch {
+    /* the profile is gone */
+  }
 }
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];

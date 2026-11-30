@@ -119,6 +119,18 @@ anything (that is `callboard.31`).
   `uncertain` although the agent's markers showed it received and acted on
   it. It is likely also the cause of the "every handoff acted on" failure
   of `e2e-exchange` in the baseline runs below.
+- **A marker never ends the agent.** A marker written after the test
+  removed the profile threw, Node exited on the unhandled rejection, and
+  the pane stayed dead (Callboard keeps dead panes) instead of the agent
+  ending its own session; `e2e-resources` ("a fake agent whose test
+  directory is gone …") waited for that in the first full run. `mark`
+  now swallows the error.
+- **Processes a test started stop first.** `e.stopFirst(fn)` runs before
+  the cleanup kills the server and removes the directory. The console
+  tests killed their console and watcher processes only in a file-level
+  `after`, which runs after each test's cleanup, so a watcher pass could
+  recreate the removed home; the leftover check caught one such
+  directory. It now lists what a left directory holds.
 - **Other test fixes.** `e2e-converged` allowed a `tick` 5 s and a
   background notify child 5 s; under load node's start-up alone can take
   that. The tick bound is now 20 s (still under the 30 s command it must
