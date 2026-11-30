@@ -169,7 +169,7 @@ task. The change stays in command dispatch, because callboard.16
 
 ## Outcome
 
-Shipped on branch `agent-lanes`: the lane table and gate in `src/cli.ts`
+Shipped on branch `agent-lanes` (PR #16): the lane table and gate in `src/cli.ts`
 (reads scoped to the session's client by default, signals only for its
 own task, developer actions refused), the own-task check and refusal
 records at ingest, and the repeated-refusal item in attention. Agent
