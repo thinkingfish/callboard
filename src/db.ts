@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS launches (
   harness_session TEXT,
   cause           TEXT,
   prefs           TEXT,            -- the Developer preferences section its briefing carried
+  temp_dir        TEXT,            -- the harness's own temp files for this session, removed by close
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
   resolved_at     TEXT
@@ -306,6 +307,31 @@ CREATE TABLE IF NOT EXISTS prefs (
   PRIMARY KEY (layer, scope, key)
 );
 
+-- A launch held because the machine is short of memory (or at the session
+-- limit). The participant keeps its status; the watcher starts the oldest
+-- waiting launch once the thresholds are met, and start --force starts it
+-- at once. Closing the task drops the row.
+CREATE TABLE IF NOT EXISTS launch_waits (
+  participant_id TEXT PRIMARY KEY REFERENCES participants(id),
+  since          TEXT NOT NULL,
+  via            TEXT NOT NULL,     -- start | retry | derive
+  reason         TEXT NOT NULL,     -- why it waits, as of checked_at
+  checked_at     TEXT NOT NULL
+);
+
+-- What the watcher's sweep found that Callboard does not track: tmux
+-- sessions named like Callboard's that this database never launched, and
+-- large temp directories. Replaced on every sweep; listed as [cleanup].
+CREATE TABLE IF NOT EXISTS cleanup_findings (
+  key      TEXT PRIMARY KEY,
+  kind     TEXT NOT NULL,           -- session | temp | tests
+  subject  TEXT NOT NULL,           -- session name or path
+  size     INTEGER,                 -- bytes: resident memory of a session, disk use of a path
+  detail   TEXT NOT NULL,
+  client   TEXT,                    -- the client it belongs to, when Callboard knows; NULL otherwise
+  found_at TEXT NOT NULL
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -356,6 +382,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'acks', 'via', 'TEXT');
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
+  addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
   // Reports from before outcomes existed are done.

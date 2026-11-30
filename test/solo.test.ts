@@ -2,8 +2,6 @@
 // briefing, and the migration of pushed [done] keys to [converged].
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { predict, predictionKey, type Assigned } from '../src/core/predict.ts';
@@ -12,6 +10,7 @@ import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb } from '../src/db.ts';
 import { getTemplate, listTemplates, saveTemplate, shapeOf } from '../src/launch.ts';
 import { all } from '../src/store.ts';
+import { tempDir } from './helpers.ts';
 
 const worker: Assigned = { participantId: 't.worker', agentName: 'claude-worker', profile: '/p/claude', harness: 'claude' };
 const base = { solo: true, worker, report: null, rounds: [], author: null, reviewer: null, submission: null, openQuestions: [] };
@@ -93,8 +92,8 @@ test('the worker briefing names the signals, the developer preferences, the repo
   assert.doesNotMatch(text, /review-note|review-exchange/);
 });
 
-test('pushed [done] keys become [converged] keys, so nothing is pushed twice', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'cb-migrate-')), 'callboard.db');
+test('pushed [done] keys become [converged] keys, so nothing is pushed twice', (t) => {
+  const path = join(tempDir(t), 'callboard.db');
   openDb(path).close();
   const raw = new DatabaseSync(path);
   raw.prepare("INSERT INTO notified (key, kind, task_id, at, how) VALUES ('done:demo.1:3', 'done', 'demo.1', 't', 'pushed'), ('decision:Q1', 'decision', 'demo.1', 't', 'pushed')").run();

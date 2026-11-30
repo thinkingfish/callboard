@@ -1,14 +1,12 @@
 // Derived tasks: work that moves to another repo goes to a new task with new
 // sessions, started by Callboard only inside the initiative's scope.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 function mkRepo(e: Env, name: string, remote: string): string {
   const r = join(e.dir, name);
@@ -26,9 +24,8 @@ function mkRepo(e: Env, name: string, remote: string): string {
 
 interface D { id: number; status: string; reason: string | null; task_id: string | null }
 
-test('a handoff to an in-scope repo starts a new task; outside the scope it waits for approval', () => {
-  const e = setup();
-  envs.push(e);
+test('a handoff to an in-scope repo starts a new task; outside the scope it waits for approval', (t) => {
+  const e = setup(t);
   e.git('remote', 'add', 'origin', 'git@github.com:Acme/main.git');
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });

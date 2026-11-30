@@ -1,22 +1,19 @@
 // A submitted revision is resolved in the sender's checkout, and a commit that
 // cannot be the work under review is refused.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface S { revision: string; commit_sha: string; warning: string | null }
 const subs = (e: Env) => rows<S>(e, 'SELECT revision, commit_sha, warning FROM submissions ORDER BY id').map((r) => ({ ...r }));
 const rejected = (e: Env) => rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
 
-test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', () => {
-  const e = setup();
-  envs.push(e);
+test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: [{
       match: 'You are the author',
@@ -48,9 +45,8 @@ test('HEAD submitted from the author worktree is that worktree\'s commit; its ba
   assert.match(e.cb('attention'), /\[signal-rejected\][\s\S]*is the base of feat\/demo; did you mean the branch tip/);
 });
 
-test('a submission is refused outside the task repository and for a commit already on the base', () => {
-  const e = setup();
-  envs.push(e);
+test('a submission is refused outside the task repository and for a commit already on the base', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -85,9 +81,8 @@ test('a submission is refused outside the task repository and for a commit alrea
   assert.equal(subs(e).length, 0);
 });
 
-test('a commit off the task branch is accepted and listed in attention until the next submission', () => {
-  const e = setup();
-  envs.push(e);
+test('a commit off the task branch is accepted and listed in attention until the next submission', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -109,9 +104,8 @@ test('a commit off the task branch is accepted and listed in attention until the
   assert.doesNotMatch(e.cb('attention'), /submission-warning/);
 });
 
-test('a branch already merged into its base can still be submitted, with a note', () => {
-  const e = setup();
-  envs.push(e);
+test('a branch already merged into its base can still be submitted, with a note', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);

@@ -4,21 +4,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, run, one, type ParticipantRow } from '../src/store.ts';
 import { releaseHold, tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
+import { tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 
 /** A delivery-on task whose Codex reviewer is confirmed, with no turn ended yet. */
-function world(): { c: Ctx; sent: string[] } {
-  const home = mkdtempSync(join(tmpdir(), 'cb-typed-home-'));
+function world(tc: Cleanup): { c: Ctx; sent: string[] } {
+  const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
+  // The pass's sweep reads the temp directory: this test's own.
+  process.env['TMPDIR'] = home;
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const db: DB = openDb(join(home, 'callboard.db'));
@@ -42,6 +44,7 @@ function world(): { c: Ctx; sent: string[] } {
       return { accepted: true, detail: 'pasted and submitted' };
     },
     attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
+    sessions: () => new Map(),
   } as unknown as TmuxAdapter;
   return { c: { db, adapter, out: () => {} }, sent };
 }
@@ -60,8 +63,8 @@ function hold(c: Ctx) {
   return one<{ typed_at: string | null; typed_hook: string | null }>(c.db, "SELECT typed_at, typed_hook FROM participants WHERE id = 'demo.1.reviewer'")!;
 }
 
-test('a turn that ends with a Callboard prompt is delivered to in the same pass', () => {
-  const { c, sent } = world();
+test('a turn that ends with a Callboard prompt is delivered to in the same pass', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   assert.equal(handoff(c).status, 'pending', 'no turn has ended, so the state is unknown');
   notify(['[callboard launch L1]\nYou are the reviewer ...']);
@@ -71,8 +74,8 @@ test('a turn that ends with a Callboard prompt is delivered to in the same pass'
   assert.equal(hold(c).typed_at, null);
 });
 
-test('a turn that ends with a typed prompt is held in the pass that would have delivered', () => {
-  const { c, sent } = world();
+test('a turn that ends with a typed prompt is held in the pass that would have delivered', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   notify(['what does the retry budget cover?']);
   tick(c);
@@ -91,8 +94,8 @@ test('a turn that ends with a typed prompt is held in the pass that would have d
   assert.equal(handoff(c).status, 'pending');
 });
 
-test('a turn whose input mixes a Callboard prompt with a typed one is held', () => {
-  const { c, sent } = world();
+test('a turn whose input mixes a Callboard prompt with a typed one is held', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   notify(['[callboard launch L1]\nYou are the reviewer ...', 'Wait, explain the retry budget first.']);
   tick(c);
@@ -100,8 +103,8 @@ test('a turn whose input mixes a Callboard prompt with a typed one is held', () 
   assert.ok(hold(c).typed_at);
 });
 
-test('a turn whose inputs all carry Callboard nonces, or that has no input, does not hold', () => {
-  const { c, sent } = world();
+test('a turn whose inputs all carry Callboard nonces, or that has no input, does not hold', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   notify([]);
   tick(c);
@@ -118,8 +121,8 @@ test('a turn whose inputs all carry Callboard nonces, or that has no input, does
 
 const TASK_NOTE = '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed (exit code 0)</summary>\n</task-notification>';
 
-test('a harness-internal input message does not hold; typed text beside it does', () => {
-  const { c, sent } = world();
+test('a harness-internal input message does not hold; typed text beside it does', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   notify([TASK_NOTE]);
   tick(c);
@@ -129,14 +132,14 @@ test('a harness-internal input message does not hold; typed text beside it does'
   assert.deepEqual(ev.map((p) => p.internal), [true]);
   assert.ok(ev.every((p) => !JSON.stringify(p).includes('npm test')), 'the prompt text is not stored');
 
-  const w = world();
+  const w = world(t);
   tick(w.c);
   notify([TASK_NOTE, 'Also, what does the retry budget cover?']);
   tick(w.c);
   assert.ok(hold(w.c).typed_at, 'the typed message holds even beside an internal one');
   assert.equal(w.sent.length, 0);
 
-  const x = world();
+  const x = world(t);
   tick(x.c);
   notify([`${TASK_NOTE}\nAlso, what does the retry budget cover?`]);
   tick(x.c);
@@ -144,15 +147,15 @@ test('a harness-internal input message does not hold; typed text beside it does'
   assert.equal(x.sent.length, 0);
 });
 
-test('a prompt from another Codex thread does not hold', () => {
-  const { c } = world();
+test('a prompt from another Codex thread does not hold', (t) => {
+  const { c } = world(t);
   notify(['title this conversation'], 'thread-hidden');
   tick(c);
   assert.equal(hold(c).typed_at, null);
 });
 
-test('release lets the next pass deliver; a prompt typed before the release never holds', () => {
-  const { c, sent } = world();
+test('release lets the next pass deliver; a prompt typed before the release never holds', (t) => {
+  const { c, sent } = world(t);
   tick(c);
   notify(['what does the retry budget cover?']);
   tick(c);
@@ -164,7 +167,7 @@ test('release lets the next pass deliver; a prompt typed before the release neve
   assert.equal(handoff(c).status, 'sent');
 
   // Typed, then released before any pass ingested the prompt.
-  const w = world();
+  const w = world(t);
   tick(w.c);
   notify(['one more question']);
   assert.equal(releaseHold(w.c.db, one<ParticipantRow>(w.c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!), null);

@@ -1,15 +1,13 @@
 // Solo tasks with the fake harness: one worker, no review, no bridge. It
 // signals done with a report, or asks the developer first, and is closed.
 // A worker that could not do the chore reports a no-go.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
@@ -45,9 +43,8 @@ function soloTask(e: Env, prof: string, notify?: string): { task: string; repo: 
   return { task: 'ops.1', repo };
 }
 
-test('template list shows pair and solo with their roles; template set takes one shape', () => {
-  const e = setup();
-  envs.push(e);
+test('template list shows pair and solo with their roles; template set takes one shape', (t) => {
+  const e = setup(t);
   const list = e.cb('template', 'list');
   assert.match(list, /^pair\s+pair\s+author claude, reviewer codex\s+\(built in\)$/m);
   assert.match(list, /^solo\s+solo\s+worker claude\s+\(built in\)$/m);
@@ -59,9 +56,8 @@ test('template list shows pair and solo with their roles; template set takes one
   assert.match(e.cbRaw({}, 'template', 'set', 'solo', '--author', 'fake', '--reviewer', 'fake').out, /solo is built in as a solo template/);
 });
 
-test('a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it', () => {
-  const e = setup();
-  envs.push(e);
+test('a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it', (t) => {
+  const e = setup(t);
   const log = join(e.dir, 'notified.log');
   const notify = join(e.dir, 'notify.sh');
   writeFileSync(notify, `#!/bin/sh\nprintf '%s\\t%s\\n' "$CALLBOARD_NOTIFY_KIND" "$CALLBOARD_NOTIFY_TEXT" >> '${log}'\n`, { mode: 0o755 });
@@ -113,9 +109,8 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
-test('a solo worker asks, gets the answer, then finishes; ack clears the item', () => {
-  const e = setup();
-  envs.push(e);
+test('a solo worker asks, gets the answer, then finishes; ack clears the item', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     worker: [
       { match: 'You are the worker', do: [{ ask: 'Install into ~/.local/bin over the running binary?' }] },
@@ -144,9 +139,8 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
 });
 
-test('a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go', () => {
-  const e = setup();
-  envs.push(e);
+test('a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go', (t) => {
+  const e = setup(t);
   const log = join(e.dir, 'notified.log');
   const notify = join(e.dir, 'notify.sh');
   writeFileSync(notify, `#!/bin/sh\nprintf '%s\\t%s\\n' "$CALLBOARD_NOTIFY_KIND" "$CALLBOARD_NOTIFY_TEXT" >> '${log}'\n`, { mode: 0o755 });
@@ -181,9 +175,8 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
-test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', () => {
-  const e = setup();
-  envs.push(e);
+test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme');
   const pair = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'chore/x', '--title', 'Chore');
@@ -234,9 +227,8 @@ test('done is refused unless the task\'s worker sends a report; submit is refuse
   assert.match(e.cbRaw({}, 'close', solo).out, /refused: demo\.2 has not finished; to close it anyway: callboard close demo\.2 --abandon/);
 });
 
-test('a worker never launches into a path that is not its own worktree; a retry reuses its own', () => {
-  const e = setup();
-  envs.push(e);
+test('a worker never launches into a path that is not its own worktree; a retry reuses its own', (t) => {
+  const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
   const add = (branch: string) => e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', branch);

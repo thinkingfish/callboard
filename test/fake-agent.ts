@@ -5,6 +5,13 @@
 //
 // Environment:
 //   FAKE_PROFILE   profile directory (required; must exist)
+//   TMPDIR         where it keeps per-session temp files, in Claude Code's
+//                  layout (fake-<uid>/<worktree slug>/<session id>), so tests
+//                  can see callboard close remove them
+//   FAKE_AGENT_MAX_S  seconds after which it ends its own tmux session
+//                  (default 600)
+// It also ends its own tmux session when its profile directory is removed,
+// so a test that dies before its cleanup leaves no fake agent running.
 // Per-role behaviour lives in the profile directory, so the launch command is
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
@@ -28,6 +35,7 @@
 // UserPromptSubmit with that text and matches no rule.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -227,6 +235,23 @@ process.stdin.on('data', (chunk: string) => {
     input += ch === '\r' ? '\n' : ch;
   }
 });
+
+// Temp files, as Claude Code keeps them per session.
+const temp = join(tmpdir(), `fake-${process.getuid?.() ?? 0}`, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), sessionId);
+mkdirSync(temp, { recursive: true });
+writeFileSync(join(temp, 'scratch.bin'), Buffer.alloc(64 * 1024));
+
+// Never outlive the test that started it: end the whole tmux session (a
+// dead pane would stay, as Callboard keeps one) when the test's directory
+// is gone or the time is up.
+const started = Date.now();
+const maxMs = Number(process.env['FAKE_AGENT_MAX_S'] ?? '600') * 1000;
+setInterval(() => {
+  if (existsSync(profile) && Date.now() - started < maxMs) return;
+  const pane = process.env['TMUX_PANE'];
+  if (pane) spawnSync('tmux', ['kill-session', '-t', pane]);
+  process.exit(0);
+}, 1000).unref();
 
 writeFileSync(transcript, '');
 hook('SessionStart');

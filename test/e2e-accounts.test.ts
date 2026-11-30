@@ -1,15 +1,12 @@
 // Walkthrough 8, simulated: three contexts, a removed session, a same-named impostor.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { AUTHOR_STD, rows, setup, type Env } from './helpers.ts';
+import { AUTHOR_STD, rows, setup } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
-test('contexts stay visible after a session disappears; a same-named session gets no client handoff', () => {
-  const e = setup();
-  envs.push(e);
+test('contexts stay visible after a session disappears; a same-named session gets no client handoff', (t) => {
+  const e = setup(t);
   const reviewerAsks = [{ match: 'Review request', do: [{ ask: 'Which retry budget does the client want?' }] }];
   const own = e.profile('own', { author: AUTHOR_STD, reviewer: reviewerAsks });
   const acme = e.profile('acme', { author: AUTHOR_STD, reviewer: reviewerAsks });

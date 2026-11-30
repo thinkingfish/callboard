@@ -2,7 +2,7 @@
 // values in effect for a task or a scope. Only the developer's CLI writes
 // them; no agent signal reads or changes this table.
 import { logEvent, now, tx, type DB } from './db.ts';
-import { layerLabel, prefKey, resolvePrefs, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
+import { layerLabel, ONLY_ON, prefKey, resolvePrefs, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
 import { all, q, run, type TaskRow } from './store.ts';
 
 export interface Scope {
@@ -24,6 +24,8 @@ export interface Chain {
 
 export function setPref(db: DB, s: Scope, key: string, raw: string): string {
   const value = prefKey(key).check(raw);
+  const only = ONLY_ON[key];
+  if (only && only.layer !== s.layer) throw new Error(`${key} is set only on a ${only.layer} layer: ${only.why}`);
   tx(db, () => {
     run(db, `INSERT INTO prefs (layer, scope, key, value, set_at) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(layer, scope, key) DO UPDATE SET value = excluded.value, set_at = excluded.set_at`,

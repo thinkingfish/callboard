@@ -1,13 +1,11 @@
 // Demo 4 (send interrupted before acknowledgment), walkthrough 17 restart case,
 // and the guards: signature mismatch, missing verdict, round cap, shadow mode.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface H { id: number; status: string; kind: string; hold_reason: string | null }
 
@@ -21,9 +19,8 @@ function transcriptCount(profile: string, needle: string): number {
   return n;
 }
 
-test('interrupted after a prompt is sent: restart finds the evidence and never resends', () => {
-  const e = setup();
-  envs.push(e);
+test('interrupted after a prompt is sent: restart finds the evidence and never resends', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -48,9 +45,8 @@ test('interrupted after a prompt is sent: restart finds the evidence and never r
   assert.equal(rows(e, "SELECT 1 FROM events WHERE detail LIKE 'H1 %' AND kind IN ('handoff-sent', 'handoff-reconciled')").length, 1);
 });
 
-test('no evidence after an interrupted send: shown as uncertain, not resent', () => {
-  const e = setup();
-  envs.push(e);
+test('no evidence after an interrupted send: shown as uncertain, not resent', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: [{ match: 'Review request', do: [{ sleep: 60000 }] }] });
   // The reviewer stand-in reports nothing and keeps no transcript of prompts.
   writeFileSync(join(prof, 'reviewer.drop'), 'UserPromptSubmit,transcript');
@@ -75,9 +71,8 @@ test('no evidence after an interrupted send: shown as uncertain, not resent', ()
   assert.doesNotMatch(e.cb('attention'), /handoff-uncertain/);
 });
 
-test('signature mismatch and missing verdict are held for the developer', () => {
-  const e = setup();
-  envs.push(e);
+test('signature mismatch and missing verdict are held for the developer', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [{ commit: { file: 'd.md', text: '1\n', message: 'd' } }, { submit: { inputs: [] } }] }], reviewer: [] });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -102,9 +97,8 @@ test('signature mismatch and missing verdict are held for the developer', () => 
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'findings'").length, 1, 'proceeds once the developer supplies the verdict');
 });
 
-test('fifth reviewer round without convergence stops and asks', () => {
-  const e = setup();
-  envs.push(e);
+test('fifth reviewer round without convergence stops and asks', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'a1', '--harness', 'claude', '--profile', prof);
@@ -118,9 +112,8 @@ test('fifth reviewer round without convergence stops and asks', () => {
   assert.match(e.cb('attention'), /\[hold-round-cap\][\s\S]*5 reviewer rounds without convergence \(cap 5\)/);
 });
 
-test('shadow mode predicts without delivering, and predictions can be marked', () => {
-  const e = setup();
-  envs.push(e);
+test('shadow mode predicts without delivering, and predictions can be marked', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', prof);
@@ -191,9 +184,8 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
   assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
 });
 
-test('a question names its own task: an asker from another task is rejected', () => {
-  const e = setup();
-  envs.push(e);
+test('a question names its own task: an asker from another task is rejected', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('client', 'set', 'bolt', '--fake', prof);
@@ -208,9 +200,8 @@ test('a question names its own task: an asker from another task is rejected', ()
   assert.ok(rejected.some((x) => /question for demo\.1 came from other\.1\.author, which is not a participant in that task/.test(x)), rejected.join('\n'));
 });
 
-test('a submission after an author round reaches the reviewer with the submitted commit', () => {
-  const e = setup();
-  envs.push(e);
+test('a submission after an author round reaches the reviewer with the submitted commit', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/same', '--title', 'Same commit');
@@ -258,9 +249,8 @@ test('a submission after an author round reaches the reviewer with the submitted
   assert.match(same[0]!.prompt, /Review request for task demo\.2/);
 });
 
-test('a turn with no new round for longer than idle-after is listed under idle turns', () => {
-  const e = setup();
-  envs.push(e);
+test('a turn with no new round for longer than idle-after is listed under idle turns', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -288,9 +278,8 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   assert.match(e.cb('config', 'show'), /idle-after 30 min/);
 });
 
-test('a converged round stamped with a newer submission than the one first handed asks for a catch-up', () => {
-  const e = setup();
-  envs.push(e);
+test('a converged round stamped with a newer submission than the one first handed asks for a catch-up', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -311,9 +300,8 @@ test('a converged round stamped with a newer submission than the one first hande
   assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git diff ${a} `));
 });
 
-test('in shadow mode, attention lists each due relay until it is relayed or the round is read', () => {
-  const e = setup();
-  envs.push(e);
+test('in shadow mode, attention lists each due relay until it is relayed or the round is read', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -345,9 +333,8 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   assert.match(e.cbRaw({}, 'shadow', 'relayed', task, 'round:2').out, /relay of round:2 to codex-reviewer|no agent turn/);
 });
 
-test('a relay acknowledgement covers only the turn it names, even between watcher passes', () => {
-  const e = setup();
-  envs.push(e);
+test('a relay acknowledgement covers only the turn it names, even between watcher passes', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
@@ -375,9 +362,8 @@ test('a relay acknowledgement covers only the turn it names, even between watche
   assert.match(e.cb('attention'), /\[relay\][\s\S]*codex-reviewer .*'s turn: author round 2 answers the review/);
 });
 
-test('a submission during a re-review does not hide the author round that started it', () => {
-  const e = setup();
-  envs.push(e);
+test('a submission during a re-review does not hide the author round that started it', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);

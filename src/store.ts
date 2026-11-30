@@ -94,9 +94,29 @@ export interface LaunchRow {
   harness_session: string | null;
   cause: string | null;
   prefs: string | null;
+  temp_dir: string | null;
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
+}
+
+export interface WaitRow {
+  participant_id: string;
+  since: string;
+  via: string;
+  reason: string;
+  checked_at: string;
+}
+
+export interface FindingRow {
+  key: string;
+  kind: 'session' | 'temp' | 'tests';
+  subject: string;
+  size: number | null;
+  detail: string;
+  /** The client it belongs to, when Callboard knows (a session temp directory it recorded); null otherwise. */
+  client: string | null;
+  found_at: string;
 }
 
 export interface HandoffRow {

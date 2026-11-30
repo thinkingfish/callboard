@@ -1,0 +1,684 @@
+// Callboard's view of the machine's memory: the launch gate and its
+// thresholds, what Callboard's own sessions and temp files use, the sweep for
+// what it does not track, the watcher's health, and the attention items and
+// report built from them. The figures come from src/resources.ts.
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { type DB, getSetting, now, setSetting, tx } from './db.ts';
+import { callboardHome } from './paths.ts';
+import { all, one, q, run, type FindingRow, type ParticipantRow, type TaskRow, type WaitRow } from './store.ts';
+import { prefsFor, prefsForTask } from './prefs.ts';
+import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
+import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
+import { taskSnapshot, type Ctx } from './engine.ts';
+import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
+
+// ---------------------------------------------------------------- thresholds
+
+export interface Thresholds {
+  minAvailable: number;
+  maxSessions: number | null;
+  maxPressure: number;
+}
+
+export function thresholds(eff: readonly Effective[]): Thresholds {
+  const max = valueOf(eff, 'resources.max-sessions');
+  return {
+    minAvailable: parseBytes('resources.min-available', valueOf(eff, 'resources.min-available') ?? '4GiB'),
+    maxSessions: max ? Number(max) : null,
+    maxPressure: Number((valueOf(eff, 'resources.max-pressure') ?? '20%').replace(/%$/, '')),
+  };
+}
+
+/** The thresholds set on the global layer: those that apply to the machine as a whole. */
+export function globalThresholds(db: DB): Thresholds {
+  return thresholds(prefsFor(db, {}));
+}
+
+export function cleanupSize(db: DB): number {
+  return parseBytes('resources.cleanup-size', valueOf(prefsFor(db, {}), 'resources.cleanup-size') ?? '500MiB');
+}
+
+export const fmt = (n: number | null) => (n === null ? 'unknown' : formatBytes(n));
+
+/** "1 test directory", "2 test directories". */
+export const dirs = (n: number, what = '') => `${n} ${what ? `${what} ` : ''}director${n === 1 ? 'y' : 'ies'}`;
+
+/** Participants whose session Callboard launched and has not seen end. */
+const LIVE_PARTS = "('launching', 'running', 'unconfirmed', 'ambiguous')";
+
+/** Callboard's live sessions, of one client or of all. */
+export function sessionCount(db: DB, client?: string | null): number {
+  return one<{ n: number }>(db, `SELECT COUNT(*) AS n FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE p.status IN ${LIVE_PARTS} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]))!.n;
+}
+
+export function clientOfTask(db: DB, task: TaskRow): string {
+  return q.initiative(db, task.initiative_id)!.client;
+}
+
+/** Memory the other clients have reserved (resources.reserve on their client layers), which a launch for this client must leave free. */
+export function reservedByOthers(db: DB, client: string): number {
+  return all<{ value: string }>(db, "SELECT value FROM prefs WHERE layer = 'client' AND key = 'resources.reserve' AND scope != ?", client)
+    .reduce((n, r) => n + parseBytes('resources.reserve', r.value), 0);
+}
+
+// ---------------------------------------------------------------- whose view
+
+/**
+ * Who a resource view is for. The developer sees every client unless they
+ * ask for one with --client. A command run from a session Callboard
+ * launched (CALLBOARD_PARTICIPANT set) is an agent's, and an agent works
+ * only in its own client's lane: it sees its own client in detail, and
+ * everything else as one figure.
+ */
+export interface View {
+  /**
+   * The one client shown in detail; null for the developer's full view.
+   * '' matches no client: a launched session whose participant this
+   * Callboard home does not know sees no client's detail.
+   */
+  client: string | null;
+}
+
+/** The client of the session Callboard launched that this process runs in: undefined outside one, '' when this home does not know it. */
+export function agentClient(db: DB): string | undefined {
+  const pid = process.env['CALLBOARD_PARTICIPANT'];
+  if (!pid) return undefined;
+  const p = q.participant(db, pid);
+  const task = p && q.task(db, p.task_id);
+  return task ? clientOfTask(db, task) : '';
+}
+
+/**
+ * The agent's own client comes first: a --client flag never widens or
+ * moves an agent's view. Outside a launched session, the developer's flag
+ * picks the client, and no flag means the full view.
+ */
+export function viewOf(db: DB, client?: string): View {
+  const agent = agentClient(db);
+  if (agent !== undefined) return { client: agent };
+  return { client: client ?? null };
+}
+
+/** How a scoped view names its client. */
+export function clientLabel(v: View): string {
+  return v.client === '' ? 'this session\'s client (unknown to this Callboard home)' : `client ${v.client}`;
+}
+
+export interface Gate {
+  ok: boolean;
+  /** Each threshold not met, as a clause the developer reads. */
+  reasons: string[];
+  /** Which threshold to raise for each reason, as a preference key. */
+  keys: string[];
+  mem: Memory;
+  t: Thresholds;
+  sessions: number;
+}
+
+/**
+ * Whether a launch for this task may start now. It decides on the machine's
+ * figures (available memory and pressure) and the limits of the task's own
+ * client: its session limit, and the memory other clients reserved, which
+ * it names only as "memory reserved for other work". An unknown figure
+ * never holds a launch.
+ */
+export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): Gate {
+  const t = thresholds(prefsForTask(db, task));
+  const client = clientOfTask(db, task);
+  const sessions = sessionCount(db, client);
+  const reserved = reservedByOthers(db, client);
+  const reasons: string[] = [];
+  const keys: string[] = [];
+  if (mem.available !== null && mem.available < t.minAvailable) {
+    reasons.push(`${fmt(mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available)`);
+    keys.push('resources.min-available');
+  } else if (mem.available !== null && reserved > 0 && mem.available < t.minAvailable + reserved) {
+    reasons.push(`${fmt(mem.available)} of memory is available, and a launch here must leave ${fmt(t.minAvailable + reserved)} free: the ${fmt(t.minAvailable)} threshold (resources.min-available) and memory reserved for other work`);
+    keys.push('resources.reserve');
+  }
+  if (mem.pressure !== null && mem.pressure > t.maxPressure) {
+    reasons.push(`memory pressure is ${mem.pressure}% (some avg10), above the ${t.maxPressure}% threshold (resources.max-pressure)`);
+    keys.push('resources.max-pressure');
+  }
+  if (t.maxSessions !== null && sessions >= t.maxSessions) {
+    reasons.push(`${sessions} ${sessions === 1 ? 'session' : 'sessions'} of client ${client} ${sessions === 1 ? 'is' : 'are'} running, the limit set by resources.max-sessions`);
+    keys.push('resources.max-sessions');
+  }
+  return { ok: reasons.length === 0, reasons, keys, mem, t, sessions };
+}
+
+// ---------------------------------------------------------------- waiting launches
+
+export function waitOf(db: DB, participantId: string): WaitRow | undefined {
+  return one<WaitRow>(db, 'SELECT * FROM launch_waits WHERE participant_id = ?', participantId);
+}
+
+/** Records (or refreshes) a held launch; the time it began waiting stays. */
+export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Gate): WaitRow {
+  const reason = g.reasons.join('; ');
+  run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`, p.id, now(), via, reason, now());
+  return waitOf(db, p.id)!;
+}
+
+export function dropWait(db: DB, participantId: string): void {
+  run(db, 'DELETE FROM launch_waits WHERE participant_id = ?', participantId);
+}
+
+/** The command that starts a waiting launch at once, whatever its thresholds say. */
+export function forceCommand(p: ParticipantRow): string {
+  return `callboard start ${p.task_id} --role ${p.role} --force`;
+}
+
+// ---------------------------------------------------------------- Callboard's consumers
+
+export interface SessionUse {
+  p: ParticipantRow;
+  task: TaskRow;
+  client: string;
+  /** Resident memory of the session's process tree, in bytes; null when unknown. */
+  rss: number | null;
+  /** closed, converged, finished, or no-go; null while the task is under way. */
+  ended: string | null;
+  idle: boolean;
+}
+
+export interface TaskUse {
+  task: TaskRow;
+  ended: string | null;
+  /** Every session of the task is idle, and the task has ended. */
+  done: boolean;
+  total: number;
+  uses: SessionUse[];
+}
+
+/** Callboard's live sessions with the memory each holds, for one client, or for all when client is null or omitted. */
+export function sessionUses(c: Ctx, client?: string | null): SessionUse[] {
+  const rows = all<ParticipantRow & { client: string }>(c.db,
+    `SELECT p.*, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+     WHERE p.status IN ${LIVE_PARTS} AND p.adapter_ref IS NOT NULL`).filter((r) => client == null || r.client === client);
+  if (!rows.length) return [];
+  const panes = c.adapter.sessions();
+  const table = processTable();
+  const endings = new Map<string, string | null>();
+  const endedOf = (t: TaskRow): string | null => {
+    if (endings.has(t.id)) return endings.get(t.id)!;
+    let e: string | null = null;
+    if (t.closed_at) e = 'closed';
+    else {
+      try {
+        const p = taskSnapshot(c, t).prediction;
+        e = p.next === 'converged' ? 'converged' : p.next === 'finished' ? (p.report.outcome === 'no-go' ? 'no-go' : 'finished') : null;
+      } catch {
+        e = null;
+      }
+    }
+    endings.set(t.id, e);
+    return e;
+  };
+  return rows.map(({ client: cl, ...p }) => {
+    const task = q.task(c.db, p.task_id)!;
+    const pid = panes.get(p.adapter_ref!)?.pid ?? null;
+    return { p, task, client: cl, rss: table && pid ? treeRss(table, pid) : null, ended: endedOf(task), idle: p.state === 'idle' || p.state === 'exited' };
+  });
+}
+
+/** By task, largest first, with ended tasks whose sessions are all idle ahead of the rest. */
+export function byTask(uses: SessionUse[]): TaskUse[] {
+  const m = new Map<string, TaskUse>();
+  for (const u of uses) {
+    const t = m.get(u.task.id) ?? { task: u.task, ended: u.ended, done: true, total: 0, uses: [] };
+    t.uses.push(u);
+    t.total += u.rss ?? 0;
+    m.set(u.task.id, t);
+  }
+  for (const t of m.values()) t.done = t.ended !== null && t.uses.every((u) => u.idle);
+  return [...m.values()].sort((a, b) => Number(b.done) - Number(a.done) || b.total - a.total);
+}
+
+/** "callboard.12 (converged; author idle, reviewer idle) 1.8 GiB". */
+export function taskUseText(t: TaskUse): string {
+  const parts = t.uses.map((u) => `${u.p.role} ${u.idle ? 'idle' : u.p.state}`).join(', ');
+  return `${t.task.id} (${t.ended ? `${t.ended}; ` : ''}${parts}) ${fmt(t.total)}`;
+}
+
+/** The command that frees an ended task's sessions. */
+function closeCommand(t: TaskUse): string {
+  return t.ended === 'closed' ? `callboard close ${t.task.id} --force` : `callboard close ${t.task.id}`;
+}
+
+/**
+ * Memory in use on the machine outside the sessions shown: every process
+ * that is not one of them, tmpfs, and the kernel. Null when unknown.
+ */
+export function everythingElse(mem: Memory, shown: number): number | null {
+  if (mem.total === null || mem.available === null) return null;
+  return Math.max(0, mem.total - mem.available - shown);
+}
+
+const ELSE = 'everything else on this machine';
+
+/**
+ * The largest consumers in one line. The developer's full view names
+ * Callboard's sessions by task, then tmpfs; a scoped view names only its
+ * client's sessions. Both end with everything else as one figure, which
+ * says nothing about what it holds.
+ */
+function consumersLine(v: View, tasks: TaskUse[], tmpfs: Tmpfs[], mem: Memory, n = 3): string {
+  const bits = tasks.slice(0, n).map(taskUseText);
+  if (tasks.length > n) bits.push(`${tasks.length - n} more task(s) ${fmt(tasks.slice(n).reduce((s, t) => s + t.total, 0))}`);
+  const whose = v.client === null ? 'Callboard sessions' : `${clientLabel(v)}'s sessions`;
+  const sessions = bits.length ? `${whose} by task: ${bits.join('; ')}` : `no ${whose} are running`;
+  const fs = v.client === null ? tmpfs.filter((f) => f.used >= 64 * 1024 * 1024).map((f) => `${f.mount} ${fmt(f.used)}`) : [];
+  const rest = everythingElse(mem, tasks.reduce((s, t) => s + t.total, 0));
+  return `${sessions}${fs.length ? `. tmpfs (held in memory): ${fs.join(', ')}` : ''}${rest === null ? '' : `. ${ELSE}: ${fmt(rest)}`}`;
+}
+
+/** What the developer can do to free memory: close ended tasks first. */
+function freeingActions(tasks: TaskUse[]): string[] {
+  return tasks.filter((t) => t.done).slice(0, 2).map((t) => `close a task that is done: ${closeCommand(t)}`);
+}
+
+// ---------------------------------------------------------------- watcher health
+
+export const LAST_PASS = 'last_pass_at';
+export const WATCH_INTERVAL = 'watch_interval_s';
+
+export function recordPass(db: DB): void {
+  setSetting(db, LAST_PASS, now());
+}
+
+export interface WatcherHealth {
+  stale: boolean;
+  lastPass: string | null;
+  intervalS: number;
+  sessions: number;
+}
+
+/**
+ * The watcher is taken to have stopped when no pass has run for three of its
+ * intervals (and at least 30 s, so one slow pass is not reported), while
+ * Callboard sessions run. A session launched since the last pass counts from
+ * its launch, so a fresh launch is not reported before a pass could run.
+ */
+export function watcherHealth(db: DB, client?: string | null): WatcherHealth {
+  const lastPass = getSetting(db, LAST_PASS, '') || null;
+  const intervalS = Number(getSetting(db, WATCH_INTERVAL, '3')) || 3;
+  // Counted for the view's client only, so a scoped view says nothing of other work.
+  const live = all<{ requested_at: string }>(db,
+    `SELECT l.requested_at FROM participants p JOIN launches l ON l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id)
+     JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+     WHERE p.status IN ${LIVE_PARTS} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]));
+  if (!live.length) return { stale: false, lastPass, intervalS, sessions: 0 };
+  const since = [lastPass, ...live.map((l) => l.requested_at)].filter((x): x is string => !!x).map((x) => Date.parse(x));
+  const ref = Math.max(...since);
+  const limitMs = Math.max(3 * intervalS, 30) * 1000;
+  return { stale: Date.now() - ref > limitMs, lastPass, intervalS, sessions: live.length };
+}
+
+/** The command that starts a watcher for this Callboard home. */
+export function watchCommand(h: WatcherHealth): string {
+  const home = process.env['CALLBOARD_HOME'] ? `CALLBOARD_HOME=${process.env['CALLBOARD_HOME']} ` : '';
+  return `${home}callboard watch --interval ${h.intervalS}`;
+}
+
+export function watcherLine(h: WatcherHealth, v: View = { client: null }): string {
+  const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
+  return `The watcher is not running: the last pass was ${h.lastPass ? `at ${clock(h.lastPass)} (${ago(h.lastPass)})` : 'never'}, while ${h.sessions} ${h.sessions === 1 ? whose : whose.replace('session', 'sessions')} ${h.sessions === 1 ? 'runs' : 'run'}. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered.`;
+}
+
+export function watcherAction(h: WatcherHealth): string {
+  return `start it, for example in tmux: tmux new-session -d -s callboard-watch '${watchCommand(h)}'`;
+}
+
+// ---------------------------------------------------------------- sweep
+
+/** Session names Callboard gives: cb<home tag>-<task>-<role>-L<launch>. */
+export const SESSION_NAME = /^cb[0-9a-f]{4}-.+-L\d+$/;
+/** Test temp directories: an e2e home and repo, a unit test's files, a whole test run. */
+export const TEST_DIR = /^cb-(e2e|test|run)-/;
+export const SWEEP_EVERY_S = 300;
+const SWEPT_AT = 'swept_at';
+export const TEST_TEMP = 'test_temp';
+
+/** The roots a test run puts its temp files under. */
+export function testTmpRoot(): string {
+  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+}
+
+function tempRoots(): string[] {
+  return [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+}
+
+/** The home tag of a Callboard home: the cb<tag>- prefix of its session names. */
+export function homeTagOf(home: string): string {
+  return `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
+}
+
+function modified(path: string): string | null {
+  try {
+    return statSync(path).mtime.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+/** Temp directories of live Callboard sessions: never listed for cleanup. */
+function liveTempDirs(db: DB): Set<string> {
+  return new Set(all<{ temp_dir: string }>(db,
+    `SELECT l.temp_dir FROM launches l JOIN participants p ON p.id = l.participant_id
+     WHERE l.temp_dir IS NOT NULL AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id) AND p.status IN ${LIVE_PARTS}`)
+    .map((r) => resolve(r.temp_dir)));
+}
+
+export interface TestTemp {
+  bytes: number;
+  count: number;
+  roots: string[];
+  at: string;
+}
+
+export function testTemp(db: DB): TestTemp | null {
+  const raw = getSetting(db, TEST_TEMP, '');
+  return raw ? (JSON.parse(raw) as TestTemp) : null;
+}
+
+/**
+ * Finds what Callboard does not track, at most every SWEEP_EVERY_S seconds:
+ * tmux sessions named like Callboard's that this database never launched,
+ * and temp directories at or above resources.cleanup-size. Records test temp
+ * space for the report. Lists; never removes.
+ */
+export function sweep(c: Ctx, force = false): void {
+  const last = getSetting(c.db, SWEPT_AT, '');
+  if (!force && last && Date.now() - Date.parse(last) < SWEEP_EVERY_S * 1000) return;
+  setSetting(c.db, SWEPT_AT, now());
+  const at = now();
+  const found: FindingRow[] = [];
+
+  const known = new Set(all<{ adapter_ref: string }>(c.db, 'SELECT adapter_ref FROM launches').map((r) => r.adapter_ref));
+  const panes = c.adapter.sessions();
+  const table = processTable();
+  const ownTag = homeTagOf(callboardHome());
+  for (const [name, { pid, path }] of panes) {
+    if (!SESSION_NAME.test(name) || known.has(name)) continue;
+    // Another home's session is that home's to track, unless it works in a
+    // temp directory, as a test run's sessions do.
+    const own = name.startsWith(ownTag);
+    if (!own && !insideTempRoot(path)) continue;
+    found.push({
+      key: `session:${name}`, kind: 'session', subject: name, size: table && pid ? treeRss(table, pid) : null, client: null, found_at: at,
+      detail: own ? 'a tmux session named like this Callboard home\'s, which its database has no launch for'
+        : `a tmux session of another Callboard home, working in ${path} (left by a test run)`,
+    });
+  }
+
+  const live = liveTempDirs(c.db);
+  const uid = process.getuid?.() ?? 0;
+  const candidates: string[] = [];
+  const tests: string[] = [];
+  for (const root of tempRoots()) {
+    let names: string[];
+    try {
+      names = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const path = join(root, n);
+      if (TEST_DIR.test(n)) tests.push(path);
+      else if (n === `claude-${uid}` || n === `fake-${uid}`) {
+        // Per-session directories, so a live session's files are told from an ended one's.
+        for (const slug of safeList(path)) for (const s of safeList(join(path, slug))) candidates.push(join(path, slug, s));
+      } else candidates.push(path);
+    }
+  }
+  const sizes = diskUsage([...new Set([...candidates, ...tests])]);
+  const min = cleanupSize(c.db);
+  const ended = new Map(all<{ temp_dir: string; participant_id: string; id: number; client: string }>(c.db,
+    `SELECT l.temp_dir, l.participant_id, l.id, i.client FROM launches l JOIN participants p ON p.id = l.participant_id
+     JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE l.temp_dir IS NOT NULL`)
+    .map((r) => [resolve(r.temp_dir), r]));
+  for (const path of candidates) {
+    const size = sizes.get(path);
+    if (size === undefined || size < min || live.has(resolve(path)) || tempRoots().includes(resolve(path))) continue;
+    const mod = modified(path);
+    const l = ended.get(resolve(path));
+    const harnessDir = basename(dirname(dirname(path)));
+    const what = l ? `temp files of ${l.participant_id}'s ended session (L${l.id})`
+      : harnessDir === `claude-${uid}` ? `Claude Code temp files of session ${basename(path)}, which Callboard did not launch (it may still be running)`
+      : 'a temp directory Callboard did not create';
+    found.push({ key: `temp:${path}`, kind: 'temp', subject: path, size, client: l?.client ?? null, found_at: at, detail: `${what}, last modified ${ago(mod)}` });
+  }
+  const bytes = tests.reduce((s, p) => s + (sizes.get(p) ?? 0), 0);
+  setSetting(c.db, TEST_TEMP, JSON.stringify({ bytes, count: tests.length, roots: tempRoots(), at } satisfies TestTemp));
+  if (tests.length && bytes >= min) {
+    found.push({
+      key: 'tests', kind: 'tests', subject: tempRoots().join(', '), size: bytes, client: null, found_at: at,
+      detail: `${dirs(tests.length, 'test temp')} (cb-e2e-*, cb-test-*, cb-run-*) left by test runs`,
+    });
+  }
+  tx(c.db, () => {
+    run(c.db, 'DELETE FROM cleanup_findings');
+    for (const f of found) {
+      run(c.db, 'INSERT INTO cleanup_findings (key, kind, subject, size, detail, client, found_at) VALUES (?, ?, ?, ?, ?, ?, ?)', f.key, f.kind, f.subject, f.size, f.detail, f.client, f.found_at);
+    }
+  });
+}
+
+function safeList(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a path lies strictly inside one of the temp roots, after resolving links. */
+export function insideTempRoot(path: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return false;
+  }
+  return tempRoots().some((r) => {
+    let root: string;
+    try {
+      root = realpathSync(r);
+    } catch {
+      return false;
+    }
+    return real !== root && real.startsWith(root.endsWith(sep) ? root : root + sep);
+  });
+}
+
+export { liveTempDirs };
+
+// ---------------------------------------------------------------- attention
+
+interface Measured {
+  mem: Memory;
+  tmpfs: Tmpfs[];
+  tasks: TaskUse[];
+}
+
+/** One measurement per list: memory, tmpfs, and the view's sessions by task. */
+function measure(c: Ctx, v: View): Measured {
+  return { mem: readMemory(), tmpfs: tmpfsUsage(), tasks: byTask(sessionUses(c, v.client)) };
+}
+
+/** The thresholds that apply to a view: the global layer, or the view's client layer. */
+function viewThresholds(db: DB, v: View): Thresholds {
+  return thresholds(prefsFor(db, v.client === null ? {} : { client: v.client }));
+}
+
+const LOW_SINCE = 'memory_low_since';
+
+/** Kept by each pass, so a [memory] item stays one item while memory stays short. */
+export function trackMemory(db: DB): void {
+  const mem = readMemory();
+  const low = mem.available !== null && mem.available < globalThresholds(db).minAvailable && sessionCount(db) > 0;
+  const since = getSetting(db, LOW_SINCE, '');
+  if (low && !since) setSetting(db, LOW_SINCE, now());
+  if (!low && since) setSetting(db, LOW_SINCE, '');
+}
+
+/**
+ * [watcher], [waiting: memory], [memory], and [cleanup], for the view (see
+ * viewOf): the developer's full view lists every client's; a scoped view
+ * lists only its client's sessions, waits, and leftovers, and puts the rest
+ * of the machine in one figure.
+ */
+export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
+  const v = viewOf(c.db, client);
+  const items: AttentionItem[] = [];
+  const health = watcherHealth(c.db, v.client);
+  if (health.stale) {
+    items.push({ key: `watcher:${health.lastPass ?? 'never'}`, kind: 'watcher', initiative: '-', task: '-', at: health.lastPass, text: watcherLine(health, v), action: watcherAction(health) });
+  }
+  const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
+    `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
+     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
+  const t = viewThresholds(c.db, v);
+  let m: Measured | null = null;
+  const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;
+  const mem0 = readMemory();
+  const sessions = sessionCount(c.db, v.client);
+  if (waits.length || (lowNow(mem0) && sessions > 0)) m = measure(c, v);
+  for (const w of waits) {
+    const p = q.participant(c.db, w.participant_id)!;
+    const task = q.task(c.db, p.task_id)!;
+    const ini = q.initiative(c.db, task.initiative_id)!;
+    const g = launchGate(c.db, task, m!.mem);
+    const keys = g.keys.length ? g.keys : ['resources.min-available'];
+    // Another client's reservation is not this view's to change, so no command for it.
+    const raise = keys.filter((k) => k !== 'resources.reserve')
+      .map((k) => `callboard pref set ${k} <${k === 'resources.max-sessions' ? 'more sessions' : k === 'resources.max-pressure' ? 'higher percentage' : 'smaller size'}>`).join(' or ');
+    const state = g.ok ? 'the thresholds are met now; the next pass starts it' : g.reasons.join('; ');
+    items.push({
+      key: `waiting:${p.id}:${w.since}`, kind: 'waiting: memory', initiative: ini.name, task: task.id, at: w.since,
+      text: `${p.role} ${p.agent_name} of ${task.id} waits to start (${w.via}): ${state}. Largest consumers: ${consumersLine(v, m!.tasks, m!.tmpfs, m!.mem)}. Callboard starts it by itself once memory is available, oldest first.`,
+      action: [...freeingActions(m!.tasks), ...(raise ? [`raise the threshold: ${raise}`] : []), `start it now: ${forceCommand(p)}`].join('; or '),
+    });
+  }
+  if (m && lowNow(m.mem) && sessions > 0) {
+    const since = getSetting(c.db, LOW_SINCE, '') || null;
+    const own = m.tasks.reduce((s, x) => s + x.total, 0);
+    const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
+    items.push({
+      key: `memory:${since ?? 'now'}`, kind: 'memory', initiative: '-', task: '-', at: since,
+      text: `${fmt(m.mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available), while ${sessions} ${sessions === 1 ? whose : whose.replace('session', 'sessions')} ${sessions === 1 ? 'runs' : 'run'}${own ? ` holding ${fmt(own)}` : ''}. Largest consumers: ${consumersLine(v, m.tasks, m.tmpfs, m.mem)}. New launches wait until memory is available.`,
+      action: [...freeingActions(m.tasks), `see everything: callboard resources${v.client && agentClient(c.db) === undefined ? ` --client ${v.client}` : ''}`].join('; or '),
+    });
+  }
+  // Ended tasks whose sessions have sat idle longer than idle-after.
+  const idleMs = idleAfterMinutes(c.db) * 60_000;
+  // Measured only when some session has been idle that long: attention runs on every pass.
+  const quietBefore = new Date(Date.now() - idleMs).toISOString();
+  const anyQuiet = !!one(c.db, `SELECT 1 FROM participants WHERE status IN ${LIVE_PARTS} AND state = 'idle' AND state_at < ?`, quietBefore);
+  const ended = (m?.tasks ?? (anyQuiet ? byTask(sessionUses(c, v.client)) : [])).filter((x) => x.done && x.ended !== 'closed');
+  for (const x of ended) {
+    const quiet = x.uses.map((u) => u.p.state_at ?? '').sort().at(-1) ?? '';
+    if (!quiet || Date.now() - Date.parse(quiet) < idleMs) continue;
+    const ini = q.initiative(c.db, x.task.initiative_id)!;
+    items.push({
+      key: `cleanup:idle:${x.task.id}:${quiet}`, kind: 'cleanup', initiative: ini.name, task: x.task.id, at: quiet,
+      text: `${x.task.id} is ${x.ended}, and its ${plural(x.uses.length, 'session')} ${x.uses.length === 1 ? 'has' : 'have'} been idle since ${clock(quiet)}, holding ${fmt(x.total)}.`,
+      action: `if you are done with it: callboard close ${x.task.id}`,
+    });
+  }
+  // The sweep's findings: all of them for the developer; for a scoped view, only those known to be its client's.
+  const findings = v.client === null
+    ? all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings ORDER BY size DESC')
+    : all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings WHERE client = ? ORDER BY size DESC', v.client);
+  for (const f of findings) {
+    const size = f.size === null ? 'size unknown' : f.kind === 'session' ? `${fmt(f.size)} resident` : `${fmt(f.size)} on disk`;
+    const action = f.kind === 'session' ? `if it is not yours to keep: callboard cleanup session ${f.subject}`
+      : f.kind === 'tests' ? 'callboard cleanup tests (removes test directories untouched for an hour, and their tmux sessions)'
+      : `if you do not need it: callboard cleanup temp ${f.subject}`;
+    items.push({ key: `cleanup:${f.key}`, kind: 'cleanup', initiative: '-', task: '-', at: f.found_at, text: `${f.subject}: ${f.detail} (${size}).`, action });
+  }
+  return items;
+}
+
+// ---------------------------------------------------------------- report
+
+/**
+ * callboard resources: the machine's memory, and Callboard's share. The
+ * developer's full view breaks Callboard's sessions down by client and task,
+ * with tmpfs and test temp space. A scoped view shows its client's sessions
+ * and everything else on the machine as one figure.
+ */
+export function resourcesText(c: Ctx, client?: string): string {
+  const v = viewOf(c.db, client);
+  const out: string[] = [];
+  const t = viewThresholds(c.db, v);
+  const m = measure(c, v);
+  const mem = m.mem;
+  const pad = (s: string) => s.padEnd(11);
+  if (mem.unknown && mem.available === null) {
+    out.push(`${pad('Memory')}unknown: ${mem.unknown}. Launches are never held for memory.`);
+  } else {
+    out.push(`${pad('Memory')}${fmt(mem.available)} available of ${fmt(mem.total)}; a launch waits below ${fmt(t.minAvailable)} (resources.min-available)`);
+    out.push(`${pad('Swap')}${mem.swapTotal ? `${fmt((mem.swapTotal ?? 0) - (mem.swapFree ?? 0))} used of ${fmt(mem.swapTotal)}` : mem.swapTotal === 0 ? 'none' : 'unknown'}`);
+    out.push(`${pad('Pressure')}${mem.pressure === null ? `unknown (${mem.unknown ?? 'no PSI'})` : `${mem.pressure}% (some avg10)`}; a launch waits above ${t.maxPressure}% (resources.max-pressure)`);
+  }
+  const sessions = sessionCount(c.db, v.client);
+  const limit = t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per client (resources.max-sessions)`;
+  const own = m.tasks.reduce((s, x) => s + x.total, 0);
+  if (v.client === null) {
+    out.push(`${pad('Sessions')}${plural(sessions, 'Callboard session')} running; ${limit}`);
+    out.push(`${pad('tmpfs')}${m.tmpfs.length ? m.tmpfs.map((f) => `${f.mount} ${fmt(f.used)} of ${fmt(f.size)}`).join(', ') : 'none in use'}`);
+    const byClient = new Map<string, { n: number; bytes: number }>();
+    for (const x of m.tasks) for (const u of x.uses) {
+      const b = byClient.get(u.client) ?? { n: 0, bytes: 0 };
+      b.n++;
+      b.bytes += u.rss ?? 0;
+      byClient.set(u.client, b);
+    }
+    const clients = [...byClient].sort((a, b) => b[1].bytes - a[1].bytes).map(([cl, b]) => `${cl} ${fmt(b.bytes)} (${plural(b.n, 'session')})`);
+    out.push(`${pad('Callboard')}sessions ${fmt(own)}${clients.length ? `; by client: ${clients.join(', ')}` : ''}`);
+    const reserves = all<{ scope: string; value: string }>(c.db, "SELECT scope, value FROM prefs WHERE layer = 'client' AND key = 'resources.reserve' ORDER BY scope");
+    if (reserves.length) out.push(`${pad('Reserved')}${reserves.map((r) => `${r.value} for client ${r.scope}`).join(', ')} (resources.reserve); other clients' launches leave it free`);
+  } else {
+    out.push(`${pad('Sessions')}${sessions} ${sessions === 1 ? 'session' : 'sessions'} of ${clientLabel(v)} running; ${limit}`);
+    out.push(`${pad('Callboard')}${clientLabel(v)}'s sessions ${fmt(own)}`);
+  }
+  if (m.tasks.length) out.push(`${pad('')}by task, those done and idle first:`);
+  for (const x of m.tasks) out.push(`${pad('')}  ${taskUseText(x)}${x.done ? ` → ${closeCommand(x)}` : ''}`);
+  if (v.client === null) {
+    const tt = testTemp(c.db);
+    out.push(`${pad('')}test temp space ${tt ? `${fmt(tt.bytes)} in ${dirs(tt.count)} under ${tt.roots.join(', ')} (as of ${clock(tt.at)})` : 'not measured yet (the watcher measures it)'}`);
+  }
+  const rest = everythingElse(mem, own);
+  if (rest !== null) out.push(`${pad('')}${ELSE}: ${fmt(rest)}`);
+  const waits = all<WaitRow & { client: string }>(c.db,
+    `SELECT w.*, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
+     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
+  for (const w of waits) out.push(`${pad('Waiting')}${w.participant_id} since ${clock(w.since)} (${w.via}): ${w.reason}`);
+  const h = watcherHealth(c.db, v.client);
+  out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
+  return out.join('\n');
+}
+
+/** The console status bar's line: available memory, swap, pressure, Callboard's sessions (or the view client's), and everything else. */
+export function resourceSummary(c: Ctx, client?: string): { text: string; tone: 'go' | 'hold' | 'bad' | 'dim' } {
+  const v = viewOf(c.db, client);
+  const mem = readMemory();
+  if (mem.available === null) return { text: 'memory unknown', tone: 'dim' };
+  const t = viewThresholds(c.db, v);
+  const own = byTask(sessionUses(c, v.client)).reduce((s, x) => s + x.total, 0);
+  const swap = mem.swapTotal ? ` · swap ${fmt(mem.swapTotal - (mem.swapFree ?? 0))}/${fmt(mem.swapTotal)}` : '';
+  const psi = mem.pressure === null ? '' : ` · psi ${mem.pressure}%`;
+  const tt = v.client === null ? testTemp(c.db) : null;
+  const tests = tt && tt.bytes >= 64 * 1024 * 1024 ? ` · tests ${fmt(tt.bytes)}` : '';
+  const rest = everythingElse(mem, own);
+  const low = mem.available < t.minAvailable || (mem.pressure ?? 0) > t.maxPressure;
+  const mine = v.client === null ? `callboard ${fmt(own)}` : `${v.client || 'this client'} ${fmt(own)}`;
+  return { text: `mem ${fmt(mem.available)} free${swap}${psi} · ${mine}${tests}${rest === null ? '' : ` · everything else ${fmt(rest)}`}`, tone: low ? 'bad' : 'dim' };
+}

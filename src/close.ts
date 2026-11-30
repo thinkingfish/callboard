@@ -3,8 +3,8 @@
 // /exit the way it delivers a prompt, and removes the worktrees it created
 // when that loses nothing. External sessions are never touched.
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { readSpool } from './spool.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
@@ -13,6 +13,9 @@ import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, endingOf, endingText } from './view.ts';
 import { composerDraft } from './adapters/tmux.ts';
+import { pathSlug } from './adapters/harness.ts';
+import { diskUsage } from './resources.ts';
+import { fmt } from './gate.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -334,6 +337,9 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
     else leftRunning.push(r.participant);
   }
   run(c.db, 'UPDATE tasks SET close_progress_at = ? WHERE id = ?', now(), task.id);
+  // A launch that waited for memory never starts now.
+  run(c.db, 'DELETE FROM launch_waits WHERE participant_id IN (SELECT id FROM participants WHERE task_id = ?)', task.id);
+  for (const id of endedIds) removeTempDirs(c, task, q.participant(c.db, id)!, lines);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
     if (!endedIds.has(p.id)) {
@@ -360,6 +366,36 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   }
   if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
   return { refused: [], lines, leftRunning };
+}
+
+/**
+ * Removes the temp files each of the participant's ended sessions kept, at
+ * the path recorded at launch. Only a path of the shape the harness uses
+ * for that session (<harness>-<uid>/<worktree slug>/<session id>) is
+ * removed, so a wrong record never removes anything else.
+ */
+function removeTempDirs(c: Ctx, task: TaskRow, p: ParticipantRow, lines: string[]): void {
+  const launches = all<LaunchRow>(c.db, 'SELECT * FROM launches WHERE participant_id = ? AND temp_dir IS NOT NULL ORDER BY id', p.id);
+  const uid = process.getuid?.() ?? 0;
+  for (const l of launches) {
+    const path = l.temp_dir!;
+    if (!existsSync(path)) continue;
+    const shaped = !!l.harness_session && basename(path) === l.harness_session && basename(dirname(path)) === pathSlug(p.worktree)
+      && /^(claude|fake)-\d+$/.test(basename(dirname(dirname(path)))) && basename(dirname(dirname(path))).endsWith(`-${uid}`);
+    if (!shaped) {
+      lines.push(`temp files of ${p.id} (L${l.id}) at ${path}: kept; the path is not one ${p.harness} uses for that session`);
+      continue;
+    }
+    const size = diskUsage([path]).get(path) ?? null;
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch (e) {
+      lines.push(`temp files of ${p.id} (L${l.id}) at ${path}: kept; ${(e as Error).message.split('\n')[0]}`);
+      continue;
+    }
+    logEvent(c.db, 'temp-removed', `${path} (${fmt(size)}) of L${l.id}`, { task: task.id, participant: p.id });
+    lines.push(`temp files of ${p.id} (L${l.id}): removed ${path} (${fmt(size)})`);
+  }
 }
 
 /**

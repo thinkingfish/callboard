@@ -1,0 +1,26 @@
+// Run by test/run.ts after the suite, in the same run root: the suite must
+// leave no test directory and no tmux session behind. Its name does not end
+// in .test.ts, so the suite itself does not pick it up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+
+const root = process.env['CALLBOARD_TEST_TMP'];
+
+test('the suite leaves no cb-e2e-* or cb-test-* directory and no tmux session of its own behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, () => {
+  const dirs = readdirSync(root!).filter((n) => /^cb-(e2e|test)-/.test(n));
+  assert.deepEqual(dirs, [], `test directories left in ${root}`);
+
+  let tags: string[] = [];
+  try {
+    tags = readFileSync(`${root}/tags.txt`, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    tags = [];
+  }
+  const sessions = (spawnSync('tmux', ['list-sessions', '-F', '#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '')
+    .split('\n').filter(Boolean).map((l) => l.split('\t') as [string, string]);
+  // Sessions of a Callboard home this run made, and any cb*-demo-* session working in this run's root.
+  const left = sessions.filter(([name, path]) => tags.some((t) => name.startsWith(t)) || (/^cb[0-9a-f]{4}-demo-/.test(name) && path.startsWith(root!)));
+  assert.deepEqual(left.map(([name]) => name), [], 'tmux sessions left by the suite');
+});

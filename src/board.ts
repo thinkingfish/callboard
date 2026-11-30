@@ -15,6 +15,7 @@ import { type InitiativeRow, type ParticipantRow, type TaskRow, all, one, q } fr
 import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
+import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
 import { bridgeVersion, OBSERVER } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
@@ -209,6 +210,8 @@ export interface Board {
   attention: AttentionView[];
   repos: RepoView[];
   counts: { decisions: number; attention: number; idle: number; typed: number; live: number };
+  /** The status bar's machine line, and the watcher's state when it has stopped. */
+  health: { resources: { text: string; tone: Tone }; watcher: string | null };
 }
 
 export interface BoardOpts {
@@ -365,6 +368,9 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `ack ${i.task}`, run: null };
     case 'close-left':
       return { command: `close ${i.task}`, run: null };
+    case 'waiting: memory':
+      // waiting:<task>.<role>:<since>
+      return { command: `start ${i.task} --role ${k[1]!.slice(i.task.length + 1)} --force`, run: null };
     case 'hold-no-verdict':
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
@@ -593,5 +599,9 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
     },
+    health: (() => {
+      const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
+      return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };
+    })(),
   };
 }

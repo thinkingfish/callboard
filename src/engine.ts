@@ -19,6 +19,8 @@ import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
+import { startWaiting } from './launch.ts';
+import { recordPass, sweep, trackMemory } from './gate.ts';
 
 export interface Ctx {
   db: DB;
@@ -606,11 +608,13 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
 
 /**
  * Whether any session has started for the task: one of its participants is
- * past planned, or a launch was ever requested for one (a reopened task's
- * roles are planned again, but it has started before).
+ * past planned, a launch was ever requested for one (a reopened task's roles
+ * are planned again, but it has started before), or one's launch waits for
+ * memory (the developer started it; the gate holds it, so it is not queued).
  */
 export function hasStarted(db: DB, parts: ParticipantRow[]): boolean {
-  return parts.some((p) => p.status !== 'planned' || !!q.latestLaunch(db, p.id));
+  return parts.some((p) => p.status !== 'planned' || !!q.latestLaunch(db, p.id)
+    || !!one(db, 'SELECT 1 AS x FROM launch_waits WHERE participant_id = ?', p.id));
 }
 
 export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean } {
@@ -907,6 +911,17 @@ export function tick(c: Ctx): void {
       }
     }
   }
+  // Memory: a launch that waits starts once memory is available; the sweep
+  // lists what Callboard does not track. Neither stops the pass.
+  for (const [what, step] of [['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)]] as const) {
+    try {
+      step();
+    } catch (e) {
+      logEvent(c.db, 'error', `${what}: ${(e as Error).message}`);
+      c.out(`error in ${what}: ${(e as Error).message}`);
+    }
+  }
+  recordPass(c.db);
 }
 
 export { signatureProblem };

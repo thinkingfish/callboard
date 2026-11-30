@@ -2,12 +2,9 @@
 // queued, a planned task that has not started is planned, neither asks the
 // developer anything, and a task added --after another is listed as [ready]
 // once that task closes. Nothing here starts a session.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
-
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
+import { basicInitiative, rows, setup } from './helpers.ts';
 
 /** The status block of one task: from its ▸ line to the next task or initiative. */
 function block(status: string, task: string): string {
@@ -18,9 +15,8 @@ function block(status: string, task: string): string {
   return `▸${end < 0 ? rest : rest.slice(0, end)}`;
 }
 
-test('a queued task, then one queued after it: no hold, no attention item, until the first closes and the second is [ready]', () => {
-  const e = setup();
-  envs.push(e);
+test('a queued task, then one queued after it: no hold, no attention item, until the first closes and the second is [ready]', (t) => {
+  const e = setup(t);
   const first = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('tick');
   // Reported: "Next: nobody, waiting on Yao (missing-role)" and [hold-missing-role].
@@ -61,9 +57,8 @@ test('a queued task, then one queued after it: no hold, no attention item, until
   assert.equal(e.sessions().length, 0, 'Callboard started nothing by itself');
 });
 
-test('task after sets and clears what a task waits for, and refuses a loop', () => {
-  const e = setup();
-  envs.push(e);
+test('task after sets and clears what a task waits for, and refuses a loop', (t) => {
+  const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/b');
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/c', '--after', 'demo.2');
@@ -84,4 +79,33 @@ test('task after sets and clears what a task waits for, and refuses a loop', () 
   assert.match(block(e.cb('status'), 'demo.3'), /Stage {3}queued\n/);
   e.cb('close', 'demo.1', '--abandon', '--reason', 'x');
   assert.equal(e.cb('attention').trim(), 'Nothing needs your attention.');
+});
+
+test('a queued task whose launch waits for memory has started: [waiting: memory], never "planned, not started" or [ready]', (t) => {
+  const e = setup(t);
+  const first = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/next', '--title', 'Next task', '--after', first);
+  e.cb('plan', 'demo.2', '--template', 'fakepair');
+  e.memory({ available: 1.5 });
+
+  // Started before demo.1 closed: the gate holds the launch, and the note still says demo.1 is open.
+  const out = e.cb('start', 'demo.2');
+  assert.match(out, /demo\.2\.author: waiting: 1\.5 GiB of memory is available/);
+  assert.match(out, /note: demo\.2 was waiting for demo\.1, which is still open/);
+  assert.equal(e.sessions().length, 0, 'nothing started');
+
+  const check = (when: string) => {
+    e.cb('tick');
+    const st = block(e.cb('status'), 'demo.2');
+    assert.doesNotMatch(st, /planned, not started|Stage {3}planned|Start {3}|nobody yet/, `${when}: the task has started:\n${st}`);
+    assert.match(st, /author {3}fake-author .* · waiting to start since \d\d:\d\d: 1\.5 GiB/, when);
+    assert.match(st, /\n {13}waiting to start: 1\.5 GiB of memory is available/, `${when}: what the author waits for`);
+    const att = e.cb('attention');
+    assert.match(att, /\[waiting: memory\] Initiative demo · demo\.2/, when);
+    assert.doesNotMatch(att, /\[ready\]/, `${when}: [ready] and [waiting: memory] never both appear for one task`);
+  };
+  check('demo.1 open');
+  e.cb('close', first, '--abandon', '--reason', 'superseded');
+  check('demo.1 closed');
+  assert.equal(e.sessions().length, 0, 'still waiting for memory');
 });

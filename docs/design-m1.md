@@ -255,8 +255,10 @@ showed "the author is working" with no session running.
   added before this change with no participants read as queued; nothing
   is migrated.
 - **Planned.** A task whose roles are planned and none has started: no
-  participant is past `planned`, and none ever had a launch (a reopened
-  task's roles are planned again, but it has started). `predict()`
+  participant is past `planned`, none ever had a launch (a reopened
+  task's roles are planned again, but it has started), and none has a
+  launch waiting for memory (the developer started it; the gate holds
+  it). `predict()`
   returns `planned`; status shows "planned, not started" with
   `callboard start <task>`, and each session says "planned, not
   started". `predict()` stays pure: the caller passes `started`.
@@ -428,7 +430,9 @@ briefing carries the values in effect for its task.
   `allowed`. `notes` is free text of at most 1000 characters, for short
   conventions; task-specific instructions still go in the brief. Values
   may not contain control characters or tabs, because briefings are typed
-  into a terminal.
+  into a terminal. The `resources.*` keys are the memory thresholds
+  described under [Memory and cleanup](#memory-and-cleanup-decided-with-yao);
+  no briefing carries them.
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
@@ -775,11 +779,16 @@ session, `?` shows help. Command mode (`:`): `:attention` (`:att`),
 with Tab completion, `:only`, `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, and counts of decisions,
-items, idle turns, typed holds, and live sessions.
+items, idle turns, typed holds, and live sessions. It also shows available
+memory, swap, pressure, and Callboard's share, red when a launch would
+wait, and a warning with the command to start the watcher when the
+watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:release`, `:delivery on|off`, and `:close` each run the
-`callboard` command of the same name as a child process, so they share
+`:cap`, `:ack`, `:release`, `:delivery on|off`, `:close`, and
+`:start <task> --role <role> --force` (only to start a launch that waits
+for memory) each run the `callboard` command of the same name as a child
+process, so they share
 its code, its checks, and its messages. `a` on an attention item puts the
 matching command on the command line, for example `:answer Q3 ` for a
 decision or `:release <participant>` for a typed hold; Enter runs it.
@@ -827,6 +836,186 @@ screen text goes into the page as text nodes, never as markup. With
 that client's initiatives, and a request for another client's task looks
 the same as one for a task that does not exist.
 
+## Memory and cleanup (decided with Yao)
+
+On 2026-11-29, systemd-oomd killed the developer's Firefox, with the
+console open in it. `/tmp` was tmpfs and held 8.7 GB, 3.5 GB of it in
+5,339 `cb-e2e-*` directories the end-to-end tests never removed; about
+twelve Claude and Codex sessions held 4.3 GB, many idle on converged
+tasks; and three test runs overlapped. Callboard now measures memory,
+holds launches when it is short, says what uses it, and stops leaking its
+own.
+
+**Measuring** (`src/resources.ts`). On Linux, Callboard reads
+`MemAvailable`, `SwapTotal`, and `SwapFree` from `/proc/meminfo`; memory
+pressure as PSI `some avg10` from `/proc/pressure/memory`; each tmpfs
+mount's use with `statfs`; and, for each session it launched, the resident
+memory of the tmux pane's process tree from `/proc`. It runs no other
+program for memory, and has no dependency. On other platforms, or when a
+file cannot be read, a figure is unknown, and an unknown figure never
+holds a launch. `CALLBOARD_MEMINFO`, `CALLBOARD_PRESSURE`, and
+`CALLBOARD_MOUNTS` point it at other files; the tests use them, and never
+consume real memory. Disk use of temp directories comes from `du`, run by
+the sweep below.
+
+**Thresholds** are developer preferences, with the task's layers applying
+to its launches:
+
+| Key | Default | Layers | A launch waits while |
+| --- | --- | --- | --- |
+| `resources.min-available` | `4GiB` | any | available memory is below it |
+| `resources.max-sessions` | none | any | the task's client runs that many Callboard sessions; set globally, it applies to each client |
+| `resources.max-pressure` | `20%` | any | PSI `some avg10` is above it |
+| `resources.reserve` | none | client only | (on client X) a launch for another client would leave less than its threshold plus X's reserve available |
+| `resources.cleanup-size` | `500MiB` | any | (not a gate: temp directories this large are listed for cleanup) |
+
+**Clients (decided with Yao).** Memory belongs to the whole machine, so
+the gate decides on machine-wide figures (available memory and pressure)
+and on the limits of the launching task's own client: its session count
+against `resources.max-sessions`, and the memory other clients reserved.
+A launch for client C waits while available memory is below C's
+`resources.min-available` plus every other client's `resources.reserve`;
+its reason says "memory reserved for other work" and names no client.
+A client's reserve never holds its own launches. `pref set` refuses
+`resources.reserve` on any layer but a client's.
+
+Callboard and the developer may see every client. What stays separate is
+the agents: an agent works only in its own client's lane. So the
+developer's views (the console, and `resources` or `attention` run from
+the developer's shell) show the full breakdown, by client and task. A
+view the developer narrows with `--client C`, and any run from a session
+Callboard launched (it carries `CALLBOARD_PARTICIPANT`), is scoped to one
+client: `resources`, the status bar line, the watcher warning, and the
+`[waiting: memory]`, `[memory]`, and `[cleanup]` items show that client's
+sessions, waits, and leftovers only, and the rest as one figure,
+"everything else on this machine": total memory, less available memory,
+less the sessions shown. That figure includes processes that are not
+Callboard's, and says nothing about whether other clients exist. In a
+launched session the agent's own client always wins: `--client` never
+moves its view, `resources --client` naming another client is refused
+before any lookup, and a participant this home does not know (a session
+pointed at another Callboard home) sees no client's detail. A
+sweep finding is shown in a scoped view only when Callboard knows it is
+that client's (the temp files of one of its ended sessions). Scoping
+`status`, `attention`'s other items, `shadow`, and the other read
+commands for agent sessions is a separate task.
+
+**The gate.** Every launch goes through `launchParticipant`: `start`,
+`retry`, a derived task's start, and a launch that was waiting. When a
+threshold is not met, the launch is not made. Callboard records it in
+`launch_waits` (since when, what asked for it, and why), and the
+participant keeps its status. `start` prints `waiting:` with the reason
+and the command that starts it anyway. Attention lists it as
+`[waiting: memory]`: available memory against the threshold, the largest
+consumers (Callboard's sessions by task, ended tasks whose sessions are
+all idle first, and tmpfs), and what the developer can do, with commands:
+close a task that is done, raise the threshold
+(`callboard pref set resources.min-available <smaller size>`), or start it
+now (`callboard start <task> --role <role> --force`). `status` shows the
+same on the participant's line. A task with a waiting launch has
+started: it is not "planned, not started", and a task queued `--after`
+another is not listed as `[ready]` once its launch waits, so the two
+items never appear together. The session limit counts participants
+that are launching, running, unconfirmed, or ambiguous.
+
+**Starting by itself.** Each pass calls `startWaiting`, which judges the
+oldest waiting launch first and starts it once its thresholds are met. It
+starts one per pass, and none while another launch is still requested or
+started, so the memory a new session takes shows in the next judgement.
+The developer's own `start` is judged on its own, not queued behind
+older waits. Callboard never stops, closes, or kills anything to make
+room. Closing the task drops its waiting launches.
+
+**Reporting.** `callboard resources [--client C]` prints available memory
+and the total, swap used, pressure, the session count, each tmpfs mount,
+Callboard's sessions by client and by task with the command that closes
+each finished one, client reserves, test temp space as the sweep last
+measured it, everything else on this machine, waiting launches, and the
+watcher's last pass. A scoped run leaves out tmpfs, reserves, test temp
+space, and other clients, as above. The console's status bar shows a one-line
+version. When available memory falls below the global
+`resources.min-available` while Callboard sessions run, attention raises
+`[memory]`, naming the largest consumers, ended and idle tasks first; each
+pass keeps the time it began, so the item stays one item (and one push)
+while memory stays short.
+
+**Cleanup on close.** Callboard sets `TMPDIR` for every session it
+launches and records, per launch, where the harness keeps that session's
+temp files (`launches.temp_dir`). Claude Code keeps them in
+`$TMPDIR/claude-<uid>/<worktree slug>/<session id>`, the slug being the
+worktree path with every character other than a letter or digit replaced
+by `-` (observed with 2.1.332); a closed cache-rs author had left 705 MB
+there. Codex keeps its sessions under `CODEX_HOME` as the session's
+record, not as temp files, so it records none. When `close` ends a
+session, it removes that participant's recorded temp directories, and
+only a path of exactly the harness's shape for that session and worktree,
+so a wrong record removes nothing else.
+
+**Sweep, report, and let the developer decide.** The developer asked
+whether a solo worker should clean up after other sessions. Decided: no.
+Callboard does it by rule, because it records what it creates, and an
+agent costs memory and is a risk unattended. At most every five minutes,
+a pass sweeps for what Callboard does not track and lists it as
+`[cleanup]`, with sizes and a command each:
+
+- a tmux session named like Callboard's (`cb<tag>-<task>-<role>-L<n>`)
+  with no launch in this database: one of this home's, or one of another
+  home that works inside a temp directory, as a test run's do. Another
+  home's session elsewhere is that home's to track.
+  `callboard cleanup session <name>`.
+- a temp directory at or above `resources.cleanup-size`, in the temp
+  directory (and `CALLBOARD_TEST_TMP`), looking inside `claude-<uid>` at
+  each session's directory; never the directory of a running Callboard
+  session. `callboard cleanup temp <path>`.
+- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total.
+  `callboard cleanup tests` removes those untouched for an hour, so a run
+  in progress keeps its own, and kills their homes' tmux sessions.
+- a converged or finished task whose sessions have all been idle for
+  longer than `idle-after`. `callboard close <task>`.
+
+The findings are stored in `cleanup_findings`, replaced on each sweep.
+`callboard cleanup` removes only what the developer names: a session that
+is named like Callboard's and that this database does not track, or a path strictly inside a
+temp directory that no running session uses. With `--client`, attention
+leaves the sweep's findings out, as they belong to no client.
+
+**A stopped watcher.** On 2026-11-29 the watcher was restarted with
+`tmux respawn-pane -k` and exited within seconds, most likely because the
+old process still held the tick lock; the pane closed with the message,
+and for 16 minutes nothing was processed. `watch` now waits up to 30 s
+for the lock's holder to exit, saying so, before it gives up with the
+command to stop the other process. Each pass records its time
+(`last_pass_at`) and `watch` its interval. When no pass has run for three
+intervals (and at least 30 s), counted from the last pass or from the
+latest launch if that is later, while Callboard sessions run, `status`
+opens with a warning, attention lists `[watcher]` first, and the console's
+status bar shows it, each with the command that starts a watcher for this
+home.
+
+**Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
+`test/helpers.ts` register a `t.after` that kills the test's tmux
+sessions and removes its directory, pass or fail, with a process-exit
+hook as a backstop. Each test's Callboard gets its own `TMPDIR` and fake
+memory files inside that directory. The fake agent ends its own tmux
+session when its test directory is gone, or after ten minutes. `npm test`
+runs `test/run.ts`: it takes one of `CALLBOARD_TEST_SLOTS` (default 1)
+machine-wide slots, flock(1) lock files under `$XDG_RUNTIME_DIR`, and
+prints "waiting for another test run to finish" while every slot is
+taken. It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+(default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
+(default 4; at Node's default of 15 the load reached 50 on 16 cores and
+seven timing-dependent tests failed). It
+puts the run's files in a new `cb-run-*` directory under
+`CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
+`test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
+directory, or any tmux session of a home the run made, is left, and
+finally removes the run's directory. The test processes run in a process
+group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
+to its pid alone, is passed to that group, the runner waits for it to
+exit (SIGKILL after 15 s), and only then sweeps the directory and frees
+its slot. A runner killed outright frees its slot with it, and the next
+run removes its directory.
+
 ## Stored data
 
 SQLite holds:
@@ -844,6 +1033,8 @@ SQLite holds:
   created each participant's worktree
 - the developer's preferences by layer, the preferences section each
   launch's briefing carried, and the section appended to each handoff
+- launches waiting for memory, each launch's temp directory, the sweep's
+  cleanup findings, and the time of the last pass
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. They

@@ -1,7 +1,8 @@
 // callboard — command-line interface.
 import { execFileSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
@@ -25,6 +26,8 @@ import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, 
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
+import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { diskUsage } from './resources.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -67,8 +70,10 @@ Sessions
                                         The template sets the task's shape: --template solo plans one worker.
                                         Once a session has started, the task keeps its shape
   plan show <task>
-  start <task> [--role R]               launch every planned role (one explicit Start), or only role R
-  retry <participant>                   relaunch one role whose launch failed
+  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
+                                        A launch waits while memory is short (see callboard resources) and
+                                        starts by itself once it is available; --force starts it at once
+  retry <participant> [--force]         relaunch one role whose launch failed
   launch abandon L<id>                  stop a bad launch so the role can be retried
   assign <task> --role R --agent NAME --harness H --profile DIR
                                         record an externally started session (shadow only)
@@ -129,6 +134,19 @@ Views
   shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]
+
+Resources
+  resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
+                                        sessions (by task) and test temp space hold
+  cleanup session <name>                kill a tmux session named like Callboard's that it does not track
+  cleanup temp <path>                   remove a temp directory listed under [cleanup]
+  cleanup tests                         remove test temp directories untouched for an hour, and their
+                                        tmux sessions
+  thresholds are preferences:           resources.min-available (default 4GiB), resources.max-sessions
+                                        (per client; default none), resources.max-pressure (default 20%),
+                                        resources.reserve (--client only: memory other clients leave free),
+                                        resources.cleanup-size (default 500MiB); set with callboard pref set
+                                        From a session Callboard launched, resources shows only its own client
 
 Loop
   tick                                  one reconciliation pass
@@ -204,6 +222,23 @@ function acquireLock(): { release: () => void } | { heldBy: number } {
   return { release };
 }
 
+/**
+ * Takes the tick lock, waiting up to waitS seconds for its holder to let go:
+ * a watcher restarted in place (tmux respawn-pane -k) starts while the old
+ * one is still exiting.
+ */
+function acquireLockWaiting(waitS: number, onWait: (pid: number) => void): ReturnType<typeof acquireLock> {
+  const end = Date.now() + waitS * 1000;
+  let told = false;
+  for (;;) {
+    const lock = acquireLock();
+    if (!('heldBy' in lock) || Date.now() >= end) return lock;
+    if (!told) onWait(lock.heldBy);
+    told = true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+}
+
 function withLock<T>(fn: () => T): T {
   const lock = acquireLock();
   if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
@@ -228,6 +263,103 @@ function freshenSessions(c: Ctx): void {
     refreshParticipants(c);
   } finally {
     lock.release();
+  }
+}
+
+/** Removes test temp directories last touched more than this long ago. */
+const TEST_DIR_IDLE_MS = 60 * 60 * 1000;
+
+/** callboard cleanup: removes only what the developer names, and only what Callboard does not track. */
+function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void {
+  const [sub, x] = rest;
+  const drop = (key: string) => run(c.db, 'DELETE FROM cleanup_findings WHERE key = ?', key);
+  if (sub === 'session' && x) {
+    if (!SESSION_NAME.test(x)) die(`${x} is not named like a Callboard session (cb<tag>-<task>-<role>-L<n>); Callboard removes only its own kind`);
+    const l = one<{ participant_id: string; status: string }>(c.db, 'SELECT participant_id, status FROM launches WHERE adapter_ref = ? ORDER BY id DESC LIMIT 1', x);
+    if (l) {
+      const p = q.participant(c.db, l.participant_id)!;
+      die(`${x} is ${p.id}'s session (launch ${l.status}); end it with its task: callboard close ${p.task_id}`);
+    }
+    if (!c.adapter.sessions().has(x)) {
+      drop(`session:${x}`);
+      die(`no tmux session ${x}; it has already gone`);
+    }
+    c.adapter.kill(x);
+    drop(`session:${x}`);
+    logEvent(c.db, 'cleanup', `tmux session ${x} killed by the developer`);
+    say(`killed tmux session ${x}`);
+    return;
+  }
+  if (sub === 'temp' && x) {
+    const path = resolve(x);
+    if (!existsSync(path)) {
+      drop(`temp:${path}`);
+      die(`${path} does not exist; it has already gone`);
+    }
+    if (!insideTempRoot(path)) die(`${path} is not inside a temp directory (${[...new Set([tmpdir(), testTmpRoot()])].join(', ')}); Callboard removes nothing else`);
+    const live = [...liveTempDirs(c.db)].find((d) => d === path || d.startsWith(`${path}/`));
+    if (live) die(`${path} holds ${live}, the temp files of a running Callboard session; close its task first`);
+    const size = diskUsage([path]).get(path) ?? null;
+    rmSync(path, { recursive: true, force: true });
+    drop(`temp:${path}`);
+    logEvent(c.db, 'cleanup', `${path} (${fmt(size)}) removed by the developer`);
+    say(`removed ${path} (${fmt(size)})`);
+    return;
+  }
+  if (sub === 'tests') {
+    const roots = [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+    const sessions = c.adapter.sessions();
+    let removed = 0;
+    let kept = 0;
+    let bytes = 0;
+    let killed = 0;
+    for (const root of roots) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(root).filter((n) => TEST_DIR.test(n));
+      } catch {
+        continue;
+      }
+      for (const n of names) {
+        const dir = join(root, n);
+        // A run still going touches its home's database every tick.
+        const homes = [dir, join(dir, 'home'), ...safeDirs(dir).map((d) => join(dir, d, 'home'))];
+        const touched = Math.max(...[dir, ...homes, ...homes.map((h) => join(h, 'callboard.db'))].map(mtimeMs));
+        if (Date.now() - touched < TEST_DIR_IDLE_MS) {
+          kept++;
+          continue;
+        }
+        for (const h of homes) {
+          const tag = homeTagOf(h);
+          for (const name of sessions.keys()) if (name.startsWith(tag)) { c.adapter.kill(name); killed++; }
+        }
+        bytes += diskUsage([dir]).get(dir) ?? 0;
+        rmSync(dir, { recursive: true, force: true });
+        removed++;
+      }
+    }
+    drop('tests');
+    logEvent(c.db, 'cleanup', `test temp: ${removed} directories (${fmt(bytes)}) and ${killed} tmux sessions removed by the developer`);
+    say(`removed ${dirs(removed, 'test')} (${fmt(bytes)}) and ${plural(killed, 'tmux session')}${kept ? `; kept ${kept} touched in the last hour (a test run may be using them)` : ''}`);
+    sweep(c, true);
+    return;
+  }
+  die(`usage: cleanup session <name> | cleanup temp <path> | cleanup tests (anything over ${fmt(cleanupSize(c.db))} is listed under [cleanup] in callboard attention)`);
+}
+
+function safeDirs(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+
+function mtimeMs(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
   }
 }
 
@@ -795,16 +927,33 @@ function main(argv: string[]): void {
     case 'start': {
       const task = rest[0];
       if (!task || !q.task(db, task)) die('usage: start <task> [--role author|reviewer]');
-      const a = args(rest.slice(1), { role: { type: 'string' } });
+      const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
-      const results = startTask(db, c.adapter, task, roleOpt(a.values.role));
+      const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
-      if (open.length && results.some((r) => r.outcome.startsWith('started'))) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
+      // A launch held for memory has started too: the task left its queue.
+      if (open.length && results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'))) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
       return;
     }
     case 'retry': {
-      const r = retryParticipant(db, c.adapter, rest[0] ?? '');
+      const a = args(rest, { force: { type: 'boolean' } });
+      const r = retryParticipant(db, c.adapter, a.positionals[0] ?? '', { force: a.values.force });
       say(`${r.participant}: ${r.outcome}`);
+      return;
+    }
+    case 'resources': {
+      const a = args(rest, { client: { type: 'string' } });
+      // Refused before the client is looked up, so the answer says nothing about which clients exist.
+      const own = agentClient(db);
+      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) {
+        die("a session Callboard launched sees only its own client's resources; run callboard resources without --client");
+      }
+      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+      say(resourcesText(c, a.values.client));
+      return;
+    }
+    case 'cleanup': {
+      cleanupCommand(c, rest, say);
       return;
     }
     case 'launch': {
@@ -1269,8 +1418,13 @@ function main(argv: string[]): void {
       if (!a.values.console && (a.values.port !== undefined || a.values.client !== undefined)) die('--port and --client go with --console');
       const ms = Number(a.values.interval ?? '3') * 1000;
       const o = a.values.console ? consoleOpts(db, a.values) : null;
-      const lock = acquireLock();
-      if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
+      if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);
+      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock, to exit`));
+      if ('heldBy' in lock) {
+        die(`another callboard process (pid ${lock.heldBy}) is still reconciling after 30s. If it is a watcher you meant to replace, stop it (kill ${lock.heldBy}) and run callboard watch again; if it is a watcher you want, leave it running`);
+      }
+      setSetting(db, WATCH_INTERVAL, String(ms / 1000));
+      logEvent(db, 'watch-started', `pid ${process.pid}, every ${ms / 1000}s`);
       say(`watching every ${ms / 1000}s (Ctrl-C to stop)`);
       // An event loop rather than a blocking wait, so the console can serve between passes.
       void (async () => {

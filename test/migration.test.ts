@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { addColumn, openDb, type DB } from '../src/db.ts';
+import { testRoot } from './helpers.ts';
 
 // A connection whose schema check is stale: it reports the column missing,
 // as when another process adds it between this process's check and ALTER.
@@ -29,7 +29,7 @@ function staleCheck(db: DatabaseSync, table: string, column: string): DB {
 }
 
 test('addColumn accepts a column another process added after its check', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cb-mig-'));
+  const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
   try {
     const path = join(dir, 'callboard.db');
     openDb(path).close();
@@ -46,7 +46,7 @@ test('addColumn accepts a column another process added after its check', () => {
 });
 
 test('addColumn still adds a missing column', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cb-mig-'));
+  const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
   try {
     const path = join(dir, 'callboard.db');
     openDb(path).close();
@@ -62,7 +62,7 @@ test('addColumn still adds a missing column', () => {
 });
 
 test('openDb fills in the template of a task planned before it was stored', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cb-tpl-'));
+  const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
   try {
     const path = join(dir, 'callboard.db');
     const db = openDb(path);
@@ -111,7 +111,7 @@ test('a database created by any earlier version upgrades to the current schema a
   const files = readdirSync(fixtures).filter((f) => f.endsWith('.sql')).sort();
   // One per distinct schema on main up to #11; generate.ts adds the next ones.
   assert.ok(files.length >= 14, `expected the historical schemas in ${fixtures}`);
-  const dir = mkdtempSync(join(tmpdir(), 'cb-upgrade-'));
+  const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
   try {
     const freshDb = openDb(join(dir, 'fresh.db'));
     const fresh = shape(freshDb);

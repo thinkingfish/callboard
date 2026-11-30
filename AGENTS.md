@@ -20,6 +20,14 @@ text. Change it here, not in a harness-specific copy.
 - `npm run typecheck`: runs `tsc --noEmit`.
 - `npm test`: runs the unit tests and the tmux end-to-end tests. The
   end-to-end tests use a fake harness and never start Claude or Codex.
+  It runs one suite at a time per machine (a second run waits for a slot;
+  `CALLBOARD_TEST_SLOTS`), end-to-end files four at once
+  (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
+  (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
+  files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
+  if a test leaves a directory or tmux session behind. A test that makes a
+  temp directory or a Callboard home uses `tempDir(t)` or `setup(t)` from
+  `test/helpers.ts`, which remove it when the test ends.
 - `npm run check`: runs both. It must pass before you sign an author round.
 
 ## Layout
@@ -35,7 +43,9 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
-  run in tmux.
+  run in tmux. `test/run.ts` is the runner behind `npm test`.
+- `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
+  launch gate, the cleanup sweep, and the watcher's health.
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.

@@ -167,6 +167,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#restarts">Restarts</a>
     <a href="#sessions">Sessions and tasks</a>
     <a href="#console">Web console</a>
+    <a href="#memory">Memory</a>
     <a href="#stored">Stored data</a>
     <a href="#limits">Outside M1</a>
   </nav>
@@ -592,12 +593,27 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <ul>
       <li><b>Three modes.</b> Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. A queued or planned task is listed dimmed, with what it waits for. Attention lists everything that needs you, a queued task only once it is <code>[ready]</code>. Repositories show, per repository, its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub.</li>
       <li><b>One view model.</b> <code>src/board.ts</code> holds the view data and no HTML. Its lines come from the code behind <code>status</code> and <code>attention</code>, so the views agree, and a later tmux-pane board will render the same data as text.</li>
-      <li><b>Your actions are the CLI's.</b> <code>:answer</code>, <code>:answered</code>, <code>:verdict</code>, <code>:cap</code>, <code>:ack</code>, <code>:release</code>, <code>:delivery on|off</code>, and <code>:close</code> run the <code>callboard</code> command of the same name; the last two ask first. <code>a</code> on an attention item puts its command on the command line. Agents' signals are not available.</li>
+      <li><b>Your actions are the CLI's.</b> <code>:answer</code>, <code>:answered</code>, <code>:verdict</code>, <code>:cap</code>, <code>:ack</code>, <code>:release</code>, <code>:delivery on|off</code>, <code>:close</code>, and <code>:start &lt;task&gt; --role &lt;role&gt; --force</code> (for a launch that waits for memory) run the <code>callboard</code> command of the same name; <code>:delivery</code> and <code>:close</code> ask first. <code>a</code> on an attention item puts its command on the command line. Agents' signals are not available.</li>
       <li><b>Typing holds.</b> <code>i</code> types into a session Callboard launched, through the same bracketed paste Callboard uses. The text carries no Callboard nonce, so the typed-prompt hold engages, exactly as if you had typed in tmux.</li>
       <li><b>Never the tick lock.</b> The console reads through its own database connection and changes nothing except through the CLI commands it runs, so it runs beside a watcher or inside one. Pages get live updates over Server-Sent Events.</li>
       <li><b>Locked to you.</b> It binds to <code>127.0.0.1</code>, prints a new random token with each URL and requires it on every request, refuses a foreign <code>Host</code> or <code>Origin</code>, and shows agent text as text, never as markup. With <code>--client</code>, nothing about another client reaches the page.</li>
     </ul>
   </div>
+</section>
+
+<section id="memory" class="col">
+  <h2>Memory and cleanup</h2>
+  <p>On November 29, 2026, the machine ran out of memory twice: <code>/tmp</code> was in RAM and held 3.5 GB of test directories the end-to-end tests never removed, a dozen agent sessions held 4.3 GB, many of them idle on finished tasks, and three test runs overlapped. Callboard now measures memory, makes launches wait when it is short, says what uses it, and cleans up what it creates.</p>
+  <ul>
+    <li><b>Measuring.</b> On Linux, Callboard reads available memory and swap from <code>/proc/meminfo</code>, memory pressure (PSI <code>some avg10</code>) from <code>/proc/pressure/memory</code>, each tmpfs mount's use, and the resident memory of each session it launched. Elsewhere, the figures are unknown, and an unknown figure never holds a launch.</li>
+    <li><b>Waiting launches.</b> Before Callboard starts a session (<code>start</code>, <code>retry</code>, or a derived task), it checks machine-wide memory and the task's own client's limits: <code>resources.min-available</code> (default 4 GiB), <code>resources.max-pressure</code> (default 20%), <code>resources.max-sessions</code> (default none; it counts the client's own sessions), and <code>resources.reserve</code>, memory a client keeps free, which other clients' launches leave alone and which a waiting launch names only as &ldquo;memory reserved for other work&rdquo;. If one is not met, the launch waits, and attention shows <code>[waiting: memory]</code> with the figures, the largest consumers, and what you can do: close a task that is done, raise the threshold with <code>callboard pref set</code>, or start it now with <code>callboard start &lt;task&gt; --role &lt;role&gt; --force</code>. The watcher starts waiting launches by itself, oldest first and one per pass, once memory is available. It never stops or closes anything to make room.</li>
+    <li><b>Agents stay in their lane.</b> You may see every client. A view you narrow with <code>--client</code>, and any run from a session Callboard launched, shows one client's sessions, waits, and leftovers, and the rest of the machine as one figure: &ldquo;everything else on this machine&rdquo;. It names no other client, task, or session.</li>
+    <li><b>Reporting.</b> <code>callboard resources</code> prints available memory, swap, pressure, tmpfs, and Callboard's share: its sessions by task, finished ones first with the command that closes each, and test temp space. The console's status bar shows the same in one line. <code>[memory]</code> appears in attention when available memory falls below the threshold while sessions run.</li>
+    <li><b>Cleanup on close.</b> Closing a task also removes its sessions' Claude Code temp files, at the path Callboard recorded when it launched each session. Codex keeps no per-session temp files.</li>
+    <li><b>Cleanup by rule, not by an agent.</b> Every five minutes the watcher lists, as <code>[cleanup]</code> with sizes, what Callboard does not track: tmux sessions named like its own that its database never launched, temp directories over <code>resources.cleanup-size</code> (default 500 MiB), test directories left by earlier runs, and finished tasks whose sessions have sat idle. Each item has a command for you to run (<code>callboard cleanup session|temp|tests</code>, or <code>callboard close</code>). Callboard deletes only what it created, or what you name.</li>
+    <li><b>A stopped watcher is noticed.</b> <code>callboard watch</code> waits up to 30 seconds for a watcher it replaces to let go of the lock, instead of exiting at once. When no pass has run for three intervals while sessions run, <code>status</code>, <code>attention</code>, and the console say so, with the command to start the watcher.</li>
+    <li><b>Tests leave nothing behind.</b> Each test removes its directory and kills its tmux sessions when it ends, pass or fail. <code>npm test</code> runs one suite at a time per machine, end-to-end files four at once, in a directory of its own under <code>CALLBOARD_TEST_TMP</code> or the system temp directory, and fails if anything is left afterwards.</li>
+  </ul>
 </section>
 
 <section id="stored" class="col">
@@ -610,7 +626,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>questions, predictions and your marks, derived-task proposals, and timestamped events;</li>
     <li>which tasks each task waits for;</li>
     <li>acknowledged convergences, solo workers' reports and their acknowledgement, and which attention items were already pushed;</li>
-    <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree.</li>
+    <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree;</li>
+    <li>launches waiting for memory, where each session keeps its temp files, the watcher's last cleanup findings, and the time of the last pass.</li>
   </ul>
   <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>
 </section>

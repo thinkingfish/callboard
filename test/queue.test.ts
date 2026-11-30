@@ -5,7 +5,6 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, now } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
@@ -14,9 +13,9 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { addAfter, mergedInto } from '../src/queue.ts';
-import { ROOT } from './helpers.ts';
+import { ROOT, testRoot } from './helpers.ts';
 
-const dir = mkdtempSync(join(tmpdir(), 'cb-queue-'));
+const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const repo = join(dir, 'repo');
 const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -130,4 +129,24 @@ test('with the branch gone, the newest recorded revision decides whether the tas
   round1('cb.21', b);
   submit('cb.21', c);
   assert.equal(mergedInto(db, q.task(db, 'cb.21')!), null, 'the newer submission is not in main');
+});
+
+test('a launch the memory gate holds has started the task: the console shows the wait, not planned, and no [ready]', () => {
+  // cb.30 waited for cb.31, which closed; the developer started cb.30 and the gate holds its author.
+  task('cb.31', 'closed-first');
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'cb.31'", now());
+  task('cb.30', 'held-for-memory');
+  addAfter(db, 'cb.30', 'cb.31');
+  participant('cb.30.author', 'author', 'planned');
+  participant('cb.30.reviewer', 'reviewer', 'planned');
+  assert.deepEqual(itemsFor('cb.30'), ['ready'], 'before the start, it is ready');
+  run(db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('cb.30.author', ?, 'start', '1 GiB of memory is available', ?)", now(), now());
+  const items = itemsFor('cb.30');
+  assert.ok(items.includes('waiting: memory'), `waiting: memory in ${items.join(', ')}`);
+  assert.ok(!items.includes('ready'), `no [ready] in ${items.join(', ')}`);
+  const t = boardTask('cb.30');
+  assert.notEqual(t.state, 'planned');
+  assert.equal(t.start, null, 'a started task has no Start line');
+  assert.doesNotMatch(t.stage, /planned|queued/);
+  assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available');
 });
