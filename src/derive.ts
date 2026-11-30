@@ -170,7 +170,7 @@ export function startDerivation(c: Ctx, id: number): DerivationRow {
     return t;
   });
   planTask(c.db, taskId, { template: getSetting(c.db, 'derive_template', 'pair') });
-  const results = startTask(c.db, c.adapter, taskId);
+  const results = startTask(c.db, c.adapter, taskId, undefined, { via: 'derive' });
   logEvent(c.db, 'derive-started', `D${id} became ${taskId}: ${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')}`, { task: source.id });
   for (const r of results) c.out(`${r.participant}: ${r.outcome}`);
   return one<DerivationRow>(c.db, 'SELECT * FROM derivations WHERE id = ?', id)!;

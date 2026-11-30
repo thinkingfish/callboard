@@ -4,12 +4,12 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { worktreeVerdict } from '../src/close.ts';
 import type { ParticipantRow, TaskRow } from '../src/store.ts';
+import { testRoot } from './helpers.ts';
 
-const dir = mkdtempSync(join(tmpdir(), 'cb-wt-'));
+const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const repo = join(dir, 'repo');
 const remote = join(dir, 'remote.git');

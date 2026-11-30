@@ -103,6 +103,14 @@ const ACTIONS: Record<string, (a: string[]) => { argv: string[]; target: Target 
     if ((mode !== 'on' && mode !== 'off') || !ini || !ID.test(ini) || a.length !== 2) throw new HttpError(400, 'usage: :delivery on|off <workstream>');
     return { argv: ['delivery', mode, ini], target: { kind: 'initiative', id: ini } };
   },
+  start: (a) => {
+    // Only a waiting launch's own command: start <task> --role <role> --force.
+    const [task, flag, role, force] = a;
+    if (!task || !ID.test(task) || flag !== '--role' || !role || !['author', 'reviewer', 'worker'].includes(role) || force !== '--force' || a.length !== 4) {
+      throw new HttpError(400, 'usage: :start <task> --role <role> --force (to start a launch that waits for memory)');
+    }
+    return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
+  },
   close: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');

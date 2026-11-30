@@ -173,4 +173,18 @@ export class TmuxAdapter implements RuntimeAdapter {
   kill(ref: string): void {
     spawnSync('tmux', ['kill-session', '-t', `=${ref}`]);
   }
+
+  /**
+   * Every tmux session on the server: the process ID of its first pane, and
+   * its working directory. Empty when no server runs.
+   */
+  sessions(): Map<string, { pid: number | null; path: string }> {
+    const out = new Map<string, { pid: number | null; path: string }>();
+    const r = spawnSync('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}\t#{session_path}'], { encoding: 'utf8' });
+    for (const line of (r.stdout ?? '').split('\n')) {
+      const [name, pid, path] = line.split('\t');
+      if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });
+    }
+    return out;
+  }
 }

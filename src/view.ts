@@ -12,6 +12,7 @@ import { closeInProgress, leftoverSessions } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
+import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -87,13 +88,18 @@ export function sessionLine(db: DB, part: ParticipantRow): string {
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${part.state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
   const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
-  return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(db, part)}${typed}`;
+  const w = waitOf(db, part.id);
+  const waiting = w ? ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}` : '';
+  return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${part.profile || '(no profile)'} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
   const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? '' : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
+  const v = viewOf(c.db, opts.client);
+  const health = watcherHealth(c.db, v.client);
+  if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   for (const ini of inis) {
     out.push(`■ ${ini.name} [${ini.id}]  client ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
@@ -437,6 +443,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
     });
   }
+  items.push(...resourceItems(c, client));
   for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
     items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
@@ -444,7 +451,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // the rest, and converged, finished, and no-go tasks last: they are news, not
   // blockers. Oldest first within a kind.
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
-  const rank = (k: string) => (k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  // A stopped watcher comes first: until it runs, nothing else moves.
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   // Two or more such tasks: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind));
   if (ended.length >= 2) {

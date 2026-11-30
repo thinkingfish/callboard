@@ -12,6 +12,10 @@ import { renderPrefs } from './core/prefs.ts';
 import { partCtx, taskCtx } from './engine.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
+import { tmpdir } from 'node:os';
+import { sessionTempDir } from './adapters/harness.ts';
+import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
+import type { Ctx } from './engine.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -262,7 +266,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     const cmd = buildLaunch({
       launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
       worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
-      briefing: '<briefing>', callboardBin: callboardBin(), callboardHome: callboardHome(),
+      briefing: '<briefing>', callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmpdir(),
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? "'<hook settings>'" : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
@@ -350,12 +354,20 @@ export interface StartResult {
   outcome: string;
 }
 
+export interface LaunchOpts {
+  /** Start even when the machine is short of memory or at the session limit. */
+  force?: boolean;
+  /** What asked for the launch, as a waiting launch records it. */
+  via?: 'start' | 'retry' | 'derive' | 'watcher';
+}
+
 /**
  * The explicit Start: launches every planned role of the task, author first,
  * or only the named roles. A role that is not planned is reported, not
- * launched; retry relaunches a failed one.
+ * launched; retry relaunches a failed one. A role whose launch waits for
+ * memory is launched again, at once with --force.
  */
-export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: Role[]): StartResult[] {
+export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: Role[], o: LaunchOpts = {}): StartResult[] {
   const out: StartResult[] = [];
   const closed = closedRefusal(db, taskId);
   if (closed) return [{ participant: taskId, launch: null, outcome: closed }];
@@ -366,8 +378,8 @@ export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: 
   for (const p of parts) {
     if (roles && !roles.includes(p.role)) continue;
     if (p.status === 'external') out.push({ participant: p.id, launch: null, outcome: roles ? EXTERNAL : 'kept existing external participant' });
-    else if (p.status !== 'planned') out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
-    else out.push(launchParticipant(db, adapter, p));
+    else if (p.status !== 'planned' && !waitOf(db, p.id)) out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
+    else out.push(launchParticipant(db, adapter, p, { via: 'start', ...o }));
   }
   return out;
 }
@@ -379,10 +391,13 @@ function closedRefusal(db: DB, taskId: string): string | null {
   return t?.closed_at ? `refused: task ${taskId} is closed (${t.outcome}); reopen it first: callboard reopen ${taskId}` : null;
 }
 
-export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow): StartResult {
+export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow, o: LaunchOpts = {}): StartResult {
   if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
   const closed = closedRefusal(db, p.task_id);
-  if (closed) return { participant: p.id, launch: null, outcome: closed };
+  if (closed) {
+    dropWait(db, p.id);
+    return { participant: p.id, launch: null, outcome: closed };
+  }
   const last = q.latestLaunch(db, p.id);
   if (last && last.status === 'confirmed' && p.status === 'offline') {
     // The confirmed session has exited; a new launch replaces it.
@@ -396,6 +411,23 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
   }
   const task = q.task(db, p.task_id)!;
+  if (!o.force) {
+    const g = launchGate(db, task);
+    if (!g.ok) {
+      const before = waitOf(db, p.id);
+      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g);
+      if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+      return {
+        participant: p.id, launch: null,
+        outcome: `waiting: ${w.reason}. Callboard starts it by itself once the thresholds are met (the watcher must be running); to start it now: ${forceCommand(p)}`,
+      };
+    }
+  }
+  const waited = waitOf(db, p.id);
+  if (waited) {
+    dropWait(db, p.id);
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
+  }
   try {
     prepareWorktree(db, task, p);
   } catch (e) {
@@ -403,10 +435,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   }
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
+  const tmp = tmpdir();
   // Record intent before asking the adapter, so a restart can reconcile.
   const launchId = tx(db, () => {
-    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, requested_at) VALUES (?, 'requested', '', ?, ?, ?)",
-      p.id, sessionId, renderPrefs(tctx.prefs), now());
+    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_at) VALUES (?, 'requested', '', ?, ?, ?, ?)",
+      p.id, sessionId, renderPrefs(tctx.prefs), sessionTempDir(p.harness, tmp, p.worktree, sessionId), now());
     const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
     run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
     run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
@@ -417,7 +450,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const cmd = buildLaunch({
     launchId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
     worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
-    briefing: briefing(tctx, partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(),
+    briefing: briefing(tctx, partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
   });
   let tag: string;
   try {
@@ -440,11 +473,37 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
 }
 
 /** Relaunch one role whose last launch failed. */
-export function retryParticipant(db: DB, adapter: TmuxAdapter, participantId: string): StartResult {
+export function retryParticipant(db: DB, adapter: TmuxAdapter, participantId: string, o: LaunchOpts = {}): StartResult {
   const p = q.participant(db, participantId);
   if (!p) throw new Error(`no participant ${participantId}`);
   if (p.status === 'running') return { participant: p.id, launch: null, outcome: 'refused: participant is running' };
-  return launchParticipant(db, adapter, p);
+  return launchParticipant(db, adapter, p, { via: 'retry', ...o });
+}
+
+/**
+ * The watcher's part: starts the oldest waiting launch once its thresholds
+ * are met. One per pass, and none while another launch is still starting,
+ * so the memory a new session takes shows before the next one is judged.
+ * It never stops or closes anything to make room.
+ */
+export function startWaiting(c: Ctx): void {
+  const waits = all<{ participant_id: string }>(c.db, 'SELECT participant_id FROM launch_waits ORDER BY since, participant_id');
+  if (!waits.length) return;
+  if (one(c.db, "SELECT 1 FROM launches WHERE status IN ('requested', 'started')")) return;
+  for (const w of waits) {
+    const p = q.participant(c.db, w.participant_id);
+    const task = p && q.task(c.db, p.task_id);
+    // A role launched another way since, or a task closed: nothing waits any more.
+    if (!p || !task || task.closed_at || p.status === 'external' || !['planned', 'failed', 'offline'].includes(p.status)) {
+      dropWait(c.db, w.participant_id);
+      continue;
+    }
+    const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
+    if (r.outcome.startsWith('waiting:')) return; // Oldest first: the rest wait behind it.
+    logEvent(c.db, 'launch-resumed', `${p.role}: ${r.outcome}`, { task: p.task_id, participant: p.id });
+    c.out(`${p.id}: ${r.outcome}`);
+    return;
+  }
 }
 
 /** Stop a launch the developer has judged bad, so the role can be retried. */

@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { bridgeVersion, readPosition, readThread } from '../src/core/thread.ts';
+import { tempDir, type Cleanup } from './helpers.ts';
 
 const INSTALL = resolve(import.meta.dirname, '../bridge/install.sh');
 
-export function makeRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'cb-thread-'));
+export function makeRepo(t: Cleanup): string {
+  const dir = tempDir(t);
   const g = (...a: string[]) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' });
   g('init', '-q', '-b', 'main');
   g('config', 'user.email', 't@example.invalid');
@@ -22,8 +22,8 @@ export function makeRepo(): string {
   return dir;
 }
 
-test('reads rounds with verdicts and keeps read positions', () => {
-  const repo = makeRepo();
+test('reads rounds with verdicts and keeps read positions', (t) => {
+  const repo = makeRepo(t);
   assert.equal(bridgeVersion(repo), 3);
   const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
   note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. a.txt:1 bad\n\n--- 009-fake-abcd ---\nnot a marker');

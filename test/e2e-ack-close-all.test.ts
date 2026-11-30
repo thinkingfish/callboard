@@ -2,15 +2,13 @@
 // "already happened" replies of ack, answer, answered, release, and verdict.
 // Tasks converge through a reviewer recorded with callboard assign, so most
 // of these tests start no session.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
 function addTask(e: Env, ini: string, branch: string, converge = true): string {
@@ -31,9 +29,8 @@ function twoClients(e: Env): void {
 
 const HHMM = '\\d\\d:\\d\\d';
 
-test('ack and close several tasks: an ineligible one gets its own error line and the rest go through', () => {
-  const e = setup();
-  envs.push(e);
+test('ack and close several tasks: an ineligible one gets its own error line and the rest go through', (t) => {
+  const e = setup(t);
   twoClients(e);
   e.git('branch', 'feat/demo');
   const two = addTask(e, 'demo', 'feat/two');
@@ -76,9 +73,8 @@ test('ack and close several tasks: an ineligible one gets its own error line and
   assert.match(e.cb('ack', four), new RegExp(`demo\\.4: round 1 was already acknowledged at ${HHMM} by callboard close`));
 });
 
-test('--all with --client and --initiative across two clients; attention suggests ack --all', () => {
-  const e = setup();
-  envs.push(e);
+test('--all with --client and --initiative across two clients; attention suggests ack --all', (t) => {
+  const e = setup(t);
   twoClients(e);
   addTask(e, 'demo', 'feat/two');
   addTask(e, 'demo', 'feat/three');
@@ -118,9 +114,8 @@ test('--all with --client and --initiative across two clients; attention suggest
 
 const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
 
-test('close --all lists sessions and worktrees, refuses without --yes when no terminal is attached, and asks on one', () => {
-  const e = setup();
-  envs.push(e);
+test('close --all lists sessions and worktrees, refuses without --yes when no terminal is attached, and asks on one', (t) => {
+  const e = setup(t);
   // demo.1 has a launched author and an external reviewer that converges it.
   const task = basicInitiative(e, { profileDir: e.profile('acme', { author: [] }) });
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
@@ -184,9 +179,8 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
   assert.ok(!existsSync(worktree));
 });
 
-test('repeating answer, answered, release, or verdict says what already happened and when', () => {
-  const e = setup();
-  envs.push(e);
+test('repeating answer, answered, release, or verdict says what already happened and when', (t) => {
+  const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.git('branch', 'feat/demo');
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);

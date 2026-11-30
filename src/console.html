@@ -497,6 +497,10 @@ function renderStatus() {
     if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} waiting for you to release`));
     bits.push(h('span', { class: 'dim' }, `● ${c.live} live`));
   }
+  if (B && B.health) {
+    if (B.health.watcher) bits.push(h('span', { class: 'bad' }, `⚠ ${B.health.watcher}`));
+    bits.push(h('span', { class: B.health.resources.tone }, B.health.resources.text));
+  }
   if (B && B.client) bits.push(h('span', { class: 'dim' }, `client ${B.client}`));
   bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, S.conn === 'live' ? '⇅ live' : `⇅ ${S.conn}`));
   bits.push(h('span', null, `pane ${ps.length ? S.focus + 1 : 0}/${ps.length}${S.only ? ' (only)' : ''}`));

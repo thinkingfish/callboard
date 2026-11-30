@@ -20,6 +20,11 @@ export type PushPolicy = (typeof PUSH_POLICIES)[number];
 export const LAYERS = ['global', 'client', 'initiative', 'repo'] as const;
 export type Layer = (typeof LAYERS)[number];
 
+/** Keys that belong to one layer only, with the reason. */
+export const ONLY_ON: Record<string, { layer: Layer; why: string }> = {
+  'resources.reserve': { layer: 'client', why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
+};
+
 export const NOTES_LIMIT = 1000;
 const VALUE_LIMIT = 500;
 
@@ -82,7 +87,77 @@ export const PREF_KEYS: readonly PrefKey[] = [
     default: null,
     check: (v) => plainText('notes', v, { multiline: true, limit: NOTES_LIMIT }),
   },
+  {
+    key: 'resources.min-available',
+    help: 'a launch waits while available memory is below this, such as 4GiB or 512MiB',
+    default: '4GiB',
+    check: (v) => formatBytes(parseBytes('resources.min-available', v)).replace(' ', ''),
+  },
+  {
+    key: 'resources.max-sessions',
+    help: "a launch waits while its client runs this many Callboard sessions (set globally, it applies to each client); none for no limit",
+    default: null,
+    check: (v) => {
+      const s = v.trim();
+      if (!/^[1-9]\d{0,3}$/.test(s)) throw new Error(`resources.max-sessions is a whole number of sessions, at least 1, not "${v}"; to remove the limit, use callboard pref unset`);
+      return s;
+    },
+  },
+  {
+    key: 'resources.max-pressure',
+    help: 'a launch waits while memory pressure (PSI some avg10) is above this percentage',
+    default: '20%',
+    check: (v) => {
+      const s = v.trim().replace(/%$/, '');
+      const n = Number(s);
+      if (!/^\d+(\.\d+)?$/.test(s) || n <= 0 || n > 100) throw new Error(`resources.max-pressure is a percentage above 0 and at most 100, such as 20%, not "${v}"`);
+      return `${n}%`;
+    },
+  },
+  {
+    key: 'resources.reserve',
+    help: "memory kept free for one client: other clients' launches wait rather than use it. Set only with --client",
+    default: null,
+    check: (v) => formatBytes(parseBytes('resources.reserve', v)).replace(' ', ''),
+  },
+  {
+    key: 'resources.cleanup-size',
+    help: 'temp directories at least this large are listed for cleanup in attention',
+    default: '500MiB',
+    check: (v) => formatBytes(parseBytes('resources.cleanup-size', v)).replace(' ', ''),
+  },
 ];
+
+const UNITS: Record<string, number> = {
+  '': 1, b: 1,
+  k: 1024, kb: 1024, kib: 1024,
+  m: 1024 ** 2, mb: 1024 ** 2, mib: 1024 ** 2,
+  g: 1024 ** 3, gb: 1024 ** 3, gib: 1024 ** 3,
+  t: 1024 ** 4, tb: 1024 ** 4, tib: 1024 ** 4,
+};
+
+/** "4GiB", "4 G", "512MiB", "1.5g" to bytes. Units are binary: a GB here is a GiB, as free(1) counts. */
+export function parseBytes(key: string, v: string): number {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$/.exec(v);
+  const unit = m ? UNITS[m[2]!.toLowerCase()] : undefined;
+  if (!m || unit === undefined) throw new Error(`${key} is a size such as 4GiB or 512MiB, not "${v}"`);
+  const n = Math.round(Number(m[1]) * unit);
+  if (n <= 0) throw new Error(`${key} must be more than zero`);
+  return n;
+}
+
+/** Bytes as "4 GiB", "512 MiB", or "1.5 GiB": at most one decimal, in the largest unit that gives at least 1. */
+export function formatBytes(n: number): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0;
+  let x = n;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  const s = i === 0 || Number.isInteger(x) ? String(Math.round(x)) : x.toFixed(1).replace(/\.0$/, '');
+  return `${s} ${units[i]}`;
+}
 
 export function prefKey(key: string): PrefKey {
   const k = PREF_KEYS.find((x) => x.key === key);

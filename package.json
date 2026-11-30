@@ -12,7 +12,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --test 'test/**/*.test.ts'",
+    "test": "node --disable-warning=ExperimentalWarning test/run.ts",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

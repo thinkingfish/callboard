@@ -1,9 +1,11 @@
 // Shared setup for end-to-end tests: an isolated Callboard home, a git repo
-// with the bridge, fake-harness profiles, and a CLI runner.
+// with the bridge, fake-harness profiles, and a CLI runner. Everything a test
+// creates lives in one temp directory, which its cleanup removes with the
+// tmux sessions the test started, whether the test passed or failed.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -12,6 +14,8 @@ const BIN = join(ROOT, 'bin', 'callboard');
 
 export interface Env {
   dir: string;
+  /** The environment Callboard runs with in this test. */
+  env: NodeJS.ProcessEnv;
   home: string;
   repo: string;
   tag: string;
@@ -24,17 +28,95 @@ export interface Env {
   tickUntil: (pred: () => boolean, ms?: number) => void;
   sessions: () => string[];
   cleanup: () => void;
+  /** Rewrites the fake /proc files Callboard reads memory from (sizes in GiB, pressure in percent). */
+  memory: (m: { available: number; total?: number; swapTotal?: number; swapFree?: number; pressure?: number }) => void;
+}
+
+/** A /proc/meminfo with the fields Callboard reads, sizes in GiB. */
+export function meminfo(m: { available: number; total?: number; swapTotal?: number; swapFree?: number }): string {
+  const kb = (g: number) => `${Math.round(g * 1024 * 1024)} kB`;
+  return [
+    `MemTotal:       ${kb(m.total ?? 32)}`, `MemFree:        ${kb(1)}`, `MemAvailable:   ${kb(m.available)}`,
+    `SwapTotal:      ${kb(m.swapTotal ?? 4)}`, `SwapFree:       ${kb(m.swapFree ?? m.swapTotal ?? 4)}`, '',
+  ].join('\n');
+}
+
+export function pressureFile(some: number): string {
+  return `some avg10=${some.toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`;
 }
 
 export function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function setup(): Env {
-  const dir = mkdtempSync(join(tmpdir(), 'cb-e2e-'));
+/** Where tests put their temp files: CALLBOARD_TEST_TMP when set (test/run.ts sets it per run), else the system temp directory. */
+export function testRoot(): string {
+  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+}
+
+/** The part of a test context the helpers use: node:test's TestContext has it. */
+export interface Cleanup {
+  after: (fn: () => void) => void;
+}
+
+/** Cleanups not yet run, so a process that exits early still runs them. */
+const pending = new Set<() => void>();
+let hooked = false;
+function track(fn: () => void): () => void {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    pending.delete(once);
+    try {
+      fn();
+    } catch {
+      /* best effort: the exit hook and the run's leftover check catch the rest */
+    }
+  };
+  pending.add(once);
+  if (!hooked) {
+    hooked = true;
+    process.once('exit', () => [...pending].forEach((f) => f()));
+    for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(sig, () => {
+        [...pending].forEach((f) => f());
+        process.exit(130);
+      });
+    }
+  }
+  return once;
+}
+
+/**
+ * A temp directory under the test root, removed when the test ends (pass or
+ * fail) and, failing that, when the process exits.
+ */
+export function tempDir(t: Cleanup, prefix = 'cb-test-'): string {
+  const dir = mkdtempSync(join(testRoot(), prefix));
+  const clean = track(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(clean);
+  return dir;
+}
+
+/** Records a Callboard home's session-name tag for the run's leftover check (test/leftovers.check.ts). */
+function recordTag(tag: string): void {
+  const run = process.env['CALLBOARD_TEST_TMP'];
+  if (!run) return;
+  try {
+    appendFileSync(join(run, 'tags.txt'), `${tag}\n`);
+  } catch {
+    /* not a run made by test/run.ts */
+  }
+}
+
+export function setup(t: Cleanup): Env {
+  const dir = mkdtempSync(join(testRoot(), 'cb-e2e-'));
   const home = join(dir, 'home');
   const repo = join(dir, 'repo');
   mkdirSync(repo);
+  // Sessions and Callboard keep their temp files here too, so the cleanup takes them.
+  mkdirSync(join(dir, 'tmp'));
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.invalid');
@@ -43,7 +125,21 @@ export function setup(): Env {
   git('add', '.');
   git('commit', '-qm', 'init');
   execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: home };
+  // Memory as Callboard sees it comes from files the test controls, so no
+  // test depends on, or waits for, the machine's real memory.
+  const proc = { meminfo: join(dir, 'proc-meminfo'), pressure: join(dir, 'proc-pressure'), mounts: join(dir, 'proc-mounts') };
+  const memory: Env['memory'] = (m) => {
+    writeFileSync(proc.meminfo, meminfo(m));
+    writeFileSync(proc.pressure, pressureFile(m.pressure ?? 0));
+  };
+  memory({ available: 64, total: 96 });
+  writeFileSync(proc.mounts, '');
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, CALLBOARD_HOME: home, TMPDIR: join(dir, 'tmp'),
+    CALLBOARD_MEMINFO: proc.meminfo, CALLBOARD_PRESSURE: proc.pressure, CALLBOARD_MOUNTS: proc.mounts,
+  };
+  // Callboard under test sweeps its own temp directory, not the whole run's.
+  delete env['CALLBOARD_TEST_TMP'];
   // A session Callboard launched (an author running these tests) exports its
   // own identity; the sessions under test must not inherit it.
   for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
@@ -62,12 +158,23 @@ export function setup(): Env {
     return r.out;
   };
   const tag = `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
+  recordTag(tag);
   const sessions = () => {
     const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' });
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
+  const killSessions = () => {
+    for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
+  };
+  const cleanup = track(() => {
+    killSessions();
+    rmSync(dir, { recursive: true, force: true });
+    // A session started while the directory was going: end it too.
+    killSessions();
+  });
+  t.after(cleanup);
   return {
-    dir, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions,
+    dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory,
     profile(name, scripts = {}) {
       const p = join(dir, `profile-${name}`);
       mkdirSync(p, { recursive: true });
@@ -84,9 +191,6 @@ export function setup(): Env {
         if (Date.now() > end) throw new Error(`condition not met within ${ms}ms\n${cb('status')}\n${cb('attention')}`);
         sleep(500);
       }
-    },
-    cleanup() {
-      for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
     },
   };
 }

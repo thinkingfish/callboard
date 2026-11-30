@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildLaunch, confirmStartup, extractNonces, isHarnessInternal, judgePrompts, profileSelection } from '../src/adapters/harness.ts';
+import { buildLaunch, confirmStartup, extractNonces, isHarnessInternal, judgePrompts, profileSelection, sessionTempDir } from '../src/adapters/harness.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
@@ -13,13 +13,23 @@ test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', ()
 test('launch command scrubs inherited profile variables and carries the nonce', () => {
   const cmd = buildLaunch({
     launchId: 7, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: 'm', permissionMode: 'workspace-write/on-request',
-    worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null, briefing: 'brief', callboardBin: '/cb/bin/callboard', callboardHome: '/h',
+    worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null, briefing: 'brief', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
   });
   assert.ok(cmd.unset.includes('CLAUDE_CONFIG_DIR') && cmd.unset.includes('CODEX_HOME'));
   assert.equal(cmd.env['CODEX_HOME'], '/p/codex');
+  // TMPDIR is set, so Callboard knows where the session keeps its temp files.
+  assert.equal(cmd.env['TMPDIR'], '/t');
   assert.deepEqual(cmd.argv.slice(-1), ['[callboard launch L7]\nbrief']);
   assert.ok(cmd.argv.includes('-s') && cmd.argv.includes('workspace-write') && cmd.argv.includes('on-request'));
   assert.ok(cmd.argv.some((a) => a.startsWith('notify=["/cb/bin/callboard","hook","codex","--launch","7"]')));
+});
+
+test('Claude Code keeps a session\'s temp files under its worktree slug; Codex keeps none', () => {
+  const uid = process.getuid?.() ?? 0;
+  assert.equal(sessionTempDir('claude', '/tmp', '/home/u/w/repo/.callboard-worktrees/x-author', 'abc'),
+    `/tmp/claude-${uid}/-home-u-w-repo--callboard-worktrees-x-author/abc`);
+  assert.equal(sessionTempDir('codex', '/tmp', '/w', 'abc'), null);
+  assert.equal(sessionTempDir('claude', '/tmp', '/w', null), null);
 });
 
 test('startup confirmation requires the transcript under the bound profile', () => {

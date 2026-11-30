@@ -1,16 +1,13 @@
 // Demos 2, 3 and 5; walkthroughs 2, 3, 5 and 20 — with the fake harness in tmux.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface H { id: number; kind: string; to_participant: string; prompt: string; status: string; acted_at: string | null }
 
-test('exchange runs to convergence without a relay, forwarding only explicit context', () => {
-  const e = setup();
-  envs.push(e);
+test('exchange runs to convergence without a relay, forwarding only explicit context', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof, brief: 'Write the draft. ASSUME-PRIVATE-42: retries are per request.' });
   e.cb('plan', task, '--template', 'fakepair', '--reviewer-context', `${e.repo}/spec.md`);
@@ -49,9 +46,8 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   assert.match(e.cb('handoff', 'show', `H${hs[1]!.id}`), /git review-note --as fake-author --role author --branch feat\/demo --replies-to 1/);
 });
 
-test('a question pauses only its task; the answer resumes the pending exchange', () => {
-  const e = setup();
-  envs.push(e);
+test('a question pauses only its task; the answer resumes the pending exchange', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: [
       { match: 'task demo\\.2', do: [{ commit: { file: 'other.md', text: 'x\n', message: 'other' } }, { submit: { inputs: [] } }] },

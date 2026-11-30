@@ -1,18 +1,15 @@
 // A session the developer typed into is held: Callboard does not paste a
 // pending handoff into the middle of that conversation until `release`.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, typeInto, waitForScreen } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface H { id: number; kind: string; status: string; hold_reason: string | null }
 interface Ev { event: string; payload: string }
 
-test('a typed prompt holds a pending handoff until the developer releases the session', () => {
-  const e = setup();
-  envs.push(e);
+test('a typed prompt holds a pending handoff until the developer releases the session', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
     // The reviewer is still busy with its briefing when the first review is due.

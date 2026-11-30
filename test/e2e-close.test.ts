@@ -8,8 +8,6 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, REVIEWER_STD, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string; worktree_created: number | null }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
@@ -21,9 +19,8 @@ function idleBoth(e: Env, task: string): void {
   for (const r of ['author', 'reviewer']) waitForScreen(part(e, `${task}.${r}`).adapter_ref!, atPrompt);
 }
 
-test('closing a converged task ends both sessions with /exit, removes clean merged worktrees, and keeps a dirty one', () => {
-  const e = setup();
-  envs.push(e);
+test('closing a converged task ends both sessions with /exit, removes clean merged worktrees, and keeps a dirty one', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -40,8 +37,20 @@ test('closing a converged task ends both sessions with /exit, removes clean merg
   e.git('merge', '-q', '--no-ff', '-m', 'merge feat/demo', 'feat/demo');
   writeFileSync(join(reviewer.worktree, 'scratch.txt'), 'notes\n');
 
+  // Each session keeps temp files where Callboard recorded them at launch, in Claude Code's layout.
+  const temps = rows<{ participant_id: string; temp_dir: string }>(e, 'SELECT participant_id, temp_dir FROM launches ORDER BY id');
+  assert.equal(temps.length, 2);
+  for (const l of temps) {
+    assert.ok(l.temp_dir.startsWith(join(e.dir, 'tmp', `fake-${process.getuid!()}`)), l.temp_dir);
+    assert.ok(existsSync(join(l.temp_dir, 'scratch.bin')), `${l.participant_id} keeps temp files`);
+  }
+
   const out = e.cb('close', task);
   assert.match(out, /demo\.1 closed as converged \(round 3 acknowledged\)/);
+  for (const l of temps) {
+    assert.match(out, new RegExp(`temp files of ${l.participant_id.replaceAll('.', '\\.')} \\(L\\d\\): removed ${l.temp_dir} \\(\\d+ KiB\\)`));
+    assert.ok(!existsSync(l.temp_dir), 'close removed the session temp files');
+  }
   assert.match(out, /demo\.1\.author \(fake-author, fake, cb\w+-demo-1-author-L1\): \/exit typed; SessionEnd hook after [\d.]+s; pane dead after [\d.]+s \(exit status 0\); tmux session killed/);
   assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; SessionEnd hook after/);
   assert.match(out, new RegExp(`worktree ${author.worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
@@ -79,9 +88,8 @@ test('closing a converged task ends both sessions with /exit, removes clean merg
   e.tickUntil(() => rows(e, "SELECT 1 FROM launches WHERE id = 3 AND status = 'confirmed'").length === 1, 30000);
 });
 
-test('close refuses a busy, typed-into, or unconverged task; times out on a harness that ignores /exit; --force kills it', () => {
-  const e = setup();
-  envs.push(e);
+test('close refuses a busy, typed-into, or unconverged task; times out on a harness that ignores /exit; --force kills it', (t) => {
+  const e = setup(t);
   // The author's briefing keeps it busy for a while; the reviewer never exits.
   const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [{ sleep: 4000 }] }], reviewer: [] });
   writeFileSync(join(prof, 'reviewer.ignore-exit'), '');
@@ -140,9 +148,8 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   assert.match(e.cb('status', '--all'), /Closed\s+abandoned .*: spec changed/);
 });
 
-test('an external participant is left alone; archive refuses open tasks and can close them first', () => {
-  const e = setup();
-  envs.push(e);
+test('an external participant is left alone; archive refuses open tasks and can close them first', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
@@ -212,9 +219,8 @@ function convergedWithStubbornAuthor(e: Env): string {
   return task;
 }
 
-test('a close leaves alone the tick lock a watcher took while it waited', async () => {
-  const e = setup();
-  envs.push(e);
+test('a close leaves alone the tick lock a watcher took while it waited', async (t) => {
+  const e = setup(t);
   const task = convergedWithStubbornAuthor(e);
   const lock = join(e.home, 'tick.lock');
   const closing = cbAsync(e, 'close', task);
@@ -230,9 +236,8 @@ test('a close leaves alone the tick lock a watcher took while it waited', async 
   assert.equal(readFileSync(lock, 'utf8'), String(watcher.pid), "the watcher's lock survives the close's exit");
 });
 
-test('archive --close-tasks does not archive when a close is refused after the first check', async () => {
-  const e = setup();
-  envs.push(e);
+test('archive --close-tasks does not archive when a close is refused after the first check', async (t) => {
+  const e = setup(t);
   convergedWithStubbornAuthor(e);
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two');
   e.git('branch', 'feat/two');

@@ -4,7 +4,7 @@
 // leaves a session running, or whose process died, is still reported. Each
 // test closes through a different command: close <task>, initiative archive
 // --close-tasks, and close --all.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,8 +12,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ROOT, basicInitiative, rows, setup, sleep, waitForScreen, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
@@ -84,16 +82,14 @@ async function tickDuringClose(e: Env, task: string, closing: Promise<{ status: 
   assert.doesNotMatch(e.cb('status', '--all'), /being ended/);
 }
 
-test('a tick while close waits on a slow session raises no [close-left] and pushes nothing', async () => {
-  const e = setup();
-  envs.push(e);
+test('a tick while close waits on a slow session raises no [close-left] and pushes nothing', async (t) => {
+  const e = setup(t);
   const { task } = convergedTask(e, { exitDelayMs: 4000 });
   await tickDuringClose(e, task, cbAsync(e, 'close', task));
 });
 
-test('initiative archive --close-tasks: a tick during its close raises no [close-left]', async () => {
-  const e = setup();
-  envs.push(e);
+test('initiative archive --close-tasks: a tick during its close raises no [close-left]', async (t) => {
+  const e = setup(t);
   const { task } = convergedTask(e, { exitDelayMs: 4000 });
   const archiving = cbAsync(e, 'initiative', 'archive', 'demo', '--close-tasks');
   await tickDuringClose(e, task, archiving.then((r) => {
@@ -102,9 +98,8 @@ test('initiative archive --close-tasks: a tick during its close raises no [close
   }));
 });
 
-test('close --all that leaves a session running raises [close-left] once it finishes; so does a close that died', async () => {
-  const e = setup();
-  envs.push(e);
+test('close --all that leaves a session running raises [close-left] once it finishes; so does a close that died', async (t) => {
+  const e = setup(t);
   const { task, log } = convergedTask(e, { ignoreExit: true });
   e.cb('config', 'set', 'close-grace', '4');
   const closing = cbAsync(e, 'close', '--all', '--yes');

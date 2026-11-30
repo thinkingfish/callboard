@@ -5,7 +5,6 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
@@ -13,9 +12,9 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard, ciState, consoleAct, githubRepo, parsePrs, type PrSection } from '../src/board.ts';
 import { attention, statusText, type AttentionItem } from '../src/view.ts';
-import { ROOT } from './helpers.ts';
+import { ROOT, testRoot } from './helpers.ts';
 
-const dir = mkdtempSync(join(tmpdir(), 'cb-board-'));
+const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const repo = join(dir, 'repo');
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -29,7 +28,7 @@ writeFileSync(join(repo, '.git', 'info', 'exclude'), '.callboard-worktrees/\n');
 const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
 // Sessions are not real here: no tmux session exists for any ref.
-const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'` } as unknown as TmuxAdapter;
+const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 
@@ -177,6 +176,7 @@ test('each attention item maps to a console command or to the shell command it n
   assert.deepEqual(consoleAct(item('hold-no-verdict', 'hold-no-verdict:x.1:4')), { command: 'verdict x.1 4 ', run: null });
   assert.deepEqual(consoleAct(item('hold-round-cap', 'hold-round-cap:x.1:9')), { command: 'cap x.1 ', run: null });
   assert.deepEqual(consoleAct(item('close-left', 'close-left:x.1.author:L3')), { command: 'close x.1', run: null });
+  assert.deepEqual(consoleAct(item('waiting: memory', 'waiting:x.1.reviewer:2026-11-29T14:00:00.000Z')), { command: 'start x.1 --role reviewer --force', run: null });
   assert.deepEqual(consoleAct(item('permission', 'permission:x.1.author:t')), { command: null, run: 'do permission' });
   assert.deepEqual(consoleAct(item('relay', 'relay:x.1:round:2')), { command: null, run: 'do relay' });
 });

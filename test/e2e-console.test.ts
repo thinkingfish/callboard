@@ -8,17 +8,12 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, ROOT, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
 const procs: ChildProcess[] = [];
-after(() => {
-  procs.forEach((p) => p.kill());
-  envs.forEach((e) => e.cleanup());
-});
+after(() => procs.forEach((p) => p.kill()));
 
 interface Console {
   port: number;
@@ -27,9 +22,7 @@ interface Console {
 }
 
 function childEnv(e: Env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: e.home };
-  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
-  return env;
+  return { ...e.env };
 }
 
 /** Runs `callboard <args>` and waits for the console URL it prints. */
@@ -135,9 +128,8 @@ async function tickUntil(e: Env, pred: () => boolean, ms = 30_000): Promise<void
   }
 }
 
-test('every request needs the token and this host; a state change from a foreign origin is refused', async () => {
-  const e = setup();
-  envs.push(e);
+test('every request needs the token and this host; a state change from a foreign origin is refused', async (t) => {
+  const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e, 'console');
 
@@ -154,7 +146,7 @@ test('every request needs the token and this host; a state change from a foreign
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page.body)?.[1];
   assert.ok(script, 'the page has its script, with the nonce the policy names');
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-  const file = join(mkdtempSync(join(tmpdir(), 'cb-page-')), 'page.js');
+  const file = join(e.dir, 'page.js');
   writeFileSync(file, script);
   execFileSync(process.execPath, ['--check', file]);
 
@@ -185,9 +177,8 @@ test('every request needs the token and this host; a state change from a foreign
   tick(e);
 });
 
-test('with --client, nothing about another client reaches the page', async () => {
-  const e = setup();
-  envs.push(e);
+test('with --client, nothing about another client reaches the page', async (t) => {
+  const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
   e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
@@ -220,9 +211,8 @@ test('with --client, nothing about another client reaches the page', async () =>
   assert.equal(screen.status, 404);
 });
 
-test('live: a question arrives after a tick, is answered from the console, and typing into a session holds it', async () => {
-  const e = setup();
-  envs.push(e);
+test('live: a question arrives after a tick, is answered from the console, and typing into a session holds it', async (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: [{ match: 'You are the author', do: [{ ask: 'Per request or per operation?' }] }, AUTHOR_STD[1]],
     reviewer: [],
@@ -292,9 +282,8 @@ test('live: a question arrives after a tick, is answered from the console, and t
   sse.close();
 });
 
-test('watch --console serves the console from the watcher, which holds the tick lock', async () => {
-  const e = setup();
-  envs.push(e);
+test('watch --console serves the console from the watcher, which holds the tick lock', async (t) => {
+  const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e, 'watch', '--interval', '1', '--console');
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as Board;

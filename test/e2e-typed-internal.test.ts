@@ -1,12 +1,10 @@
 // Claude Code raises UserPromptSubmit for prompts it submits by itself, such
 // as the <task-notification> fed to the model when a background command
 // finishes. Nobody typed those, so they must not hold delivery.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Cleanup, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface H { id: number; status: string; hold_reason: string | null }
 
@@ -25,9 +23,8 @@ const TASK_NOTE = [
  * A delivery-on pair whose reviewer, still busy with its briefing when the
  * first review is due, has its harness submit `prompt` mid-turn.
  */
-function harnessSubmits(prompt: string): { e: Env; handoff: () => H; prompts: () => { nonces: string[]; internal: boolean }[] } {
-  const e = setup();
-  envs.push(e);
+function harnessSubmits(t: Cleanup, prompt: string): { e: Env; handoff: () => H; prompts: () => { nonces: string[]; internal: boolean }[] } {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
     reviewer: [{ match: 'You are the reviewer', do: [{ sleep: 4000 }, { notify: prompt }, { sleep: 500 }] }, ...REVIEWER_STD],
@@ -51,8 +48,8 @@ function harnessSubmits(prompt: string): { e: Env; handoff: () => H; prompts: ()
   return { e, handoff, prompts };
 }
 
-test('a prompt the harness submits by itself does not hold delivery', () => {
-  const { e, handoff, prompts } = harnessSubmits(TASK_NOTE);
+test('a prompt the harness submits by itself does not hold delivery', (t) => {
+  const { e, handoff, prompts } = harnessSubmits(t, TASK_NOTE);
   assert.deepEqual(prompts()[1], { nonces: [], internal: true });
   e.tickUntil(() => handoff().status === 'sent', 20000);
   const held = rows<{ typed_at: string | null }>(e, "SELECT typed_at FROM participants WHERE id = 'demo.1.reviewer'")[0]!;
@@ -63,8 +60,8 @@ test('a prompt the harness submits by itself does not hold delivery', () => {
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
 });
 
-test('typed text alongside a harness notification still holds', () => {
-  const { e, handoff, prompts } = harnessSubmits(`${TASK_NOTE}\nAlso, what changed in draft.md?`);
+test('typed text alongside a harness notification still holds', (t) => {
+  const { e, handoff, prompts } = harnessSubmits(t, `${TASK_NOTE}\nAlso, what changed in draft.md?`);
   assert.deepEqual(prompts()[1], { nonces: [], internal: false });
   e.tickUntil(() => /typed into/.test(handoff().hold_reason ?? ''), 20000);
   // The reviewer is idle now, and Callboard would otherwise paste.

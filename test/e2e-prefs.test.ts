@@ -1,14 +1,12 @@
 // Developer preferences reach sessions: in the briefing at launch, and a
 // change made after launch with each session's next handoff, once. Another
 // client's preferences never appear. Fake harness in tmux.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 /** Every prompt the fake harness recorded under a profile, in order per session. */
 function prompts(profile: string): string[] {
@@ -26,9 +24,8 @@ function prompts(profile: string): string[] {
   return out;
 }
 
-test('briefings carry the preferences; a later change rides each session\'s next handoff once; other clients\' never appear', () => {
-  const e = setup();
-  envs.push(e);
+test('briefings carry the preferences; a later change rides each session\'s next handoff once; other clients\' never appear', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('client', 'set', 'other', '--fake', e.profile('other'));

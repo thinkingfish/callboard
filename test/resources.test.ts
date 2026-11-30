@@ -1,0 +1,114 @@
+// Reading memory from /proc-shaped files, and the launch gate's thresholds.
+// Everything is read from files the test writes; no memory is consumed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseMeminfo, parseMounts, parsePressure, processTable, procPaths, readMemory, treeRss } from '../src/resources.ts';
+import { formatBytes, parseBytes, resolvePrefs } from '../src/core/prefs.ts';
+import { launchGate, thresholds } from '../src/gate.ts';
+import { openDb, now } from '../src/db.ts';
+import { run, q } from '../src/store.ts';
+import { setPref } from '../src/prefs.ts';
+import { meminfo, pressureFile, tempDir } from './helpers.ts';
+
+const GiB = 1024 ** 3;
+
+test('meminfo, PSI, and mounts parse to the figures Callboard uses', () => {
+  const m = parseMeminfo(meminfo({ available: 2.5, total: 32, swapTotal: 4, swapFree: 0.25 }));
+  assert.equal(m.available, 2.5 * GiB);
+  assert.equal(m.total, 32 * GiB);
+  assert.equal(m.swapTotal! - m.swapFree!, 3.75 * GiB);
+  assert.equal(parsePressure(pressureFile(23.5)), 23.5);
+  assert.equal(parsePressure('full avg10=9.00 avg60=0 avg300=0 total=0\n'), null, 'only "some" counts');
+  assert.deepEqual(parseMounts('tmpfs /tmp tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\ntmpfs /run/user/1000 tmpfs rw 0 0\ntmpfs /a\\040b tmpfs rw 0 0\n'),
+    ['/tmp', '/run/user/1000', '/a b']);
+});
+
+test('injected files are read; a missing one makes the figure unknown, never zero', (t) => {
+  const dir = tempDir(t);
+  const paths = { ...procPaths({}), meminfo: join(dir, 'meminfo'), pressure: join(dir, 'pressure'), mounts: join(dir, 'mounts') };
+  writeFileSync(paths.meminfo, meminfo({ available: 3 }));
+  writeFileSync(paths.pressure, pressureFile(5));
+  const mem = readMemory(paths);
+  assert.equal(mem.available, 3 * GiB);
+  assert.equal(mem.pressure, 5);
+  assert.equal(mem.unknown, null);
+  const none = readMemory({ ...paths, meminfo: join(dir, 'missing'), pressure: join(dir, 'missing') });
+  assert.equal(none.available, null);
+  assert.equal(none.pressure, null);
+  assert.match(none.unknown!, /cannot read MemAvailable/);
+  assert.equal(procPaths({ CALLBOARD_MEMINFO: '/x' }).meminfo, '/x');
+  assert.equal(procPaths({}).meminfo, '/proc/meminfo');
+});
+
+test('a process tree\'s resident memory is the sum over its descendants', (t) => {
+  const proc = tempDir(t);
+  const add = (pid: number, ppid: number, comm: string, rssKb: number | null) => {
+    mkdirSync(join(proc, String(pid)));
+    writeFileSync(join(proc, String(pid), 'stat'), `${pid} (${comm}) S ${ppid} 1 1 0 -1`);
+    writeFileSync(join(proc, String(pid), 'status'), `Name:\t${comm}\n${rssKb === null ? '' : `VmRSS:\t ${rssKb} kB\n`}`);
+  };
+  add(10, 1, 'tmux: server', 1000);
+  add(20, 10, 'node', 2048);
+  add(21, 20, 'claude (main) x', 4096); // a comm with spaces and parentheses
+  add(22, 21, 'bash', 1024);
+  add(30, 10, 'other', 999999);
+  add(23, 20, 'kworker', null);
+  const table = processTable(proc)!;
+  assert.equal(treeRss(table, 20), (2048 + 4096 + 1024) * 1024);
+  assert.equal(treeRss(table, 99), null, 'a process that is gone has no size');
+});
+
+test('sizes read and print in binary units', () => {
+  assert.equal(parseBytes('k', '4GiB'), 4 * GiB);
+  assert.equal(parseBytes('k', '4 g'), 4 * GiB);
+  assert.equal(parseBytes('k', '512MiB'), 512 * 1024 ** 2);
+  assert.equal(formatBytes(4 * GiB), '4 GiB');
+  assert.equal(formatBytes(1.25 * GiB), '1.3 GiB');
+  assert.equal(formatBytes(705 * 1024 ** 2), '705 MiB');
+  assert.equal(formatBytes(0), '0 B');
+});
+
+test('the gate holds a launch below each threshold, names the preference, and never holds on unknown figures', () => {
+  const db = openDb(':memory:');
+  run(db, "INSERT INTO clients (name) VALUES ('acme')");
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', ?)", now());
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', ?)", now());
+  const task = q.task(db, 'i.1')!;
+  const mem = (available: number | null, pressure: number | null) => ({ total: 32 * GiB, available, swapTotal: 0, swapFree: 0, pressure, unknown: null });
+
+  assert.deepEqual(thresholds(resolvePrefs([])), { minAvailable: 4 * GiB, maxSessions: null, maxPressure: 20 });
+  assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true);
+  const low = launchGate(db, task, mem(3 * GiB, 1));
+  assert.equal(low.ok, false);
+  assert.deepEqual(low.reasons, ['3 GiB of memory is available, below the 4 GiB threshold (resources.min-available)']);
+  const hot = launchGate(db, task, mem(8 * GiB, 35));
+  assert.deepEqual(hot.keys, ['resources.max-pressure']);
+  assert.match(hot.reasons[0]!, /memory pressure is 35% \(some avg10\), above the 20% threshold/);
+  assert.equal(launchGate(db, task, mem(null, null)).ok, true, 'unknown memory never holds a launch');
+
+  // A preference on the task's repository applies to it; max-sessions counts Callboard's live sessions.
+  setPref(db, { layer: 'repo', scope: '/r' }, 'resources.min-available', '2GiB');
+  assert.equal(launchGate(db, task, mem(3 * GiB, 1)).ok, true);
+  setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '1');
+  assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true, 'no session runs yet');
+  // Another client's session does not count toward this client's limit.
+  run(db, "INSERT INTO clients (name) VALUES ('other')");
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('o', 'O', 'other', ?)", now());
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('o.1', 'o', '/o', 'b', ?)", now());
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('o.1.author', 'o.1', 'author', 'fake', '/w2', 'a', 'running', 'ref2')");
+  assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('i.1.author', 'i.1', 'author', 'fake', '/w', 'a', 'running', 'ref')");
+  const full = launchGate(db, task, mem(8 * GiB, 1));
+  assert.deepEqual(full.reasons, ['1 session of client acme is running, the limit set by resources.max-sessions']);
+
+  // Memory another client reserved is left free; the reason names no client.
+  setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '9');
+  setPref(db, { layer: 'client', scope: 'other' }, 'resources.reserve', '6GiB');
+  const reserved = launchGate(db, task, mem(7 * GiB, 1));
+  assert.deepEqual(reserved.keys, ['resources.reserve']);
+  assert.equal(reserved.reasons[0], '7 GiB of memory is available, and a launch here must leave 8 GiB free: the 2 GiB threshold (resources.min-available) and memory reserved for other work');
+  assert.equal(launchGate(db, q.task(db, 'o.1')!, mem(7 * GiB, 1)).ok, true, "a client's own reserve never holds its own launch");
+  assert.throws(() => setPref(db, { layer: 'global', scope: '' }, 'resources.reserve', '1GiB'), /set only on a client layer/);
+});

@@ -23,6 +23,8 @@ export interface LaunchSpec {
   briefing: string;
   callboardBin: string;
   callboardHome: string;
+  /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
+  tmpDir: string;
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -58,6 +60,24 @@ export function profileSelection(h: HarnessName, profile: string): { env: Record
   return { env: { [profileEnvVar(h)]: p }, describe: `${p} (${profileEnvVar(h)}=${p})` };
 }
 
+/** A path as Claude Code names its per-project directories: every character other than a letter or digit becomes '-'. */
+export function pathSlug(path: string): string {
+  return path.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+/**
+ * Where the harness keeps temp files for one session, or null when it keeps
+ * none per session. Claude Code uses $TMPDIR/claude-<uid>/<worktree slug>/<session id>
+ * (observed with 2.1.332). Codex keeps its sessions under CODEX_HOME, which
+ * holds the record of the session, not temp files, so it has none. The fake
+ * harness mirrors Claude's layout under fake-<uid>, so tests can see close remove it.
+ */
+export function sessionTempDir(h: HarnessName, tmpDir: string, worktree: string, sessionId: string | null): string | null {
+  if (!sessionId || h === 'codex') return null;
+  const uid = process.getuid?.() ?? 0;
+  return join(tmpDir, `${h === 'claude' ? 'claude' : 'fake'}-${uid}`, pathSlug(worktree), sessionId);
+}
+
 export function launchNonce(launchId: number): string {
   return `[callboard launch L${launchId}]`;
 }
@@ -71,6 +91,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     CALLBOARD_TASK: spec.taskId,
     CALLBOARD_LAUNCH: String(spec.launchId),
     PATH: `${resolve(spec.callboardBin, '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
+    TMPDIR: spec.tmpDir,
   };
   const hook = (h: string) => [spec.callboardBin, 'hook', h, '--launch', String(spec.launchId)];
   const spool = join(spec.callboardHome, 'spool');

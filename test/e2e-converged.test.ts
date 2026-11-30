@@ -1,14 +1,12 @@
 // Converged tasks in attention ([converged] and callboard ack) and pushes through
 // notify-command, with the fake harness and a notify command that appends to a
 // file in the test directory.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 /** A notify command that appends kind, last argument, and CALLBOARD_NOTIFY_TEXT to a log. */
 function notifier(e: Env): { cmd: string; lines: () => { kind: string; arg: string; text: string }[] } {
@@ -32,9 +30,8 @@ function waitFor(pred: () => boolean, what: string, ms = 10000): void {
   }
 }
 
-test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', () => {
-  const e = setup();
-  envs.push(e);
+test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', (t) => {
+  const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   // A backlog: two rejected signals. The queued task itself lists nothing.
   e.cb('submit', '--task', 'nosuch.1', '--revision', 'HEAD');
@@ -90,9 +87,8 @@ test('notify-command pushes each new item once across restarts, never the backlo
   assert.match(e.cb('config', 'show'), /notify-command \(off\)/);
 });
 
-test('a converged task shows [converged] until acked, and again after it reopens and converges', () => {
-  const e = setup();
-  envs.push(e);
+test('a converged task shows [converged] until acked, and again after it reopens and converges', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: AUTHOR_STD,
     reviewer: [...REVIEWER_STD, { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Resubmission reviewed; nothing actionable.' } }] }],
@@ -135,9 +131,8 @@ test('a converged task shows [converged] until acked, and again after it reopens
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
-test('the notify timeout also stops processes the command left running after its shell exited', () => {
-  const e = setup();
-  envs.push(e);
+test('the notify timeout also stops processes the command left running after its shell exited', (t) => {
+  const e = setup(t);
   e.cb('config', 'show');
   const pidFile = join(e.dir, 'bg.pid');
   const runner = (command: string, timeout: string) => {

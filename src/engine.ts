@@ -19,6 +19,8 @@ import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type
 import { composerDraft, type TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
+import { startWaiting } from './launch.ts';
+import { recordPass, sweep, trackMemory } from './gate.ts';
 
 export interface Ctx {
   db: DB;
@@ -907,6 +909,17 @@ export function tick(c: Ctx): void {
       }
     }
   }
+  // Memory: a launch that waits starts once memory is available; the sweep
+  // lists what Callboard does not track. Neither stops the pass.
+  for (const [what, step] of [['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)]] as const) {
+    try {
+      step();
+    } catch (e) {
+      logEvent(c.db, 'error', `${what}: ${(e as Error).message}`);
+      c.out(`error in ${what}: ${(e as Error).message}`);
+    }
+  }
+  recordPass(c.db);
 }
 
 export { signatureProblem };

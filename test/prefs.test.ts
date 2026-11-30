@@ -13,6 +13,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.deepEqual(PREF_KEYS.map((k) => k.key), [
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes',
+    'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
   ]);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);
@@ -27,6 +28,18 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.throws(() => check('notes', 'x'.repeat(1001)), /1001 characters; the limit is 1000/);
   assert.equal(check('push.policy', 'allowed'), 'allowed');
   assert.throws(() => check('push.policy', 'always'), /ask or allowed/);
+  // Sizes are stored in one form, in binary units.
+  assert.equal(check('resources.min-available', '4g'), '4GiB');
+  assert.equal(check('resources.min-available', ' 512 MiB '), '512MiB');
+  assert.equal(check('resources.min-available', '1.5GiB'), '1.5GiB');
+  assert.equal(check('resources.cleanup-size', '2048M'), '2GiB');
+  assert.throws(() => check('resources.min-available', 'lots'), /a size such as 4GiB or 512MiB/);
+  assert.throws(() => check('resources.min-available', '0'), /more than zero/);
+  assert.equal(check('resources.max-sessions', '8'), '8');
+  assert.throws(() => check('resources.max-sessions', '0'), /at least 1/);
+  assert.equal(check('resources.max-pressure', '35'), '35%');
+  assert.equal(check('resources.max-pressure', '12.5%'), '12.5%');
+  assert.throws(() => check('resources.max-pressure', '120%'), /at most 100/);
 });
 
 test('the most specific layer wins; push.policy defaults to ask', () => {
@@ -43,6 +56,8 @@ test('the most specific layer wins; push.policy defaults to ask', () => {
   assert.deepEqual(get('skills.prose'), { key: 'skills.prose', value: 'technical-prose', from: 'initiative demo' });
   assert.deepEqual(get('push.policy'), { key: 'push.policy', value: 'ask', from: 'default' });
   assert.deepEqual(get('pr.footer'), { key: 'pr.footer', value: null, from: null });
+  assert.deepEqual(get('resources.min-available'), { key: 'resources.min-available', value: '4GiB', from: 'default' });
+  assert.deepEqual(get('resources.max-sessions'), { key: 'resources.max-sessions', value: null, from: null });
 });
 
 function twoClients() {

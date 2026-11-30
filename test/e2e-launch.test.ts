@@ -1,19 +1,16 @@
 // Demos 1 and 4; walkthroughs 1, 15, 21, 22 and 23.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup } from './helpers.ts';
 
-const envs: Env[] = [];
-after(() => envs.forEach((e) => e.cleanup()));
 
 interface L { id: number; participant_id: string; status: string; cause: string | null; adapter_ref: string }
 
-test('preview starts nothing, roles can be reversed, a missing profile blocks without fallback', () => {
-  const e = setup();
-  envs.push(e);
+test('preview starts nothing, roles can be reversed, a missing profile blocks without fallback', (t) => {
+  const e = setup(t);
   const acmeClaude = join(e.dir, 'acme-claude');
   const acmeCodex = join(e.dir, 'acme-codex');
   mkdirSync(acmeClaude);
@@ -54,9 +51,8 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   assert.deepEqual(rows<{ harness: string }>(e, "SELECT harness FROM participants WHERE task_id = 'three.2' AND role = 'reviewer'").map((r) => r.harness), ['fake']);
 });
 
-test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', () => {
-  const e = setup();
-  envs.push(e);
+test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', {
     author: [{ match: 'You are the author', do: [{ sleep: 6000 }, { commit: { file: 'draft.md', text: 'v1\n', message: 'draft' } }, { submit: { inputs: [] } }] }, AUTHOR_STD[1]],
     reviewer: REVIEWER_STD,
@@ -84,9 +80,8 @@ test('reviewer launch failure surfaces while the author works; retry fills only 
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
 });
 
-test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', () => {
-  const e = setup();
-  envs.push(e);
+test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   writeFileSync(join(prof, 'reviewer.drop'), 'SessionStart');
   const task = basicInitiative(e, { profileDir: prof });
@@ -101,9 +96,8 @@ test('lost startup acknowledgment: unconfirmed, then reconciled without a duplic
   assert.equal(e.sessions().filter((s) => s.includes('reviewer')).length, 1);
 });
 
-test('interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds', () => {
-  const e = setup();
-  envs.push(e);
+test('interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
@@ -131,9 +125,8 @@ test('interrupted after the reviewer starts: restart reconciles one reviewer; am
   assert.match(e.cb('retry', 'demo.2.reviewer'), /refused: launch L\d+ is ambiguous/);
 });
 
-test('template on two clients, reversed, partial second launch reuses its author', () => {
-  const e = setup();
-  envs.push(e);
+test('template on two clients, reversed, partial second launch reuses its author', (t) => {
+  const e = setup(t);
   const pa = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const pb = e.profile('bolt', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
@@ -164,9 +157,8 @@ test('template on two clients, reversed, partial second launch reuses its author
   spawnSync('true');
 });
 
-test('one role alone: an external author is never launched; the reviewer starts by itself', () => {
-  const e = setup();
-  envs.push(e);
+test('one role alone: an external author is never launched; the reviewer starts by itself', (t) => {
+  const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
 
