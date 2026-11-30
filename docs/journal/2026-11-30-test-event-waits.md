@@ -139,6 +139,18 @@ anything (that is `callboard.31`).
   out in real time; it now uses 300 s and advances the clock once the
   reviewer has shown its prompt (`exit-prompt`), as the other close tests
   do since `callboard.29`.
+- **A test home's processes end before it is removed.** The cleanup
+  waits for every process whose environment names the test's home (its
+  tmux server, sessions, hooks, notify runners) to end once the server is
+  killed, kills any left after 5 s (stretched when busy), and names them
+  on stderr. In one loaded run a process outlived the cleanup and wrote a
+  hook spool file that put the removed home back; the log did not say
+  which process, and a hook a pane started does die with the server, so
+  the cleanup no longer assumes the kill ended everything.
+- **The tests read the database under Callboard's lock.** `rows()` opened
+  the database read-only with no busy timeout, so a read while the
+  detached notify runner wrote failed with `database is locked`; it now
+  waits up to 5 s for the lock, as Callboard's own connections do.
 - **In-process tick: considered, not done.** Running the engine in the
   test process would save a Node start every 400 ms per waiting test, but
   Callboard reads its home, clock, tmux server, and paths from
@@ -148,21 +160,93 @@ anything (that is `callboard.31`).
 
 ## Evidence
 
-Pending: the loaded runs.
+**Method.** Full `npm test` runs (unit and end-to-end, `test/run.ts`
+defaults: end-to-end files four at once) under a CPU-heavy background job:
+`nice -n 19`, one busy loop per two cores (8 on this 16-core machine),
+each at most 300 s, started once the run had its test slot and its first
+result, and killed by a trap on exit. Other sessions shared the machine;
+the 1-minute load ended each run of the interleaved set between 16 and
+26. Three configurations were interleaved, one run of each per round over
+five rounds, so they saw the same machine: `main` at `5f31fc3`; this branch at `7b00456` with the
+tests on the default tmux server (`CALLBOARD_TEST_SHARED_TMUX=1`,
+"shared"); and the same commit with a server per test ("own"). Then five
+more loaded runs of the commit that fixes the two failures found
+("fixed own").
+
+| Configuration | Runs failing | Tests failing (per run) | Suite time, s (mean) |
+| --- | --- | --- | --- |
+| `main` | 5 of 5 | 10, 8, 2, 2, 2 | 447, 388, 297, 294, 296 (344) |
+| branch, shared | 1 of 5 | 0, 1, 0, 0, 0 | 337, 332, 287, 295, 275 (305) |
+| branch, own | 2 of 5 | 1, 0, 1, 0, 0 | 356, 293, 290, 278, 276 (299) |
+| fixed own (`6ecd907`) | 0 of 5 | 0, 0, 0, 0, 0 | 334, 338, 338, 323, 304 (327) |
+
+The fixed runs came later, under more load from other sessions (the
+1-minute load ended them between 20 and 25, and two waited about five
+minutes for another session's test run to free the slot); their busy
+loops, capped at 300 s, ended in the last half minute of each run. No
+fixed run's cleanup found a process left to kill.
+
+**`main`.** 24 failures in 12 tests across 9 files, every one a fixed
+deadline running out (`condition not met within 30000ms` and the like),
+a scripted sleep that ended before the test looked (`e2e-close` found the
+author idle and closed the task), or a check made before the step it
+checks: `e2e-docs` "a code change, a missing skill …"
+5 of 5 (a docs-return handoff recorded `uncertain`, the fake agent's input
+box above), `e2e-followup` (open PR; privacy) 3 each, `e2e-close`,
+`e2e-converged` (re-converged), `e2e-exchange` ("every handoff acted on"),
+and `e2e-prwatch` (failing checks) 2 each, and `e2e-console`, `e2e-docs`
+(comment-only), `e2e-prefs`, `e2e-prwatch` (merge), and `e2e-solo` once.
+Two earlier loaded runs of `main`, before the interleaved set, failed 4
+and 9 tests the same way; the second overlapped another test run of mine
+and is not counted.
+
+**The branch.** None of `main`'s failures recurred. Three failures, two
+causes, both in the tests: `e2e-converged`'s notify test read the
+database while the notify runner wrote it (`database is locked`, once
+shared and once own), and once a test home came back after its cleanup
+(`leftovers.check.ts`: `home/spool/…-hook-….json`). Both are fixed above
+(`6ecd907`).
+
+**Shared or own server.** Under this load the per-test servers made no
+difference to failures (one each, from the same cause, which has nothing
+to do with tmux) and little to time (299 s against 305 s, within the
+spread of the rounds). They are kept for isolation: a test's sessions and
+its cleanup never touch the developer's server, and a test that dies
+leaves a server the run sweeps by name.
 
 ## Outcome
 
-Open.
+Against the criteria: the fake agent writes the markers (1); `waitFor`
+is the one wait, polls every 75 ms, budgets 120 s stretched up to 6 times
+by the runner's busy report, and names the wait, the markers, and the
+events on expiry (2); every end-to-end wait on a real process uses it, on
+a marker or a row (3); the tmux adapter takes a server name, and each
+test environment runs on and kills its own (4); Callboard behaves as
+before on the default server and without the variable, and the new
+`config set tmux-server` is the only product addition (5). Five loaded
+runs of `6ecd907` passed, under load as heavy as the five of five that
+failed on `main`. No failure seen traced to Callboard's own timing, so
+nothing is named for `callboard.31` from these runs. The entry stays
+open until the branch `test-event-waits` merges.
 
 ## Derived Documents
 
 - `AGENTS.md`: the waits, gates, and per-test servers under Commands;
   `test/tmux-server.ts` and the markers under Layout.
 - `docs/design-m1.md`: the test cleanup paragraph names the per-test
-  server and the server setting; a new paragraph after the clock describes
+  server, the server setting, and the wait for the home's processes; a new paragraph after the clock describes
   `waitFor`, the markers, gates, and the busy factor.
 
 ## Deferred or Reopen Items
+
+- Callboard's own timing (`callboard.31`): the waits these tests still
+  cross without a marker are Callboard's, the 2 s close waits after
+  `SessionEnd` for the pane to die, the 1.2 s delivery check, and the
+  800 ms settled-idle read. None failed a loaded run here; if one does,
+  it belongs to `callboard.31`, not to a longer test budget.
+- Reopen if a cleanup names a process it had to kill (`# cleanup of …
+  killed processes still running`): that names the process that once put
+  a removed home back.
 
 ## Appendix: Skills Invoked
 

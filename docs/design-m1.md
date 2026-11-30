@@ -1989,7 +1989,10 @@ home.
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
 server and removes its directory, pass or fail, with a process-exit
-hook as a backstop. Each test's Callboard runs its sessions on a tmux
+hook as a backstop. Before removing the directory it waits for every
+process started with the test's home (`CALLBOARD_HOME` in its
+environment) to end, and kills and names any still running, since one
+that outlived the directory would write it back. Each test's Callboard runs its sessions on a tmux
 server of its own, `tmux -L cb-test-<tag>`, named in
 `CALLBOARD_TMUX_SERVER` (Callboard's adapter takes a server name: that
 variable, else `callboard config set tmux-server <name>`, else the
