@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, basicInitiative, rows, setup } from './helpers.ts';
 
-test('agents lists a session with its type, state, context, and memory; background work shows in agents, status, and idle turns; another client sees none of it', (t) => {
+test('agents lists a session with its type, state, context, and memory; background work shows in agents, status, and idle turns; another client sees none of it', async (t) => {
   const e = setup(t);
   const stop = join(e.dir, 'stop-background');
   const work = `while [ ! -e ${stop} ]; do sleep 0.2; done`;
@@ -24,7 +24,7 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('start', task);
   const author = `${task}.author`;
-  e.tickUntil(() => rows<{ state: string }>(e, 'SELECT state FROM participants WHERE id = ?', author)[0]?.state === 'idle');
+  await e.tickUntil('the author idle after its reply', () => rows<{ state: string }>(e, 'SELECT state FROM participants WHERE id = ?', author)[0]?.state === 'idle');
   // The watcher reads a transcript at most every 30 s on its clock: the next read takes in the reply.
   advance(e, 31_000);
   e.cb('tick');
@@ -55,9 +55,7 @@ test('agents lists a session with its type, state, context, and memory; backgrou
 
   // The work ends: plain idle again.
   writeFileSync(stop, '');
-  const end = Date.now() + 10_000;
-  while (/waiting on background work/.test(e.cb('status')) && Date.now() < end) e.cb('tick');
-  assert.doesNotMatch(e.cb('status'), /waiting on background work/);
+  await e.tickUntil('the background command to end', () => !/waiting on background work/.test(e.cb('status')));
   assert.match(e.cb('attention'), /has been idle on its turn since \S+ with no new round or signal/);
   assert.ok(existsSync(stop));
 });

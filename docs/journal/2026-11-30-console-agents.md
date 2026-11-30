@@ -162,6 +162,18 @@ leftover check. The readers took 258 ms for a 41 MB Claude transcript on
 first read (measured on this machine), and read only what is appended
 after that.
 
+**Merge with `main` (2026-11-30).** PR #35 merged into `main` at
+`7340e62` without a conflict, but the merged tree failed typecheck: #33
+(callboard.30) made `tickUntil` take a description and return a promise.
+`console-agents` merged `origin/main`, and `test/e2e-agents.test.ts`
+now awaits `tickUntil` with a description, and waits for the background
+command to end through `tickUntil` instead of its own loop. On the merged
+tree, `npm run check` failed once, on `e2e-close` "close confirms Claude
+Code's prompt to stop background work" (a 120 s wait for `/exit` to reach
+the reviewer). That file passed three times when run alone. #33 had already
+recorded `e2e-close` failing twice under load on `main`, and this branch
+changes neither close, hooks, nor `eventState`.
+
 ## Derived Documents
 
 - `docs/design-m1.md`: Agents (new), Idle turns, the console's views and
