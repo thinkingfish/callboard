@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
+import { briefingFilePrompt } from '../core/prompts.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
@@ -23,6 +24,12 @@ export interface LaunchSpec {
   /** Pre-assigned harness session id where the harness accepts one. */
   sessionId: string | null;
   briefing: string;
+  /**
+   * Where the briefing was written when it is too long for the command
+   * line; null to pass it inline. With a file, the first prompt names it
+   * instead of carrying the briefing.
+   */
+  briefingFile: string | null;
   callboardBin: string;
   callboardHome: string;
   /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
@@ -107,7 +114,8 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   const unset = [...SCRUB, ...(clock ? [] : [TEST_CLOCK]), ...(server !== undefined ? [] : [TMUX_SERVER_ENV])];
   const hook = (h: string) => [spec.callboardBin, 'hook', h, '--launch', String(spec.launchId)];
   const spool = join(spec.callboardHome, 'spool');
-  const briefing = `${launchNonce(spec.launchId)}\n${spec.briefing}`;
+  // Every harness gets the same first prompt: the briefing, or the file it is in.
+  const briefing = `${launchNonce(spec.launchId)}\n${spec.briefingFile ? briefingFilePrompt(spec.briefingFile) : spec.briefing}`;
 
   if (spec.harness === 'claude') {
     // SessionEnd tells callboard close that /exit worked.
@@ -123,7 +131,11 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // context window (src/agents.ts); callboard statusline then runs the
     // profile's own status line, so the screen shows what it showed before.
     const statusLine = { type: 'command', command: [spec.callboardBin, 'statusline', '--launch', String(spec.launchId)].map(shq).join(' ') };
-    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine })];
+    // A briefing file is outside the worktree, where Claude Code asks before
+    // reading; this launch may read that one file, and nothing else, without asking.
+    // (// starts an absolute path in a permission rule.)
+    const permissions = spec.briefingFile ? { permissions: { allow: [`Read(/${resolve(spec.briefingFile)})`] } } : {};
+    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);

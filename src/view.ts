@@ -3,7 +3,7 @@ import { type DB, getSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import {
   type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
-  all, one, q,
+  all, one, q, requesterOf, requesterText,
 } from './store.ts';
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
@@ -87,11 +87,16 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     : `waiting for the ${other}`;
 }
 
-/** " · L<id> <status> (<cause>)" for a participant's latest launch, or ''. */
+/**
+ * " · L<id> <status> (<cause>), started by <who>" for a participant's latest
+ * launch, or ''. A launch from before Callboard recorded who asked for it
+ * leaves that out.
+ */
 export function launchLine(db: DB, part: ParticipantRow): string {
   const l = q.latestLaunch(db, part.id);
   if (!l) return '';
-  return ` · L${l.id} ${l.status}${l.cause ? ` (${l.cause})` : ''}`;
+  const by = requesterOf(l);
+  return ` · L${l.id} ${l.status}${l.cause ? ` (${l.cause})` : ''}${by ? `, started by ${requesterText(by)}` : ''}`;
 }
 
 /** Handoffs of a task that are not settled yet: pending, being sent, or uncertain. */

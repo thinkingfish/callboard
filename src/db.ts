@@ -163,6 +163,8 @@ CREATE TABLE IF NOT EXISTS launches (
   cause           TEXT,
   prefs           TEXT,            -- the Developer preferences section its briefing carried
   temp_dir        TEXT,            -- the harness's own temp files for this session, removed by close
+  requested_by    TEXT,            -- developer | delegate | callboard; NULL: launched before it was recorded
+  requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
   resolved_at     TEXT
@@ -384,6 +386,8 @@ CREATE TABLE IF NOT EXISTS launch_waits (
   participant_id TEXT PRIMARY KEY REFERENCES participants(id),
   since          TEXT NOT NULL,
   via            TEXT NOT NULL,     -- start | retry | derive
+  requested_by   TEXT,              -- who asked for it, as launches.requested_by; the launch carries it on
+  requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
   checked_at     TEXT NOT NULL
 );
@@ -630,6 +634,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
+  for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
   addColumn(db, 'handoffs', 'received_at', 'TEXT');

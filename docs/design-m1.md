@@ -280,6 +280,59 @@ predictions.
 - **Tasks.** A task is one branch and, when it is reviewed, its thread.
   Task IDs are `<initiative>.<n>`.
 
+## Launch commands and long briefings (callboard.39, found on 2026-11-30)
+
+Starting callboard.21 failed for its author with `tmux respawn-pane:
+command too long`: its brief had grown to about 10 KB, and the briefing
+was the harness's last command-line argument. The reviewer started,
+because a reviewer's briefing does not carry the brief.
+
+- **The limit.** The tmux client sends a command to the server in one
+  message of at most 16,384 bytes. The header and the argument count take
+  20 of them, and every argument takes its length and a NUL. Measured on
+  tmux 3.6: `respawn-pane` with one argument of 16,332 bytes is sent, and
+  with 16,333 it fails (`TMUX_COMMAND_MAX` in `src/adapters/tmux.ts`,
+  16,364 bytes; a test checks the boundary against the real tmux).
+- **Briefings in a file.** A briefing over 8 KB (`INLINE_BRIEFING_MAX` in
+  `src/core/prompts.ts`) goes to `<home>/briefings/L<launch>.md`, and the
+  first prompt says only that the briefing is too long for the command
+  line, names the file, and asks the agent to read all of it before
+  anything else. The prompt starts with the launch nonce, as an inline
+  briefing does, so startup confirmation is unchanged. Claude and Codex
+  get the same prompt, and the file holds the briefing exactly as it
+  would have been passed inline. A shorter briefing stays inline. The
+  rest of a Claude command (hook settings, `PATH`, flags) measured 2,151
+  bytes, so with 8 KB of briefing a command stays near 10 KB, about 6 KB
+  under the limit. A docs task's briefing is over 4 KB with a one-line
+  brief, so a 4 KB bound would send every docs task to a file.
+- **Reading the file.** Claude Code asks before it reads outside its
+  worktree, so a Claude launch with a briefing file carries, in its
+  `--settings`, a permission to read that one file
+  (`Read(//<path>)`) and nothing else. Codex's sandboxes read anywhere.
+- **Its lifetime.** The file is removed with the launch's temp files,
+  when `callboard close` ends the session. A launch tmux refused never
+  started a session, so its file is removed at once.
+- **A command still too long.** Before it records a launch, Callboard
+  measures the whole `respawn-pane` command. One over the limit (a very
+  long `PATH` or worktree path, say) is refused with nothing recorded:
+  `blocked: the launch command is N bytes, and tmux takes at most 16364;
+  its longest parts: …`, then what to shorten and the command to run
+  again. tmux's own error never reaches the developer.
+- **Who started a launch.** Each launch records who asked for it
+  (`launches.requested_by`, and `requested_agent` for a delegate): the
+  developer, a delegate under its `ready` delegation, or Callboard, for a
+  derived task it starts by itself. A launch that waited for memory
+  keeps its requester until the watcher starts it. The `launch-requested`
+  event names the requester, and `status` shows it after the launch, as
+  `L12 failed (…), started by claude-lead under delegation (ready)`.
+  Launches from before this was recorded show none.
+- **Abandoning only the current launch.** `callboard launch abandon`
+  takes only the role's latest launch, for the developer and a delegate
+  alike. An earlier one was already replaced by a retry, and abandoning it
+  marked the role failed while its current session ran, which stopped
+  delivery to it (found in review of callboard.39). It is refused, naming
+  the launch that replaced it.
+
 ## Queued and planned tasks (reported by Yao on 2026-11-29)
 
 A task can wait its turn, for example behind another task that changes the
@@ -917,9 +970,16 @@ Each kind names the items it covers and the actions it allows:
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
-| `ready` | `[ready]` | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force` |
+| `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `typing <participant>` before it types, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
+
+A launch the developer started, or one from before Callboard recorded
+who started it, stays the developer's to retry and to abandon: `retry:
+demo.3.reviewer's L7 was started by the developer, so it stays the
+developer's to retry`. Retrying is how a delegate finishes the start it
+began; without it, a launch that failed for a passing reason (callboard.21's
+brief, before briefings went to a file) waited for the developer.
 
 The brief also listed `[ready]` under `converged`, "for tasks waiting
 on it". A task that waits for a converged task becomes `[ready]` only
@@ -2412,6 +2472,9 @@ SQLite holds:
   launch's briefing carried, and the section appended to each handoff
 - launches waiting for memory, each launch's temp directory, the sweep's
   cleanup findings, and the time of the last pass
+- who asked for each launch, and for each launch waiting for memory; a
+  briefing too long for the command line, as a file under
+  `<home>/briefings/` until its session is closed
 - for docs tasks: tracked repositories and their pins, each session's
   tracked worktree, readers, skill invocations (observed or declared, with
   the launch and time), cached check results with your decisions, what

@@ -21,3 +21,12 @@ export function callboardBin(): string {
 export function expandHome(p: string): string {
   return p.startsWith('~/') ? join(homedir(), p.slice(2)) : p === '~' ? homedir() : p;
 }
+
+/**
+ * Where a launch's briefing goes when it is too long for the command line
+ * (INLINE_BRIEFING_MAX in src/core/prompts.ts). One file per launch, removed
+ * with the launch's temp files when its task's sessions are closed.
+ */
+export function briefingFile(launchId: number): string {
+  return join(callboardHome(), 'briefings', `L${launchId}.md`);
+}

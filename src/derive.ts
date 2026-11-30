@@ -10,7 +10,7 @@
 import { nextTaskId } from './tasks.ts';
 import { execFileSync } from 'node:child_process';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { type DerivationRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { type DerivationRow, type ParticipantRow, type Requester, type TaskRow, all, one, q, run } from './store.ts';
 import { planTask, repoRoot, startTask } from './launch.ts';
 import { derivedBrief } from './core/prompts.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
@@ -142,11 +142,14 @@ export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | 
     logEvent(c.db, 'derive-held', `D${id} waits for the developer: ${reason}`, { task: source.id });
     return one<DerivationRow>(c.db, 'SELECT * FROM derivations WHERE id = ?', id)!;
   }
-  return startDerivation(c, id);
+  return startDerivation(c, id, { by: 'callboard' });
 }
 
-/** Creates the derived task, plans it from the derive template, and starts it. */
-export function startDerivation(c: Ctx, id: number): DerivationRow {
+/**
+ * Creates the derived task, plans it from the derive template, and starts
+ * it, as asked by the developer (an approval) or by Callboard (in scope).
+ */
+export function startDerivation(c: Ctx, id: number, requester: Requester): DerivationRow {
   const dv = one<DerivationRow>(c.db, 'SELECT * FROM derivations WHERE id = ?', id);
   if (!dv) throw new Error(`no derivation D${id}`);
   if (dv.status !== 'proposed') throw new Error(`D${id} is already ${dv.status}`);
@@ -166,7 +169,7 @@ export function startDerivation(c: Ctx, id: number): DerivationRow {
     return t;
   });
   planTask(c.db, taskId, { template: getSetting(c.db, 'derive_template', 'pair') });
-  const results = startTask(c.db, c.adapter, taskId, undefined, { via: 'derive' });
+  const results = startTask(c.db, c.adapter, taskId, undefined, { via: 'derive', by: requester });
   logEvent(c.db, 'derive-started', `D${id} became ${taskId}: ${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')}`, { task: source.id });
   for (const r of results) c.out(`${r.participant}: ${r.outcome}`);
   return one<DerivationRow>(c.db, 'SELECT * FROM derivations WHERE id = ?', id)!;
@@ -185,7 +188,7 @@ export function acceptDerivation(c: Ctx, id: number, widen?: 'owner' | 'repo'): 
     c.out(`${pattern} added to the scope of ${ini}`);
   }
   logEvent(c.db, 'derive-accepted', `D${id} approved by the developer`, { task: dv.source_task });
-  return startDerivation(c, id);
+  return startDerivation(c, id, { by: 'developer' });
 }
 
 export function rejectDerivation(db: DB, id: number, why: string): void {

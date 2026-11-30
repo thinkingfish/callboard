@@ -11,9 +11,10 @@
 // later, out of order) or lost, a prompt left unsubmitted in the input box,
 // a prompt the TUI submits late, Claude Code's exit dialog, a crash, a
 // question to the developer, and a reviewer round without a verdict.
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { extractNonces, pathSlug } from '../../src/adapters/harness.ts';
+import { briefingFileOf } from '../../src/core/prompts.ts';
 import type { LaunchCommand } from '../../src/adapters/types.ts';
 import type { Round } from '../../src/core/thread.ts';
 import type { Rng } from './rng.ts';
@@ -290,7 +291,9 @@ export class Actor {
           this.turnPrompts.push(s.text);
           if (s.typed !== null) this.turnTyped.push(s.typed);
         }
-        this.queue.unshift(...this.plan(s.text), { a: 'stop' });
+        // A first prompt that names the briefing's file: the agent reads the file and works from it.
+        const file = briefingFileOf(s.text);
+        this.queue.unshift(...this.plan(file ? `${s.text}\n${readFileSync(file, 'utf8')}` : s.text), { a: 'stop' });
         return;
       }
       case 'stop':

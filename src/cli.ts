@@ -9,7 +9,7 @@ import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
+import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
@@ -939,6 +939,11 @@ export function laneGate(argv: string[]): string[] {
 /** The delegate taking this command's action, once the gate has allowed it; null for the developer. */
 let acting: Acting | null = null;
 
+/** Who asks for a launch this command makes: the delegate acting, or the developer. */
+function requester(): Requester {
+  return acting ? { by: 'delegate', agent: acting.agent } : { by: 'developer' };
+}
+
 /** The arguments without --as, and the names it gave. */
 function withoutAs(argv: string[]): { rest: string[]; as: string[] } {
   const rest: string[] = [];
@@ -1713,7 +1718,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
-      const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force });
+      const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force, by: requester() });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
       if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
       // A launch held for memory has started too: the task left its queue.
@@ -1722,8 +1727,9 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'retry': {
       const a = args(rest, { force: { type: 'boolean' } });
-      const r = retryParticipant(db, c.adapter, a.positionals[0] ?? '', { force: a.values.force });
+      const r = retryParticipant(db, c.adapter, a.positionals[0] ?? '', { force: a.values.force, by: requester() });
       say(`${r.participant}: ${r.outcome}`);
+      if (acting) logDelegated(db, acting, `retry of ${r.participant} (${r.outcome})`, q.participant(db, r.participant)?.task_id ?? null, r.participant);
       return;
     }
     case 'resources': {
@@ -1743,7 +1749,14 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'launch': {
       if (rest[0] !== 'abandon') die('usage: launch abandon L<id>');
-      say(abandonLaunch(db, c.adapter, idNum(rest[1], 'L')));
+      const id = idNum(rest[1], 'L');
+      try {
+        say(abandonLaunch(db, c.adapter, id, requester()));
+      } catch (e) {
+        die((e as Error).message);
+      }
+      const p = q.participant(db, one<{ participant_id: string }>(db, 'SELECT participant_id FROM launches WHERE id = ?', id)?.participant_id ?? '');
+      if (acting) logDelegated(db, acting, `abandon of L${id}`, p?.task_id ?? null, p?.id ?? null);
       return;
     }
     case 'assign': {

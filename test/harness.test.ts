@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, profileSelection, sessionTempDir } from '../src/adapters/harness.ts';
+import { TMUX_COMMAND_MAX, TmuxAdapter } from '../src/adapters/tmux.ts';
+import { briefingFileOf } from '../src/core/prompts.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
@@ -14,7 +16,7 @@ test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', ()
 test('launch command scrubs inherited profile variables and carries the nonce', () => {
   const cmd = buildLaunch({
     launchId: 7, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: 'm', permissionMode: 'workspace-write/on-request',
-    worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null, briefing: 'brief', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+    worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null, briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
   });
   assert.ok(cmd.unset.includes('CLAUDE_CONFIG_DIR') && cmd.unset.includes('CODEX_HOME'));
   assert.equal(cmd.env['CODEX_HOME'], '/p/codex');
@@ -116,4 +118,30 @@ test("Claude Code's exit confirmation is recognized only in the shape observed, 
   not('nothing listed to stop', seen.replace('  shell · Sleep for 900 seconds in background\n', ''));
   not('a permission prompt', ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel\n');
   not('an idle prompt', '● started\n❯ \n');
+});
+
+test('a briefing in a file: both harnesses get the same first prompt naming it, Claude may read that one file, and the command fits tmux', () => {
+  const spec = {
+    launchId: 12, participantId: 't.1.author', taskId: 't.1', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', sessionId: 's',
+    briefing: 'x'.repeat(20_000), briefingFile: '/h/briefings/L12.md', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+  };
+  const claude = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude' });
+  const codex = buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex' });
+  const first = claude.argv.at(-1)!;
+  assert.equal(codex.argv.at(-1), first, 'the same text for each harness');
+  assert.ok(first.startsWith('[callboard launch L12]\n'), 'the nonce still opens the first prompt');
+  assert.equal(briefingFileOf(first), '/h/briefings/L12.md');
+  assert.ok(!first.includes('xxxx'), 'the briefing itself is not on the command line');
+  const settings = JSON.parse(claude.argv[claude.argv.indexOf('--settings') + 1]!) as { permissions?: { allow: string[] } };
+  assert.deepEqual(settings.permissions?.allow, ['Read(//h/briefings/L12.md)']);
+  const adapter = new TmuxAdapter();
+  assert.equal(adapter.commandProblem('cb1a2b-t-1-author-L12', claude), null);
+  assert.equal(adapter.commandProblem('cb1a2b-t-1-author-L12', codex), null);
+
+  // Inline, the same briefing would not fit: refused with what is too long, before tmux is asked.
+  const inline = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude', briefingFile: null });
+  assert.equal(briefingFileOf(inline.argv.at(-1)!), null);
+  assert.ok(!JSON.parse(inline.argv[inline.argv.indexOf('--settings') + 1]!).permissions, 'no read permission without a file');
+  const problem = adapter.commandProblem('cb1a2b-t-1-author-L12', inline);
+  assert.match(problem ?? '', new RegExp(`^the launch command is \\d+ bytes, and tmux takes at most ${TMUX_COMMAND_MAX}; its longest parts: \\[callboard launch L12\\]\\nxxx.*… \\(20023 bytes\\)`));
 });

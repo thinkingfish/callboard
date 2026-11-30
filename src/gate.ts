@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { type DB, getSetting, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
-import { all, one, q, run, type FindingRow, type ParticipantRow, type TaskRow, type WaitRow } from './store.ts';
+import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester, type TaskRow, type WaitRow } from './store.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
 import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
 import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
@@ -158,11 +158,16 @@ export function waitOf(db: DB, participantId: string): WaitRow | undefined {
   return one<WaitRow>(db, 'SELECT * FROM launch_waits WHERE participant_id = ?', participantId);
 }
 
-/** Records (or refreshes) a held launch; the time it began waiting stays. */
-export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Gate): WaitRow {
+/**
+ * Records (or refreshes) a held launch; the time it began waiting, and who
+ * asked for it, stay. The watcher's launch of it later carries that
+ * requester on.
+ */
+export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Gate, by: Requester): WaitRow {
   const reason = g.reasons.join('; ');
-  run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`, p.id, now(), via, reason, now());
+  run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at, requested_by, requested_agent) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`,
+    p.id, now(), via, reason, now(), by.by, by.by === 'delegate' ? by.agent : null);
   return waitOf(db, p.id)!;
 }
 

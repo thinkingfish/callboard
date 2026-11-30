@@ -5,7 +5,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { TmuxAdapter, adapterNow, tmuxServer } from '../src/adapters/tmux.ts';
+import { TMUX_COMMAND_MAX, TmuxAdapter, adapterNow, commandBytes, respawnArgs, tmuxServer } from '../src/adapters/tmux.ts';
 import { buildLaunch } from '../src/adapters/harness.ts';
 import { killServer } from './tmux-server.ts';
 import { tempDir } from './helpers.ts';
@@ -55,7 +55,7 @@ test('the attach command names the server only when it is not the default one', 
 
 const spec = {
   launchId: 7, participantId: 't.1.author', taskId: 't.1', harness: 'fake' as const, model: '', permissionMode: '',
-  worktree: '/w', repoRoot: '/r', profile: '/p', sessionId: null, briefing: 'brief', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+  worktree: '/w', repoRoot: '/r', profile: '/p', sessionId: null, briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
 };
 
 test("a session's own callboard commands get the server named in Callboard's environment, and lose a stray one otherwise", (t) => {
@@ -84,4 +84,27 @@ test('an adapter on a named server launches, inspects, and kills there, and noth
   assert.ok(a.sessions().has(ref));
   a.kill(ref);
   assert.equal(a.inspect(ref), null);
+});
+
+test('a launch command of TMUX_COMMAND_MAX bytes starts, and one byte more is what tmux refuses', (t) => {
+  // Each argument counts with its NUL; measured on tmux 3.6, 16,384 bytes less 20 for the message header and argument count.
+  assert.equal(TMUX_COMMAND_MAX, 16_364);
+  assert.equal(commandBytes(['respawn-pane', '-k']), 13 + 3);
+  const server = `cb-test-unit-limit-${process.pid}`;
+  t.after(() => killServer(server));
+  const dir = tempDir(t);
+  const a = new TmuxAdapter(server);
+  const sized = (ref: string, bytes: number) => {
+    const cmd = { argv: ['true', ''], env: {}, unset: [], cwd: dir };
+    cmd.argv[1] = 'x'.repeat(bytes - commandBytes(respawnArgs(ref, cmd)));
+    assert.equal(commandBytes(respawnArgs(ref, cmd)), bytes);
+    return cmd;
+  };
+  const fits = sized(`cbunit-${process.pid}-author-L1`, TMUX_COMMAND_MAX);
+  assert.equal(a.commandProblem(`cbunit-${process.pid}-author-L1`, fits), null);
+  a.launch(`cbunit-${process.pid}-author-L1`, 1, fits);
+  const over = sized(`cbunit-${process.pid}-author-L2`, TMUX_COMMAND_MAX + 1);
+  assert.match(a.commandProblem(`cbunit-${process.pid}-author-L2`, over) ?? '', new RegExp(`is ${TMUX_COMMAND_MAX + 1} bytes, and tmux takes at most ${TMUX_COMMAND_MAX}`));
+  // Asked anyway, tmux refuses it: the bound is tmux's own, not a guess.
+  assert.throws(() => a.launch(`cbunit-${process.pid}-author-L2`, 2, over), /tmux respawn-pane: (failed to send command|command too long)/);
 });

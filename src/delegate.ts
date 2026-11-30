@@ -6,7 +6,7 @@
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now } from './db.ts';
 import { nowMs } from './clock.ts';
-import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
@@ -24,7 +24,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
   converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
-  ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force). Covers [ready]',
+  ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'releasing a typed-prompt hold the delegate caused itself, announced first with callboard typing (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
 };
@@ -274,6 +274,15 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return `callboard plan ${i.task} ${as}, then callboard start ${i.task} ${as}`;
     case 'typed':
       return `callboard release ${i.key.split(':')[1]} ${as}`;
+    case 'launch-failed': {
+      const l = launchOfItem(db, i);
+      return l ? `callboard retry ${l.participant_id} ${as}` : i.action;
+    }
+    case 'launch-unconfirmed':
+    case 'launch-ambiguous': {
+      const l = launchOfItem(db, i);
+      return l ? `callboard launch abandon L${l.id} ${as}, then callboard retry ${l.participant_id} ${as}` : i.action;
+    }
     case 'cleanup': {
       if (i.key.startsWith('cleanup:idle:')) return `callboard close ${i.task} ${as}`;
       const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
@@ -309,6 +318,12 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return coveringTask(db, 'converged', i.task)[0] ?? null;
   }
   if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;
+  // A launch problem is the delegate's when the delegate asked for that launch; any other stays the developer's.
+  if (i.kind.startsWith('launch-')) {
+    const l = launchOfItem(db, i);
+    const by = l ? requesterOf(l) : null;
+    return by?.by === 'delegate' ? coveringTask(db, 'ready', i.task, by.agent)[0] ?? null : null;
+  }
   if (i.kind === 'typed') {
     const p = q.participant(db, i.key.split(':')[1] ?? '');
     const by = p ? holdCausedBy(db, p) : null;
@@ -321,6 +336,25 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return all<DelegationRow>(db, "SELECT * FROM delegations WHERE kind = 'cleanup' AND layer = 'client' AND client = ? ORDER BY set_at, id", f.client)[0] ?? null;
   }
   return null;
+}
+
+/** The launch a launch-problem item (launch-failed:L<id>, ...) is about. */
+function launchOfItem(db: DB, i: AttentionItem): LaunchRow | null {
+  const id = /:L(\d+)$/.exec(i.key)?.[1];
+  return id ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', Number(id)) ?? null : null;
+}
+
+/**
+ * Whether agent may act on a launch under its ready delegation: the launch
+ * is one the agent asked for, of a task the delegation covers. A launch the
+ * developer asked for, or one from before Callboard recorded who asked,
+ * stays the developer's.
+ */
+function ownLaunch(l: LaunchRow, agent: string): string | null {
+  const by = requesterOf(l);
+  if (by?.by === 'delegate' && by.agent === agent) return null;
+  return by ? `L${l.id} was started by ${requesterText(by)}, so it stays ${by.by === 'delegate' ? `${by.agent}'s` : "the developer's"}`
+    : `Callboard has no record of who started L${l.id}, so it stays the developer's`;
 }
 
 /**
@@ -439,7 +473,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start), own-holds (typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
+const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -520,6 +554,29 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (!readyItem(db, { ...s.t, ini_name: ini?.name ?? '' }, s.p)) return none(`${id} is not [ready]: a delegate starts only a task whose waited-for tasks have all closed or merged`);
       if (!mine('ready', id)) return none(`${agent} holds no ready delegation for ${id}`);
       return { agent, kind: 'ready', tasks: [id] };
+    }
+    case 'retry': {
+      if (hasFlag(rest, 'force')) return { refuse: "retry --force: starting past the memory gate stays the developer's" };
+      const p = q.participant(db, positionals(rest)[0] ?? '');
+      if (!p) return { refuse: `retry: no participant ${positionals(rest)[0] ?? ''}` };
+      if (!mine('ready', p.task_id)) return none(`${agent} holds no ready delegation for ${p.task_id}`);
+      const l = q.latestLaunch(db, p.id);
+      if (!l) return none(`${p.id} has never been launched; a delegate retries only a launch it started`);
+      const other = ownLaunch(l, agent);
+      if (other) return none(`${p.id}'s ${other} to retry`);
+      if (p.status !== 'failed') return { refuse: `retry: ${p.id} is ${p.status}, and its launch L${l.id} is ${l.status}; a delegate retries only a failed launch (callboard launch abandon L${l.id} --as ${agent} gives one up)` };
+      return { agent, kind: 'ready', tasks: [p.task_id], participant: p.id };
+    }
+    case 'launch': {
+      if (rest[0] !== 'abandon') return none('only launch abandon is a delegate\'s');
+      const id = /^L?(\d+)$/.exec(rest[1] ?? '')?.[1];
+      const l = id ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', Number(id)) : undefined;
+      if (!l) return { refuse: `launch abandon: no launch ${rest[1] ?? ''}` };
+      const p = q.participant(db, l.participant_id)!;
+      if (!mine('ready', p.task_id)) return none(`${agent} holds no ready delegation for ${p.task_id}`);
+      const other = ownLaunch(l, agent);
+      if (other) return none(`${other} to abandon`);
+      return { agent, kind: 'ready', tasks: [p.task_id], participant: p.id };
     }
     case 'cleanup': {
       if (rest[0] !== 'temp' || !rest[1]) return none('only the temp files of a Callboard session are a delegate\'s to remove');

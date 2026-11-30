@@ -1,18 +1,19 @@
 // Launch plans, the explicit Start, and single-role retry.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
-import { type ParticipantRow, type TaskRow, type LaunchRow, all, one, q, run } from './store.ts';
+import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
-import { briefing } from './core/prompts.ts';
+import type { LaunchCommand } from './adapters/types.ts';
+import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
 import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/docs.ts';
 import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
-import { callboardBin, callboardHome, expandHome } from './paths.ts';
+import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
@@ -323,7 +324,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     const cmd = buildLaunch({
       launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
       worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
-      briefing: '<briefing>', callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmpdir(),
+      briefing: '<briefing>', briefingFile: null, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmpdir(),
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? "'<hook settings>'" : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
@@ -416,7 +417,15 @@ export interface LaunchOpts {
   force?: boolean;
   /** What asked for the launch, as a waiting launch records it. */
   via?: 'start' | 'retry' | 'derive' | 'watcher';
+  /**
+   * Who asked for it. Omitted: whoever asked for the launch that waited,
+   * when one did (the watcher starting it), else the developer.
+   */
+  by?: Requester;
 }
+
+/** A launch refused before it started anything; nothing it did is kept. */
+class Refused extends Error {}
 
 /**
  * The explicit Start: launches every planned role of the task, author first,
@@ -468,11 +477,13 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
   }
   const task = q.task(db, p.task_id)!;
+  const pending = waitOf(db, p.id);
+  const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };
   if (!o.force) {
     const g = launchGate(db, task);
     if (!g.ok) {
       const before = waitOf(db, p.id);
-      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g);
+      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g, by);
       if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
       return {
         participant: p.id, launch: null,
@@ -503,27 +514,52 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
-  // Record intent before asking the adapter, so a restart can reconcile.
-  const launchId = tx(db, () => {
-    const r = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_at) VALUES (?, 'requested', '', ?, ?, ?, ?)",
-      p.id, sessionId, renderPrefs(tctx.prefs, tctx), sessionTempDir(p.harness, tmp, p.worktree, sessionId), now());
-    const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
-    run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
-    run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
-    logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile} as ${ref}`, { task: p.task_id, participant: p.id });
-    return r.lastId;
-  });
+  const text = briefing(tctx, partCtx(p));
+  // A briefing too long for the command line goes in a file the first prompt names.
+  const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
+  // Record intent before asking the adapter, so a restart can reconcile. A
+  // command tmux could not send is refused here, and nothing is recorded.
+  let made: { launchId: number; cmd: LaunchCommand; file: string | null };
+  try {
+    made = tx(db, () => {
+      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
+                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
+      const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
+      const file = inline ? null : briefingFile(r.lastId);
+      const cmd = buildLaunch({
+        launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
+        worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
+        briefing: text, briefingFile: file, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
+      });
+      const problem = adapter.commandProblem(ref, cmd);
+      if (problem) throw new Refused(problem);
+      run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
+      run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
+      const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
+      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
+      return { launchId: r.lastId, cmd, file };
+    });
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    const again = p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`;
+    logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
+    const briefed = inline ? '' : ' (the briefing already goes in a file)';
+    return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
+  }
+  const { launchId, cmd, file } = made;
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
-  const cmd = buildLaunch({
-    launchId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
-    worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
-    briefing: briefing(tctx, partCtx(p)), callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
-  });
   let tag: string;
   try {
+    if (file) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    }
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {
     const cause = (e as Error).message.split('\n')[0] ?? 'adapter error';
+    // The session never started, so nothing will read the briefing file.
+    if (file) rmSync(file, { force: true });
     tx(db, () => {
       run(db, "UPDATE launches SET status = 'failed', cause = ?, resolved_at = ? WHERE id = ?", cause, now(), launchId);
       run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", p.id);
@@ -573,17 +609,26 @@ export function startWaiting(c: Ctx): void {
   }
 }
 
-/** Stop a launch the developer has judged bad, so the role can be retried. */
-export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number): string {
+/**
+ * Stop a launch the developer, or the delegate that asked for it, has
+ * judged bad, so the role can be retried. Only the role's latest launch:
+ * an earlier one is already replaced, and abandoning it would mark the
+ * role failed while its current session runs.
+ */
+export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number, by: Requester = { by: 'developer' }): string {
   const l = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId);
   if (!l) throw new Error(`no launch L${launchId}`);
+  const latest = q.latestLaunch(db, l.participant_id)!;
+  if (latest.id !== l.id) {
+    throw new Error(`L${launchId} is not ${l.participant_id}'s current launch: L${latest.id} (${latest.status}) replaced it, so there is nothing to abandon. To give up L${latest.id}: callboard launch abandon L${latest.id}`);
+  }
   const info = adapter.inspect(l.adapter_ref);
   if (info && info.launchId === launchId) adapter.kill(l.adapter_ref);
   tx(db, () => {
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), launchId);
     run(db, "UPDATE participants SET status = 'failed', verified = 0 WHERE id = ?", l.participant_id);
     const p = q.participant(db, l.participant_id)!;
-    logEvent(db, 'launch-abandoned', `L${launchId} abandoned by the developer${info ? '; session stopped' : ''}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-abandoned', `L${launchId} abandoned by ${requesterText(by)}${info ? '; session stopped' : ''}`, { task: p.task_id, participant: p.id });
   });
   return `L${launchId} abandoned`;
 }
