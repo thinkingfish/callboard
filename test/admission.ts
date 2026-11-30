@@ -26,6 +26,12 @@
 //   resources.max-pressure. A run always starts when no other is in
 //   progress. CALLBOARD_TEST_SLOTS, when set, is the most runs at once;
 //   unset, the most is floor(cores / projected CPU).
+// - One run with end-to-end files at a time: two runs' end-to-end tests at
+//   once fail on timing on this machine. Runs of unit files only start by
+//   the measurements above, beside anything.
+//   Such a run also holds the older runner's slot locks
+//   (callboard-test-slot-<n>.lock), writing its pid into them, so a runner
+//   on a branch without this one waits for it too.
 // - First come, first served: a waiting run holds a ticket,
 //   callboard-test-wait-<pid>.ticket, with its arrival time, locked like a
 //   run's lock file, and only the earliest live waiter may be admitted. A
@@ -101,6 +107,8 @@ export interface Run {
   /** ms since the epoch; 0 when unknown (a run of the runner before this one). */
   started: number;
   footprint: Footprint;
+  /** Whether it runs end-to-end files; unknown counts as yes (a full suite of the runner before this one). */
+  e2e?: boolean;
 }
 
 export interface Rules {
@@ -191,10 +199,11 @@ export function project(history: readonly Learned[], cost: number): { footprint:
 
 /**
  * Whether a run with this footprint may start now, given the machine, the
- * runs in progress, and how many runs that arrived earlier are still
- * waiting (`ahead`). Unknown figures never hold a run.
+ * runs in progress, how many runs that arrived earlier are still waiting
+ * (`ahead`), and whether it has end-to-end files (`e2e`). Unknown figures
+ * never hold a run.
  */
-export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: Rules, now: number, ahead = 0): Verdict {
+export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: Rules, now: number, ahead = 0, e2e = false): Verdict {
   const recent = inProgress.filter((x) => now - x.started < SETTLE_MS);
   const sum = (k: keyof Footprint) => recent.reduce((s, x) => s + x.footprint[k], 0);
   const lately = (what: string) => (recent.length ? `, plus ${what} for ${recent.length === 1 ? 'a run' : `${recent.length} runs`} started in the last ${SETTLE_MS / 1000} s` : '');
@@ -206,6 +215,11 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
   const cpuHolds = u.cpu !== null && u.cpu + sum('cpu') + mine.cpu > cpuLimit;
   if (cpuHolds) cpu += ` (this run adds about ${num(mine.cpu)}, and starts while the total stays within ${num(cpuLimit)})`;
 
+  // Two runs' end-to-end tests at once fail on timing (journal, 2026-11-29),
+  // so a run with end-to-end files waits for any other that has them.
+  if (e2e && inProgress.some((x) => x.e2e !== false)) {
+    reasons.push('another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)');
+  }
   if (inProgress.length >= r.cap) {
     reasons.push(r.capSet
       ? `at most ${r.cap} at once (CALLBOARD_TEST_SLOTS)`
@@ -349,7 +363,8 @@ function held(file: string): boolean {
  */
 export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean): Run[] {
   const out: Run[] = [];
-  for (const name of readdirSync(lockDir)) {
+  const names = readdirSync(lockDir);
+  for (const name of names) {
     const file = join(lockDir, name);
     if (/^callboard-test-run-\d+\.lock$/.test(name)) {
       if (!held(file)) {
@@ -362,12 +377,46 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
       } catch {
         r = {};
       }
-      out.push({ pid: Number(r.pid) || 0, started: Number(r.started) || 0, footprint: r.footprint ?? fallback });
-    } else if (/^callboard-test-slot-\d+\.lock$/.test(name) && held(file)) {
-      out.push({ pid: 0, started: 0, footprint: fallback });
+      out.push({ pid: Number(r.pid) || 0, started: Number(r.started) || 0, footprint: r.footprint ?? fallback, e2e: r.e2e !== false });
     }
   }
+  // A held slot is an older runner's run, unless it names one of the runs above (see holdSlots).
+  const ours = new Set(out.map((r) => r.pid).filter((p) => p > 0));
+  for (const name of names) {
+    if (!/^callboard-test-slot-\d+\.lock$/.test(name)) continue;
+    const file = join(lockDir, name);
+    if (!held(file)) continue;
+    let owner = 0;
+    try {
+      owner = Number(readFileSync(file, 'utf8').trim()) || 0;
+    } catch {
+      owner = 0;
+    }
+    if (!ours.has(owner)) out.push({ pid: 0, started: 0, footprint: fallback, e2e: true });
+  }
   return out;
+}
+
+/**
+ * Takes the slot locks of the runner before this one, which still runs on
+ * branches that have not merged it, so that runner waits while this run's
+ * end-to-end tests go: slot 1 and any other slot file present. Each holds
+ * this run's pid, so inProgress does not count it as another run. Resolves
+ * null, holding nothing, when an older runner has a slot.
+ */
+async function holdSlots(lockDir: string): Promise<Holder[] | null> {
+  const names = new Set(['callboard-test-slot-1.lock', ...readdirSync(lockDir).filter((n) => /^callboard-test-slot-\d+\.lock$/.test(n))]);
+  const got: Holder[] = [];
+  for (const name of names) {
+    const h = await hold(join(lockDir, name), false);
+    if (!h) {
+      for (const g of got) g.release();
+      return null;
+    }
+    writeFileSync(join(lockDir, name), String(process.pid));
+    got.push(h);
+  }
+  return got;
 }
 
 export interface Waiter {
@@ -491,6 +540,8 @@ export interface AdmitOptions {
   cost: number;
   /** CALLBOARD_TEST_SLOTS, or null when unset. */
   slots: number | null;
+  /** Whether this run has end-to-end files. */
+  e2e: boolean;
   say: (line: string) => void;
 }
 
@@ -541,17 +592,25 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       const clean = othersBefore === 0 && others.length === 0;
       othersBefore = others.length;
       const ahead = waiters(o.lockDir, true).filter((w) => w.pid !== process.pid && before(w, me)).length;
-      v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, ahead);
+      v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, ahead, o.e2e);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
-        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint }));
-        const mine = await hold(file, false);
+        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint, e2e: o.e2e }));
+        let mine = await hold(file, false);
+        const slots = mine && o.e2e ? await holdSlots(o.lockDir) : [];
+        if (mine && !slots) {
+          // An older runner took its slot since the runs were read: wait for it.
+          mine.release();
+          rmSync(file, { force: true });
+          mine = null;
+          v = { ...v, ok: false, reasons: [...v.reasons, 'another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)'] };
+        }
         if (mine) {
           leaveLine(); // its run lock is held, so it is never in neither
           const waited = now.at - asked;
           append(o.lockDir, [
             'admitted', `pid=${process.pid}`, `cpu=${known(u.cpu, (n) => n.toFixed(1))}/${u.cores}`, `disk=${known(u.disk, (n) => `${u.device}:${n.toFixed(0)}%`)}`,
-            `available=${known(u.available, gib)}`, `pressure=${known(u.pressure, (n) => n.toFixed(2))}`, `in-progress=${others.length}`, `cost=${num(o.cost)}`,
+            `available=${known(u.available, gib)}`, `pressure=${known(u.pressure, (n) => n.toFixed(2))}`, `in-progress=${others.length}`, `cost=${num(o.cost)}`, `e2e=${o.e2e ? 'yes' : 'no'}`,
             `projected-cpu=${footprint.cpu.toFixed(1)}`, `projected-memory=${gib(footprint.memory)}`, `projected-disk=${footprint.disk.toFixed(0)}%`,
             `projected-from=${learnedFrom ? `${learnedFrom}-runs` : 'default'}`, `waited=${Math.round(waited / 1000)}s`, `by=${v.alone ? 'alone' : 'room'}`,
           ]);
@@ -563,7 +622,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
               if (freed) return;
               freed = true;
               stop();
-              mine.release();
+              for (const h of slots!) h.release();
+              mine!.release();
               rmSync(file, { force: true });
             },
             finished: () => {

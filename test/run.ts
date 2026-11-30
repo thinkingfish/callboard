@@ -123,7 +123,7 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-const admission = await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, say: (l) => process.stderr.write(`${l}\n`) });
+const admission = await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, say: (l) => process.stderr.write(`${l}\n`) });
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));

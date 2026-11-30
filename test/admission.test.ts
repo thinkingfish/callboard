@@ -147,3 +147,14 @@ test('first come, first served: a run waits while an earlier one waits, even on 
   assert.equal(before({ pid: 1, arrived: 2 }, { pid: 9, arrived: 2 }), true, 'the pid breaks a tie');
   assert.equal(before({ pid: 9, arrived: 2 }, { pid: 1, arrived: 2 }), false);
 });
+
+test('one run with end-to-end files at a time; unit-only runs start beside anything', () => {
+  const unitOnly = { ...running(60_000), e2e: false };
+  const full = { ...running(60_000), e2e: true };
+  const v = judge(idle, [full], suite, rules, NOW, 0, true);
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.reasons, ['another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)']);
+  assert.equal(judge(idle, [running(60_000)], suite, rules, NOW, 0, true).ok, false, 'a run of unknown kind counts as end-to-end');
+  assert.equal(judge(idle, [unitOnly], suite, rules, NOW, 0, true).ok, true, 'beside a unit-only run');
+  assert.equal(judge(idle, [full], suite, rules, NOW, 0, false).ok, true, 'a unit-only run beside a full one');
+});

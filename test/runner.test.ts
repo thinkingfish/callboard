@@ -80,10 +80,10 @@ interface Runner {
  * Starts a runner on the fixture that keeps running, with its own temp root,
  * lock directory, and Callboard home (so no developer preference applies).
  */
-function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv): Runner {
+function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv, fixture = 'still-running.ts'): Runner {
   const probe = join(dir, `probe-${name}`);
   mkdirSync(probe);
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', 'still-running.ts')], {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', fixture)], {
     env: { ...process.env, CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', RUNNER_PROBE: probe, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -146,7 +146,7 @@ test('two runs started at once on an idle machine both run, and each admission i
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room$/);
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
@@ -298,4 +298,42 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   await until('the third runs', () => c.testPid() !== null);
   assert.equal(b.testPid(), null);
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
+});
+
+test('a run with end-to-end files waits for another in its end-to-end tests, however idle the machine; a unit-only run does not', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
+  await until('the first test runs', () => a.testPid() !== null);
+  assert.match(logLines(dir)[0]!, / cost=1 e2e=yes /);
+  // It holds the older runner's slot, so that runner waits too, under its own pid, so it is not counted twice.
+  const slot = join(dir, 'callboard-test-slot-1.lock');
+  assert.equal(spawnSync('flock', ['-n', slot, 'true']).status, 1);
+  assert.equal(readFileSync(slot, 'utf8'), String(a.child.pid));
+  const c = runner(t, dir, 'c', m.env); // unit files only
+  await until('a unit-only run starts beside it', () => c.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* in-progress=1 cost=0\\.5 e2e=no `));
+
+  const b = runner(t, dir, 'b', m.env, 'e2e-still-running.ts');
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /2 runs in progress, another run is in its end-to-end tests \(one run with end-to-end tests at a time: they fail on timing when two overlap\); next check/);
+  c.release();
+  a.release();
+  assert.equal(await a.exited, 0);
+  await until('the second runs', () => b.testPid() !== null);
+});
+
+test("a run with end-to-end files waits while an older runner holds its slot", async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  // The runner before this one: a flock on slot 1 for its whole run, nothing written into it.
+  const old = spawn('flock', [join(dir, 'callboard-test-slot-1.lock'), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => old.kill());
+  await new Promise<void>((ok) => old.stdout!.once('data', () => ok()));
+  const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
+  await until('it says why it waits', () => /another run is in its end-to-end tests/.test(a.stderr()));
+  assert.match(a.stderr(), /1 run in progress/);
+  assert.equal(a.testPid(), null);
+  old.stdin!.end();
+  await until('it runs once the older runner is done', () => a.testPid() !== null);
 });

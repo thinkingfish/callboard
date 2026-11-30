@@ -128,8 +128,10 @@ which judges sessions, not test runs.
   privacy, and the sweep), with the load average at 17. Main alone, run
   just before, passed 26 of 26. So the failures come from overlap, not
   from this change's code; but the busy-CPU projection (4.3 cores per
-  suite) admits exactly that overlap. Reported to the lead and the
-  developer; see Outcome.
+  suite) admits exactly that overlap. Asked the developer (Q23), who
+  answered: "if we switch to simulation this may not matter much soon.
+  Whichever is the cheapest for now is fine." The cheapest: one run with
+  end-to-end files at a time (see Design and Implementation).
 - **Starvation on the old single slot,** reported by the lead: at 22:12
   four suites were queued on the old runner's slot, and one had waited 31
   minutes while later runs took it first, at load 6 on 16 cores. The old
@@ -194,6 +196,23 @@ CPU and disk use the test sets.
   before its lock. A held `callboard-test-slot-<n>.lock` of the older
   runner counts as a run in progress; an older runner does not see the
   new runs.
+- **One run with end-to-end files at a time.** A run with end-to-end
+  files waits while another run that has them is in progress, whatever
+  the measurements say; the run's lock file and its `admitted` line record
+  `e2e`, and a run of unknown kind (an older runner's slot) counts as one.
+  Runs of unit files only, such as an agent checking one file, start by
+  the measurements beside anything (but behind an earlier waiter). A
+  check of this rule failed at first: the author's run started alone,
+  then older runners on other branches, which cannot see this runner's
+  lock files, started beside it (34 of its 35 measured windows shared),
+  and 5 of 87 end-to-end tests failed. So a run with end-to-end files
+  also holds the older runner's slot locks, with its pid written in them
+  so this runner does not count them as more runs. The author's next
+  `npm run check` waited 32 s, then ran with no other run beside it
+  (`alone-windows=26 shared-windows=0`): 157 unit and 87 end-to-end tests
+  and the leftover check passed, in 268 s. So the projection decides when a full
+  suite may start beside unit-only runs and other agents' work, not
+  whether two full suites overlap.
 - **First come, first served** (asked by the lead after the starvation
   above). A waiting run holds `callboard-test-wait-<pid>.ticket` with its
   arrival time, locked like a run's lock file; only the earliest live
@@ -213,28 +232,33 @@ CPU and disk use the test sets.
 Shipped on branch `adaptive-test-slots` (#21), which merges this entry. Test
 runs no longer wait for one fixed slot: a run starts when projected CPU,
 disk, and memory use fit under their ceilings, with what a run adds
-learned from earlier runs. Review converged in round 3 (codex-reviewer,
-at `199d4af`), after one finding, fixed in `199d4af`: learn only from a
-baseline with no other run.
+learned from earlier runs; waiting runs start first come, first served;
+and runs with end-to-end files go one at a time, since two at once fail
+on timing. Review converged in round 3 (codex-reviewer, at `199d4af`),
+after one finding, fixed in `199d4af`: learn only from a baseline with no
+other run. First come, first served and the end-to-end rule came after a
+rebase onto #20 and are reviewed with it.
 
 Against the done-when criteria:
 
-- **Two suites at once.** Met on the real machine, not on an idle one: at
-  21:10 a full suite started 2 s after asking, beside another suite in
-  progress (5.5 busy cores, projected 4.3, within 12.8), and passed (see
-  Evidence). On an idle 16-core machine two full suites start together
-  once the learned footprint fits twice within 12.8 cores; the one
-  measured run (4.34 cores) does, the default of 8 does not. Tested on a
-  fake idle machine with small runs.
+- **Two suites at once.** Not met, by decision: two suites' end-to-end
+  tests at once fail on timing (Evidence), so runs with end-to-end files
+  go one at a time. What runs at once is a full suite beside unit-only
+  runs, by the measurements. The brief's other complaint, a 15-minute
+  wait in one queue, is addressed by first come, first served: no run
+  starves behind later ones.
 - **The second waits and says why.** Met: tested for CPU, disk, memory
-  pressure, and the cap on a fake machine, and seen on the real one ("waiting
-  for the machine: CPU 8.9 of 16 cores busy …").
+  pressure, the cap, an earlier waiter, and another run's end-to-end
+  tests on a fake machine, and seen on the real one ("waiting for the
+  machine: CPU 8.9 of 16 cores busy …").
 - **The log shows each admission.** Met, with an `admitted` line per run and
   a `finished` line with what it added.
 
 Verified by `npm run check` at `199d4af` (typecheck, 123 unit and 74
 end-to-end tests, leftover check) and by the reviewer (27 admission,
-resources, and runner tests). The orphan sweep's `EPERM` fix shipped with
+resources, and runner tests); after the rebase onto #20, with first come,
+first served and the end-to-end rule, by `npm run check` (157 unit and 87
+end-to-end tests, leftover check). The orphan sweep's `EPERM` fix shipped with
 it; runners on branches without it can still sweep a live run's
 directory until they merge main.
 
@@ -245,6 +269,11 @@ directory until they merge main.
 
 ## Deferred or Reopen Items
 
+- Two runs' end-to-end tests at once fail on timing. Not derived as a
+  task: the developer expects a move to simulation to make it moot.
+  Reopen if the end-to-end tests stay on tmux and the one-at-a-time rule
+  becomes the bottleneck; then harden the timing-dependent tests and
+  drop the rule.
 - Whether the 80% CPU and disk ceilings and the 8-core default are right
   after a day of use, from `$XDG_RUNTIME_DIR/callboard-test-runs.log`.
   Reopen if runs wait while the machine has room, or end-to-end tests fail
