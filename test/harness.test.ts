@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildLaunch, confirmStartup, extractNonces, isHarnessInternal, judgePrompts, profileSelection, sessionTempDir } from '../src/adapters/harness.ts';
+import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, profileSelection, sessionTempDir } from '../src/adapters/harness.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
@@ -91,4 +92,28 @@ test('input box: dim placeholder is empty, typed text is a draft (captured from 
   assert.equal(composerDraft(claudeEmpty), '');
   assert.equal(composerDraft(claudeDraft), 'draft text');
   assert.equal(composerDraft('no prompt here'), null);
+});
+
+test("Claude Code's exit confirmation is recognized only in the shape observed, with Exit and stop tasks focused", () => {
+  // Captured from Claude Code 2.1.332 after /exit with a background shell running (the path shortened).
+  const seen = readFileSync(join(import.meta.dirname, 'fixtures', 'claude-exit-confirm.txt'), 'utf8');
+  assert.deepEqual(exitConfirmation(seen), { stopping: ['shell · Sleep for 900 seconds in background'] });
+  assert.equal(EXIT_CONFIRM_KEY, '1');
+  // Several items, and no "Move to background" option.
+  const two = seen.replace('shell · Sleep for 900 seconds in background', 'shell · Wait for the check to finish\n  agent · Review the diff')
+    .replace('    2. Move to background and exit\n    3. Stay', '    2. Stay');
+  assert.deepEqual(exitConfirmation(two), { stopping: ['shell · Wait for the check to finish', 'agent · Review the diff'] });
+
+  const not = (why: string, screen: string) => assert.equal(exitConfirmation(screen), null, why);
+  // Claude Code focuses Stay when the dialog shows an error.
+  not('focus on Stay', seen.replace('  ❯ 1. Exit and stop tasks', '    1. Exit and stop tasks').replace('    3. Stay', '  ❯ 3. Stay'));
+  not('anything below the footer', `${seen}\n  ⏵⏵ auto mode on\n`);
+  not('no footer', seen.replace('  Enter to confirm · Esc to cancel', ''));
+  not('another option', seen.replace('3. Stay', '3. Stay and keep tasks'));
+  not('options out of order', seen.replace('2. Move to background and exit', '2. Stay').replace('3. Stay', '3. Move to background and exit'));
+  not('another title', seen.replace('Background work is running', 'Something else is running'));
+  not('no subtitle', seen.replace('  The following will stop when you exit:\n', ''));
+  not('nothing listed to stop', seen.replace('  shell · Sleep for 900 seconds in background\n', ''));
+  not('a permission prompt', ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel\n');
+  not('an idle prompt', '● started\n❯ \n');
 });

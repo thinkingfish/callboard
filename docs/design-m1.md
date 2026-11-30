@@ -1140,9 +1140,21 @@ for the task, in three steps.
    `close-grace` seconds (default 15; `callboard config set close-grace
    <s>`) for either a `SessionEnd` hook event or the tmux pane reporting
    it is dead (`remain-on-exit` keeps the pane), and then kills the tmux
-   session. A session that does not exit in time is killed only with
+   session. While a background shell or agent runs, Claude Code asks
+   before it exits ("Background work is running … The following will stop
+   when you exit:", then `1. Exit and stop tasks`, an optional `2. Move
+   to background and exit`, and `Stay`). The close answers that dialog
+   and no other. When the screen ends with exactly that dialog, with
+   option 1 focused, it presses `1` once and records the work the dialog
+   listed as stopping. It presses `1`, not Enter, because a digit picks
+   its option directly, while Claude Code focuses `Stay` instead when
+   the dialog shows an error. Any other screen is left alone. Codex
+   0.172.0 asks nothing on `/exit` with a background terminal running.
+   A session that does not exit in time is killed only with
    `--force`. Otherwise it is left running and listed in `attention` as
-   `[close-left]` once the close finishes, until the session ends. Run
+   `[close-left]` once the close finishes, until the session ends. Both
+   the output and the `[close-left]` item quote the last lines of its
+   screen, so the developer can see what it waits on. Run
    `close` again to finish: on a closed
    task it skips the outcome and ends what is still running. Each
    participant's result, the exit path and the seconds it took, is a

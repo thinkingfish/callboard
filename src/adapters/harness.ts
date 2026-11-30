@@ -278,3 +278,58 @@ export function judgePrompts(prompts: string[]): { nonces: string[]; typed: bool
     internal: internal.some(Boolean),
   };
 }
+
+/**
+ * Claude Code's confirmation on /exit while background work runs (observed
+ * with 2.1.332, a background shell running; the text is in its bundle):
+ *
+ *   Background work is running
+ *   The following will stop when you exit:
+ *   shell · Wait for the check to finish
+ *   ❯ 1. Exit and stop tasks
+ *     2. Move to background and exit
+ *     3. Stay
+ *   Enter to confirm · Esc to cancel
+ *
+ * "Move to background and exit" is shown only when the session can move.
+ * The dialog sits at the bottom of the screen, with nothing below it.
+ */
+const EXIT_CONFIRM = {
+  title: 'Background work is running',
+  subtitle: 'The following will stop when you exit:',
+  options: [['Exit and stop tasks', 'Move to background and exit', 'Stay'], ['Exit and stop tasks', 'Stay']],
+  footer: 'Enter to confirm · Esc to cancel',
+};
+
+/**
+ * The key that picks "Exit and stop tasks". It is always option 1, and a
+ * digit picks its option at once (observed with 2.1.332). Enter would pick
+ * the focused option, and Claude Code focuses "Stay" instead when the
+ * dialog shows an error, so Enter is not used.
+ */
+export const EXIT_CONFIRM_KEY = '1';
+
+/**
+ * The work Claude Code says /exit will stop, when the screen ends with its
+ * exit confirmation exactly as above, with "Exit and stop tasks" focused.
+ * Null for any other screen, including that dialog in any other shape:
+ * the close answers only this one.
+ */
+export function exitConfirmation(screen: string): { stopping: string[] } | null {
+  const lines = screen.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter((l) => l !== '');
+  if (lines.pop() !== EXIT_CONFIRM.footer) return null;
+  const options: { focused: boolean; n: number; label: string }[] = [];
+  for (;;) {
+    const m = /^(❯ )?(\d)\. (.+)$/.exec(lines.at(-1) ?? '');
+    if (!m) break;
+    options.unshift({ focused: !!m[1], n: Number(m[2]), label: m[3]! });
+    lines.pop();
+  }
+  const labels = options.map((o) => o.label).join('\n');
+  if (!EXIT_CONFIRM.options.some((want) => want.join('\n') === labels)) return null;
+  if (options.some((o, i) => o.n !== i + 1 || o.focused !== (i === 0))) return null;
+  const sub = lines.lastIndexOf(EXIT_CONFIRM.subtitle);
+  if (sub < 1 || lines[sub - 1] !== EXIT_CONFIRM.title) return null;
+  const stopping = lines.slice(sub + 1);
+  return stopping.length ? { stopping } : null;
+}
