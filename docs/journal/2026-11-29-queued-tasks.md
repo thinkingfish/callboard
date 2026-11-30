@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [14]
 ---
 
 # Queued and planned tasks: honest states, --after, and [ready]
@@ -134,8 +135,8 @@ task that lacks a role; `task add --after`, `task after`, and `[ready]`
 once every task waited for has closed or merged; and queued and planned
 tasks dimmed in the console's workstreams view. Agent review converged at
 round 3 on 40304f8, after one finding (the merge check's fallback with the
-branch gone) was fixed in round 2. No real queued task has been through
-`[ready]` yet.
+branch gone) was fixed in round 2. Opened as #14 (`queued-tasks` into
+`main`). No real queued task has been through `[ready]` yet.
 
 ## Derived Documents
 
