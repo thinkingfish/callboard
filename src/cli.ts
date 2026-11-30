@@ -185,7 +185,9 @@ Preferences (the developer's settings; agents never set them)
 
 Views
   status [--all] [--client C]           every initiative and participant
-  console [--port N] [--client C]       a web console on 127.0.0.1: workstreams, attention, and repositories
+  console [--port N] [--client C] [--new-token]
+                                        a web console on 127.0.0.1: workstreams, attention, and repositories.
+                                        It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C]                what needs you, across initiatives
   probe <participant>                   would Callboard deliver to it now? (read-only)
@@ -219,7 +221,7 @@ Resources
 
 Loop
   tick                                  one reconciliation pass
-  watch [--interval S] [--console [--port N] [--client C]]
+  watch [--interval S] [--console [--port N] [--client C] [--new-token]]
                                         reconcile continuously; --console also serves the console
 `;
 
@@ -468,11 +470,11 @@ function runClose(c: Ctx, taskId: string, o: CloseOpts, say: (s: string) => void
 }
 
 /** Console options from --port and --client. */
-function consoleOpts(db: DB, v: { port?: string; client?: string }): { port: number; client?: string } {
+function consoleOpts(db: DB, v: { port?: string; client?: string; 'new-token'?: boolean }): { port: number; client?: string; newToken: boolean } {
   const port = Number(v.port ?? '0');
   if (!Number.isInteger(port) || port < 0 || port > 65535) die(`--port must be a port number, not ${v.port}`);
   if (v.client !== undefined && !q.client(db, v.client)) die(`no client ${v.client}`);
-  return { port, client: v.client };
+  return { port, client: v.client, newToken: v['new-token'] === true };
 }
 
 /** The answer recorded for callboard answered without --note. */
@@ -2076,18 +2078,21 @@ function main(argv: string[]): void {
       });
       return;
     case 'console': {
-      const a = args(rest, { port: { type: 'string' }, client: { type: 'string' } });
+      const a = args(rest, { port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
       const o = consoleOpts(db, a.values);
       // No tick lock: the console only reads, and runs beside a watcher.
       startConsole(o).then((h) => {
         say(`Callboard console: ${h.url}`);
         say('Open it in a browser on this machine. It reads Callboard state and never takes the tick lock; run callboard watch for the reconciliation passes. Ctrl-C to stop.');
+        say(o.newToken
+          ? 'This is a new token: pages opened with the old URL no longer connect.'
+          : 'The URL stays the same when you restart the console, so an open page reconnects by itself. callboard console --new-token replaces it.');
       }, (e: Error) => die(`console: ${e.message}`));
       return;
     }
     case 'watch': {
-      const a = args(rest, { interval: { type: 'string' }, console: { type: 'boolean' }, port: { type: 'string' }, client: { type: 'string' } });
-      if (!a.values.console && (a.values.port !== undefined || a.values.client !== undefined)) die('--port and --client go with --console');
+      const a = args(rest, { interval: { type: 'string' }, console: { type: 'boolean' }, port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
+      if (!a.values.console && (a.values.port !== undefined || a.values.client !== undefined || a.values['new-token'])) die('--port, --client, and --new-token go with --console');
       const ms = Number(a.values.interval ?? '3') * 1000;
       const o = a.values.console ? consoleOpts(db, a.values) : null;
       if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);

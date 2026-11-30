@@ -223,3 +223,21 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.match(item.text, /is a no-go: fake-worker could not do the chore\. Report R2: Could not build: cargo fails\.$/);
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
 });
+
+test('a workstream with no open task and nothing that needs you is quiet, with its closed tasks and last activity', () => {
+  run(db, "INSERT INTO initiatives (id, name, client, goal, created_at) VALUES ('calm', 'Calm', 'acme', 'g', '2026-11-01T00:00:00.000Z')");
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at, closed_at, outcome) VALUES ('calm.1', 'calm', ?, 'calm-1', 'main', 'Done', '2026-11-02T00:00:00.000Z', '2026-11-03T00:00:00.000Z', 'converged')", repo);
+  const streams = () => buildBoard(c).streams;
+  const calm = streams().find((s) => s.id === 'calm')!;
+  assert.deepEqual({ tasks: calm.tasks, closed: calm.closed, last: calm.last, quiet: calm.quiet }, { tasks: [], closed: 1, last: '2026-11-03T00:00:00.000Z', quiet: true });
+  assert.match(calm.lastAgo, /ago$/);
+  // one has an open task (and one closed): not quiet.
+  const one = streams().find((s) => s.id === 'one')!;
+  assert.deepEqual({ closed: one.closed, quiet: one.quiet }, { closed: 1, quiet: false });
+  // A task opens in calm: it is busy again.
+  task('calm.2', 'calm', 'calm-2', 'Again');
+  const busy = streams().find((s) => s.id === 'calm')!;
+  assert.deepEqual({ tasks: busy.tasks, quiet: busy.quiet }, { tasks: ['calm.2'], quiet: false });
+  assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
+  run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
+});
