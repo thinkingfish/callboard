@@ -300,24 +300,43 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
 });
 
-test('a run with end-to-end files waits for another in its end-to-end tests, however idle the machine; a unit-only run does not', async (t) => {
+test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them', async (t) => {
   const dir = tempDir(t);
   const m = machine(t, dir);
+  const slot = join(dir, 'callboard-test-slot-1.lock');
   const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
   await until('the first test runs', () => a.testPid() !== null);
   assert.match(logLines(dir)[0]!, / cost=1 e2e=yes /);
   // It holds the older runner's slot, so that runner waits too, under its own pid, so it is not counted twice.
-  const slot = join(dir, 'callboard-test-slot-1.lock');
   assert.equal(spawnSync('flock', ['-n', slot, 'true']).status, 1);
   assert.equal(readFileSync(slot, 'utf8'), String(a.child.pid));
-  const c = runner(t, dir, 'c', m.env); // unit files only
-  await until('a unit-only run starts beside it', () => c.testPid() !== null);
-  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* in-progress=1 cost=0\\.5 e2e=no `));
 
   const b = runner(t, dir, 'b', m.env, 'e2e-still-running.ts');
-  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
-  assert.match(b.stderr(), /2 runs in progress, another run is in its end-to-end tests \(one run with end-to-end tests at a time: they fail on timing when two overlap\); next check/);
+  await until('a second run with end-to-end files starts beside it', () => b.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* in-progress=1 cost=1 e2e=yes `));
+  assert.equal(readFileSync(slot, 'utf8'), String(a.child.pid), 'the slot stays with the first');
+  const c = runner(t, dir, 'c', m.env); // unit files only
+  await until('a unit-only run starts beside them', () => c.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* in-progress=2 cost=0\\.5 e2e=no `));
+
+  const d = runner(t, dir, 'd', m.env, 'e2e-still-running.ts');
+  await until('the third says why it waits', () => /waiting for the machine/.test(d.stderr()));
+  assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
   c.release();
+  a.release();
+  assert.equal(await a.exited, 0);
+  await until('the third runs', () => d.testPid() !== null);
+  assert.equal(readFileSync(slot, 'utf8'), String(d.child.pid), 'the free slot went to the third');
+});
+
+test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, however idle the machine', async (t) => {
+  const dir = tempDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_E2E_RUNS: '1' };
+  const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env, 'e2e-still-running.ts');
+  await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
+  assert.match(b.stderr(), /1 run in progress, 1 run is in its end-to-end tests \(at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
   a.release();
   assert.equal(await a.exited, 0);
   await until('the second runs', () => b.testPid() !== null);
@@ -331,7 +350,7 @@ test("a run with end-to-end files waits while an older runner holds its slot", a
   t.after(() => old.kill());
   await new Promise<void>((ok) => old.stdout!.once('data', () => ok()));
   const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
-  await until('it says why it waits', () => /another run is in its end-to-end tests/.test(a.stderr()));
+  await until('it says why it waits', () => /a run of an older test runner is in progress, and that runner runs alone/.test(a.stderr()));
   assert.match(a.stderr(), /1 run in progress/);
   assert.equal(a.testPid(), null);
   old.stdin!.end();

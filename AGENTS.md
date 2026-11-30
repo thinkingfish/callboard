@@ -23,8 +23,9 @@ text. Change it here, not in a harness-specific copy.
   A run starts when the machine has room for it: it waits, and says why,
   while CPU, disk, or memory use, with what earlier runs added, would not
   take one more run, starts in the order runs arrived, and starts at once
-  when no other run is in progress or waiting. Runs with end-to-end files
-  go one at a time; runs of unit files only start beside anything
+  when no other run is in progress or waiting. At most two runs with
+  end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
+  at a time); runs of unit files only start beside anything
   (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
   at once; admissions and what each run added are logged to
   `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once

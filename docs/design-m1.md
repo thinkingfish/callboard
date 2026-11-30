@@ -2229,20 +2229,24 @@ day). `test/admission.ts` decides:
   `CALLBOARD_TEST_SLOTS` when set, `floor(cores / projected CPU)`
   otherwise. An unknown figure never holds a run, and a run always starts
   when no other is in progress, so a busy machine still makes progress.
-- **One run with end-to-end files at a time.** Two suites' end-to-end
-  tests at once fail on timing on this machine: run side by side, main
-  failed 4 and this branch 5 of the same 26 tests, which pass alone
-  (handoffs left unsubmitted in a fake agent's input box). Busy CPU does
-  not show this, so a run with end-to-end files waits while another run
-  that has them is in progress, and says so. Runs of unit files only start
-  by the measurements, beside anything. Decided with Yao on 2026-11-29 as
-  the cheapest fix for now, since a move to simulation may make it moot.
-  While its end-to-end tests may run, such a run also holds the slot
-  locks of the runner before this one (`callboard-test-slot-<n>.lock`),
-  with its pid written in them, so a runner on a branch without this
-  change waits for it, and this runner does not count it twice. Waiting
-  is still first come, first served, so a unit-only run that arrives
-  after a waiting full suite waits behind it.
+- **At most two runs with end-to-end files at once.** Until 2026-11-30
+  it was one: two suites' end-to-end tests at once failed on timing on
+  this machine (run side by side, main failed 4 and this branch 5 of the
+  same 26 tests, which passed alone; handoffs left unsubmitted in a fake
+  agent's input box). Once the end-to-end tests waited for events on tmux
+  servers of their own (`2026-11-30-test-event-waits.md`), that rule
+  became the queue: runs waited minutes while the machine sat at 1 to 3
+  of 16 cores busy. Decided by the developer on 2026-11-30: a run with
+  end-to-end files waits while `CALLBOARD_TEST_E2E_RUNS` (default 2) runs
+  that have them are in progress, and says so; 1 restores one at a time
+  (measurements in `2026-11-30-two-e2e-runs.md`). Runs of unit files only
+  start by the measurements, beside anything. While its end-to-end tests
+  may run, such a run also holds the slot locks of the runner before this
+  one (`callboard-test-slot-<n>.lock`), with its pid written in them, so a
+  runner on a branch without this change waits for it, and this runner
+  does not count it twice; a slot another run of this runner holds is
+  left to it. Waiting is still first come, first served, so a unit-only
+  run that arrives after a waiting full suite waits behind it.
 - **First come, first served.** A waiting run holds a ticket,
   `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
   arrival time, locked with flock(1) like a run's lock file. Only the
