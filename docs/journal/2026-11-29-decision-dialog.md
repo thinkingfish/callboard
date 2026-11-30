@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -130,7 +130,13 @@ launched (callboard.23).
 
 ## Outcome
 
-Open: implemented and verified locally; awaiting review.
+Shipped on branch `decision-dialog`: `callboard ask --kind pr-body --file`
+with a fixed copy of the body; `callboard answer --approve`, `--comment`,
+and `--body`, which save the developer's version and name it; the
+attention pane rendering the body as Markdown; the answer dialog for
+every question, built on the reusable `Editor`; and the pane switching to
+the asker's live session after an answer. Agent review converged at
+round 3 on `15212e4`, after round 1's three findings were fixed.
 
 ## Derived Documents
 
