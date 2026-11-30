@@ -1996,7 +1996,8 @@ that outlived the directory would write it back. Each test's Callboard runs its 
 server of its own, `tmux -L cb-test-<tag>`, named in
 `CALLBOARD_TMUX_SERVER` (Callboard's adapter takes a server name: that
 variable, else `callboard config set tmux-server <name>`, else the
-user's default server). tmux runs one command at a time per server, so
+user's default server; the watcher and the console read the setting on
+each use, so a change reaches them while they run). tmux runs one command at a time per server, so
 on a shared server every test's `capture-pane` and paste queued behind
 every other test's and behind the developer's own sessions, and a test's
 cleanup ran on the developer's server. `CALLBOARD_TEST_SHARED_TMUX=1` puts

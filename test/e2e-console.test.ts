@@ -10,7 +10,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, ROOT, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, agentDid, basicInitiative, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -420,6 +420,30 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
   const mirror = JSON.parse((await http(c, 'GET', `/api/screen?participant=${task}.author`)).body) as { ok: boolean; text: string };
   assert.match(mirror.text, /v2-developer\.md exactly/);
   sse.close();
+});
+
+test('a watcher and console started before the tmux-server setting changes follow it to the new server', async (t) => {
+  const e = setup(t);
+  // Without the variable, Callboard here takes its server from the setting
+  // alone, as it does outside tests. The setting names the test's own server
+  // only after the watcher has started.
+  delete e.env['CALLBOARD_TMUX_SERVER'];
+  const old = `${e.server}-old`;
+  e.stopFirst(() => killServer(old));
+  const prof = e.profile('acme');
+  basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'tmux-server', old);
+  const c = await startConsole(e, 'watch', '--interval', '1', '--console');
+  assert.match(e.cb('config', 'set', 'tmux-server', e.server), new RegExp(`tmux -L ${e.server}`));
+  e.cb('plan', 'demo.1', '--template', 'fakepair', '--role', 'author');
+  e.cb('start', 'demo.1');
+  assert.equal(e.sessions().length, 1, 'the session starts on the new server');
+  // The watcher's passes confirm it there, which they could not on the old server.
+  await waitFor('the watcher confirming the author running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND status = 'running'").length === 1, { env: e });
+  await waitFor('the author started', () => agentDid(prof, 'started'), { env: e });
+  const screen = await http(c, 'GET', '/api/screen?participant=demo.1.author');
+  assert.equal(screen.status, 200, screen.body);
+  assert.match((JSON.parse(screen.body) as { text: string }).text, /fake-agent/);
 });
 
 test('watch --console serves the console from the watcher, which holds the tick lock', async (t) => {

@@ -5,7 +5,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { TmuxAdapter, tmuxServer } from '../src/adapters/tmux.ts';
+import { TmuxAdapter, adapterNow, tmuxServer } from '../src/adapters/tmux.ts';
 import { buildLaunch } from '../src/adapters/harness.ts';
 import { killServer } from './tmux-server.ts';
 import { tempDir } from './helpers.ts';
@@ -30,6 +30,22 @@ test('the variable names the server over the setting; neither means the default 
   assert.equal(tmuxServer('work'), '');
   withEnv(t, { CALLBOARD_TMUX_SERVER: '../x' });
   assert.throws(() => tmuxServer(''), /not a socket name/);
+});
+
+test('a long-running process follows the setting as it changes, unless the variable names the server', (t) => {
+  withEnv(t, { CALLBOARD_TMUX_SERVER: undefined });
+  let setting = 'one';
+  const adapter = adapterNow(() => setting);
+  const first = adapter();
+  assert.equal(first.server, 'one');
+  assert.equal(adapter(), first, 'the same adapter while the server stays');
+  setting = 'two';
+  assert.equal(adapter().server, 'two');
+  setting = '';
+  assert.equal(adapter().server, '');
+  withEnv(t, { CALLBOARD_TMUX_SERVER: 'cb-test-x' });
+  setting = 'three';
+  assert.equal(adapter().server, 'cb-test-x');
 });
 
 test('the attach command names the server only when it is not the default one', () => {

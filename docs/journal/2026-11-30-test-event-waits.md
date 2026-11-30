@@ -96,7 +96,11 @@ anything (that is `callboard.31`).
   the `tmux_server` setting (`callboard config set tmux-server <name>|default`),
   else the default server, so real use is unchanged. `config set
   tmux-server` refuses to change the server while any launch is live,
-  since Callboard would no longer see those sessions. `buildLaunch`
+  since Callboard would no longer see those sessions. The watcher and the
+  console read the setting on each use of the adapter (`adapterNow`), so
+  ones started before a change follow it; review round 1 found that they
+  kept the server they started with, and the console could not show or
+  type into a session launched on the new one. `buildLaunch`
   passes the variable to a session's environment when Callboard has it,
   so the session's own `callboard` commands use the same server, and
   scrubs it otherwise. `setup(t)` sets `CALLBOARD_TMUX_SERVER=cb-test-<tag>`,

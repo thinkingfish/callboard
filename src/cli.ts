@@ -10,7 +10,7 @@ import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
-import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, TmuxAdapter, tmuxServer } from './adapters/tmux.ts';
+import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, prefsReceived, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
@@ -325,7 +325,17 @@ export interface CliIo {
 let io: CliIo = {};
 
 function ctx(db: DB): Ctx {
-  return { db, adapter: io.adapter ?? new TmuxAdapter(tmuxServer(getSetting(db, TMUX_SERVER_SETTING, ''))), out: (l) => process.stdout.write(`${l}\n`) };
+  // Read for each use: the watcher keeps this context for every pass. An
+  // adapter passed in (the simulator's runtime) is used as it is.
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const given = io.adapter;
+  return {
+    db,
+    get adapter() {
+      return given ?? adapter();
+    },
+    out: (l) => process.stdout.write(`${l}\n`),
+  };
 }
 
 /** Takes the tick lock, or reports the live process that holds it. */

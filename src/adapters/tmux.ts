@@ -92,6 +92,23 @@ export function composerDraft(raw: string): string | null {
 /** The width Callboard starts a session's tmux window at; attaching a terminal may change it. */
 export const SESSION_COLS = 200;
 
+/**
+ * The adapter for the tmux server in force at each call, given a function
+ * that reads the setting now. The watcher and the console run for hours,
+ * and `config set tmux-server` may change the setting while no session
+ * runs; a process that kept the adapter it started with would look for new
+ * sessions on the old server. The adapter is rebuilt only when the server
+ * changes.
+ */
+export function adapterNow(setting: () => string): () => TmuxAdapter {
+  let current: TmuxAdapter | null = null;
+  return () => {
+    const server = tmuxServer(setting());
+    if (current?.server !== server) current = new TmuxAdapter(server);
+    return current;
+  };
+}
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
   /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
