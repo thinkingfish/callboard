@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -117,7 +117,7 @@ questions, which the endpoint would serve but the dialog does not offer.
   same position, on the claim that git emits one block per entry in the
   same order. Review round 1 refuted that: a file that becomes a
   symlink has one numstat entry and two blocks (the old file deleted,
-  the new one added), so every later file got its neighbour's lines,
+  the new one added), so every later file got its neighbor's lines,
   and the last file's change went missing, with nothing marked cut.
   Each block is now matched to its file by path (the rename or copy
   target, else the `+++` or `---` name, else the `diff --git a/P b/P`
@@ -161,8 +161,28 @@ questions, which the endpoint would serve but the dialog does not offer.
 
 ## Outcome
 
-Implemented and tested; in review. The outcome remains open until the
-change merges.
+Shipped on branch `approval-diff-preview`, which merges this entry.
+Every decision criterion above is met, by the tests under Evidence: in
+the approval dialog `d` shows the code diff at the commit the body is
+approved for, naming it and the base; `p` shows the edited body
+rendered; `e` shows the developer's edits once there are some; and `i`
+returns to the editor with the text, cursor, and draft unchanged. The
+endpoint is read-only, refuses another client's question, and says when
+the commit is not in the repository. No dependency was added.
+
+Review (codex-reviewer, review-exchange bridge) took five rounds.
+Round 1 found two defects: pairing numstat entries with patch blocks by
+position misassigned every file after a type change, and **undo my
+edits** left the preview showing the discarded body. Both were fixed in
+`524ef5e`. Round 3 found that a byte-capped patch could drop a type
+change's second half without marking anything cut; fixed in `e2db7b0`.
+Round 5 converged on `e2db7b0`, after rerunning the reviewer's
+real-git reproduction at the default cap.
+
+Verification: `npm run check` passed on `524ef5e` (290 unit tests, 113
+end-to-end tests, and the leftover check). On `e2db7b0` it passed except
+one admission-timing test in `test/runner.test.ts`, which this change
+does not touch and which passed, 14 of 14, when that file ran alone.
 
 ## Deferred or Reopen Items
 
