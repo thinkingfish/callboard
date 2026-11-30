@@ -63,6 +63,9 @@ export function composerDraft(raw: string): string | null {
   return null;
 }
 
+/** The width Callboard starts a session's tmux window at; attaching a terminal may change it. */
+export const SESSION_COLS = 200;
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
 
@@ -91,7 +94,7 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   private create(ref: string, launchId: number, cmd: LaunchCommand, argv: string[]): void {
     tmux([
-      'new-session', '-d', '-s', ref, '-x', '200', '-y', '50', '-c', cmd.cwd, 'sleep', '86400',
+      'new-session', '-d', '-s', ref, '-x', String(SESSION_COLS), '-y', '50', '-c', cmd.cwd, 'sleep', '86400',
       // The session was just created under this exact name, so a bare target is safe here.
       ';', 'set-option', '-t', ref, 'remain-on-exit', 'on',
       ';', 'set-option', '-t', ref, '@callboard_launch', String(launchId),
@@ -104,12 +107,12 @@ export class TmuxAdapter implements RuntimeAdapter {
     try {
       line = tmux([
         'display-message', '-p', '-t', `=${ref}:`,
-        '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}',
+        '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}',
       ]).trim();
     } catch {
       return null;
     }
-    const [created, launch, dead, status] = line.split('\t');
+    const [created, launch, dead, status, width] = line.split('\t');
     let raw = '';
     try {
       // -e keeps colours, which tell a dim placeholder from typed text.
@@ -126,6 +129,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       exitStatus: dead === '1' && status ? Number(status) : null,
       screen,
       rawScreen: raw,
+      ...(width && Number(width) > 0 ? { width: Number(width) } : {}),
     };
   }
 

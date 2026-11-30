@@ -8,7 +8,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, ROOT, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
 
@@ -343,4 +343,37 @@ test('watch --console serves the console from the watcher, which holds the tick 
   assert.ok(rows(e, 'SELECT 1 FROM questions').length > 0, 'the watcher ticked');
   assert.equal(readFileSync(join(e.home, 'tick.lock'), 'utf8'), String(c.proc.pid), 'the watcher holds the lock; its console takes none of its own');
   c.proc.kill();
+});
+
+test('a restarted console keeps its URL, so an open page reconnects; --new-token replaces the token', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const stop = (c: Console) => new Promise<void>((done) => { c.proc.once('exit', () => done()); c.proc.kill(); });
+
+  const first = await startConsole(e, 'console');
+  const state = join(e.home, 'console.json');
+  assert.equal(statSync(state).mode & 0o777, 0o600, 'only the developer can read the token');
+  assert.deepEqual(JSON.parse(readFileSync(state, 'utf8')), { token: first.token, ports: { '*': first.port } });
+  await stop(first);
+
+  // Started again: the same port and token, so the URL the page holds still works.
+  const second = await startConsole(e, 'console');
+  assert.deepEqual({ port: second.port, token: second.token }, { port: first.port, token: first.token });
+  assert.equal((await http(second, 'GET', '/api/board')).status, 200);
+  // Its own port for a console narrowed to one client, beside the first.
+  const acme = await startConsole(e, 'console', '--client', 'acme');
+  assert.notEqual(acme.port, second.port);
+  assert.equal(acme.token, first.token);
+  await stop(acme);
+  await stop(second);
+
+  // --new-token: the old URL's token is refused from then on, which the page shows as a lost connection.
+  const third = await startConsole(e, 'console', '--new-token');
+  assert.equal(third.port, first.port);
+  assert.notEqual(third.token, first.token);
+  assert.equal((await http(third, 'GET', '/events', { headers: { 'X-Callboard-Token': first.token } })).status, 403);
+  assert.equal((await http(third, 'GET', '/api/board')).status, 200);
+  assert.equal(statSync(state).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(state, 'utf8')).token, third.token);
+  await stop(third);
 });

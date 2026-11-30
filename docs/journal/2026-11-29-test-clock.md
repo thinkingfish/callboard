@@ -213,5 +213,5 @@ full runs differed too much in load.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry, its index row, and its close.
+- `engineering-journal` — this entry and its close (its index row went with #24, which dropped the index).
 - `review-exchange` — answering review round 1.

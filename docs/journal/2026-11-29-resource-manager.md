@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [15]
 ---
 
 # Memory-aware launches, test cleanup, and watcher health

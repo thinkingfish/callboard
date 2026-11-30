@@ -55,6 +55,7 @@ text. Change it here, not in a harness-specific copy.
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on. `test/fake-gh.ts` stands in
   for `gh` in tests.
+- `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.
@@ -79,13 +80,19 @@ agent that authors a change does not review it.
 ## Engineering journal
 
 `docs/journal/` keeps one entry per non-trivial effort, written with the
-`engineering-journal` skill. `docs/journal/README.md` is the index.
+`engineering-journal` skill. Entries are named `YYYY-MM-DD-<slug>.md`, and
+each entry's frontmatter is the only record of its status.
+`callboard journal` lists them; `docs/journal/README.md` describes the
+convention.
 
+- This repository keeps no index table. That overrides the skill's index
+  steps: do not create or update an index.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
-- Close the entry (`shipped` or `no-go`, with its index row) in the
-  revision that merges, naming the branch. Once the PR is open, add its
-  number in one docs-only commit, which the reviewer gets as a catch-up.
+- Close the entry (`shipped` or `no-go`) in the revision that merges,
+  naming the branch. Once the PR is open, add its number to the entry's
+  `prs:` frontmatter in one docs-only commit, which the reviewer gets as a
+  catch-up.
 
 ## Signals to Callboard
 

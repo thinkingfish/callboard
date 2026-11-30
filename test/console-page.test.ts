@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { PAGE_PATH } from '../src/console.ts';
+import { PAGE_PATH, pageSource } from '../src/console.ts';
 
 class Node {}
 class El extends Node {
@@ -103,10 +103,36 @@ interface Page {
   fetched: string[];
 }
 
+/** A stand-in EventSource: tests fire its events. */
+class FakeEvents {
+  static all: FakeEvents[] = [];
+  url: string;
+  readyState = 0;
+  closed = false;
+  listeners: Record<string, ((e: unknown) => void)[]> = {};
+  constructor(url: string) {
+    this.url = url;
+    FakeEvents.all.push(this);
+  }
+  addEventListener(type: string, fn: (e: unknown) => void): void { (this.listeners[type] ??= []).push(fn); }
+  fire(type: string, e: unknown = {}): void { for (const fn of this.listeners[type] ?? []) fn(e); }
+  close(): void { this.closed = true; this.readyState = 2; }
+}
+
+interface LoadOpts {
+  storage?: Store | 'throws';
+  reply?: { ok: boolean; output?: string; error?: string };
+  visible?: boolean;
+  /** The page's query string: with a token, the page connects. */
+  search?: string;
+  /** Answers the page's fetches; by default every fetch fails. */
+  fetch?: (url: string) => Promise<unknown>;
+}
+
 /** Loads the page script; actions are captured instead of posted, and answered by reply. */
-function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output?: string; error?: string }; visible?: boolean } = {}): Page {
+function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
   El.content = {};
-  const html = readFileSync(PAGE_PATH, 'utf8');
+  const html = pageSource();
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
   const byId: Record<string, El> = {};
   const fetched: string[] = [];
@@ -118,10 +144,12 @@ function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output
     createTextNode: (t: string) => Object.assign(new El(), { tagName: '#text', textContent: String(t) }),
     querySelector: () => null, querySelectorAll: () => [], addEventListener: (t: string, fn: (e: unknown) => void) => doc.addEventListener(t, fn), activeElement: null, visibilityState: o.visible ? 'visible' : 'hidden',
   };
+  const timers: (() => void)[] = [];
+  FakeEvents.all = [];
   const ctx = vm.createContext({
-    document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: '' },
-    setInterval: () => 0, EventSource: class {}, console,
-    fetch: (url: string) => { fetched.push(String(url)); return Promise.reject(new Error('no network in tests')); },
+    document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: o.search ?? '' },
+    setInterval: () => 0, setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, EventSource: FakeEvents, console,
+    fetch: (url: string) => { fetched.push(String(url)); return o.fetch ? o.fetch(String(url)) : Promise.reject(new Error('no network in tests')); },
   });
   // Browser storage, which the page must manage without: a store, one that throws, or none.
   if (o.storage === 'throws') {
@@ -135,7 +163,7 @@ function loadPage(o: { storage?: Store | 'throws'; reply?: { ok: boolean; output
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
   vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
+  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -572,4 +600,236 @@ test("after you answer, the pane becomes the asker's session until you leave att
   await settle();
   p2.run("key('Tab'); runCommand(':attention'); render();");
   assert.ok(!p2.panes().some((e) => e.dataset['key'] === 'convo:Q7'));
+});
+
+// ---------------------------------------------------------------- layout, folds, and the connection
+
+/** The page's pane area as a 1440×900 laptop gives it (src/core/layout.ts's tests): 181 characters by 40 lines. */
+const LAPTOP = "viewport = () => ({ width: 181, height: 40 });";
+const grid = (p: Page) => {
+  const root = p.byId('panes');
+  return {
+    columns: root.style['gridTemplateColumns'], rows: root.style['gridTemplateRows'], width: root.style['width'],
+    cells: p.panes().map((e) => `${e.style['gridColumn']} @${e.style['gridRow']}`),
+    status: String(p.run('L && L.label')),
+  };
+};
+const manyItems = (n: number) => Array.from({ length: n }, (_, i) => item('converged', `converged:demo.${i + 10}:1`, `demo.${i + 10}`, `ack demo.${i + 10}`));
+
+test(':layout and = change the grid, and this browser remembers the choice', () => {
+  const store = memoryStore();
+  const p = loadPage({ storage: store });
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention: manyItems(6) })}; runCommand(':attention'); render();`);
+  // Six items on a laptop: a 3×2 grid, not six slivers.
+  let g = grid(p);
+  assert.equal(g.status, 'grid 3×2');
+  assert.equal(g.columns, 'repeat(3, minmax(0, 1fr))');
+  assert.equal(g.rows, 'repeat(2, minmax(0, 1fr))');
+  assert.deepEqual(g.cells, ['1 / span 1 @1', '2 / span 1 @1', '3 / span 1 @1', '1 / span 1 @2', '2 / span 1 @2', '3 / span 1 @2']);
+  assert.ok(p.byId('status').text.includes('grid 3×2'), 'the status line names the layout');
+
+  // j and k move between rows, under the focused pane.
+  p.run("S.focus = 1; key('j');");
+  assert.equal(p.run('S.focus'), 4);
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 4, 'no row below');
+  assert.match(String(p.run('S.msg')), /last row/);
+  p.run("key('k');");
+  assert.equal(p.run('S.focus'), 1);
+
+  p.run("runCommand(':layout columns'); render();");
+  g = grid(p);
+  assert.equal(g.status, 'columns 6, scrolls sideways');
+  assert.match(g.columns!, /^repeat\(6, minmax\([\d.]+px, 1fr\)\)$/, 'columns no narrower than the minimum, scrolling sideways');
+  assert.ok(p.byId('status').text.includes(':layout columns'));
+  assert.deepEqual(JSON.parse(store.data.get('callboard.view')!), { rule: 'columns', equal: false, open: [] });
+
+  p.run("runCommand(':layout rows'); render();");
+  assert.equal(grid(p).status, 'rows 6, scrolls down');
+  assert.match(grid(p).rows!, /^repeat\(6, [\d.]+px\)$/, 'rows at the minimum height');
+  p.run("runCommand(':layout sideways');");
+  assert.match(String(p.run('S.msg')), /^E475/);
+  p.run("runCommand(':layout auto'); render();");
+  assert.equal(grid(p).status, 'grid 3×2');
+
+  // Zoomed into a task, the session mirrors take their terminal's width: on a laptop, a row each.
+  p.run("runCommand(':e demo.1'); render();");
+  g = grid(p);
+  assert.equal(g.status, 'rows 3, scrolls down');
+  // = gives every pane the same size: three columns again.
+  p.run("key('='); render();");
+  g = grid(p);
+  assert.equal(g.status, 'columns 3');
+  assert.ok(p.byId('status').text.includes('equal sizes'));
+  assert.equal(JSON.parse(store.data.get('callboard.view')!).equal, true);
+  // Terminals 80 columns wide fit side by side without =, and the thread takes the row below.
+  p.run("key('='); screenCols['demo.1.author'] = 80; screenCols['demo.1.reviewer'] = 80; render();");
+  assert.equal(grid(p).status, 'grid 2×2');
+  assert.deepEqual(grid(p).cells, ['1 / span 1 @1', '2 / span 1 @1', '1 / span 2 @2']);
+
+  // One pane alone is capped at 120 characters and centred, unless you chose columns.
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: manyItems(1) })}; runCommand(':attention'); render();`);
+  assert.equal(grid(p).status, 'one pane');
+  assert.match(grid(p).width!, /^[\d.]+px$/);
+  p.run("runCommand(':layout columns'); render();");
+  assert.equal(grid(p).width, '', 'columns fill the space');
+
+  // Another page in this browser starts with the same choice; with storage blocked, the page works without it.
+  const again = loadPage({ storage: store });
+  assert.equal(again.run('P.rule'), 'columns');
+  const blocked = loadPage({ storage: 'throws' });
+  blocked.run(`${LAPTOP} B = ${JSON.stringify(BOARD)}; runCommand(':layout grid'); key('=');`);
+  assert.equal(blocked.run('P.rule'), 'grid');
+});
+
+test('thirteen items on a laptop scroll, no column narrower than 60 characters, the last across the width', () => {
+  const p = loadPage();
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention: manyItems(13) })}; runCommand(':attention'); render();`);
+  const g = grid(p);
+  assert.equal(g.status, 'grid 3×5, scrolls down');
+  assert.equal(g.cells.at(-1), '1 / span 3 @5');
+  assert.match(g.rows!, /^repeat\(5, 301\.6px\)$/, '16 lines of 18.85px each');
+});
+
+const QUIET = (id: string, closed: number) => ({ id, name: `${id} name`, client: 'acme', goal: '', progress: '', delivery: false, scope: [], tasks: [], closed, last: '2026-11-27T10:00:00Z', lastAgo: '2d ago', quiet: true });
+const FOLD_BOARD = { ...BOARD, streams: [{ ...BOARD.streams[0]!, closed: 0, last: '', lastAgo: '', quiet: false }, QUIET('old', 3), QUIET('older', 1)] };
+
+test('quiet workstreams fold into one pane at the end; zo opens them, zc folds one, and a new task unfolds it', () => {
+  const store = memoryStore();
+  const p = loadPage({ storage: store });
+  p.run(`${LAPTOP} B = ${JSON.stringify(FOLD_BOARD)}; render();`);
+  const keys = () => p.panes().map((e) => e.dataset['key']);
+  assert.deepEqual(keys(), ['stream:demo', 'fold:quiet']);
+  const fold = p.panes()[1]!;
+  assert.match(fold.text, /2 quiet workstreams/);
+  assert.match(fold.text, /old name.*last activity 2d ago · 3 closed tasks/);
+  assert.match(fold.text, /older name.*1 closed task(?!s)/);
+  // The fold is one pane to the layout.
+  assert.equal(p.run('L.cells.length'), 2);
+  assert.equal(grid(p).status, 'columns 2');
+
+  // zo on the fold shows its workstreams as panes.
+  p.run("S.focus = 1; key('z'); key('o');");
+  assert.deepEqual(keys(), ['stream:demo', 'stream:old', 'stream:older']);
+  assert.equal(p.run('S.focus'), 1, 'focus on the first one shown');
+  assert.deepEqual(JSON.parse(store.data.get('callboard.view')!).open, ['old', 'older']);
+  // zc on one folds it again; the other stays shown.
+  p.run("key('z'); key('c');");
+  assert.deepEqual(keys(), ['stream:demo', 'stream:older', 'fold:quiet']);
+  // A busy workstream does not fold.
+  p.run("S.focus = 0; key('z'); key('c');");
+  assert.match(String(p.run('S.msg')), /demo has an open task or an item that needs you, so it stays open/);
+  // zM folds all, zR opens all, za toggles; :fold and :unfold name one.
+  p.run("key('z'); key('M');");
+  assert.deepEqual(keys(), ['stream:demo', 'fold:quiet']);
+  p.run("key('z'); key('R');");
+  assert.deepEqual(keys(), ['stream:demo', 'stream:old', 'stream:older']);
+  p.run("S.focus = 2; key('z'); key('a');");
+  assert.deepEqual(keys(), ['stream:demo', 'stream:old', 'fold:quiet']);
+  p.run("runCommand(':fold old'); render();");
+  assert.deepEqual(keys(), ['stream:demo', 'fold:quiet']);
+  p.run("runCommand(':unfold older'); render();");
+  assert.deepEqual(keys(), ['stream:demo', 'stream:older', 'fold:quiet']);
+  p.run("runCommand(':fold all'); render();");
+  assert.deepEqual(keys(), ['stream:demo', 'fold:quiet']);
+  p.run("key('z'); key('x');");
+  assert.match(String(p.run('S.msg')), /zx is not a console key/);
+
+  // A task opens in old: it is busy, so it shows by itself, where it belongs.
+  const busy = { ...FOLD_BOARD, streams: [FOLD_BOARD.streams[0], { ...QUIET('old', 3), tasks: ['old.4'], quiet: false }, FOLD_BOARD.streams[2]], tasks: [...BOARD.tasks, { ...taskView('old.4'), initiative: 'old' }] };
+  p.run(`applyBoard(${JSON.stringify(busy)});`);
+  assert.deepEqual(keys(), ['stream:demo', 'stream:old', 'fold:quiet']);
+  assert.match(p.panes()[2]!.text, /1 quiet workstream(?!s)/);
+  // An attention item on a quiet workstream unfolds it the same way: the board marks it not quiet.
+  p.run(`applyBoard(${JSON.stringify({ ...FOLD_BOARD, streams: [FOLD_BOARD.streams[0], FOLD_BOARD.streams[1], { ...QUIET('older', 1), quiet: false }] })});`);
+  assert.deepEqual(keys(), ['stream:demo', 'stream:older', 'fold:quiet']);
+
+  // Folds are in the workstreams list only.
+  p.run("runCommand(':attention'); key('z'); key('o');");
+  assert.match(String(p.run('S.msg')), /folds are in the list of workstreams/);
+});
+
+test('a refused event stream puts a banner across the top and dims the board; reconnecting clears it', async () => {
+  const p = loadPage({ search: '?token=t0', fetch: async () => ({ status: 403 }) });
+  const es = p.run('ES') as FakeEvents;
+  assert.match(es.url, /token=t0/);
+  es.fire('open');
+  p.run(`applyBoard(${JSON.stringify(BOARD)});`);
+  const banner = p.byId('banner');
+  assert.equal(banner.hidden, true);
+  // The console restarted with a new token: the stream is refused, and the browser stops trying.
+  es.readyState = 2;
+  es.fire('error');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /^This page lost its connection; what you see may be out of date\. Callboard refused its token.*Open the URL callboard console printed\./);
+  assert.equal(p.byId('app').className, 'app lost');
+  assert.ok(p.fetched.includes('/api/board'));
+  // The page tries again later; a stream that opens clears the banner.
+  assert.equal(p.timers.length, 1);
+  p.timers[0]!();
+  const again = p.run('ES') as FakeEvents;
+  assert.notEqual(again, es);
+  again.fire('open');
+  assert.equal(banner.hidden, true);
+  assert.equal(p.byId('app').className, 'app');
+
+  // The console stopped: the browser keeps trying by itself, and the banner says so.
+  again.fire('error');
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /reconnects by itself once callboard console is running again/);
+  again.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, true);
+});
+
+test('after you answer, - returns from the conversation to the list, first turning off o', async () => {
+  const p = withQuestions();
+  p.run(LAPTOP);
+  const keys = () => p.panes().map((e) => e.dataset['key']);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(p.panes()[1]!.dataset['key'], 'convo:Q7');
+  // The conversation spans its row; the other items stay in the grid, and k and j reach them.
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(L.cells.map((c) => c !== null))'))), [true, true, true]);
+  p.run("key('k');");
+  assert.equal(p.run('S.focus'), 0);
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 1);
+  assert.match(p.panes()[1]!.text, /- goes back to the list/);
+
+  // With o on, - first shows every pane again; the conversation stays.
+  p.run("key('o');");
+  assert.deepEqual(keys(), ['convo:Q7']);
+  p.run("key('-');");
+  assert.equal(p.run('S.only'), false);
+  assert.deepEqual(keys(), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  // Then - closes it. The board has not caught up yet, so Q7 is still an item there: focus goes to the one after it.
+  p.run("key('-');");
+  assert.deepEqual(keys(), ['att:converged:demo.2:3', 'att:decision:Q7', 'att:decision:Q8']);
+  assert.equal(p.run('S.focus'), 2);
+  assert.match(String(p.run('S.msg')), /closed the conversation with demo\.1\.author \(Q7\); back to the list/);
+  // On a pane that is no conversation, there is nothing to zoom out of.
+  p.run("key('-');");
+  assert.match(String(p.run('S.msg')), /^nothing to zoom out of/);
+
+  // Once the board has the answer, the item that follows takes the conversation's place, and focus.
+  const q = withQuestions();
+  q.run("key('a');");
+  button(q, 'Approve')!.fire('click');
+  await settle();
+  q.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]] })});`);
+  q.run("key('Backspace');");
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(q.run('S.focus'), 1);
+  // A conversation last in the list leaves focus on the last item.
+  q.run("S.focus = 1; key('a');");
+  type(areas(q)[0]!, 'per request');
+  button(q, 'Send answer')!.fire('click');
+  await settle();
+  q.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: [QBOARD.attention[0]] })});`);
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'convo:Q8']);
+  q.run("key('-');");
+  assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3']);
+  assert.equal(q.run('S.focus'), 0);
 });
