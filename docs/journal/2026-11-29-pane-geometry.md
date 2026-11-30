@@ -155,7 +155,7 @@ developer set).
 
 ## Outcome
 
-Open: implemented on branch `pane-geometry`, awaiting review.
+Open: implemented on branch `pane-geometry` (`38d0328`), awaiting review. `npm run check` on `38d0328`: 117 unit and 75 end-to-end tests, all pass (measured 2026-11-29).
 
 ## Derived Documents
 
