@@ -1,6 +1,8 @@
 // Measures the machine's memory, as Linux reports it: available memory and
 // swap from /proc/meminfo, memory pressure from PSI, each tmpfs mount's
-// usage, and the resident memory of a process tree. Nothing here knows about
+// usage, and the resident memory of a process tree; and the counters that
+// CPU and disk utilization are measured from, /proc/stat and
+// /proc/diskstats. Nothing here knows about
 // Callboard's state; src/gate.ts applies the thresholds. On other platforms,
 // or when a file cannot be read, a figure is unknown, and an unknown figure
 // never holds a launch.
@@ -12,18 +14,23 @@ export interface ProcPaths {
   meminfo: string;
   pressure: string;
   mounts: string;
+  stat: string;
+  diskstats: string;
   proc: string;
 }
 
 /**
  * Where the figures are read from. Tests point Callboard at fake files with
- * CALLBOARD_MEMINFO, CALLBOARD_PRESSURE, and CALLBOARD_MOUNTS.
+ * CALLBOARD_MEMINFO, CALLBOARD_PRESSURE, CALLBOARD_MOUNTS, CALLBOARD_STAT,
+ * and CALLBOARD_DISKSTATS.
  */
 export function procPaths(env: NodeJS.ProcessEnv = process.env): ProcPaths {
   return {
     meminfo: env['CALLBOARD_MEMINFO'] || '/proc/meminfo',
     pressure: env['CALLBOARD_PRESSURE'] || '/proc/pressure/memory',
     mounts: env['CALLBOARD_MOUNTS'] || '/proc/self/mounts',
+    stat: env['CALLBOARD_STAT'] || '/proc/stat',
+    diskstats: env['CALLBOARD_DISKSTATS'] || '/proc/diskstats',
     proc: '/proc',
   };
 }
@@ -78,6 +85,48 @@ export function readMemory(p: ProcPaths = procPaths()): Memory {
     : pressure === null ? `cannot read memory pressure from ${p.pressure}`
     : null;
   return { ...m, pressure, unknown: why };
+}
+
+/** CPU time since boot, summed over all CPUs, in clock ticks. */
+export interface CpuTimes {
+  /** Ticks not idle and not waiting for I/O. */
+  busy: number;
+  total: number;
+  /** The cpuN lines: CPUs online. */
+  cpus: number;
+}
+
+/** The "cpu" line of /proc/stat: user nice system idle iowait irq softirq steal (guest time is inside user). */
+export function parseStat(text: string): CpuTimes | null {
+  const m = /^cpu\s+(.+)$/m.exec(text);
+  if (!m) return null;
+  const f = m[1]!.trim().split(/\s+/).slice(0, 8).map(Number);
+  if (f.length < 5 || f.some((x) => !Number.isFinite(x))) return null;
+  const total = f.reduce((a, b) => a + b, 0);
+  return { busy: total - f[3]! - f[4]!, total, cpus: text.match(/^cpu\d+\s/gm)?.length ?? 0 };
+}
+
+export function readCpu(p: ProcPaths = procPaths()): CpuTimes | null {
+  const text = readText(p.stat, '/proc/stat');
+  return text ? parseStat(text) : null;
+}
+
+/** Whole disks, not partitions, loop devices, or device-mapper volumes over them. */
+const DISK = /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+|md\d+)$/;
+
+/** Each whole disk's time spent doing I/O since boot, in ms (field 13 of /proc/diskstats). */
+export function parseDiskstats(text: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of text.split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (f.length >= 13 && DISK.test(f[2]!)) out.set(f[2]!, Number(f[12]));
+  }
+  return out;
+}
+
+export function readDisks(p: ProcPaths = procPaths()): Map<string, number> | null {
+  const text = readText(p.diskstats, '/proc/diskstats');
+  return text ? parseDiskstats(text) : null;
 }
 
 export interface Tmpfs {

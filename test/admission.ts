@@ -1,0 +1,706 @@
+// Admission for test/run.ts: a test run starts when the machine has room
+// for it, judged from what the machine uses now and what a run has been
+// seen to add, not from a fixed number of slots.
+//
+// - Use: CPU (busy cores, from /proc/stat over the last window), the
+//   busiest whole disk (share of the time it was doing I/O, from
+//   /proc/diskstats), MemAvailable, and memory pressure (PSI some avg10),
+//   all through src/resources.ts. The first check measures over FIRST_MS,
+//   later ones over the time since the previous check (CHECK_MS).
+// - Footprint: what one run adds to each. A run admitted with no other run
+//   in progress (at either end of its admission window) measures, while no
+//   other run is in progress, the CPU and disk use above what it found at
+//   admission and how far available memory fell, and logs it when it ends.
+//   A run admitted beside another learns nothing: its baseline holds the
+//   other run's use.
+//   The projection for a run is the median of the last HISTORY runs that
+//   measured it, per unit of cost, times this run's cost. A run's cost is
+//   its end-to-end concurrency plus half its unit concurrency, as far as it
+//   has files for them (8 with the defaults; 0.5 for one unit file). Before
+//   any history, DEFAULT per unit of cost.
+// - A run starts when, with its projected footprint and that of every run
+//   admitted in the last SETTLE_MS (whose use the measurement does not show
+//   yet) added, busy CPU stays within CPU_SHARE of the cores, the busiest
+//   disk within DISK_CEILING, and available memory at or above
+//   resources.min-available; and memory pressure is at or below
+//   resources.max-pressure. A run always starts when no other is in
+//   progress. CALLBOARD_TEST_SLOTS, when set, is the most runs at once;
+//   unset, the most is floor(cores / projected CPU).
+// - One run with end-to-end files at a time: two runs' end-to-end tests at
+//   once fail on timing on this machine. Runs of unit files only start by
+//   the measurements above, beside anything.
+//   Such a run also holds the older runner's slot locks
+//   (callboard-test-slot-<n>.lock), writing its pid into them, so a runner
+//   on a branch without this one waits for it too.
+// - First come, first served: a waiting run holds a ticket,
+//   callboard-test-wait-<pid>.ticket, with its arrival time, locked like a
+//   run's lock file, and only the earliest live waiter may be admitted. A
+//   dead waiter's ticket is skipped and removed. Runners from before this
+//   one take their slot without a ticket.
+// - Each admitted run holds a lock file, callboard-test-run-<pid>.lock under
+//   $XDG_RUNTIME_DIR, with flock(1) for the whole run. The lock is held by a
+//   `cat` reading the runner's pipe, so it goes when the runner exits,
+//   however it exits (kill -9 included). A file whose lock is free is a dead
+//   run's, and the next check removes it. Checks hold
+//   callboard-test-admit.lock while they read the runs and register one.
+// - $XDG_RUNTIME_DIR/callboard-test-runs.log gets a line per admission and
+//   one per run that ends, with what it added; the projection reads it.
+//
+// Tests point the figures at fake files (CALLBOARD_STAT,
+// CALLBOARD_DISKSTATS, CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten
+// the windows with CALLBOARD_TEST_CHECK_MS.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
+import { dbPath } from '../src/paths.ts';
+import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
+
+const GiB = 1024 ** 3;
+/** The share of the cores that busy CPU, with a starting run projected, may reach. */
+export const CPU_SHARE = 0.8;
+/** The share of the time, in percent, the busiest disk may be busy with a starting run projected. */
+export const DISK_CEILING = 80;
+/** How long a new run's use is projected rather than measured: it is still starting. */
+export const SETTLE_MS = 20_000;
+export const CHECK_MS = 10_000;
+export const FIRST_MS = 2_000;
+/** How many earlier runs the projection takes the median of. */
+export const HISTORY = 5;
+/** Windows a run must measure alone before what it added is learned from. */
+export const MIN_WINDOWS = 3;
+/** A run's footprint per unit of cost before there is history: a full suite (cost 8) as 8 cores, 1.5 GiB, and a fifth of the disk's time. */
+export const DEFAULT: Footprint = { cpu: 1, memory: (1.5 * GiB) / 8, disk: 20 / 8 };
+
+/** What a run adds: busy cores, bytes of memory, and percent of the busiest disk's time. */
+export interface Footprint {
+  cpu: number;
+  memory: number;
+  disk: number;
+}
+
+/** Counters read at one moment; utilization is the change between two. */
+export interface Sample {
+  at: number;
+  cpu: CpuTimes | null;
+  disks: Map<string, number> | null;
+  available: number | null;
+  pressure: number | null;
+}
+
+/** What the machine used over a window. A figure is null when unknown. */
+export interface Usage {
+  cores: number;
+  /** Busy cores. */
+  cpu: number | null;
+  /** Percent of the time the busiest disk did I/O, and which disk. */
+  disk: number | null;
+  device: string | null;
+  available: number | null;
+  pressure: number | null;
+}
+
+export interface Run {
+  pid: number;
+  /** ms since the epoch; 0 when unknown (a run of the runner before this one). */
+  started: number;
+  footprint: Footprint;
+  /** Whether it runs end-to-end files; unknown counts as yes (a full suite of the runner before this one). */
+  e2e?: boolean;
+}
+
+export interface Rules {
+  /** The most runs at once. */
+  cap: number;
+  /** Whether CALLBOARD_TEST_SLOTS set the cap. */
+  capSet: boolean;
+  maxPressure: number;
+  minAvailable: number;
+}
+
+export interface Verdict {
+  ok: boolean;
+  /** Admitted only because no other run is in progress, though something else would hold it. */
+  alone: boolean;
+  /** What holds the run besides the CPU, from the developer's side. */
+  reasons: string[];
+  cpuHolds: boolean;
+  /** "CPU 4.1 of 16 cores busy, 1 run in progress", with what the CPU must come down to when it holds the run. */
+  summary: string;
+}
+
+export function takeSample(): Sample {
+  const p = procPaths();
+  const mem = readMemory(p);
+  return { at: Date.now(), cpu: readCpu(p), disks: readDisks(p), available: mem.available, pressure: mem.pressure };
+}
+
+export function usage(a: Sample, b: Sample): Usage {
+  const cores = b.cpu?.cpus || availableParallelism();
+  const cpu = a.cpu && b.cpu && b.cpu.total > a.cpu.total ? ((b.cpu.busy - a.cpu.busy) / (b.cpu.total - a.cpu.total)) * cores : null;
+  let disk: number | null = null;
+  let device: string | null = null;
+  const ms = b.at - a.at;
+  if (a.disks && b.disks && ms > 0) {
+    for (const [name, ticks] of b.disks) {
+      const before = a.disks.get(name);
+      if (before === undefined) continue;
+      const share = Math.min(100, Math.max(0, ((ticks - before) / ms) * 100));
+      if (disk === null || share > disk) [disk, device] = [share, name];
+    }
+  }
+  return { cores, cpu, disk, device, available: b.available, pressure: b.pressure };
+}
+
+const num = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+const pct = (n: number) => `${Math.round(n)}%`;
+export const runs = (n: number) => `${n} run${n === 1 ? '' : 's'} in progress`;
+
+/** The expected size of a run, which footprints scale with: its end-to-end concurrency plus half its unit concurrency, as far as it has files for them. */
+export function runCost(unitFiles: number, e2eFiles: number, unit: number, e2e: number): number {
+  return Math.max(0.5, Math.min(e2e, e2eFiles) + Math.min(unit, unitFiles) / 2);
+}
+
+/** The most runs at once: CALLBOARD_TEST_SLOTS when set, floor(cores / projected CPU) otherwise, and at least 1. */
+export function capFor(slots: number | null, cores: number, cpu: number): number {
+  return slots ?? Math.max(1, Math.floor(cores / Math.max(cpu, 0.1)));
+}
+
+/** What an earlier run added, as the log records it. A figure the run could not measure is null. */
+export interface Learned {
+  cost: number;
+  cpu: number | null;
+  memory: number | null;
+  disk: number | null;
+}
+
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+};
+
+/** A run's projected footprint: per resource, the median per unit of cost over the last HISTORY runs that measured it, times this run's cost. */
+export function project(history: readonly Learned[], cost: number): { footprint: Footprint; runs: number } {
+  const per = (k: keyof Footprint) => {
+    const xs = history.filter((h) => h[k] !== null && h.cost > 0).slice(-HISTORY).map((h) => h[k]! / h.cost);
+    return { value: xs.length ? median(xs) : DEFAULT[k], n: xs.length };
+  };
+  const cpu = per('cpu');
+  const memory = per('memory');
+  const disk = per('disk');
+  return {
+    footprint: { cpu: cpu.value * cost, memory: memory.value * cost, disk: Math.min(100, disk.value * cost) },
+    runs: Math.min(cpu.n, memory.n, disk.n),
+  };
+}
+
+/**
+ * Whether a run with this footprint may start now, given the machine, the
+ * runs in progress, how many runs that arrived earlier are still waiting
+ * (`ahead`), and whether it has end-to-end files (`e2e`). Unknown figures
+ * never hold a run.
+ */
+export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: Rules, now: number, ahead = 0, e2e = false): Verdict {
+  const recent = inProgress.filter((x) => now - x.started < SETTLE_MS);
+  const sum = (k: keyof Footprint) => recent.reduce((s, x) => s + x.footprint[k], 0);
+  const lately = (what: string) => (recent.length ? `, plus ${what} for ${recent.length === 1 ? 'a run' : `${recent.length} runs`} started in the last ${SETTLE_MS / 1000} s` : '');
+  const reasons: string[] = [];
+
+  const cpuLimit = CPU_SHARE * u.cores;
+  let cpu = u.cpu === null ? `CPU use unknown on ${u.cores} cores` : `CPU ${u.cpu.toFixed(1)} of ${u.cores} cores busy`;
+  if (u.cpu !== null) cpu += lately(num(sum('cpu')));
+  const cpuHolds = u.cpu !== null && u.cpu + sum('cpu') + mine.cpu > cpuLimit;
+  if (cpuHolds) cpu += ` (this run adds about ${num(mine.cpu)}, and starts while the total stays within ${num(cpuLimit)})`;
+
+  // Two runs' end-to-end tests at once fail on timing (journal, 2026-11-29),
+  // so a run with end-to-end files waits for any other that has them.
+  if (e2e && inProgress.some((x) => x.e2e !== false)) {
+    reasons.push('another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)');
+  }
+  if (inProgress.length >= r.cap) {
+    reasons.push(r.capSet
+      ? `at most ${r.cap} at once (CALLBOARD_TEST_SLOTS)`
+      : `at most ${r.cap} at once on ${u.cores} cores (set CALLBOARD_TEST_SLOTS to change it)`);
+  }
+  if (u.disk !== null && u.disk + sum('disk') + mine.disk > DISK_CEILING) {
+    reasons.push(`disk ${u.device} busy ${pct(u.disk)} of the time${lately(pct(sum('disk')))} (this run adds about ${pct(mine.disk)}, and starts while the total stays within ${DISK_CEILING}%)`);
+  }
+  if (u.available !== null && u.available - sum('memory') - mine.memory < r.minAvailable) {
+    reasons.push(`${formatBytes(u.available)} of memory available${lately(formatBytes(sum('memory')))} (this run needs about ${formatBytes(mine.memory)} above ${formatBytes(r.minAvailable)}; resources.min-available)`);
+  }
+  if (u.pressure !== null && u.pressure > r.maxPressure) {
+    reasons.push(`memory pressure ${num(u.pressure)}% (a run starts at ${num(r.maxPressure)}% or less; resources.max-pressure)`);
+  }
+  const summary = `${cpu}, ${runs(inProgress.length)}`;
+  // First come, first served: an earlier waiter goes first, even onto an empty machine.
+  if (ahead > 0) return { ok: false, alone: false, reasons: [...reasons, `${ahead} earlier run${ahead === 1 ? '' : 's'} waiting first`], cpuHolds, summary };
+  const held = cpuHolds || reasons.length > 0;
+  if (!inProgress.length) return { ok: true, alone: held, reasons, cpuHolds, summary };
+  return { ok: !held, alone: false, reasons, cpuHolds, summary };
+}
+
+/** "waiting for the machine: CPU 11.2 of 16 cores busy (…), 2 runs in progress; next check in 10 s". */
+export function waitingLine(v: Verdict, checkMs: number): string {
+  return `waiting for the machine: ${[v.summary, ...v.reasons].join(', ')}; next check in ${fmtWait(checkMs)}`;
+}
+
+export const fmtWait = (ms: number) => {
+  if (ms < 10_000 && ms % 1000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+};
+
+/**
+ * resources.max-pressure and resources.min-available as the developer set
+ * them on the global layer, read without writing to the database (a runner
+ * on an older or newer branch must not migrate it); the defaults otherwise.
+ */
+export function machineRules(): { maxPressure: number; minAvailable: number } {
+  let rows: PrefRow[] = [];
+  const path = dbPath();
+  if (existsSync(path)) {
+    try {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        rows = db.prepare("SELECT layer, scope, key, value FROM prefs WHERE layer = 'global' AND scope = ''").all() as unknown as PrefRow[];
+      } finally {
+        db.close();
+      }
+    } catch {
+      rows = []; // no prefs table yet, or the database is busy: the defaults hold
+    }
+  }
+  const eff = resolvePrefs(rows);
+  return {
+    maxPressure: Number((valueOf(eff, 'resources.max-pressure') ?? '20%').replace(/%$/, '')),
+    minAvailable: parseBytes('resources.min-available', valueOf(eff, 'resources.min-available') ?? '4GiB'),
+  };
+}
+
+// ---------------------------------------------------------------- the log
+
+const LOG = 'callboard-test-runs.log';
+const gib = (n: number) => `${(n / GiB).toFixed(2)}GiB`;
+const known = (x: number | null, fmt: (n: number) => string) => (x === null ? 'unknown' : fmt(x));
+
+function append(lockDir: string, fields: string[]): void {
+  try {
+    appendFileSync(join(lockDir, LOG), `${new Date().toISOString()} ${fields.join(' ')}\n`);
+  } catch {
+    /* a log that cannot be written never holds a run */
+  }
+}
+
+/** What earlier runs added, oldest first, from the log's "finished" lines. */
+export function history(lockDir: string): Learned[] {
+  let text = '';
+  try {
+    text = readFileSync(join(lockDir, LOG), 'utf8').slice(-256 * 1024);
+  } catch {
+    return [];
+  }
+  const out: Learned[] = [];
+  for (const line of text.split('\n')) {
+    if (!/^\S+ finished /.test(line)) continue;
+    const get = (re: RegExp) => {
+      const m = re.exec(line);
+      return m ? Number(m[1]) : null;
+    };
+    const memory = get(/ added-memory=([\d.]+)GiB/);
+    out.push({ cost: get(/ cost=([\d.]+)/) ?? 0, cpu: get(/ added-cpu=([\d.]+)/), memory: memory === null ? null : memory * GiB, disk: get(/ added-disk=([\d.]+)%/) });
+  }
+  return out.filter((h) => h.cost > 0);
+}
+
+// ---------------------------------------------------------------- locks
+
+interface Holder {
+  release(): void;
+}
+
+/**
+ * Takes a flock(1) lock and keeps it while `cat` reads our end of a pipe.
+ * The pipe closes when this process exits, however it exits, and the lock
+ * goes with it. With wait false, resolves null when the lock is taken.
+ */
+function hold(file: string, wait: boolean): Promise<Holder | null> {
+  return new Promise((ok) => {
+    const args = wait ? [file, '-c', 'echo held; exec cat'] : ['-n', '-E', '75', file, '-c', 'echo held; exec cat'];
+    const child: ChildProcess = spawn('flock', args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    let done = false;
+    child.stdout!.on('data', (d: Buffer) => {
+      if (!done && d.toString().includes('held')) {
+        done = true;
+        child.stdout!.destroy();
+        ok({
+          release: () => {
+            child.stdin!.end();
+            child.kill();
+          },
+        });
+      }
+    });
+    child.on('error', () => !done && ((done = true), ok(null)));
+    child.on('exit', () => !done && ((done = true), ok(null)));
+  });
+}
+
+/** Whether someone holds the flock on a file. */
+function held(file: string): boolean {
+  return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
+}
+
+/**
+ * The runs in progress: run files whose lock is held. With `sweep`, a run
+ * file whose lock is free, which belongs to a run that is gone, is removed;
+ * only an admission check sweeps, since it holds the admission lock and a
+ * run being registered has its file before its lock. A held slot lock of the
+ * runner before this one (callboard-test-slot-<n>.lock) counts as a run of
+ * unknown start with the given footprint, until every branch has this runner.
+ */
+export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean): Run[] {
+  const out: Run[] = [];
+  const names = readdirSync(lockDir);
+  for (const name of names) {
+    const file = join(lockDir, name);
+    if (/^callboard-test-run-\d+\.lock$/.test(name)) {
+      if (!held(file)) {
+        if (sweep) rmSync(file, { force: true });
+        continue;
+      }
+      let r: Partial<Run> = {};
+      try {
+        r = JSON.parse(readFileSync(file, 'utf8')) as Partial<Run>;
+      } catch {
+        r = {};
+      }
+      out.push({ pid: Number(r.pid) || 0, started: Number(r.started) || 0, footprint: r.footprint ?? fallback, e2e: r.e2e !== false });
+    }
+  }
+  // A held slot is an older runner's run, unless it names one of the runs above (see holdSlots).
+  const ours = new Set(out.map((r) => r.pid).filter((p) => p > 0));
+  for (const name of names) {
+    if (!/^callboard-test-slot-\d+\.lock$/.test(name)) continue;
+    const file = join(lockDir, name);
+    if (!held(file)) continue;
+    let owner = 0;
+    try {
+      owner = Number(readFileSync(file, 'utf8').trim()) || 0;
+    } catch {
+      owner = 0;
+    }
+    if (!ours.has(owner)) out.push({ pid: 0, started: 0, footprint: fallback, e2e: true });
+  }
+  return out;
+}
+
+/**
+ * Takes the slot locks of the runner before this one, which still runs on
+ * branches that have not merged it, so that runner waits while this run's
+ * end-to-end tests go: slot 1 and any other slot file present. Each holds
+ * this run's pid, so inProgress does not count it as another run. Resolves
+ * null, holding nothing, when an older runner has a slot.
+ */
+async function holdSlots(lockDir: string): Promise<Holder[] | null> {
+  const names = new Set(['callboard-test-slot-1.lock', ...readdirSync(lockDir).filter((n) => /^callboard-test-slot-\d+\.lock$/.test(n))]);
+  const got: Holder[] = [];
+  for (const name of names) {
+    const h = await hold(join(lockDir, name), false);
+    if (!h) {
+      for (const g of got) g.release();
+      return null;
+    }
+    writeFileSync(join(lockDir, name), String(process.pid));
+    got.push(h);
+  }
+  return got;
+}
+
+export interface Waiter {
+  pid: number;
+  /** ms since the epoch. */
+  arrived: number;
+}
+
+/**
+ * The runs waiting to be admitted: ticket files whose lock is held. A
+ * ticket whose lock is free is a dead waiter's: it is skipped, and with
+ * `sweep` (an admission check, holding the admission lock) removed.
+ */
+export function waiters(lockDir: string, sweep: boolean): Waiter[] {
+  const out: Waiter[] = [];
+  for (const name of readdirSync(lockDir)) {
+    if (!/^callboard-test-wait-\d+\.ticket$/.test(name)) continue;
+    const file = join(lockDir, name);
+    if (!held(file)) {
+      if (sweep) rmSync(file, { force: true });
+      continue;
+    }
+    let w: Partial<Waiter> = {};
+    try {
+      w = JSON.parse(readFileSync(file, 'utf8')) as Partial<Waiter>;
+    } catch {
+      w = {};
+    }
+    // A locked ticket without a pid and an arrival is no place in line: never let it hold anyone.
+    if (Number(w.pid) > 0 && Number(w.arrived) > 0) out.push({ pid: Number(w.pid), arrived: Number(w.arrived) });
+  }
+  return out;
+}
+
+/** Whether waiter a arrived before b; the pid breaks a tie. */
+export const before = (a: Waiter, b: Waiter) => a.arrived < b.arrived || (a.arrived === b.arrived && a.pid < b.pid);
+
+/**
+ * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
+ * may get EPERM for a live process outside its sandbox, and taking that for
+ * a dead run would remove a running suite's directory under it.
+ */
+export function gone(pid: number): boolean {
+  if (!(pid > 0)) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+export function hasFlock(): boolean {
+  return spawnSync('flock', ['--version'], { stdio: 'ignore' }).status === 0;
+}
+
+// ---------------------------------------------------------------- measuring a run
+
+/** The 80th percentile, never below zero: a run's sustained high, not its single busiest window. */
+export function high(xs: readonly number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return Math.max(0, s[Math.max(0, Math.ceil(0.8 * s.length) - 1)]!);
+}
+
+/**
+ * What a run added, from the windows it measured alone: CPU and disk use
+ * above its admission's window (the 80th percentile), and the most that
+ * available memory fell below it. A figure measured in fewer than
+ * MIN_WINDOWS windows is not learned from.
+ */
+export function added(baseline: Usage, windows: readonly Usage[]): { cpu: number | null; memory: number | null; disk: number | null } {
+  const over = (k: 'cpu' | 'disk') => (baseline[k] === null ? [] : windows.flatMap((w) => (w[k] === null ? [] : [w[k]! - baseline[k]!])));
+  const cpu = over('cpu');
+  const disk = over('disk');
+  const mem = baseline.available === null ? [] : windows.flatMap((w) => (w.available === null ? [] : [baseline.available! - w.available]));
+  return {
+    cpu: cpu.length >= MIN_WINDOWS ? high(cpu) : null,
+    memory: mem.length >= MIN_WINDOWS ? Math.max(0, ...mem) : null,
+    disk: disk.length >= MIN_WINDOWS ? high(disk) : null,
+  };
+}
+
+/** Other runs in progress, read without sweeping. */
+const othersNow = (lockDir: string, footprint: Footprint) => inProgress(lockDir, footprint, false).filter((r) => r.pid !== process.pid).length;
+
+/**
+ * Measures the machine every `every` ms while the run goes, keeping the
+ * windows in which no other run was in progress at their start or their
+ * end: only those show what this run adds. (A run that starts and ends
+ * within one window goes unseen.) `alone` is whether the run was alone at
+ * admission, where the first window starts. Returns what stops it, which
+ * hands back the windows the first time it is called.
+ */
+function measureRun(lockDir: string, footprint: Footprint, every: number, alone: boolean): () => { windows: Usage[]; shared: number } | null {
+  let prev = takeSample();
+  let aloneBefore = alone;
+  const windows: Usage[] = [];
+  let shared = 0;
+  const timer = setInterval(() => {
+    const s = takeSample();
+    const w = usage(prev, s);
+    prev = s;
+    const aloneNow = othersNow(lockDir, footprint) === 0;
+    if (aloneBefore && aloneNow) windows.push(w);
+    else shared++;
+    aloneBefore = aloneNow;
+  }, every);
+  timer.unref();
+  let stopped = false;
+  return () => {
+    clearInterval(timer);
+    if (stopped) return null;
+    stopped = true;
+    return { windows, shared };
+  };
+}
+
+// ---------------------------------------------------------------- admission
+
+export interface AdmitOptions {
+  lockDir: string;
+  cost: number;
+  /** CALLBOARD_TEST_SLOTS, or null when unset. */
+  slots: number | null;
+  /** Whether this run has end-to-end files. */
+  e2e: boolean;
+  say: (line: string) => void;
+}
+
+export interface Admission {
+  /** Frees the run's place. */
+  release(): void;
+  /** Logs what the run added, once it has run to its end. */
+  finished(): void;
+}
+
+/** Waits until the machine has room for this run, registers it, and returns its admission. */
+export async function admit(o: AdmitOptions): Promise<Admission> {
+  if (!hasFlock()) return pidLock(o.lockDir, o.say);
+  const every = Number(process.env['CALLBOARD_TEST_CHECK_MS']) || CHECK_MS;
+  const rules = { ...machineRules(), capSet: o.slots !== null };
+  const { footprint, runs: learnedFrom } = project(history(o.lockDir), o.cost);
+  const asked = Date.now();
+  // A ticket marks this run's place in line until it is admitted, held like
+  // a run's lock, so a waiter that dies leaves a ticket the others skip.
+  const me: Waiter = { pid: process.pid, arrived: asked };
+  const ticketFile = join(o.lockDir, `callboard-test-wait-${process.pid}.ticket`);
+  // Registered under the admission lock, as a run's lock file is: a check
+  // sweeps tickets whose lock is free, and this one has its file before its lock.
+  const registering = await hold(join(o.lockDir, 'callboard-test-admit.lock'), true);
+  if (!registering) return pidLock(o.lockDir, o.say);
+  let ticket: Holder | null;
+  try {
+    writeFileSync(ticketFile, JSON.stringify(me));
+    ticket = await hold(ticketFile, false);
+  } finally {
+    registering.release();
+  }
+  if (!ticket) {
+    rmSync(ticketFile, { force: true });
+    return pidLock(o.lockDir, o.say);
+  }
+  const leaveLine = () => {
+    ticket!.release();
+    rmSync(ticketFile, { force: true });
+  };
+  let said = '';
+  let saidAt = 0;
+  // Whether another run was in progress where the current window started: a
+  // window with a run at either end is no baseline to learn from.
+  let othersBefore = othersNow(o.lockDir, footprint);
+  let sampled = takeSample();
+  await new Promise((r) => setTimeout(r, Math.min(FIRST_MS, every)));
+  for (;;) {
+    const gate = await hold(join(o.lockDir, 'callboard-test-admit.lock'), true);
+    if (!gate) {
+      leaveLine();
+      return pidLock(o.lockDir, o.say);
+    }
+    let v: Verdict;
+    try {
+      const now = takeSample();
+      const u = usage(sampled, now);
+      sampled = now;
+      const others = inProgress(o.lockDir, footprint, true);
+      const clean = othersBefore === 0 && others.length === 0;
+      othersBefore = others.length;
+      const ahead = waiters(o.lockDir, true).filter((w) => w.pid !== process.pid && before(w, me)).length;
+      v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, ahead, o.e2e);
+      if (v.ok) {
+        const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
+        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint, e2e: o.e2e }));
+        let mine = await hold(file, false);
+        const slots = mine && o.e2e ? await holdSlots(o.lockDir) : [];
+        if (mine && !slots) {
+          // An older runner took its slot since the runs were read: wait for it.
+          mine.release();
+          rmSync(file, { force: true });
+          mine = null;
+          v = { ...v, ok: false, reasons: [...v.reasons, 'another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)'] };
+        }
+        if (mine) {
+          leaveLine(); // its run lock is held, so it is never in neither
+          const waited = now.at - asked;
+          append(o.lockDir, [
+            'admitted', `pid=${process.pid}`, `cpu=${known(u.cpu, (n) => n.toFixed(1))}/${u.cores}`, `disk=${known(u.disk, (n) => `${u.device}:${n.toFixed(0)}%`)}`,
+            `available=${known(u.available, gib)}`, `pressure=${known(u.pressure, (n) => n.toFixed(2))}`, `in-progress=${others.length}`, `cost=${num(o.cost)}`, `e2e=${o.e2e ? 'yes' : 'no'}`,
+            `projected-cpu=${footprint.cpu.toFixed(1)}`, `projected-memory=${gib(footprint.memory)}`, `projected-disk=${footprint.disk.toFixed(0)}%`,
+            `projected-from=${learnedFrom ? `${learnedFrom}-runs` : 'default'}`, `waited=${Math.round(waited / 1000)}s`, `by=${v.alone ? 'alone' : 'room'}`,
+          ]);
+          if (said) o.say(`admitted after waiting ${fmtWait(waited)}: ${v.summary}`);
+          const stop = measureRun(o.lockDir, footprint, every, others.length === 0);
+          let freed = false;
+          return {
+            release: () => {
+              if (freed) return;
+              freed = true;
+              stop();
+              for (const h of slots!) h.release();
+              mine!.release();
+              rmSync(file, { force: true });
+            },
+            finished: () => {
+              const r = stop();
+              if (!r) return;
+              // A baseline that held another run's use would make this run's look smaller.
+              const a = clean ? added(u, r.windows) : { cpu: null, memory: null, disk: null };
+              append(o.lockDir, [
+                'finished', `pid=${process.pid}`, `took=${Math.round((Date.now() - now.at) / 1000)}s`, `cost=${num(o.cost)}`,
+                `baseline=${clean ? 'alone' : 'shared'}`, `alone-windows=${r.windows.length}`, `shared-windows=${r.shared}`,
+                `added-cpu=${known(a.cpu, (n) => n.toFixed(2))}`, `added-memory=${known(a.memory, gib)}`, `added-disk=${known(a.disk, (n) => `${n.toFixed(1)}%`)}`,
+              ]);
+            },
+          };
+        }
+      }
+    } finally {
+      gate.release();
+    }
+    // Say why at the first check, when what holds the run changes, and once a minute.
+    const why = `${v.cpuHolds}|${v.reasons.map((x) => x.replace(/[\d.]+/g, '#')).join('|')}`;
+    if (why !== said || Date.now() - saidAt >= 60_000) {
+      o.say(waitingLine(v, every));
+      said = why;
+      saidAt = Date.now();
+    }
+    await new Promise((r) => setTimeout(r, every));
+  }
+}
+
+/** One run at a time without flock: a lock file holding the pid of the run that has it. */
+function pidLock(lockDir: string, say: (line: string) => void): Admission {
+  const lock = join(lockDir, 'callboard-test-run.lock');
+  let told = false;
+  for (;;) {
+    try {
+      const fd = openSync(lock, 'wx');
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      break;
+    } catch {
+      let pid = 0;
+      try {
+        pid = Number(readFileSync(lock, 'utf8')) || 0;
+      } catch {
+        continue;
+      }
+      if (gone(pid)) {
+        rmSync(lock, { force: true });
+        continue;
+      }
+      if (!told) say(`waiting for another test run to finish (process ${pid}; flock is missing, so one run at a time)`);
+      told = true;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    }
+  }
+  return {
+    release: () => {
+      try {
+        if (Number(readFileSync(lock, 'utf8')) === process.pid) rmSync(lock, { force: true });
+      } catch {
+        /* gone */
+      }
+    },
+    finished: () => {},
+  };
+}

@@ -1736,10 +1736,8 @@ sessions and removes its directory, pass or fail, with a process-exit
 hook as a backstop. Each test's Callboard gets its own `TMPDIR` and fake
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
-runs `test/run.ts`: it takes one of `CALLBOARD_TEST_SLOTS` (default 1)
-machine-wide slots, flock(1) lock files under `$XDG_RUNTIME_DIR`, and
-prints "waiting for another test run to finish" while every slot is
-taken. It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+runs `test/run.ts`, which first waits until the machine has room for the
+run (see Test admission below). It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
 (default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
@@ -1751,8 +1749,99 @@ finally removes the run's directory. The test processes run in a process
 group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
 to its pid alone, is passed to that group, the runner waits for it to
 exit (SIGKILL after 15 s), and only then sweeps the directory and frees
-its slot. A runner killed outright frees its slot with it, and the next
-run removes its directory.
+its place. A runner killed outright frees its place with it, and the next
+run removes its directory. Runs overlap, so a run's directory counts as
+left only when no process has the runner's pid (`ESRCH`): a runner in a
+sandbox may be refused a signal to a live runner outside it (`EPERM`).
+
+**Test admission (decided with Yao).** Until 2026-11-29 a run took one of
+`CALLBOARD_TEST_SLOTS` machine-wide slots, default 1. That ended the
+overload of three suites at once, but with four tasks in progress every
+author, reviewer, and lead check waited in one queue, 15 minutes at a
+time while the machine sat at load 5–7. Decided by the developer: test
+slots are inferred from machine usage, and the measure is projected CPU,
+memory, and disk I/O use, not the load average (answer to Q13, the same
+day). `test/admission.ts` decides:
+
+- **Use now.** Through `src/resources.ts`: busy cores from `/proc/stat`
+  (CPU time not idle and not waiting for I/O), the busiest whole disk's
+  share of time doing I/O from `/proc/diskstats`, `MemAvailable`, and PSI
+  `some avg10` for memory. The first check measures over 2 s, later ones
+  over the 10 s since the previous check.
+- **What a run adds.** A run admitted with no other run in progress, at
+  either end of its admission window, measures every 10 s the CPU and disk
+  use above what it found at admission and how far available memory fell,
+  keeping only windows with no other run in progress at their start or
+  end. When it runs to its end it logs the 80th percentile of the CPU and
+  disk figures and the largest memory figure, if it kept at least three
+  windows. A run admitted beside another learns nothing, even if it ends
+  alone: its baseline holds the other run's use. A run stopped by a signal
+  logs nothing. The projection for a run is, per resource, the median over
+  the last five runs that measured it, per unit of cost, times this run's
+  cost. A run's cost is its end-to-end concurrency plus half its unit
+  concurrency, as far as it has files for them: 8 for the full suite with
+  the defaults, 0.5 for one unit file. Before any history a unit of cost
+  is 1 core, 192 MiB, and 2.5% of the disk's time.
+- **The rule.** A run starts when, with its projection and that of every
+  run admitted in the last 20 s (still starting, so not yet measured)
+  added, busy CPU stays within 80% of the cores, the busiest disk within
+  80% of its time, and available memory at or above
+  `resources.min-available`; memory pressure is at or below
+  `resources.max-pressure`; and fewer runs are in progress than the cap:
+  `CALLBOARD_TEST_SLOTS` when set, `floor(cores / projected CPU)`
+  otherwise. An unknown figure never holds a run, and a run always starts
+  when no other is in progress, so a busy machine still makes progress.
+- **One run with end-to-end files at a time.** Two suites' end-to-end
+  tests at once fail on timing on this machine: run side by side, main
+  failed 4 and this branch 5 of the same 26 tests, which pass alone
+  (handoffs left unsubmitted in a fake agent's input box). Busy CPU does
+  not show this, so a run with end-to-end files waits while another run
+  that has them is in progress, and says so. Runs of unit files only start
+  by the measurements, beside anything. Decided with Yao on 2026-11-29 as
+  the cheapest fix for now, since a move to simulation may make it moot.
+  While its end-to-end tests may run, such a run also holds the slot
+  locks of the runner before this one (`callboard-test-slot-<n>.lock`),
+  with its pid written in them, so a runner on a branch without this
+  change waits for it, and this runner does not count it twice. Waiting
+  is still first come, first served, so a unit-only run that arrives
+  after a waiting full suite waits behind it.
+- **First come, first served.** A waiting run holds a ticket,
+  `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
+  arrival time, locked with flock(1) like a run's lock file. Only the
+  earliest live waiter may start; the others wait behind it, even on an
+  empty machine, and say "1 earlier run waiting first". A ticket whose
+  lock is free is a dead waiter's: it is skipped and removed. A run
+  registers its ticket under `callboard-test-admit.lock`, as it does its
+  run lock file, since its ticket exists before its lock does; a locked
+  ticket without a pid and an arrival time holds nobody. Asked on
+  2026-11-29 after a run waited 31 minutes on the old single slot while
+  later runs took it first. Runners from before this change take their
+  slot without a ticket, so they can still go out of turn.
+
+The two preferences are read from the global layer of the developer's
+Callboard database, read-only (a runner on another branch must not
+migrate it), with the defaults when there is none. While it waits, a run
+says why, at the first check, when the reason changes, and once a
+minute: "waiting for the machine: CPU 11.2 of 16 cores busy (this run
+adds about 6, and starts while the total stays within 12.8), 1 run in
+progress; next check in 10 s". Admitted after a wait, it says how long it
+waited.
+
+Each admitted run holds `callboard-test-run-<pid>.lock` under
+`$XDG_RUNTIME_DIR` with flock(1), kept by a `cat` reading the runner's
+pipe, so a run killed with `kill -9` frees its place. The file holds the
+run's start and projection. A file whose lock is free is a dead run's,
+and the next admission check removes it. A check holds
+`callboard-test-admit.lock` while it reads the runs and registers its
+own, so two runs never decide on the same picture. A held
+`callboard-test-slot-<n>.lock` of the runner before this one counts as a
+run in progress. `$XDG_RUNTIME_DIR/callboard-test-runs.log` gets an
+`admitted` line per admission (the time, pid, CPU, disk, memory,
+pressure, runs in progress, cost, projection and what it came from, the
+wait, and whether the run started on room or because it was alone) and a
+`finished` line per run that ends (what it added, and how many windows it
+measured alone or shared); the projection reads the `finished` lines.
+Without flock, runs go one at a time with a pid lock file.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
