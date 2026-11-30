@@ -11,7 +11,7 @@ import { classify, sameCode, stripComments, syntaxFor } from '../src/core/texton
 import { DOCS_SKILLS, checkSkills, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
 import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
-import { briefing } from '../src/core/prompts.ts';
+import { briefing, convergedPrompt } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
@@ -118,8 +118,12 @@ test('a docs briefing carries the charter, readers, read-only tracked worktrees,
   assert.match(author, /- architecture-diagram \(diagrams\): when a structure or runtime diagram is created or materially changed/);
   assert.match(author, /- sharable-artifact \(HTML pages\): when an HTML page is created or revised/);
   assert.match(author, /declare it on one line of your round \(or of the --note of callboard submit\)/);
-  assert.match(author, /The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\./);
+  // The PR body is drafted at convergence, so the line is in the prompt that asks for it, not in the briefing.
+  assert.doesNotMatch(author, /The PR body of this docs task/);
   assert.doesNotMatch(editor, /The PR body of this docs task/);
+  const body = convergedPrompt({ ...taskCtx, docs: docsCtx }, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'claude-editor', stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/docs.md' });
+  assert.match(body, /1\. Draft the PR body with the [\w:.-]+ skill, and write it to \/w\/pr-bodies\/docs\.md\. Keep it outside the repository, so it is not committed\. The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\.\n2\. /);
+  assert.doesNotMatch(convergedPrompt(taskCtx, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'r', stage: 'pr-body', journal: 'none' }), /checked against/);
   assert.match(author, /- callboard@e6732e2 \(e6732e20+\); the docs describe src/, 'no worktree of the author is listed before it launches');
   // A pair task's briefing has no docs section.
   const pair = briefing(taskCtx, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });

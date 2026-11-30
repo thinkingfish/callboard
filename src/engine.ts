@@ -876,9 +876,8 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
       const r = run(c.db,
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
          VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, rounds.length, now());
-      const a = { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer };
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
-        isPrBodyQuestion(task, qn) ? P.prBodyAnswerPrompt(taskCtx(c.db, task), a) : P.answerPrompt(taskCtx(c.db, task), { ...a, kind: qn.kind, body: qn.kind ? (q.documents(c.db, qn.id).at(-1)?.path ?? null) : null }), r.lastId);
+        P.answerPrompt(taskCtx(c.db, task), { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer, kind: qn.kind, body: qn.kind ? (q.documents(c.db, qn.id).at(-1)?.path ?? null) : null }), r.lastId);
       logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
     });
   }
@@ -893,15 +892,6 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
  * moves on (deliverPending cancels a follow-up whose key is not current).
  */
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
-
-/**
- * A question asking the developer to approve a PR body: one asked with
- * --kind pr-body (callboard.26), or one carrying the exact question text the
- * convergence prompt gave the author.
- */
-function isPrBodyQuestion(task: TaskRow, qn: { text: string; kind?: string | null }): boolean {
-  return qn.kind === 'pr-body' || qn.text.startsWith(`PR body for ${task.branch} is ready for your approval:`);
-}
 
 function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
   if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;

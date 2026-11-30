@@ -155,10 +155,15 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       // Shows the prompt's first line that matches, so a test can read it on the screen.
       log.push(`● ${prompt.split('\n').find((l) => new RegExp(x.quote).test(l)) ?? `(no line matches ${x.quote})`}`);
     } else if ('askAsPrompted' in x) {
-      // The exact question the prompt gave, as an agent that follows it would ask.
-      const q = /callboard ask --task \S+ "(.*)"/.exec(prompt)?.[1];
-      if (!q) throw new Error('the prompt gives no question to ask');
-      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, q])}`);
+      // The exact command the prompt gave, as an agent that follows it would run it; a PR body is written to its file first.
+      const m = /callboard ask --task \S+ (?:--kind (\S+) --file (\S+) )?"(.*)"/.exec(prompt);
+      if (!m) throw new Error('the prompt gives no question to ask');
+      const [, kind, file, q] = m;
+      if (kind && file) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, `## Summary\n\nThe change on ${branch}.\n`);
+      }
+      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--file', file] : []), q!])}`);
     } else if ('pr' in x) {
       log.push(`$ callboard pr → ${sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
     } else if ('push' in x) {

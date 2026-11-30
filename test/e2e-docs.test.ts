@@ -74,6 +74,8 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.match(e.cb('start', task), /started/);
 
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'converged'", task).length > 0, 60000);
+  // A docs task's author gets the convergence prompt too: it asks for the PR body, with what the docs were checked against.
+  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body' AND status = 'sent'", task).length > 0, 30000);
 
   // Each session read its own detached worktree of the tracked repository, at the pinned commit.
   const wts = rows<{ path: string; rev: string }>(e, 'SELECT path, rev FROM tracked_worktrees ORDER BY path');

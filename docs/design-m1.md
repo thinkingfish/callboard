@@ -895,16 +895,20 @@ this order:
    `status` from its frontmatter in the converged commit.
 4. **Otherwise** (`pr-body`). Draft the PR body with `skills.pr-body`
    (default `pr-guide`) into `pr-bodies/<branch>.md` next to the
-   worktree, run `callboard private-check --task T --file <path>`, and ask:
-   `callboard ask --task T "PR body for <branch> is ready for your approval: <path>. …"`.
+   worktree, run `callboard private-check --task T --file <path>`, make
+   sure nothing names a client the work is for, and ask with the decision
+   dialog's question kind:
+   `callboard ask --task T --kind pr-body --file <path> "PR body for <branch> is ready for your approval. …"`.
    Then stop and wait. Under `push.policy ask`, the question also says
    that approving it approves pushing after each converged review of the
    PR, so the PR-number commit needs no second question.
 
-**The answer.** Callboard recognizes the PR-body question by that exact
-text (by `--kind pr-body` once callboard.26 adds it). Its answer arrives
-with the next steps: if the answer approves the body, push, open the PR
-with `gh pr create --body-file`, record it with
+**The answer.** A PR-body question is one asked with `--kind pr-body`
+(see the decision dialog below), whose answer names Callboard's copy of
+the body the developer approved. The answer prompt (`answerPrompt`) is
+the one place with the steps after it: if the answer starts with
+`open it`, check that copy with `private-check`, push, open the PR with
+that copy's text exactly (`gh pr create --body-file <copy>`), record it with
 `callboard pr --task T --url <url>`, add the PR number to the journal
 entry in one docs-only commit, submit, and stop. If the answer asks for
 changes, revise and ask again. Callboard never interprets the answer
@@ -1234,15 +1238,17 @@ empty file, and one over 64 KiB.
   session as typing anywhere does, and the pane says how to release it.
   The pane stays until the developer leaves the attention view or the
   task's stage changes from what it was once the answer was recorded.
-- *The author's side.* The author's briefing says how to ask for the
-  approval and what an answer means. The answer prompt for a PR-body
+- *The author's side.* The author's briefing says only that the steps
+  to an open PR arrive as prompts after convergence (see After
+  convergence); the convergence prompt says how to ask, so no
+  instruction is given twice. The answer prompt for a PR-body
   question names Callboard's copy of the body the developer answered
   about: their version when they edited it, otherwise version 1. The
   author's own file may have changed since it asked, so an approval
   means opening the PR with that copy's text exactly, and a comment
   means revising from it and asking again. Before pushing, the author
-  greps the body, the diff, and the commit messages for the name of any
-  client the work is for. The prompts say "client", not "customer": the
+  runs `callboard private-check` on the copy, and makes sure the body,
+  the diff, and the commit messages name no client the work is for. The prompts say "client", not "customer": the
   lanes test checks that no prompt to one client's sessions contains the
   other client's name, and its other client is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a

@@ -67,8 +67,13 @@ test('a converged task goes from the journal entry to an open PR with its number
   assert.match(body.prompt, /No PR is open yet, and the journal entry is closed\./);
   assert.match(body.prompt, /Draft the PR body with the pr-guide skill, and write it to .*\/pr-bodies\/feat-demo\.md/);
   assert.match(body.prompt, /callboard private-check --task demo\.1 --file /);
-  const [qn] = rows<{ id: number; text: string }>(e, "SELECT id, text FROM questions WHERE status = 'open'");
-  assert.match(qn!.text, /^PR body for feat\/demo is ready for your approval: .*pr-bodies\/feat-demo\.md\. Approving it also approves pushing feat\/demo/);
+  assert.match(body.prompt, /callboard ask --task demo\.1 --kind pr-body --file \S+pr-bodies\/feat-demo\.md "/);
+  // One flow with the decision dialog: a pr-body question with Callboard's copy of the body.
+  const [qn] = rows<{ id: number; text: string; kind: string }>(e, "SELECT id, text, kind FROM questions WHERE status = 'open'");
+  assert.equal(qn!.kind, 'pr-body');
+  assert.match(qn!.text, /^PR body for feat\/demo is ready for your approval\. Approving it also approves pushing feat\/demo/);
+  const [copy] = rows<{ path: string; text: string }>(e, 'SELECT path, text FROM documents WHERE question_id = ?', qn!.id);
+  assert.match(copy!.text, /The change on feat\/demo/);
   assert.match(e.cb('attention'), /\[decision\] Initiative demo · demo\.1/);
 
   // The developer's one answer: the author pushes, opens the PR, records it, and names it in the journal.
@@ -77,7 +82,8 @@ test('a converged task goes from the journal entry to an open PR with its number
     && e.git('rev-parse', 'refs/remotes/origin/feat/demo') === e.git('rev-parse', 'feat/demo'), 90000);
   const answer = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
   assert.match(answer, /The developer answered your PR-body question Q1 on task demo\.1\.\nQuestion: PR body for feat\/demo/);
-  assert.match(answer, /gh pr create --base main --head feat\/demo/);
+  assert.match(answer, /gh pr create --base main --head feat\/demo --title "[^"]+" --body-file /);
+  assert.ok(answer.includes(`--body-file ${copy!.path}\n`), 'the PR opens with the approved copy');
   assert.match(answer, /callboard pr --task demo\.1 --url <the URL gh printed>/);
   const push = followUps(e, task).find((h) => h.kind === 'push')!;
   assert.match(push.prompt, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) is open/);

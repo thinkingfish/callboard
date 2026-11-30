@@ -36,22 +36,21 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
-/** How an author asks for the PR body's approval, and what it does with the answer. */
-const PR_BODY = (t: TaskCtx) =>
-  `When the review converges, ask the developer to approve the PR body before you open the PR. Write the body to a file and run:\n` +
-  `  callboard ask --task ${t.taskId} --kind pr-body --file <path> "PR body ready for ${t.branch}: <one line on the change>"\n` +
-  `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
-  `An answer that starts with "open it" approves the body. Callboard's answer names the file that holds the approved body, which is the developer's version when they edited it: open the PR with that file's text exactly, without changes, even if your own file changed since you asked. ` +
-  `Any other answer is a comment: revise the body as it says, starting from the file the answer names, and ask again the same way.\n` +
-  `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.\n` +
-  checkedAgainstLine(t);
+/**
+ * The author's briefing only says that the steps to an open PR come later:
+ * each one arrives as its own prompt when it is due (convergedPrompt, and
+ * answerPrompt for the PR-body answer), so no instruction is given twice.
+ */
+const PR_BODY = () =>
+  `When the review converges, Callboard tells you each next step through to an open PR: closing the journal entry, ` +
+  `drafting the PR body and asking the developer to approve it, pushing, and recording the PR. Follow those prompts; do not open a PR before the developer approves its body.\n`;
 
 /**
  * A docs task's PR body says what the docs were checked against: each
  * tracked repository at the revision it was pinned to, as status shows it
  * once the task converges.
  */
-function checkedAgainstLine(t: TaskCtx): string {
+export function checkedAgainstLine(t: TaskCtx): string {
   const pinned = (t.docs?.tracked ?? []).filter((x) => /^[0-9a-f]{40}$/.test(x.rev));
   if (!pinned.length) return '';
   return `The PR body of this docs task states what the docs were checked against, in one line: Checked against ${pinned.map((x) => `${x.name}@${short(x.rev)}`).join(', ')}.\n`;
@@ -130,7 +129,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
-      PR_BODY(t) +
+      PR_BODY() +
       SIGNALS(t)
     );
   }
@@ -241,18 +240,13 @@ export function findingsPrompt(
  * changed since, so the PR uses this one.
  */
 export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null }): string {
+  if (a.kind === 'pr-body') return prBodyAnswerPrompt(t, a);
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
-    (a.kind === 'pr-body'
-      ? `This question asked the developer to approve a PR body. ` +
-        (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
-        `An answer that starts with "open it" approves it: open the PR with ${a.body ? `the text of ${a.body}` : 'the approved body'} exactly, without changes. ` +
-        `Any other answer is a comment: revise the body as it says${a.body ? `, starting from ${a.body}` : ''}, and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
-        `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.`
-      : `Continue the work that was waiting on this answer.`)
+    `Continue the work that was waiting on this answer.`
   );
 }
 
@@ -328,11 +322,14 @@ function convergedHead(t: TaskCtx, a: ConvergedArgs): string {
   return `${handoffNonce(a.id)}\nYour review converged: ${a.reviewer} signed round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict converged.`;
 }
 
-/** The text of the PR-body question, which the developer reads in attention. */
-export function prBodyQuestion(t: TaskCtx, file: string): string {
+/** The text of the PR-body question, which the developer reads in attention above the body itself. */
+export function prBodyQuestion(t: TaskCtx): string {
   const pushes = pushPolicy(t.prefs) === 'ask' ? ` Approving it also approves pushing ${t.branch}, opening the PR, and pushing again after each review of it converges.` : '';
-  return `PR body for ${t.branch} is ready for your approval: ${file}.${pushes} Answer 'open it', or say what to change.`;
+  return `PR body for ${t.branch} is ready for your approval.${pushes} Answer 'open it', or say what to change.`;
 }
+
+/** A public repository must not name a client, whether or not the developer has listed names yet. */
+const NO_CLIENT_NAMES = 'Whatever it reports, also make sure the body, the diff, and the commit messages name no client the work is for: a public repository must not name one.';
 
 export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const head = convergedHead(t, a);
@@ -385,31 +382,40 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   return (
     `${head} No PR is open yet, and ${why}.\n` +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
-    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.\n` +
-    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports.\n` +
+    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
+    (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
+    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_CLIENT_NAMES}\n` +
     `3. Ask the developer to approve it:\n` +
-    `   callboard ask --task ${t.taskId} "${prBodyQuestion(t, file)}"\n` +
+    `   callboard ask --task ${t.taskId} --kind pr-body --file ${file} "${prBodyQuestion(t)}"\n` +
+    `   Callboard keeps a copy of the file as it is when you ask; the developer reads, and may edit, that copy.\n` +
     `Then stop and wait. Do not push yet. The answer arrives here, with the next steps.`
   );
 }
 
-/** The answer to a PR-body question: open the PR if it approves, revise if not. */
-export function prBodyAnswerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string }): string {
+/**
+ * The answer to a PR-body question (ask --kind pr-body): open the PR with
+ * the approved copy if the answer approves it, revise if not. body is
+ * Callboard's copy the developer answered about (see answerPrompt).
+ */
+export function prBodyAnswerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; body?: string | null }): string {
+  const body = a.body ?? '<the file the answer names>';
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
-    `\nIf the answer approves the body (for example, "open it"):\n` +
-    `1. Use the body file the answer names, if it names one, exactly as it is; otherwise the file you asked about. ` +
-    `Check it once more: ${PRIVATE_CHECK(t, '<that file>')}. If it reports anything, fix it and ask again instead of pushing.\n` +
+    (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
+    `\nAn answer that starts with "open it" approves it. Then:\n` +
+    `1. Check it once more: ${PRIVATE_CHECK(t, body)}. If it reports anything, fix it and ask again instead of pushing. ${NO_CLIENT_NAMES}\n` +
     `2. Push: git push -u origin ${t.branch}\n` +
-    `3. Open the PR: gh pr create --base ${t.base} --head ${t.branch} --title "<subject, in the imperative mood>" --body-file <that file>\n` +
+    `3. Then open the PR with the text of ${body} exactly, without changes, even if your own file changed since you asked: ` +
+    `gh pr create --base ${t.base} --head ${t.branch} --title "<subject, in the imperative mood>" --body-file ${body}\n` +
     `4. Record it, so Callboard watches it: callboard pr --task ${t.taskId} --url <the URL gh printed>\n` +
     `5. If the repository keeps an engineering journal (docs/journal/), add the PR number to the entry and to its row in docs/journal/README.md, in one docs-only commit, ` +
     `and submit it: callboard submit --task ${t.taskId} --revision HEAD. The reviewer checks it as a catch-up; when it converges, Callboard tells you to push it.\n` +
     `Then stop.\n` +
-    `\nIf the answer asks for changes instead, revise the body, check it again, and ask again with the same question. Then stop and wait.`
+    `\nAny other answer is a comment: revise the body as it says, starting from ${body}, check it again, and ask again the same way: ` +
+    `callboard ask --task ${t.taskId} --kind pr-body --file <path> "${prBodyQuestion(t)}". Then stop and wait.`
   );
 }
 
