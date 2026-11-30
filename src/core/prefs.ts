@@ -258,11 +258,13 @@ const indent = (text: string, by: string) => text.split('\n').map((l) => `${by}$
 
 /**
  * The "Developer preferences" section of a briefing. Never empty: the push
- * policy is always in effect.
+ * policy is always in effect. A repository that keeps no engineering
+ * journal gets no skills.journal line, so its sessions never read about one.
  */
-export function renderPrefs(eff: readonly Effective[]): string {
+export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean }): string {
   const lines: string[] = [];
   for (const work of Object.keys(SKILL_WORK) as SkillWork[]) {
+    if (work === 'journal' && !repo.journal) continue;
     const s = valueOf(eff, `skills.${work}`);
     if (s) lines.push(`- For ${SKILL_WORK[work]}, use the ${s} skill.`);
   }

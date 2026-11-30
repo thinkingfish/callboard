@@ -76,7 +76,7 @@ test('resolvePrefs: the most specific layer that sets a key wins, over every com
       // What a briefing says follows the winner.
       const push = eff.find((e) => e.key === 'push.policy')!.value;
       assert.equal(pushPolicy(eff), push === 'allowed' ? 'allowed' : 'ask');
-      assert.ok(renderPrefs(eff).includes(push === 'allowed' ? 'You may push without asking' : 'Ask the developer with callboard ask before every push'));
+      assert.ok(renderPrefs(eff, { journal: true }).includes(push === 'allowed' ? 'You may push without asking' : 'Ask the developer with callboard ask before every push'));
     }
   }
   t.diagnostic(`${checked} resolutions checked`);

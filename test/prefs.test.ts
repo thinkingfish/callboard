@@ -89,7 +89,7 @@ test("a client's preferences never reach another client's tasks; each change is 
   assert.equal(v(acme, 'pr.footer'), 'Footer for acme repo');
   assert.equal(v(other, 'pr.footer'), null);
   assert.equal(v(other, 'skills.pr-body'), 'pr-guide');
-  assert.doesNotMatch(renderPrefs(other), /ACME-ONLY/);
+  assert.doesNotMatch(renderPrefs(other, { journal: true }), /ACME-ONLY/);
   assert.equal(prefsFor(db, { client: 'other' }).find((e) => e.key === 'notes')!.value, null);
 
   // Setting a key again replaces it; unset falls back to the next layer.
@@ -115,7 +115,7 @@ test("a client's preferences never reach another client's tasks; each change is 
 });
 
 const ctx = (prefs: PrefRow[]): TaskCtx => ({
-  taskId: 'demo.1', title: 'T', initiative: 'Demo', goal: '', branch: 'feat/x', base: 'main', brief: 'Do it.', prefs: resolvePrefs(prefs),
+  taskId: 'demo.1', title: 'T', initiative: 'Demo', goal: '', branch: 'feat/x', base: 'main', brief: 'Do it.', prefs: resolvePrefs(prefs), journal: true,
 });
 const part = (role: 'author' | 'reviewer' | 'worker') => ({ role, agentName: `claude-${role}`, worktree: '/w', context: [] });
 
@@ -127,7 +127,7 @@ test('every briefing carries the Developer preferences in effect, and the worker
     { layer: 'global', scope: '', key: 'pr.footer', value: 'Generated with care' },
     { layer: 'global', scope: '', key: 'notes', value: 'Run npm run check first.' },
   ];
-  const section = renderPrefs(resolvePrefs(set));
+  const section = renderPrefs(resolvePrefs(set), { journal: true });
   assert.equal(section, [
     'Developer preferences (set by the developer for this task):',
     '- For PR bodies, use the pr-guide skill.',

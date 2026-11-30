@@ -101,7 +101,7 @@ const docsCtx = {
   tracked: [{ name: 'callboard', repo: '/w/callboard', rev: 'e6732e2'.padEnd(40, '0'), paths: ['src'], worktrees: { reviewer: '/w/callboard/.callboard-worktrees/track-docs-1-reviewer' } }],
   skills: { author: resolveSkills(DOCS_SKILLS.author, prefs), reviewer: resolveSkills(DOCS_SKILLS.reviewer, prefs) }, textOnly: true,
 };
-const taskCtx = { taskId: 'docs.1', title: 'Tutorial', initiative: 'Docs', goal: '', branch: 'docs/tutorial', base: 'main', brief: 'Build a tutorial for the CLI.', prefs };
+const taskCtx = { taskId: 'docs.1', title: 'Tutorial', initiative: 'Docs', goal: '', branch: 'docs/tutorial', base: 'main', brief: 'Build a tutorial for the CLI.', prefs, journal: true };
 
 test('a docs briefing carries the charter, readers, read-only tracked worktrees, and each role\'s skills', () => {
   const editor = briefing({ ...taskCtx, docs: docsCtx }, { role: 'reviewer', agentName: 'claude-reviewer', worktree: '/w', context: [] });

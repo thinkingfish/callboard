@@ -29,7 +29,7 @@ import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
-import { isAncestor, journalState, prBodyPath, rangeDiff } from './followup.ts';
+import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
 
@@ -707,7 +707,7 @@ function assigned(p: ParticipantRow | undefined): Assigned | null {
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base) };
 }
 
 /**
@@ -728,9 +728,14 @@ export function prefsReceived(db: DB, p: ParticipantRow): string | null {
   return h ? h.prefs : launch.prefs;
 }
 
+/** The Developer preferences section a task's sessions get, in their briefing or appended to a handoff. */
+export function prefsSection(db: DB, task: TaskRow): string {
+  return renderPrefs(prefsForTask(db, task), { journal: keepsJournal(task.repo, task.base) });
+}
+
 /** The section to append to a prompt for this session now, or null when it already has the current one. */
 function prefsDue(db: DB, task: TaskRow, p: ParticipantRow): string | null {
-  const section = renderPrefs(prefsForTask(db, task));
+  const section = prefsSection(db, task);
   return prefsReceived(db, p) === section ? null : section;
 }
 

@@ -30,6 +30,14 @@ export function entryStatus(text: string): string | null {
 }
 
 /**
+ * Whether the repository keeps an engineering journal: docs/journal exists
+ * at the task's base. Briefings and prompts name the journal only then.
+ */
+export function keepsJournal(repo: string, base: string): boolean {
+  return git(repo, ['cat-file', '-e', `${base}:${JOURNAL}`]) !== null;
+}
+
+/**
  * The journal entries the branch adds or changes, as of `commit`: none when
  * the repository keeps no journal, no-entry when the branch changes none,
  * and open with the ones whose status does not close them.
