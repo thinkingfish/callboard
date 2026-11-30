@@ -7,7 +7,7 @@
 <title>Callboard Console</title>
 <link rel="icon" href="data:,">
 <style>
-/* A full-height terminal board in the manner of vim windows: tabline, side-by-side panes, statusline, command line.
+/* A full-height terminal board in the manner of vim windows: tabline, panes in a grid, statusline, command line.
    Deliberately one dark terminal look, as in docs/board-mock.html. Everything is inline: the page loads nothing else. */
 :root {
   --bg: #0f1216;
@@ -31,7 +31,7 @@ body {
   font-family: var(--mono);
   font-size: 13px;
   line-height: 1.45;
-  padding: 12px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+  padding: 12px max(8px, env(safe-area-inset-right, 0px)) 12px max(8px, env(safe-area-inset-left, 0px));
   box-sizing: border-box;
 }
 .app { height: 100%; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
@@ -43,14 +43,16 @@ body {
 .crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; overflow-wrap: anywhere; }
 .crumbs b { color: var(--fg); font-weight: 600; }
 
-.panes { flex: 1; display: flex; min-height: 0; border: 1px solid var(--line); }
-.pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--pane); border-right: 1px solid var(--line); cursor: pointer; }
-.pane:last-child { border-right: 0; }
+/* The grid's tracks, rows, and width come from layoutPanes (src/core/layout.ts), set on the element by renderPanes.
+   The 1px gap shows the background as the line between panes. */
+.panes { flex: 1 1 0; display: grid; gap: 1px; background: var(--line); min-height: 0; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); overflow: auto; }
+.panes > .empty { background: var(--bg); grid-column: 1 / -1; }
+.pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane); cursor: pointer; }
 .pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
-.pane.only { flex: 1 1 100%; }
-/* A pane with a document or a live session to read takes the room it needs beside narrow ones. */
-.pane.wide { flex: 4 1 0; min-width: min(72ch, 55%); }
-.pane.wide.only { flex: 1 1 100%; min-width: 0; }
+.probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
+.banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
+.banner b { color: var(--fg); font-weight: 600; }
+.app.lost .panes, .app.lost .tabline, .app.lost .keys { opacity: 0.45; filter: grayscale(0.7); }
 .pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .pane.focus .pane-title { background: var(--sel); }
 .pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
@@ -152,15 +154,13 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
 
 @media (max-width: 700px) {
-  .panes { flex-direction: column; overflow: auto; }
-  .pane { border-right: 0; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
-  .pane-body { max-height: 50vh; }
   .crumbs { margin-left: 0; width: 100%; }
 }
 </style>
 </head>
 <body>
-<div class="app">
+<div class="app" id="app">
+  <div class="banner" id="banner" role="alert" hidden></div>
   <div class="tabline" role="tablist" aria-label="Mode">
     <button class="tab" role="tab" data-mode="streams">workstreams</button>
     <button class="tab" role="tab" data-mode="attention">attention</button>
@@ -172,6 +172,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
   <div class="cmd" id="cmd" aria-live="polite"></div>
   <div class="keys" aria-label="Keys">
     <button data-key="h"><kbd>h</kbd> left</button>
+    <button data-key="j"><kbd>j</kbd> down</button>
+    <button data-key="k"><kbd>k</kbd> up</button>
     <button data-key="l"><kbd>l</kbd> right</button>
     <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
     <button data-key="-"><kbd>-</kbd> zoom out</button>
@@ -186,10 +188,14 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
   <div class="help" id="help" hidden>
     <h2>Keys</h2>
     <table>
-      <tr><td>h l ← →</td><td>Move between panes; 1–9 jumps to a pane.</td></tr>
+      <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
+      <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
-      <tr><td>- Backspace</td><td>Zoom out one level.</td></tr>
+      <tr><td>- Backspace</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
+      <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
+      <tr><td>zo zc za</td><td>In workstreams, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you fold into one pane at the end.</td></tr>
+      <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle workstreams → attention → repositories.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
@@ -203,6 +209,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:repos</td><td>All repositories side by side (also :r).</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
+      <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
+      <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream, the focused one or NAME, or all of them (zc, zM).</td></tr>
+      <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task or something that needs you.</td></tr>
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
@@ -224,16 +233,45 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
+/* @layout: the console puts layoutPanes and SESSION_COLS here */
+
 let B = null;
 const S = {
   mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
+  /** The first key of a two-key command (z), while the second is awaited. */
+  pending: null,
   // The Delegated group in attention: collapsed until opened.
   delegatedOpen: false,
 };
 const screens = {};
+/** Each mirrored session's terminal width, as the server last read it. */
+const screenCols = {};
 const drafts = {};
 const expanded = new Set();
+
+// ---------------------------------------------------------------- this viewer's choices
+// The layout rule, equal sizes, and the quiet workstreams opened: kept in this
+// browser's localStorage when it allows, and for this page only when not.
+
+const VIEW_KEY = 'callboard.view';
+const LAYOUT_RULES = ['auto', 'columns', 'rows', 'grid'];
+const P = { rule: 'auto', equal: false, open: [] };
+try {
+  const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null');
+  if (v && LAYOUT_RULES.includes(v.rule)) P.rule = v.rule;
+  if (v && v.equal === true) P.equal = true;
+  if (v && Array.isArray(v.open)) P.open = v.open.filter((x) => typeof x === 'string');
+} catch {
+  /* no storage here: the defaults */
+}
+function savePrefs() {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(P));
+  } catch {
+    /* kept for this page only */
+  }
+}
 
 // ---------------------------------------------------------------- DOM helpers
 
@@ -653,7 +691,7 @@ function taskRows(t) {
 
 function taskPane(t) {
   return {
-    key: `task:${t.id}`, title: t.id, tag: `${t.template} · ${t.branch}`,
+    key: `task:${t.id}`, kind: 'task', title: t.id, tag: `${t.template} · ${t.branch}`,
     body: () => [
       h('div', { class: 'dim' }, t.title),
       sep(),
@@ -708,7 +746,9 @@ function sessionPane(t, s, releaseHow) {
   };
   return {
     key: `session:${s.id}`, title: `${s.label || s.role} · ${s.agent}`, tag: `${s.harness}${s.model ? ` ${s.model}` : ''} · ${s.profile || 'no profile'}`,
-    body, session: s,
+    body, session: s, kind: 'session',
+    // A mirror is as wide as its terminal, plus the pane's padding, so it wraps as little as the room allows.
+    minCol: s.ref && !s.external ? (screenCols[s.id] || SESSION_COLS) + 5 : undefined,
     act: () => {
       if (s.typed) return startCmd(`release ${s.id}`);
       if (s.attach) return show(`open the real terminal: ${s.attach}`, s.attach);
@@ -719,7 +759,7 @@ function sessionPane(t, s, releaseHow) {
 
 function threadPane(t) {
   return {
-    key: `thread:${t.id}`, title: `thread · ${t.branch}`, tag: t.stage,
+    key: `thread:${t.id}`, kind: 'thread', title: `thread · ${t.branch}`, tag: t.stage,
     body: () => [
       row('next', t.next, whoTone(t.who)),
       row('stage', t.stage, 'dim'),
@@ -739,7 +779,7 @@ function threadPane(t) {
 
 function streamPane(s) {
   return {
-    key: `stream:${s.id}`, title: s.id, tag: `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
+    key: `stream:${s.id}`, kind: 'stream', stream: s, title: s.id, tag: `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
     body: () => [
       h('div', { class: 'dim' }, s.name),
       s.goal ? row('goal', s.goal, 'dim') : '',
@@ -749,10 +789,26 @@ function streamPane(s) {
         const t = task(id);
         if (!t) return '';
         return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, waiting(t) ? t.stage : [h('span', { class: whoTone(t.who) }, t.next)], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
-      }) : h('div', { class: 'dim' }, 'no open tasks'),
+      }) : h('div', { class: 'dim' }, `no open tasks${s.closed ? ` · ${s.closed} closed` : ''}${s.lastAgo ? ` · last activity ${s.lastAgo}` : ''}`),
     ],
     enter: () => { S.stream = s.id; S.level = 1; S.focus = 0; },
     act: () => startCmd(`delivery ${s.delivery ? 'off' : 'on'} ${s.id}`),
+  };
+}
+
+// Workstreams with no open task and nothing that needs you fold into one pane at the end.
+const folded = (s) => s.quiet && !P.open.includes(s.id);
+
+function foldPane(quiet) {
+  const n = quiet.length;
+  return {
+    key: 'fold:quiet', kind: 'stream', fold: quiet, title: `${n} quiet workstream${n === 1 ? '' : 's'}`, tag: 'zo shows them',
+    body: () => [
+      h('div', { class: 'dim' }, `No open task and nothing that needs you. zo shows ${n === 1 ? 'it' : 'them'} as panes; one also shows by itself when it gets an open task or an item that needs you.`),
+      sep(),
+      quiet.map((s) => row(s.id, [s.name, h('div', { class: 'dim' }, `last activity ${s.lastAgo || 'not recorded'} · ${s.closed} closed task${s.closed === 1 ? '' : 's'}`)])),
+    ],
+    act: () => unfold(quiet.map((s) => s.id)),
   };
 }
 
@@ -780,7 +836,7 @@ function delegateRow(i) {
 function delegatedPane(held) {
   const toggle = () => { S.delegatedOpen = !S.delegatedOpen; };
   return {
-    key: 'att:delegated', title: `Delegated (${held.length})`, tag: S.delegatedOpen ? 'open · ⏎ to collapse' : 'collapsed · ⏎ to open',
+    key: 'att:delegated', kind: 'item', title: `Delegated (${held.length})`, tag: S.delegatedOpen ? 'open · ⏎ to collapse' : 'collapsed · ⏎ to open',
     body: () => held.map((i) => row(`[${i.kind}] ${i.task}`, [h('span', { class: 'dim' }, i.delegatedLabel), h('div', { class: i.delegated.note ? '' : 'dim' }, i.delegated.note || 'no status yet')])),
     enter: toggle,
     act: toggle,
@@ -805,7 +861,9 @@ function attentionPane(i) {
     tail(),
   ];
   return {
-    key: `att:${i.key}`, title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i, wide: !!doc,
+    key: `att:${i.key}`, kind: 'item', title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i,
+    // A PR body to read takes more room than a one-line item.
+    minCol: doc ? 100 : undefined,
     tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => doc ? docBody() : [
       delegateRow(i),
@@ -822,7 +880,7 @@ function attentionPane(i) {
 
 function repoPane(r) {
   return {
-    key: `repo:${r.key}`, title: r.key, tag: `${r.remote || 'no remote'} · ${r.bridge ? `bridge v${r.bridge}` : 'no bridge'}`,
+    key: `repo:${r.key}`, kind: 'repo', title: r.key, tag: `${r.remote || 'no remote'} · ${r.bridge ? `bridge v${r.bridge}` : 'no bridge'}`,
     body: () => [
       h('div', { class: 'dim' }, r.path),
       row('in', r.initiatives.join(', ') || '—', 'dim'),
@@ -871,7 +929,10 @@ function panesNow() {
     const r = repo(S.repo);
     return r ? B.tasks.filter((t) => t.repo === r.path).map(taskPane) : [];
   }
-  if (S.level === 0) return B.streams.map(streamPane);
+  if (S.level === 0) {
+    const quiet = B.streams.filter(folded);
+    return [...B.streams.filter((s) => !folded(s)).map(streamPane), ...(quiet.length ? [foldPane(quiet)] : [])];
+  }
   const s = stream(S.stream);
   return s ? s.tasks.map(task).filter(Boolean).map(taskPane) : [];
 }
@@ -897,6 +958,114 @@ function openTask(id, from) {
   S.only = false;
 }
 
+// ---------------------------------------------------------------- geometry
+// layoutPanes (src/core/layout.ts) decides the grid in character cells; the
+// page measures its font's cell and line and sets the grid's tracks from it.
+
+/** The layout of the panes drawn last. */
+let L = null;
+/** The pane last brought into view, so a redraw scrolls the pane area only when focus moves. */
+let shownFocus = null;
+let metricsCache = null;
+
+/** The width of one character, the height of one line, and a scrollbar's width, in pixels. */
+function metrics() {
+  if (metricsCache) return metricsCache;
+  const m = { ch: 7.83, line: 18.85, bar: 0 };
+  // No layout engine (a test): the 13px font's sizes.
+  if (typeof getComputedStyle !== 'function' || !document.body) return m;
+  try {
+    const probe = h('span', { class: 'probe', 'aria-hidden': 'true' }, '0'.repeat(100));
+    document.body.append(probe);
+    const w = probe.getBoundingClientRect().width / 100;
+    const line = parseFloat(getComputedStyle($('panes')).lineHeight);
+    probe.remove();
+    const scroller = h('div', { class: 'probe', style: 'overflow: scroll; width: 100px; height: 100px' });
+    document.body.append(scroller);
+    m.bar = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+    scroller.remove();
+    if (w > 0) m.ch = w;
+    if (line > 0) m.line = line;
+    metricsCache = m;
+  } catch {
+    /* the 13px font's sizes */
+  }
+  return m;
+}
+
+/** The room for panes, in characters and lines. */
+function viewport() {
+  const m = metrics();
+  const app = $('app');
+  const root = $('panes');
+  const w = app && app.clientWidth ? app.clientWidth - 2 : 0;
+  const ht = root && root.clientHeight ? root.clientHeight : 0;
+  if (!w || !ht) return { width: 180, height: 40 };
+  return { width: Math.floor(w / m.ch), height: Math.floor(ht / m.line) };
+}
+
+function computeLayout(ps) {
+  const v = viewport();
+  return layoutPanes({
+    width: v.width, height: v.height, focus: S.focus, only: S.only, rule: P.rule, equal: P.equal,
+    scrollbar: Math.ceil(metrics().bar / metrics().ch),
+    panes: ps.map((p) => ({ kind: p.kind || 'item', minCol: p.minCol })),
+  });
+}
+
+function styleGrid(root, l) {
+  const st = root.style;
+  if (!l) {
+    Object.assign(st, { gridTemplateColumns: '', gridTemplateRows: '', width: '', alignSelf: '' });
+    return;
+  }
+  const m = metrics();
+  // Sideways scrolling: tracks no narrower than the layout's width over them. Otherwise they share what there is.
+  const track = l.scroll === 'x' ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
+  st.gridTemplateColumns = `repeat(${l.cols}, ${track})`;
+  st.gridTemplateRows = l.rowHeight ? `repeat(${l.rows}, ${(l.rowHeight * m.line).toFixed(1)}px)` : `repeat(${l.rows}, minmax(0, 1fr))`;
+  // Narrower than the room: centred, so lines stay a readable length.
+  const capped = l.width !== null && l.scroll !== 'x';
+  st.width = capped ? `${(l.width * m.ch + 2).toFixed(1)}px` : '';
+  st.alignSelf = capped ? 'center' : '';
+}
+
+/** Lays the panes out again when the room or their sizes changed: a resize, a terminal's width. */
+function relayout() {
+  if (!B) return;
+  const ps = panesNow();
+  const next = ps.length ? computeLayout(ps) : null;
+  if (JSON.stringify(next) === JSON.stringify(L)) return;
+  if (holds($('panes'))) { heldBoard = true; return; }
+  renderPanes();
+  renderStatus();
+}
+
+let resizeTimer = null;
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { metricsCache = null; relayout(); }, 150);
+  });
+}
+
+/** Moves focus to the pane in the row below (1) or above (-1), the one under the focused pane's middle. */
+function moveRow(d) {
+  if (S.only) return say('only one pane is shown: o shows them all', 'dim');
+  const c = L && L.cells[S.focus];
+  if (!c) return;
+  const mid = c.col + c.span / 2;
+  let best = -1;
+  let dist = Infinity;
+  L.cells.forEach((x, i) => {
+    if (!x || x.row !== c.row + d) return;
+    const dd = mid >= x.col && mid < x.col + x.span ? -1 : Math.abs(x.col + x.span / 2 - mid);
+    if (dd < dist) { dist = dd; best = i; }
+  });
+  if (best < 0) return say(L.rows > 1 ? (d > 0 ? 'this is the last row' : 'this is the first row') : 'the panes are in one row: h and l move between them', 'dim');
+  S.focus = best;
+}
+
 // ---------------------------------------------------------------- rendering
 
 function renderPanes() {
@@ -917,28 +1086,45 @@ function renderPanes() {
     const end = b.scrollHeight > b.clientHeight && b.scrollTop + b.clientHeight >= b.scrollHeight - 4;
     scroll[el.dataset.key] = { top: b.scrollTop, end };
   }
+  const area = { top: root.scrollTop, left: root.scrollLeft };
   const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.say : null;
   const sel = active ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   root.replaceChildren();
   if (!ps.length) {
+    L = null;
+    styleGrid(root, null);
     root.append(h('div', { class: 'empty' }, emptyText()));
     return ps;
   }
+  L = computeLayout(ps);
+  styleGrid(root, L);
   const bodies = [];
   ps.forEach((p, i) => {
-    if (S.only && i !== S.focus) return;
+    const c = L.cells[i];
+    if (!c) return;
     const body = h('div', { class: 'pane-body' }, p.body());
-    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${S.only ? ' only' : ''}${p.wide ? ' wide' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.title },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name ${p.tone || ''}` }, p.title), h('span', { class: 'tag' }, p.tag || '')),
       body);
+    el.style.gridColumn = `${c.col + 1} / span ${c.span}`;
+    el.style.gridRow = String(c.row + 1);
     root.append(el);
     bodies.push([p.key, body]);
   });
-  // Only now does each pane have its final width. Restored earlier, a pane that is still wider
+  // Only now does each pane have its final size. Restored earlier, a pane that is still wider
   // than it will end up has fewer wrapped lines, and the browser clamps its scrollTop.
   for (const [k, body] of bodies) {
     const s = scroll[k];
     if (s) body.scrollTop = s.end ? body.scrollHeight : s.top;
+  }
+  // The pane area keeps where it was scrolled to, and brings the focused pane into view when focus moved.
+  root.scrollTop = area.top;
+  root.scrollLeft = area.left;
+  const fk = ps[S.focus] ? ps[S.focus].key : null;
+  if (fk !== shownFocus) {
+    shownFocus = fk;
+    const el = root.querySelector('.pane.focus');
+    if (el && L.scroll !== 'none' && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   if (active) {
     const input = document.querySelector(`input[data-say="${CSS.escape(active)}"]`);
@@ -991,6 +1177,7 @@ function renderStatus() {
   }
   if (B && B.client) bits.push(h('span', { class: 'dim' }, `client ${B.client}`));
   bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, S.conn === 'live' ? '⇅ live' : `⇅ ${S.conn}`));
+  if (L) bits.push(h('span', { class: 'dim', title: 'How the panes are arranged: :layout auto|columns|rows|grid, = for equal sizes' }, `${L.label}${P.rule !== 'auto' ? ` · :layout ${P.rule}` : ''}${P.equal ? ' · equal sizes' : ''}`));
   bits.push(h('span', null, `pane ${ps.length ? S.focus + 1 : 0}/${ps.length}${S.only ? ' (only)' : ''}`));
   $('status').replaceChildren(...bits);
 }
@@ -1241,7 +1428,25 @@ function startConvo(item, at, did) {
   convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
-  say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up.`, 'go');
+  say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
+}
+
+/**
+ * - and Backspace in the attention view: show every pane again after o; or
+ * close the conversation in focus and focus the item that follows it, or
+ * the last one.
+ */
+function attentionOut() {
+  if (S.only) { S.only = false; return say('every pane shown again'); }
+  const p = focusedPane();
+  if (!p || !p.convo) return say('nothing to zoom out of: attention has one level, and this pane is not a conversation', 'dim');
+  const c = p.convo;
+  convos.splice(convos.indexOf(c), 1);
+  // Until the next board, the question you answered is still an item, in the conversation's place: skip it.
+  const ps = panesNow();
+  const at = ps[S.focus] && ps[S.focus].key === `att:${c.key}` ? S.focus + 1 : S.focus;
+  S.focus = Math.max(0, Math.min(at, ps.length - 1));
+  say(`closed the conversation with ${c.participant} (Q${c.qid}); back to the list`);
 }
 
 /** Drops a conversation once you leave the attention view, its task closes, or the task moves to another stage. */
@@ -1260,14 +1465,14 @@ function pruneConvos() {
 function convoPane(c) {
   const t = task(c.task);
   const s = t ? t.sessions.find((x) => x.id === c.participant) : null;
-  const intro = (agent) => h('div', { class: 'go' }, `You ${c.did} (Q${c.qid}). ${agent}'s session is below: watch it act on your answer, and type here to follow up (i or a).`);
+  const intro = (agent) => h('div', { class: 'go' }, `You ${c.did} (Q${c.qid}). ${agent}'s session is below: watch it act on your answer, and type here to follow up (i or a). - goes back to the list.`);
   if (!s) {
-    return { key: `convo:Q${c.qid}`, title: `Q${c.qid} answered`, tag: c.task, convo: c, body: () => [intro('The asker'), h('div', { class: 'dim' }, `${c.participant} is not a session of ${c.task} any more.`)], act: () => say('no session to type into', 'dim') };
+    return { key: `convo:Q${c.qid}`, kind: 'item', title: `Q${c.qid} answered`, tag: c.task, convo: c, body: () => [intro('The asker'), h('div', { class: 'dim' }, `${c.participant} is not a session of ${c.task} any more.`)], act: () => say('no session to type into', 'dim') };
   }
   const p = sessionPane(t, s, 'the release button that appears here, or :release');
   return {
-    ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c, wide: true,
-    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you leave the attention view or the task moves to another stage.')],
+    ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c,
+    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you close it with - (Esc first if you are typing), leave the attention view, or the task moves to another stage.')],
     act: () => {
       const input = document.querySelector('.pane.focus input[data-say]');
       if (input) input.focus();
@@ -1276,9 +1481,74 @@ function convoPane(c) {
   };
 }
 
+// ---------------------------------------------------------------- folds and layout
+
+/** After a change of panes, keeps focus on the pane with this key when it is still shown. */
+function focusKey(k) {
+  const i = panesNow().findIndex((p) => p.key === k);
+  if (i >= 0) S.focus = i;
+}
+
+/** Shows quiet workstreams as their own panes. */
+function unfold(ids) {
+  const add = ids.filter((id) => !P.open.includes(id));
+  if (!add.length) return say(ids.length === 1 ? `${ids[0]} is not folded` : 'nothing is folded', 'dim');
+  P.open.push(...add);
+  savePrefs();
+  focusKey(`stream:${add[0]}`);
+  say(`${add.join(', ')} shown as ${add.length === 1 ? 'a pane' : 'panes'}; zc folds ${add.length === 1 ? 'it' : 'one'} again`);
+}
+
+/** Folds quiet workstreams into the pane at the end. Only a quiet one folds. */
+function fold(ids) {
+  const quiet = ids.filter((id) => { const st = stream(id); return st && st.quiet; });
+  const busy = ids.filter((id) => !quiet.includes(id));
+  P.open = P.open.filter((id) => !quiet.includes(id));
+  savePrefs();
+  if (quiet.length) focusKey('fold:quiet');
+  if (busy.length === 1 && !quiet.length) return say(`${busy[0]} has an open task or an item that needs you, so it stays open`, 'dim');
+  say(quiet.length ? `folded ${quiet.join(', ')}; zo shows ${quiet.length === 1 ? 'it' : 'them'} again` : 'no quiet workstream to fold', quiet.length ? '' : 'dim');
+}
+
+/** zo, zc, za, zR, zM, :fold, and :unfold. what: open, close, or toggle; all: every quiet workstream; name: one. */
+function foldCmd(what, all, name) {
+  if (!B) return;
+  if (S.mode !== 'streams' || S.level !== 0) return say('folds are in the list of workstreams: :ws shows it', 'dim');
+  const quiet = B.streams.filter((s) => s.quiet).map((s) => s.id);
+  if (all) return what === 'open' ? unfold(quiet) : fold(quiet);
+  if (name) {
+    if (!stream(name)) return say(`E94: no workstream named "${name}"`, 'bad');
+    return what === 'open' || (what === 'toggle' && folded(stream(name))) ? unfold([name]) : fold([name]);
+  }
+  const p = focusedPane();
+  if (!p) return;
+  if (p.fold) return what === 'close' ? say('already folded: zo shows them', 'dim') : unfold(p.fold.map((s) => s.id));
+  if (p.stream) return what === 'open' ? say(`${p.stream.id} is not folded`, 'dim') : fold([p.stream.id]);
+}
+
+/** :layout [auto|columns|rows|grid]. */
+function layoutCmd(arg) {
+  if (!arg) return say(`layout ${P.rule}${P.equal ? ', equal sizes' : ''}: ${L ? L.label : 'no panes'}. :layout auto|columns|rows|grid changes it`);
+  if (!LAYOUT_RULES.includes(arg)) return say(`E475: :layout takes auto, columns, rows, or grid, not ${arg}`, 'bad');
+  P.rule = arg;
+  savePrefs();
+  say({
+    auto: 'layout auto: panes 60 to 120 characters wide and at least 16 lines tall, in as few rows as that allows',
+    columns: 'layout columns: every pane side by side across the full width',
+    rows: 'layout rows: every pane across the width, one above the other',
+    grid: 'layout grid: the panes in a square',
+  }[arg]);
+}
+
+function equalize() {
+  P.equal = !P.equal;
+  savePrefs();
+  say(P.equal ? 'equal sizes: every pane gets the same width. = again gives session mirrors and PR bodies their own width' : 'session mirrors and PR bodies get their own width again; = makes every pane the same size');
+}
+
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'e', 'edit', 'only', 'help', 'q', 'quit',
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'release', 'delivery', 'close'];
 
 function focusedPane() {
@@ -1326,6 +1596,8 @@ function names(head) {
   if (['ack', 'cap', 'verdict', 'close'].includes(head)) return B.tasks.map((t) => t.id);
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
+  if (head === 'layout') return LAYOUT_RULES;
+  if (head === 'fold' || head === 'unfold') return ['all', ...B.streams.filter((s) => s.quiet).map((s) => s.id)];
   return [];
 }
 
@@ -1375,6 +1647,12 @@ function runCommand(line) {
     }
     case 'only': case 'on':
       S.only = true; return;
+    case 'layout':
+      return layoutCmd(args[0]);
+    case 'fold': case 'foldclose':
+      return foldCmd('close', args[0] === 'all', args[0] && args[0] !== 'all' ? args[0] : null);
+    case 'unfold': case 'foldopen':
+      return foldCmd('open', args[0] === 'all', args[0] && args[0] !== 'all' ? args[0] : null);
     case 'help': case 'h':
       $('help').hidden = false; return;
     case 'q': case 'quit': case 'qa':
@@ -1476,20 +1754,35 @@ function cmdKey(e) {
 
 // ---------------------------------------------------------------- keys
 
+const FOLD_KEYS = { o: ['open', false], c: ['close', false], a: ['toggle', false], R: ['open', true], M: ['close', true] };
+
 function key(k) {
   if (DLG) return;
   const ps = panesNow();
+  if (S.pending === 'z') {
+    S.pending = null;
+    const f = FOLD_KEYS[k];
+    if (f) foldCmd(f[0], f[1], null);
+    else if (k !== 'Escape') say(`z${k} is not a console key: zo zc za zR zM fold workstreams`, 'bad');
+    else say('');
+    render();
+    return;
+  }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
   if (k === 'Escape') { $('help').hidden = true; say(''); }
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
+  else if (k === 'j' || k === 'ArrowDown') moveRow(1);
+  else if (k === 'k' || k === 'ArrowUp') moveRow(-1);
+  else if (k === '=') equalize();
+  else if (k === 'z') { S.pending = 'z'; say('z: zo opens a fold, zc closes it, za toggles it, zR opens all, zM closes all', 'dim'); }
   else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);
   else if (k === 'Enter') {
     const f = ps[S.focus];
     if (f && f.enter) { f.enter(); S.only = false; say(''); }
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
   } else if (k === '-' || k === 'Backspace') {
-    if (S.mode === 'attention') say('attention has one level');
+    if (S.mode === 'attention') attentionOut();
     else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
   } else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {
@@ -1523,7 +1816,8 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key) || /^[hloai1-9]$/.test(e.key)) e.preventDefault();
+  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoai1-9]$/.test(e.key)) e.preventDefault();
+  if (S.pending && e.key === 'Shift') return;
   key(e.key);
 });
 
@@ -1610,6 +1904,11 @@ function pollScreens() {
       .then((j) => {
         screens[id] = j.ok ? j.text : `(no mirror: ${j.error})`;
         showScreen(id);
+        // A terminal resized since: its pane's width follows.
+        if (j.ok && j.cols && j.cols !== screenCols[id]) {
+          screenCols[id] = j.cols;
+          relayout();
+        }
       })
       .catch(() => {});
   }
@@ -1617,17 +1916,69 @@ function pollScreens() {
 setInterval(pollScreens, 1500);
 document.addEventListener('visibilitychange', pollScreens);
 
+// ---------------------------------------------------------------- the connection
+// The console keeps its URL across restarts, so the event stream reconnects by
+// itself. While it can't, or the console refuses this page's token, a banner
+// across the top says so and the board is dimmed: what it shows may be old.
+
+let ES = null;
+const lost = () => S.conn === 'reconnecting' || S.conn === 'refused';
+
+function renderBanner() {
+  const el = $('banner');
+  el.hidden = !lost();
+  $('app').className = lost() ? 'app lost' : 'app';
+  if (!lost()) { el.replaceChildren(); return; }
+  el.replaceChildren(
+    h('b', null, 'This page lost its connection; what you see may be out of date. '),
+    h('span', null, S.conn === 'refused'
+      ? 'Callboard refused its token: the console was started with --new-token since. Open the URL callboard console printed.'
+      : 'It reconnects by itself once callboard console is running again. If it does not, open the URL callboard console printed.'));
+}
+
+function setConn(c) {
+  if (S.conn === c) return;
+  const was = lost();
+  S.conn = c;
+  renderBanner();
+  renderStatus();
+  // The banner takes room from the panes.
+  if (was !== lost()) relayout();
+}
+
 function connect() {
+  if (ES) ES.close();
   const es = new EventSource(`/events?token=${encodeURIComponent(TOKEN)}`);
-  es.addEventListener('open', () => { S.conn = 'live'; renderStatus(); });
-  es.addEventListener('error', () => { S.conn = 'reconnecting'; renderStatus(); });
+  ES = es;
+  es.addEventListener('open', () => setConn('live'));
+  es.addEventListener('error', () => {
+    // CLOSED: the server answered, but not with the stream, so the browser stops trying. Find out why.
+    if (es.readyState === 2) checkToken(es);
+    else setConn('reconnecting');
+  });
   es.addEventListener('board', (e) => applyBoard(JSON.parse(e.data)));
+}
+
+/** After a refused stream: a 403 is a token this console does not take. Either way, try again later. */
+async function checkToken(es) {
+  let status = 0;
+  try {
+    status = (await fetch('/api/board', { headers: { 'X-Callboard-Token': TOKEN } })).status;
+  } catch {
+    status = 0;
+  }
+  if (ES !== es) return;
+  setConn(status === 403 ? 'refused' : 'reconnecting');
+  setTimeout(() => { if (ES === es) connect(); }, status === 403 ? 10000 : 2000);
 }
 
 function applyBoard(board) {
   const first = !B;
   B = board;
-  S.conn = 'live';
+  setConn('live');
+  // A quiet workstream you opened folds again once it is busy and then quiet again.
+  const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
+  if (open.length !== P.open.length) { P.open = open; savePrefs(); }
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;

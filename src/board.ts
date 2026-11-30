@@ -36,6 +36,14 @@ export interface StreamView {
   scope: string[];
   /** Open task IDs, oldest first. */
   tasks: string[];
+  /** How many of its tasks are closed. */
+  closed: number;
+  /** Its last activity: the latest time it or one of its tasks was created, or a task closed. */
+  last: string;
+  /** last, as status prints an age: "3h ago". */
+  lastAgo: string;
+  /** No open task and no attention item: the workstreams view folds it. */
+  quiet: boolean;
 }
 
 /**
@@ -662,10 +670,17 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     at: new Date().toISOString(),
     client: o.client ?? null,
     idleAfter: idleAfterMinutes(c.db),
-    streams: inis.map((i) => ({
-      id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
-      tasks: openTasks.filter((t) => t.initiative_id === i.id).map((t) => t.id),
-    })),
+    streams: inis.map((i) => {
+      const all = q.tasksOf(c.db, i.id);
+      const open = all.filter((t) => !t.closed_at).map((t) => t.id);
+      const ids = new Set(all.map((t) => t.id));
+      const last = [i.created_at, ...all.flatMap((t) => [t.created_at, t.closed_at ?? ''])].reduce((a, b) => (b > a ? b : a), '');
+      return {
+        id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
+        tasks: open, closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
+        quiet: !open.length && !items.some((x) => ids.has(x.task)),
+      };
+    }),
     tasks,
     attention: items,
     repos,
