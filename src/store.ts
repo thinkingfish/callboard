@@ -83,6 +83,7 @@ export interface ParticipantRow {
   typed_at: string | null;
   typed_hook: string | null;
   released_at: string | null;
+  hold_since: string | null;
   worktree_created: number | null;
 }
 
@@ -178,6 +179,7 @@ export interface SubmissionRow {
   by_participant: string | null;
   created_at: string;
   warning: string | null;
+  rebase_of: string | null;
 }
 
 export interface ReportRow {
@@ -190,6 +192,45 @@ export interface ReportRow {
   acked_via: string | null;
   superseded_at: string | null;
   outcome: ReportOutcome;
+}
+
+export interface PrRow {
+  task_id: string;
+  url: string;
+  repo: string;
+  number: number;
+  recorded_at: string;
+  recorded_by: string | null;
+  state: string | null;
+  state_at: string | null;
+  merged_at: string | null;
+  merge_commit: string | null;
+  head_oid: string | null;
+  mergeable: string | null;
+  checks: string | null;
+  failing_json: string | null;
+  review_decision: string | null;
+  review_at: string | null;
+  seen_at: string | null;
+  fingerprint: string | null;
+  pushed_oid: string | null;
+  polled_at: string | null;
+  due_at: string | null;
+  failures: number;
+  error: string | null;
+  error_at: string | null;
+}
+
+export interface PrivateCheckRow {
+  task_id: string;
+  commit_sha: string;
+  names_key: string;
+  remote: string | null;
+  visibility: string;
+  why: string | null;
+  hits_json: string;
+  checked_at: string;
+  dismissed_at: string | null;
 }
 
 export interface PredictionRow {
@@ -242,6 +283,7 @@ export const q = {
   currentReport: (db: DB, taskId: string) =>
     one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? AND superseded_at IS NULL ORDER BY id DESC LIMIT 1', taskId),
   report: (db: DB, id: number) => one<ReportRow>(db, 'SELECT * FROM reports WHERE id = ?', id),
+  pr: (db: DB, taskId: string) => one<PrRow>(db, 'SELECT * FROM prs WHERE task_id = ?', taskId),
   lastPrediction: (db: DB, taskId: string) =>
     one<PredictionRow>(db, 'SELECT * FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
 };

@@ -13,13 +13,15 @@ import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, taskSnapshot, typedHold } from './engine.ts';
 import { type InitiativeRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionItem, ago, attention, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
+import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
 import { bridgeVersion, OBSERVER } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
+import { prSummary } from './prwatch.ts';
+import { delegatedLabel, isYours, notesOf } from './delegate.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -82,7 +84,7 @@ export interface SessionView {
 }
 
 export interface ThreadRow {
-  /** S<n> submission, H<n> handoff, r<n> round, Q<n> question, R<n> report. */
+  /** S<n> submission, H<n> handoff, r<n> round, Q<n> question, R<n> report, a delegate's note or action. */
   label: string;
   text: string;
   tone: Tone;
@@ -107,6 +109,8 @@ export interface TaskView {
   next: string;
   /** For a queued or planned task, how it starts, as status prints after "Start"; null once it has started. */
   start: string | null;
+  /** Each delegate covering the task with its latest status, and the latest delegated action, as status prints them. */
+  delegates: string[];
   /** Who moves next: author, reviewer, worker, you, converged, finished, no-go, or nobody. */
   who: string;
   state: TaskState;
@@ -116,6 +120,8 @@ export interface TaskView {
   docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
+  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; null without one. */
+  pr: { summary: string; url: string } | null;
   error: string | null;
 }
 
@@ -144,6 +150,8 @@ export interface AttentionView extends AttentionItem {
   idle: boolean;
   act: ConsoleAct;
   question: QuestionView | null;
+  /** "delegated to claude-lead", or with how long it has gone quiet; null when no delegation covers it. */
+  delegatedLabel: string | null;
 }
 
 export interface WorktreeView {
@@ -236,7 +244,8 @@ export interface Board {
   tasks: TaskView[];
   attention: AttentionView[];
   repos: RepoView[];
-  counts: { decisions: number; attention: number; idle: number; typed: number; live: number };
+  /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
+  counts: { decisions: number; attention: number; delegated: number; idle: number; typed: number; live: number };
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
 }
@@ -324,6 +333,10 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const tone: Tone = r.superseded_at ? 'dim' : nogo ? 'bad' : 'go';
     rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, body: clip(r.text) });
   }
+  for (const n of notesOf(c.db, t.id)) rows.push({ label: 'note', text: `${n.agent}: ${n.text}`, tone: 'dim', at: n.at });
+  for (const e of all<{ at: string; detail: string }>(c.db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'delegated' ORDER BY id", t.id)) {
+    rows.push({ label: 'delegate', text: e.detail, tone: 'dim', at: e.at });
+  }
   // Stable: rows with no time keep their place after the ones before them.
   return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.at ?? '').localeCompare(b.r.at ?? '') || a.i - b.i).map((x) => x.r);
 }
@@ -333,10 +346,15 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[])
   const end = ended(p);
   if (end) return end;
   // [ready] is the attention view's to show; the task itself stays dimmed until it starts.
-  if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && !news(i.kind) && i.kind !== 'ready')) return 'you';
+  if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && isYours(i) && !news(i.kind) && i.kind !== 'ready')) return 'you';
   if (isNotStarted(p)) return p.next;
   if (items.some((i) => i.idle)) return 'idle';
   return 'live';
+}
+
+function prOf(c: Ctx, taskId: string): TaskView['pr'] {
+  const pr = q.pr(c.db, taskId);
+  return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
 }
 
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client?: string): TaskView {
@@ -345,8 +363,9 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const pending = openHandoffs(c.db, t.id);
   const base = {
     id: t.id, initiative: t.initiative_id, title: t.title || t.branch, repo: t.repo, repoKey, branch: t.branch, base: t.base,
-    template: templateOf(t, parts), derivedFrom: t.derived_from,
+    template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
+    pr: prOf(c, t.id),
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {
@@ -398,6 +417,7 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
     case 'no-go':
       return { command: `ack ${i.task}`, run: null };
     case 'close-left':
+    case 'merged':
       return { command: `close ${i.task}`, run: null };
     case 'waiting: memory':
       // waiting:<task>.<role>:<since>
@@ -427,7 +447,9 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
 }
 
 function attentionViews(c: Ctx, client: string | undefined): AttentionView[] {
-  const view = (i: AttentionItem, idle: boolean): AttentionView => ({ ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i) });
+  const view = (i: AttentionItem, idle: boolean): AttentionView => ({
+    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), delegatedLabel: i.delegated ? delegatedLabel(i.delegated) : null,
+  });
   return [...attention(c, client).map((i) => view(i, false)), ...idleTurns(c, client).map((i) => view(i, true))];
 }
 
@@ -664,7 +686,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     repos,
     counts: {
       decisions: items.filter((i) => i.kind === 'decision').length,
-      attention: items.filter((i) => !i.idle).length,
+      attention: items.filter((i) => !i.idle && isYours(i)).length,
+      delegated: items.filter((i) => !isYours(i)).length,
       idle: items.filter((i) => i.idle).length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,

@@ -15,6 +15,10 @@ import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
+import { blockingCheck, hitsOf } from './privacy.ts';
+import { placesSummary, redact } from './core/privacy.ts';
+import { prSummary } from './prwatch.ts';
+import { type Delegated, delegatedLabel, delegatesOf, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes } from './delegate.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -121,6 +125,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
+        const last = lastDelegatedAction(c.db, t.id);
+        if (last) out.push(`    Last    ${last.detail}, ${ago(last.at)}`);
         for (const part of q.participantsOf(c.db, t.id)) {
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
           out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
@@ -144,6 +150,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
+      const pr = q.pr(c.db, t.id);
+      if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
       if (snap.parts.length === 0) {
         if (!waits) out.push('    (no participants assigned)');
       } else {
@@ -157,10 +165,28 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
+      for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
     out.push('');
   }
   return out.join('\n');
+}
+
+/**
+ * What status says about a task's delegates: each agent holding a
+ * delegation that covers it and that has posted a status, with the latest
+ * one, and the latest action a delegate took on the task.
+ */
+export function delegateLines(db: DB, taskId: string): string[] {
+  const out: string[] = [];
+  // Only a delegate that has posted a status: a delegation over a whole initiative would otherwise add a line to every task.
+  for (const d of delegatesOf(db, taskId)) {
+    const n = latestNote(db, taskId, d.agent);
+    if (n) out.push(`Delegate ${d.agent} (${d.kinds.join(', ')}): "${n.text}", ${ago(n.at)}`);
+  }
+  const last = lastDelegatedAction(db, taskId);
+  if (last) out.push(`Last    ${last.detail}, ${ago(last.at)}`);
+  return out;
 }
 
 export interface AttentionItem {
@@ -174,6 +200,10 @@ export interface AttentionItem {
   brief?: string;
   action: string;
   at: string | null;
+  /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
+  secret?: string;
+  /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
+  delegated?: Delegated;
 }
 
 /** When the developer acknowledged relaying the prompt for this trigger, if ever. */
@@ -330,6 +360,61 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
   };
 }
 
+/**
+ * The task's PR and private names, for the developer: a merged PR to close,
+ * a PR closed without merging, review activity from a human, a gh that
+ * fails, and a private name that holds back the push. The names appear only
+ * in the unscoped view, in the item's secret.
+ */
+function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const base = { initiative: t.ini_name, task: t.id };
+  const check = blockingCheck(c.db, t.id);
+  if (check) {
+    const hits = hitsOf(check);
+    const names = [...new Set(hits.map((h) => h.name))];
+    const where = check.visibility === 'public' ? `${check.remote} is public` : `Callboard cannot tell whether ${check.remote ?? 'its origin'} is public (${check.why})`;
+    items.push({
+      ...base, key: `private-name:${t.id}:${check.commit_sha}`, kind: 'private-name', at: check.checked_at,
+      // The places are redacted already; the branch and remote may hold the name too.
+      text: redact(`Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`, names),
+      action: `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
+      ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
+    });
+  }
+  const pr = q.pr(c.db, t.id);
+  if (!pr) return items;
+  const seen = pr.seen_at ?? '';
+  if (pr.state === 'MERGED') {
+    items.push({
+      ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.`,
+      action: `callboard close ${t.id}: it ends the sessions and removes the worktrees`,
+    });
+  } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
+    items.push({
+      ...base, key: `pr-closed:${t.id}:${pr.number}:${pr.state_at}`, kind: 'pr-closed', at: pr.state_at,
+      text: `PR #${pr.number} (${pr.url}) was closed without merging. Its author has not been told.`,
+      action: `decide: reopen it on GitHub, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
+    });
+  } else if (pr.state === 'OPEN' && pr.review_at && pr.review_at > seen) {
+    const what = pr.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented';
+    items.push({
+      ...base, key: `pr-review:${t.id}:${pr.review_at}`, kind: 'pr-review', at: pr.review_at,
+      text: `PR #${pr.number}: ${what} (${pr.url}). The comments are not forwarded to the author.`,
+      action: `read them on GitHub and decide what the author does; then callboard pr seen ${t.id}`,
+    });
+  }
+  if (pr.error) {
+    items.push({
+      ...base, key: `pr-watch:${t.id}:${pr.error_at}`, kind: 'pr-watch', at: pr.error_at,
+      text: `Callboard cannot read PR #${pr.number} (${pr.url}): ${pr.error}. It keeps trying, less often (next after ${clock(pr.due_at ?? '')}).`,
+      action: `check that gh works and is logged in: gh pr view ${pr.url}`,
+    });
+  }
+  return items;
+}
+
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
@@ -369,6 +454,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         action: `check that this is the commit to review; the item clears when ${t.id}'s author submits again`,
       });
     }
+    items.push(...prItems(c, t, !client && !process.env['CALLBOARD_PARTICIPANT']));
     for (const part of q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
       const role = labelOf(c.db, t, part.role);
@@ -479,8 +565,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
-  // Two or more such tasks: one command acknowledges them all.
-  const ended = items.filter((i) => news(i.kind));
+  markDelegated(c.db, items);
+  // Two or more such tasks of the developer's: one command acknowledges them all.
+  const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
@@ -586,10 +673,21 @@ export function idleTurns(c: Ctx, client?: string): AttentionItem[] {
 }
 
 export function attentionText(c: Ctx, client?: string): string {
-  const items = attention(c, client);
+  const listed = attention(c, client);
+  const items = listed.filter(isYours);
+  const delegated = listed.filter((i) => !isYours(i));
   const idle = idleTurns(c, client);
-  const fmt = (i: AttentionItem, label: string) => `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}\n   ${i.text}\n   → ${i.action}`;
+  const fmt = (i: AttentionItem, label: string) => {
+    const d = i.delegated;
+    const tag = d ? ` · ${delegatedLabel(d)}` : '';
+    const status = d ? (d.note ? `\n   ${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `\n   ${d.agent} has posted no status yet`) : '';
+    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+  };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
+  if (delegated.length) {
+    out.push(`\nDelegated (${plural(delegated.length, 'item')}, not counted as yours; each comes back to you after ${staleAfterMinutes(c.db)} min with no status update):`);
+    out.push(delegated.map((i) => fmt(i, '-')).join('\n'));
+  }
   if (idle.length) {
     out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
     out.push(idle.map((i) => fmt(i, '-')).join('\n'));

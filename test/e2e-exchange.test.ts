@@ -15,7 +15,8 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   e.cb('start', task);
 
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
-  const hs = rows<H>(e, 'SELECT * FROM handoffs ORDER BY id');
+  // The exchange's own handoffs; what the author is told after convergence is e2e-followup's.
+  const hs = rows<H>(e, "SELECT * FROM handoffs WHERE kind IN ('first-review', 'findings', 're-review', 'catch-up') ORDER BY id");
   assert.deepEqual(hs.map((h) => h.kind), ['first-review', 'findings', 're-review']);
   assert.ok(hs.every((h) => h.status === 'sent' && h.acted_at), 'every handoff acted on');
 
@@ -28,12 +29,12 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   const launches = rows<{ n: number }>(e, "SELECT COUNT(*) AS n FROM launches WHERE participant_id = ?", `${task}.reviewer`);
   assert.equal(launches[0]!.n, 1, 'one reviewer session throughout');
 
-  // Demo 5: converged; nothing further is sent and the initiative stays visible.
+  // Demo 5: converged; only the author's next step (the PR body) is sent, once, and the initiative stays visible.
   for (let i = 0; i < 3; i++) {
     e.cb('tick');
     sleep(300);
   }
-  assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 3);
+  assert.deepEqual(rows<{ kind: string }>(e, 'SELECT kind FROM handoffs WHERE id > ? ORDER BY id', hs[2]!.id).map((h) => h.kind), ['pr-body']);
   const status = e.cb('status');
   assert.match(status, /demo\.1 {2}Task of demo {2}\(repo, branch feat\/demo, template fakepair, bridge v3\)/);
   assert.match(status, /review converged at round 3/);

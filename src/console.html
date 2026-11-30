@@ -241,6 +241,8 @@ const S = {
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
   /** The first key of a two-key command (z), while the second is awaited. */
   pending: null,
+  // The Delegated group in attention: collapsed until opened.
+  delegatedOpen: false,
 };
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
@@ -696,8 +698,10 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
+      t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
+      (t.delegates || []).map((l) => row('delegate', l.replace(/^(Delegate|Last)\s+/, l.startsWith('Last') ? 'last: ' : ''), 'dim')),
       t.sessions.length ? t.sessions.map((s) => row(s.label || s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
@@ -808,6 +812,37 @@ function foldPane(quiet) {
   };
 }
 
+// Attention lists the developer's items, then one Delegated group, collapsed
+// until opened, with the delegated items after it when open. A delegated item
+// that has gone quiet is the developer's again and is listed with theirs.
+const yours = (i) => !i.delegated || i.delegated.stale;
+function attEntries() {
+  if (!B) return [];
+  const out = B.attention.filter(yours).map((i) => ({ item: i }));
+  const held = B.attention.filter((i) => !yours(i));
+  if (held.length) {
+    out.push({ group: held });
+    if (S.delegatedOpen) out.push(...held.map((i) => ({ item: i })));
+  }
+  return out;
+}
+
+function delegateRow(i) {
+  const d = i.delegated;
+  if (!d) return '';
+  return row('delegate', [i.delegatedLabel, h('div', { class: d.note ? '' : 'dim' }, d.note ? `${d.agent}: ${d.note}` : `${d.agent} has posted no status yet`)], d.stale ? 'hold' : 'dim');
+}
+
+function delegatedPane(held) {
+  const toggle = () => { S.delegatedOpen = !S.delegatedOpen; };
+  return {
+    key: 'att:delegated', kind: 'item', title: `Delegated (${held.length})`, tag: S.delegatedOpen ? 'open · ⏎ to collapse' : 'collapsed · ⏎ to open',
+    body: () => held.map((i) => row(`[${i.kind}] ${i.task}`, [h('span', { class: 'dim' }, i.delegatedLabel), h('div', { class: i.delegated.note ? '' : 'dim' }, i.delegated.note || 'no status yet')])),
+    enter: toggle,
+    act: toggle,
+  };
+}
+
 function attentionPane(i) {
   const qn = i.question;
   const doc = qn && qn.kind === 'pr-body' ? qn.doc : null;
@@ -826,11 +861,12 @@ function attentionPane(i) {
     tail(),
   ];
   return {
-    key: `att:${i.key}`, kind: 'item', title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}`, item: i,
+    key: `att:${i.key}`, kind: 'item', title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i,
     // A PR body to read takes more room than a one-line item.
     minCol: doc ? 100 : undefined,
-    tone: i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
+    tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => doc ? docBody() : [
+      delegateRow(i),
       h('div', { class: 'v' }, i.text),
       sep(),
       qn ? row('act', 'a → answer it', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
@@ -873,10 +909,12 @@ function repoPane(r) {
 function panesNow() {
   if (!B) return [];
   if (S.mode === 'attention') {
-    // A question you answered here shows the asker's session in its place, and keeps that place once the item is gone.
-    const ps = B.attention.map((i) => {
-      const c = convos.find((x) => x.key === i.key);
-      return c ? convoPane(c) : attentionPane(i);
+    // Yours first, then the Delegated group (and its items when open). A question you answered here shows
+    // the asker's session in its place, and keeps that place once the item is gone.
+    const ps = attEntries().map((e) => {
+      if (!e.item) return delegatedPane(e.group);
+      const c = convos.find((x) => x.key === e.item.key);
+      return c ? convoPane(c) : attentionPane(e.item);
     });
     for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, convoPane(c));
     return ps;
@@ -1128,6 +1166,7 @@ function renderStatus() {
   if (c) {
     if (c.decisions) bits.push(h('span', { class: 'hold' }, `◆ ${c.decisions} decision${c.decisions === 1 ? '' : 's'}`));
     bits.push(h('span', { class: c.attention ? 'hold' : 'dim' }, `${c.attention} need${c.attention === 1 ? 's' : ''} you`));
+    if (c.delegated) bits.push(h('span', { class: 'dim' }, `${c.delegated} delegated`));
     if (c.idle) bits.push(h('span', { class: 'hold' }, `${c.idle} idle`));
     if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} waiting for you to release`));
     bits.push(h('span', { class: 'dim' }, `● ${c.live} live`));
@@ -1594,7 +1633,7 @@ function runCommand(line) {
   switch (cmd) {
     case 'attention': case 'att':
       S.mode = 'attention'; S.focus = 0; S.only = false;
-      return say(`${B ? B.counts.attention : 0} item(s) need you, ${B ? B.counts.idle : 0} idle turn(s)`);
+      return say(`${B ? B.counts.attention : 0} item(s) need you, ${B ? B.counts.idle : 0} idle turn(s)${B && B.counts.delegated ? `, ${B.counts.delegated} delegated` : ''}`);
     case 'streams': case 'ws':
       S.mode = 'streams'; S.level = 0; S.focus = 0; S.only = false; return;
     case 'repos': case 'r':

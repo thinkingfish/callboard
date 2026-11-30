@@ -165,6 +165,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <a href="#delivery">Shadow and delivery</a>
     <a href="#accounts">Accounts</a>
     <a href="#lanes">Agent lanes</a>
+    <a href="#delegation">Delegation</a>
     <a href="#restarts">Restarts</a>
     <a href="#sessions">Sessions and tasks</a>
     <a href="#console">Web console</a>
@@ -439,6 +440,14 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li><code>callboard config set notify-command '&lt;command&gt;'</code> runs the command once for each new attention item, with a one-line summary as its last argument and in <code>CALLBOARD_NOTIFY_TEXT</code>, and the kind in <code>CALLBOARD_NOTIFY_KIND</code>. Items already listed when you set it are recorded as notified, not pushed. Pushed items are remembered across restarts.</li>
       <li>The command runs detached in its own process group. After <code>notify-timeout</code> seconds (default 30), that group is killed, including anything the command left running. A failure is logged as an event and never stops a pass. A <code>[decision]</code> summary leaves out the question's words.</li>
     </ul>
+    <h3>After convergence, to an open PR</h3>
+    <p>When a review converges, Callboard tells the author the next step through the usual handoff path, once per converged round and with no typed hold. In order: a name you marked private (<code>privacy.names</code>) in a public repository holds the push, and the author rewrites those commits; with a PR open, the author pushes the reviewed commits; an open journal entry is closed first, in a docs-only commit reviewed as a catch-up; otherwise the author drafts the PR body, checks it with <code>callboard private-check</code>, and asks you to approve it with <code>callboard ask --kind pr-body --file</code>, which you answer in the console's dialog. Your answer comes back with the steps to push, open the PR with the copy you approved, record it with <code>callboard pr --task T --url</code>, and name it in the journal. You answer one question.</p>
+    <ul>
+      <li><b>The PR watcher</b> polls each task PR with <code>gh pr view</code>, read-only, at most every two minutes and right after the task's own push. A failing <code>gh</code> is shown once as <code>[pr-watch]</code> and backs off.</li>
+      <li><b>Merged:</b> the author is told to stop, and <code>[merged]</code> asks you to <code>callboard close</code> the task. Another open task PR that now conflicts gets a rebase prompt; its review gives the old head for <code>git range-diff</code>.</li>
+      <li><b>Failing checks</b> on the reviewed head go to the author once per head, with <code>gh run view --log-failed</code>. <b>Closed</b> without merging (<code>[pr-closed]</code>) and <b>review activity</b> by a person (<code>[pr-review]</code>) go to you only; <code>callboard pr seen</code> clears them.</li>
+      <li>Private names appear only in your unscoped views; prompts, events, pushes, and scoped views name the places, never the names.</li>
+    </ul>
     <h3>Closing a task</h3>
     <p><code>callboard close &lt;task&gt;</code> is the step that ends a converged or finished task. <code>--abandon --reason "&lt;text&gt;"</code> does the same for one that is neither. Callboard records the outcome (converged, finished, no-go, or abandoned), the reason, and the time, acknowledges the convergence or report, and then shuts down what it started:</p>
     <ul>
@@ -482,7 +491,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <tbody>
         <tr><td>Read</td><td><code>status</code>, <code>attention</code>, <code>shadow list|report</code>, <code>derive list</code>, <code>pref show</code>, <code>template list</code>, <code>resources</code>, <code>help</code></td><td>Runs as <code>--client &lt;its client&gt;</code> (<code>resources</code> scopes itself the same way). Another client is refused, whether it exists or not.</td></tr>
         <tr><td>Signal</td><td><code>submit</code>, <code>ask</code>, <code>done</code>, <code>derive</code>, <code>hook</code></td><td>Must name its own task (a hook, its own launch). The CLI checks this, and ingest checks it again.</td></tr>
-        <tr><td>Developer</td><td>everything else, including <code>console</code>, <code>delivery</code>, <code>close</code>, <code>cleanup</code>, and <code>pref set</code></td><td>Refused: "this is the developer's action; raise it with callboard ask --task &lt;task&gt; instead".</td></tr>
+        <tr><td>Developer</td><td>everything else, including <code>console</code>, <code>delivery</code>, <code>close</code>, <code>cleanup</code>, and <code>pref set</code></td><td>Refused: "this is the developer's action; raise it with callboard ask --task &lt;task&gt; instead", unless you delegated it to the session's agent name, within its own client.</td></tr>
       </tbody>
     </table>
   </div>
@@ -490,6 +499,28 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li><b>Scoped by default.</b> A new read runs with its session's client unless its entry says it prints no client's data. A command with no lane never runs from a session, and a test fails until it has one.</li>
     <li><b>Refusals are logged.</b> Each refusal becomes a <code>lane-refused</code> event. A second refusal from one session puts an item in attention under that session's task.</li>
     <li><b>Not isolation.</b> Every session runs as the same Unix user, so an agent that unsets the variables or reads the database or another client's files directly gets past the check. A proposal in <code>docs/design-m1.md</code> runs each client's sessions in a bubblewrap mount namespace that binds only that client's repositories and profiles, read-only tools, and a shared layer of open-source tools the developer lists.</li>
+  </ul>
+</section>
+
+<section id="delegation" class="col">
+  <h2>Delegation</h2>
+  <p>You can let a named agent, such as your lead agent <code>claude-lead</code>, take some of your actions for one client, initiative, or repository: <code>callboard delegate add claude-lead --what converged,ready,own-holds,cleanup --initiative callboard</code>. The kinds are a fixed list:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Kind</th><th>The delegate may</th></tr></thead>
+      <tbody>
+        <tr><td><code>converged</code></td><td>follow up a converged pair task: nudge the journal, draft the PR body, open the PR once you approve its body, merge under your merge policy, then <code>ack</code> and <code>close</code> it</td></tr>
+        <tr><td><code>ready</code></td><td><code>plan</code> and <code>start</code> a <code>[ready]</code> task, never past the memory gate</td></tr>
+        <tr><td><code>own-holds</code></td><td><code>release</code> a typed hold it caused, announced first with <code>callboard typing</code></td></tr>
+        <tr><td><code>cleanup</code></td><td><code>close</code> an ended task whose sessions sit idle, and remove a Callboard session's temp files</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><b>Yours, always.</b> Delivery on or off, client and profile settings, preferences, answers to a task's question, verdicts, a docs task's readers and your read of it, whether a private name may be published, your read of review on a PR, delegations themselves, and another client's work. A converged docs task stays yours until you record whether it helped its readers.</li>
+    <li><b>Attention.</b> An item a delegation covers moves to a Delegated section, labeled <code>delegated to claude-lead</code> with the delegate's latest status (<code>callboard note &lt;task&gt; "&lt;text&gt;" --as claude-lead</code>), and is not counted among yours. After 30 minutes with no update it comes back to you, labeled with how long it has gone quiet. The console shows the group collapsed, with its count.</li>
+    <li><b>Asking you.</b> The author asks you to approve its PR body with <code>callboard ask</code>; that question is yours, and counts.</li>
+    <li><b>Who acted.</b> The delegate acts with <code>--as claude-lead</code>, or under its own agent name from a session Callboard launched. Each action is logged as "by claude-lead under delegation", and <code>status</code>, the console, and <code>callboard log</code> show it. A name can be claimed by any process running as you, so this records accountability; it does not prove identity.</li>
   </ul>
 </section>
 
@@ -743,7 +774,9 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>acknowledged convergences, solo workers' reports and their acknowledgement, and which attention items were already pushed;</li>
     <li>each closed task's outcome, reason, and time, and whether Callboard created each worktree;</li>
     <li>launches waiting for memory, where each session keeps its temp files, the watcher's last cleanup findings, and the time of the last pass;</li>
-    <li>for docs tasks: tracked repositories and their pins, readers, skill invocations, check results and your verdicts, what each convergence was checked against, and your read.</li>
+    <li>for docs tasks: tracked repositories and their pins, readers, skill invocations, check results and your verdicts, what each convergence was checked against, and your read;</li>
+    <li>each task's PR as last polled, and each private-name check by commit;</li>
+    <li>your delegations, each delegate's status lines, and its announcements that it is about to type into a session.</li>
   </ul>
   <p>It stores no prompt text from hooks and no environment values. <code>callboard status --client &lt;name&gt;</code> and <code>attention --client &lt;name&gt;</code> show one client's work without printing another's.</p>
 </section>
@@ -753,7 +786,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   <ul>
     <li>Enrolling sessions started elsewhere. <code>callboard assign</code> records them for shadow predictions only.</li>
     <li>A terminal board. <code>status</code>, <code>attention</code>, and the web console are the views; a tmux-pane fallback for the console comes later.</li>
-    <li>PR tracking, artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects.</li>
+    <li>Artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects. A task's own PR is watched, but its review threads are not yet rounds.</li>
     <li>Separating clients at the operating-system level. Agent lanes are a check inside Callboard; namespaced lanes are proposed for a follow-up task.</li>
     <li>A bridge field for the checked-out commit. Callboard infers the reviewed commit instead, as described under <a href="#turns">Whose turn</a>.</li>
   </ul>

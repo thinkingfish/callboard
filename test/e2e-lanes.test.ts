@@ -108,7 +108,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
     ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
-    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'],
+    ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -190,6 +190,7 @@ test('a session sends signals only for its own task, checked when it runs and ag
     ['ask', '--task', 'custwork.1', 'may I?'],
     ['done', '--task', 'custwork.1', '--note-file', join(e.dir, 'report.md')],
     ['derive', '--task', 'custwork.1', '--repo', e.repo, '--branch', 'x', '--note-file', join(e.dir, 'note.md')],
+    ['pr', '--task', 'custwork.1', '--url', 'https://github.com/acme/demo/pull/1'],
   ];
   for (const r of other) {
     const got = e.cbRaw(IOP, ...r);
@@ -199,6 +200,11 @@ test('a session sends signals only for its own task, checked when it runs and ag
   // Nothing was queued but the refusals.
   assert.deepEqual(spool().filter((n) => !n.includes('-refused-')), []);
   assert.equal(spool().length, other.length);
+  // private-check reads, read-only, and only for the session's own task.
+  const peek = e.cbRaw(IOP, 'private-check', '--task', 'custwork.1');
+  assert.equal(peek.status, 2, peek.out);
+  assert.match(peek.out, /private-check: a session checks only its own task, iopwork\.1; run it again with --task iopwork\.1/);
+  assert.match(e.cbRaw(IOP, 'private-check', '--task', 'iopwork.1').out, /No names are marked private for iopwork\.1; nothing to check\./);
   // Its own task goes through.
   assert.equal(e.cbRaw(IOP, 'ask', '--task', 'iopwork.1', 'Per request or per operation?').status, 0);
   // A session whose environment names another task than its participant's passes the CLI; ingest rejects it.
@@ -234,6 +240,8 @@ const DEVELOPER: string[][] = [
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
+  ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
+  ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

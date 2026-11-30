@@ -5,7 +5,7 @@ import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
@@ -19,7 +19,8 @@ import {
 } from './launch.ts';
 import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
-import { PREF_KEYS, layerLabel, renderPrefs } from './core/prefs.ts';
+import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
+import { privateCheck } from './privacy.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -33,12 +34,17 @@ import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTem
 import { diskUsage } from './resources.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
 import { parseTrack, skillOfTool } from './core/docs.ts';
+import {
+  DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
+  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, type DelegationKind,
+} from './delegate.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
 From a session Callboard launched, the views show only that session's client, signals
-must name its own task, and every other command is the developer's: ask for it with
+must name its own task, and every other command is the developer's, unless the developer
+delegated it to the session's agent name (see Delegation): ask for it with
 callboard ask --task <your task> "<what you need>".
 
 Setup
@@ -72,7 +78,9 @@ Setup
                                         docs: Codex writes, Claude edits (shown as the editor), with the
                                         writing and diagram skills and the text-only check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
+  config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
                                         as its last argument; '' turns it off
   config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
@@ -97,8 +105,13 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
-                                        REV is resolved in the current checkout (HEAD is your worktree's HEAD)
+  submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
+                                        REV is resolved in the current checkout (HEAD is your worktree's HEAD).
+                                        --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
+  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh
+  private-check --task T [--file PATH]...
+                                        look for names the developer marked private in your branch's diff,
+                                        commit messages, and name, and in each file; prints places, never names
   ask --task T "<question>" [--as NAME]
   ask --task T --kind pr-body --file F "<question>" [--as NAME]
                                         ask the developer to approve a PR body; Callboard keeps a copy
@@ -136,7 +149,30 @@ Decisions
   reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
+  pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
+  private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
+
+Delegation (the developer's; delegates act with --as <agent>)
+  delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH [--client C])
+                                        let an agent take some of your actions; attention lists the items
+                                        they answer under Delegated, not as yours. Kinds:
+                                        converged  ack and close a converged pair task, after its PR
+                                        ready      plan and start a [ready] task (never --force)
+                                        own-holds  release a typed hold it caused (callboard typing first)
+                                        cleanup    close an ended task's idle sessions; remove a Callboard
+                                                   session's temp files (cleanup temp)
+                                        Never delegated: delivery, client, pref set|unset, answer,
+                                        answered, verdict, delegate add|rm, and another client's work
+  delegate rm <agent> [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
+  delegate list [--client C]
+  <action> ... --as <agent>             take a delegated action; refused unless a delegation covers it,
+                                        and logged as by <agent> under delegation. A name is not proof
+                                        of identity: every session runs as the same Unix user
+  note <task> "<status>" --as <agent>   a delegate's status line, shown on its delegated items; an item
+                                        with none for delegate-stale minutes (default 30) is yours again
+  typing <participant> --as <agent>     a delegate is about to type into a session; the hold it causes
+                                        is the delegate's to release (own-holds)
 
 Preferences (the developer's settings; agents never set them)
   pref set [--client C | --initiative I | --repo PATH] <key> <value>
@@ -359,7 +395,8 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
     const size = diskUsage([path]).get(path) ?? null;
     rmSync(path, { recursive: true, force: true });
     drop(`temp:${path}`);
-    logEvent(c.db, 'cleanup', `${path} (${fmt(size)}) removed by the developer`);
+    logEvent(c.db, 'cleanup', `${path} (${fmt(size)}) removed ${byWhom(acting)}`);
+    if (acting) logDelegated(c.db, acting, `cleanup of ${path}`, null);
     say(`removed ${path} (${fmt(size)})`);
     return;
   }
@@ -637,12 +674,21 @@ export const LANES: Record<string, LaneEntry> = {
   shadow: { subs: { list: READ, report: READ }, other: DEV },
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
+  delegate: DEV,
+  note: DEV,
+  typing: DEV,
   tick: DEV,
   watch: DEV,
+  // pr --task T --url U records the author's own task's PR, like submit; pr seen is the developer's acknowledgement.
+  pr: { subs: { seen: DEV }, other: SIGNAL },
+  // Changes nothing and opens the database read-only, so a sandboxed author can run it; laneGate's
+  // scoped reads open the database to write, so it checks itself that --task is the session's own.
+  'private-check': { lane: 'read', scope: 'none' },
+  'private-name': DEV,
 };
 
-/** The four signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+/** The signals that name a task, which must be the session's own. */
+const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -770,15 +816,13 @@ function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): ne
  */
 export function laneGate(argv: string[]): string[] {
   const caller = resolveCaller();
-  if (caller.kind === 'developer') return argv;
+  if (caller.kind === 'developer') return delegateGate(argv);
   const found = laneOf(argv);
   // A command with no lane is unknown, or new and not yet classed: it never runs for an agent.
   if (!found) die(`unknown command "${argv[0]}"; run callboard help`);
   const { spec, words } = found;
   const shown = commandWords(argv);
-  if (spec.lane === 'developer') {
-    refuseAgent(caller, argv, 'developer', `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`);
-  }
+  if (spec.lane === 'developer') return agentDelegateGate(caller, argv, shown);
   if (spec.lane === 'signal') {
     if (argv[0] === 'hook') {
       // A hook reports the session it runs in, and never fails the harness.
@@ -807,6 +851,95 @@ export function laneGate(argv: string[]): string[] {
   return [...argv.slice(0, words), ...scoped];
 }
 
+// ---------------------------------------------------------------- delegation
+//
+// A developer action taken under a delegation names its agent: with --as,
+// or, from a session Callboard launched, by that session's agent name. It
+// runs only when a delegation of that agent's covers it, and is logged as
+// "by <agent> under delegation". This records who acted; it is not
+// authentication (see "Delegations" in docs/design-m1.md).
+
+/** The delegate taking this command's action, once the gate has allowed it; null for the developer. */
+let acting: Acting | null = null;
+
+/** The arguments without --as, and the names it gave. */
+function withoutAs(argv: string[]): { rest: string[]; as: string[] } {
+  const rest: string[] = [];
+  const as: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const t = argv[i]!;
+    if (t === '--') {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (t === '--as') {
+      if (i + 1 < argv.length) as.push(argv[++i]!);
+      continue;
+    }
+    if (t.startsWith('--as=')) {
+      as.push(t.slice(5));
+      continue;
+    }
+    rest.push(t);
+  }
+  return { rest, as };
+}
+
+/** Commands only a delegate runs: the developer has nothing to name with them. */
+const DELEGATE_ONLY = ['note', 'typing'];
+
+/** From the developer's shell: a developer action with --as runs only under a delegation that covers it. */
+function delegateGate(argv: string[]): string[] {
+  const found = laneOf(argv);
+  if (!found || found.spec.lane !== 'developer') return argv;
+  const { rest, as } = withoutAs(argv);
+  if (!as.length) {
+    if (DELEGATE_ONLY.includes(argv[0]!)) die(`${argv[0]} is how a delegate reports on work you delegated to it: run it with --as <agent>`);
+    return argv;
+  }
+  if (as.length > 1 || !as[0]) die('--as names one agent');
+  const db = openDb(dbPath());
+  const r = checkDelegated(ctx(db), rest, as[0]);
+  if ('refuse' in r) die(r.refuse);
+  acting = r;
+  return rest;
+}
+
+/**
+ * From a session Callboard launched: a developer action runs only when the
+ * session's agent name holds a delegation covering it, within the session's
+ * own client. --as, if given, must be that name.
+ */
+function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
+  const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`;
+  const db = openDb(dbPath());
+  const who = resolveCaller(db);
+  const part = q.participant(db, caller.participant);
+  // A session Callboard does not know, or whose task is closed, holds no delegation: the plain refusal, as before delegations.
+  if (who.kind !== 'agent' || who.problem || !who.client || !part) refuseAgent(caller, argv, 'developer', plain);
+  const { rest, as } = withoutAs(argv);
+  if (as.some((a) => a !== part.agent_name)) {
+    refuseAgent(caller, argv, 'developer', `${shown}: this session acts only as ${part.agent_name}, its own agent name`);
+  }
+  if (!one(db, 'SELECT 1 FROM delegations WHERE agent = ? AND client = ?', part.agent_name, who.client)) refuseAgent(caller, argv, 'developer', plain);
+  const r = checkDelegated(ctx(db), rest, part.agent_name, who.client);
+  if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"`);
+  acting = r;
+  return rest;
+}
+
+/** The kinds a --what list names. */
+function kindsOf(what: string | undefined, required: boolean): DelegationKind[] | null {
+  if (what === undefined) {
+    if (required) die(`name what it covers: --what <kind>[,<kind>...]; the kinds are ${DELEGATION_KINDS.join(', ')}`);
+    return null;
+  }
+  const ks = what.split(',').map((k) => k.trim()).filter(Boolean);
+  const bad = ks.filter((k) => !isDelegationKind(k));
+  if (bad.length || !ks.length) die(`unknown kind ${bad.join(', ') || '(none)'}; the kinds are ${DELEGATION_KINDS.join(', ')}`);
+  return [...new Set(ks)] as DelegationKind[];
+}
+
 function main(argv: string[]): void {
   argv = laneGate(argv);
   const [cmd, ...rest] = argv;
@@ -819,13 +952,14 @@ function main(argv: string[]): void {
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
   if (cmd === 'submit') {
-    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
     // HEAD, @, HEAD~1, and the like mean what they mean in the sender's
     // checkout, so the revision is resolved here, not where Callboard runs.
     const at = resolveRevision(process.cwd(), a.values.revision);
+    const rebaseOf = a.values['rebase-of'] !== undefined ? resolveRevision(process.cwd(), a.values['rebase-of']).commit : null;
     const name = writeSpool('submit', {
-      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '',
+      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
@@ -875,6 +1009,36 @@ function main(argv: string[]): void {
     if (size > REPORT_LIMIT) die(`the report is ${size} bytes; the limit is ${REPORT_LIMIT}. Shorten it.`);
     const name = writeSpool('done', { task: a.values.task, outcome, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
     process.stdout.write(`${outcome} report queued for ${a.values.task} (${name}); Callboard validates it on its next pass and shows the task as ${outcome === 'no-go' ? 'a no-go' : 'finished'}. Stop here: the developer reads the report and closes the task.\n`);
+    return;
+  }
+
+  // Run by agents before they push, possibly from a sandbox that may not write Callboard's home: it only reads.
+  if (cmd === 'private-check') {
+    const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
+    if (!a.values.task) die('usage: private-check --task T [--file PATH]...');
+    const caller = resolveCaller();
+    if (caller.kind === 'agent' && a.values.task !== caller.task) {
+      refuseAgent(caller, argv, 'read', `private-check: a session checks only its own task, ${caller.task}; run it again with --task ${caller.task}`);
+    }
+    let rdb: DB;
+    try {
+      rdb = openDbReadOnly(dbPath());
+    } catch (e) {
+      die(`cannot read Callboard's database to check for private names: ${(e as Error).message}`);
+    }
+    const t = q.task(rdb, a.values.task);
+    if (!t) die(`no task ${a.values.task}`);
+    const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
+    process.stdout.write(`${r.text}\n`);
+    process.exitCode = r.code;
+    return;
+  }
+
+  if (cmd === 'pr' && rest[0] !== 'seen') {
+    const a = args(rest, { task: { type: 'string' }, url: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task || !a.values.url) die('pr needs --task and --url <the pull request URL>');
+    const name = writeSpool('pr', { task: a.values.task, url: a.values.url, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
+    process.stdout.write(`PR ${a.values.url} queued for ${a.values.task} (${name}); Callboard records it on its next pass and watches it from then on\n`);
     return;
   }
 
@@ -1142,7 +1306,7 @@ function main(argv: string[]): void {
         try {
           if (sub === 'set') {
             if (!words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
-            const value = setPref(db, scope, key, words.join(' '));
+            const value = maskedValue(key, setPref(db, scope, key, words.join(' ')));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
           } else {
             if (words.length) die('pref unset takes a key and no value');
@@ -1180,8 +1344,10 @@ function main(argv: string[]): void {
       const eff = prefsFor(db, chain);
       say(`${header}:`);
       const width = Math.max(...eff.map((e) => e.key.length));
+      // privacy.names is shown only in the developer's unscoped view.
+      const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
       for (const e of eff) {
-        const [first, ...cont] = (e.value ?? '-').split('\n');
+        const [first, ...cont] = (e.value === null ? '-' : unscoped ? e.value : maskedValue(e.key, e.value)).split('\n');
         say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
@@ -1213,9 +1379,19 @@ function main(argv: string[]): void {
         say(`each task may start ${value} derived task(s) without asking`);
         return;
       }
+      if (sub === 'set' && key === 'pr-poll' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
+        setSetting(db, 'pr_poll_s', String(Number(value)));
+        say(`each task's PR is polled with gh at most every ${value}s, and right after the task pushes`);
+        return;
+      }
       if (sub === 'set' && key === 'idle-after' && value && Number(value) > 0) {
         setSetting(db, 'idle_after_min', String(Number(value)));
         say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
+        return;
+      }
+      if (sub === 'set' && key === 'delegate-stale' && value && Number(value) > 0) {
+        setSetting(db, STALE_SETTING, String(Number(value)));
+        say(`a delegated item with no status update for more than ${value} min is listed as yours again`);
         return;
       }
       if (sub === 'set' && key === 'notify-command' && value !== undefined) {
@@ -1246,13 +1422,14 @@ function main(argv: string[]): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
-        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, delegate-stale ${staleAfterMinutes(db)} min`);
+        say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -1287,6 +1464,7 @@ function main(argv: string[]): void {
       } catch (e) {
         die((e as Error).message);
       }
+      if (acting) logDelegated(db, acting, `plan of ${task} (${parts.map((p) => `${p.role} ${p.harness}`).join(', ')})`, task);
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
       const t = q.task(db, task)!;
       if (parts.some((p) => p.role === 'reviewer') && !bridgeVersion(t.repo)) {
@@ -1302,6 +1480,7 @@ function main(argv: string[]): void {
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
+      if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
       // A launch held for memory has started too: the task left its queue.
       if (open.length && results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'))) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
       return;
@@ -1353,7 +1532,8 @@ function main(argv: string[]): void {
       const p = q.participant(db, rest[0] ?? '');
       if (!p) die(`usage: release <participant>; no participant ${rest[0] ?? ''}`);
       const before = p.released_at;
-      const was = releaseHold(db, p);
+      const was = releaseHold(db, p, byWhom(acting));
+      if (acting) logDelegated(db, acting, `release of ${p.id}`, p.task_id, p.id);
       say(was
         ? `${p.id} released (typed into at ${clock(was.at)}); the next pass may deliver to it, subject to the usual checks`
         : before
@@ -1457,7 +1637,8 @@ function main(argv: string[]): void {
       const ack = (id: string, end: Ending) => {
         if (end.kind === 'converged') {
           run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, end.round.n, end.round.commit, now());
-          logEvent(db, 'ack', `developer acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
+          logEvent(db, 'ack', `${acting ? `${acting.agent} under delegation` : 'developer'} acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
+          if (acting) logDelegated(db, acting, `ack of convergence at round ${end.round.n}`, id);
           say(`${id}: convergence at round ${end.round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
         } else {
           run(db, "UPDATE reports SET acked_at = ?, acked_via = 'ack' WHERE id = ?", now(), end.report.id);
@@ -1560,6 +1741,7 @@ function main(argv: string[]): void {
           failed.push(id);
         } else if (runClose(c, id, o, say)) {
           closed++;
+          if (acting) logDelegated(db, acting, `close of ${id}`, id);
         } else {
           failLine(`${id} not closed; nothing was changed`);
           failed.push(id);
@@ -1610,6 +1792,29 @@ function main(argv: string[]): void {
         return;
       }
       die('usage: handoff show|list|resolve');
+    }
+    case 'pr': {
+      // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
+      const t = q.task(db, rest[1] ?? '');
+      if (rest[0] !== 'seen' || !t) die('usage: pr seen <task>');
+      const pr = q.pr(db, t.id);
+      if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
+      run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
+      logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
+      say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
+      return;
+    }
+    case 'private-name': {
+      const t = q.task(db, rest[1] ?? '');
+      if (rest[0] !== 'dismiss' || !t) die('usage: private-name dismiss <task>');
+      const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
+      if (!r.changes) {
+        say(`${t.id} has no private name waiting on you; nothing changed`);
+        return;
+      }
+      logEvent(db, 'private-name-dismissed', `the developer said the private name found in ${plural(r.changes, 'checked commit')} may be published`, { task: t.id });
+      say(`${t.id}: the private name may be published. If its review has converged, the author's next step goes out on the next pass.`);
+      return;
     }
     case 'signal': {
       if (rest[0] !== 'dismiss') die('usage: signal dismiss <id>');
@@ -1821,6 +2026,50 @@ function main(argv: string[]): void {
         return;
       }
       die('usage: shadow list|mark|review|prompt|relayed|report');
+    }
+    case 'delegate': {
+      const [sub, agent] = rest;
+      if (sub === 'list') {
+        const a = args(rest.slice(1), { client: { type: 'string' } });
+        if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+        say(delegationsText(db, a.values.client));
+        return;
+      }
+      if (sub !== 'add' && sub !== 'rm') die('usage: delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH) | delegate rm <agent> [--what ...] [scope] | delegate list [--client C]');
+      if (!agent || agent.startsWith('-')) die(`delegate ${sub} needs the agent's name, for example claude-lead`);
+      const a = args(rest.slice(2), { what: { type: 'string' }, client: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' } });
+      const kinds = kindsOf(a.values.what, sub === 'add');
+      const named = a.values.client !== undefined || a.values.initiative !== undefined || a.values.repo !== undefined;
+      let scope = null;
+      try {
+        scope = sub === 'add' || named ? delegationScope(db, { ...a.values, repo: a.values.repo === undefined ? undefined : repoRoot(resolve(expandHome(a.values.repo))) }) : null;
+      } catch (e) {
+        die((e as Error).message);
+      }
+      if (sub === 'add') {
+        say(addDelegation(db, agent, kinds!, scope!));
+        for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
+        say(`Never delegated: delivery on|off, client and profile settings, preferences, answers to a task's question, verdicts, and another client's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
+      } else {
+        say(removeDelegation(db, agent, kinds, scope));
+      }
+      return;
+    }
+    case 'note': {
+      // checkDelegated has confirmed the task and the delegation.
+      const task = rest[0]!;
+      const text = rest.slice(1).join(' ').trim();
+      if (!text) die(`usage: note <task> "<status>" --as ${acting!.agent}`);
+      if (text.length > 300) die('a status line is at most 300 characters');
+      addNote(db, task, acting!.agent, text);
+      say(`${task}: status from ${acting!.agent} recorded; attention shows it on the items delegated to ${acting!.agent}`);
+      return;
+    }
+    case 'typing': {
+      const p = q.participant(db, rest[0]!)!;
+      claimTyping(db, p, acting!.agent);
+      say(`${p.id}: the hold your typing causes in the next 10 min is yours to release, with: callboard release ${p.id} --as ${acting!.agent}`);
+      return;
     }
     case 'tick':
       withLock(() => {

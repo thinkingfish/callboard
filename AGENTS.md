@@ -46,6 +46,10 @@ text. Change it here, not in a harness-specific copy.
   run in tmux. `test/run.ts` is the runner behind `npm test`.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
+- `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
+  branches for private names; `src/followup.ts` reads the git state the
+  engine's post-convergence prompts depend on. `test/fake-gh.ts` stands in
+  for `gh` in tests.
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.

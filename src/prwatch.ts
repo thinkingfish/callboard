@@ -1,0 +1,208 @@
+// Watches each open task's pull request with gh, read-only: its state, the
+// checks on its head, whether it conflicts with its base, and review
+// activity by humans. The watcher stores what it saw in the prs table; the
+// engine decides from that what to tell the author, and the views what to
+// show the developer. A poll runs at most once per interval per PR, plus
+// once right after the task's own push; a failing gh is reported once and
+// backs off.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
+import { gh } from './privacy.ts';
+import { all, run, type PrRow } from './store.ts';
+
+const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments';
+/** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
+const UNKNOWN_RETRY_S = 15;
+/** A closed PR may be reopened, but rarely is. */
+const CLOSED_INTERVAL_S = 600;
+const MAX_BACKOFF_S = 1800;
+
+export function prInterval(db: DB): number {
+  return Number(getSetting(db, 'pr_poll_s', '120'));
+}
+
+/** owner/name and number of a GitHub pull request URL, or null. */
+export function parsePrUrl(url: string): { repo: string; number: number } | null {
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?(?:[#?].*)?$/.exec(url.trim());
+  return m ? { repo: m[1]!.toLowerCase(), number: Number(m[2]) } : null;
+}
+
+export interface FailingCheck {
+  name: string;
+  /** The Actions run id, when the check links to one. */
+  run: string | null;
+}
+
+export interface Polled {
+  state: string;
+  mergedAt: string | null;
+  mergeCommit: string | null;
+  head: string | null;
+  mergeable: string | null;
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  failing: FailingCheck[];
+  reviewDecision: string | null;
+  /** The latest review or comment by a human other than the developer's own gh account. */
+  humanAt: string | null;
+}
+
+const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'];
+
+function isBot(login: string): boolean {
+  return /\[bot\]$/i.test(login) || login === 'github-actions' || login === 'dependabot';
+}
+
+/** What a gh pr view --json poll says, in the terms Callboard acts on. */
+export function readPoll(json: string, viewer: string | null): Polled {
+  const r = JSON.parse(json) as Record<string, unknown>;
+  const rollup = Array.isArray(r['statusCheckRollup']) ? (r['statusCheckRollup'] as Record<string, unknown>[]) : [];
+  const failing: FailingCheck[] = [];
+  let pending = false;
+  for (const x of rollup) {
+    const conclusion = String(x['conclusion'] ?? '').toUpperCase();
+    const state = String(x['state'] ?? '').toUpperCase();
+    const status = String(x['status'] ?? '').toUpperCase();
+    if (FAILED.includes(conclusion) || FAILED.includes(state)) {
+      const link = String(x['detailsUrl'] ?? x['targetUrl'] ?? '');
+      failing.push({ name: String(x['name'] ?? x['context'] ?? 'a check'), run: /\/actions\/runs\/(\d+)/.exec(link)?.[1] ?? null });
+    } else if ((status && status !== 'COMPLETED') || state === 'PENDING' || state === 'EXPECTED') {
+      pending = true;
+    }
+  }
+  const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
+  let humanAt: string | null = null;
+  for (const p of people) {
+    const login = String((p['author'] as { login?: string } | undefined)?.login ?? '');
+    if (!login || isBot(login) || login === viewer) continue;
+    const at = String(p['submittedAt'] ?? p['createdAt'] ?? '');
+    if (at && (!humanAt || at > humanAt)) humanAt = at;
+  }
+  const mc = r['mergeCommit'] as { oid?: string } | null | undefined;
+  return {
+    state: String(r['state'] ?? '').toUpperCase(),
+    mergedAt: (r['mergedAt'] as string | null) || null,
+    mergeCommit: mc?.oid ?? null,
+    head: (r['headRefOid'] as string | null) ?? null,
+    mergeable: (r['mergeable'] as string | null) ?? null,
+    checks: failing.length ? 'failing' : pending ? 'pending' : rollup.length ? 'passing' : 'none',
+    failing,
+    reviewDecision: (r['reviewDecision'] as string | null) || null,
+    humanAt,
+  };
+}
+
+/** The developer's own gh login, so their comments are not news to them; null when gh cannot say. Cached for a day. */
+function viewerLogin(db: DB): string | null {
+  const [login, at] = getSetting(db, 'gh_login', '').split(' ');
+  if (at && Date.now() - Date.parse(at) < 24 * 3600 * 1000) return login && login !== '-' ? login : null;
+  let found = '-';
+  try {
+    found = String((JSON.parse(gh(['api', 'user'])) as { login?: string }).login ?? '') || '-';
+  } catch {
+    found = '-';
+  }
+  setSetting(db, 'gh_login', `${found} ${now()}`);
+  return found === '-' ? null : found;
+}
+
+const later = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+
+function localPushed(repo: string, branch: string): string | null {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+type Watched = PrRow & { task_repo: string; branch: string };
+
+/** One pass over every open task PR that is due, or that the task just pushed to. */
+export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
+  const rows = all<Watched>(c.db,
+    `SELECT p.*, t.repo AS task_repo, t.branch FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND (p.state IS NULL OR p.state != 'MERGED') ORDER BY p.task_id`);
+  for (const row of rows) {
+    const pushed = localPushed(row.task_repo, row.branch);
+    const pushedNow = !!pushed && pushed !== row.pushed_oid && row.polled_at !== null;
+    if (!pushedNow && row.due_at && now() < row.due_at) continue;
+    pollOne(c, row, pushed);
+  }
+}
+
+function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: string | null): void {
+  const interval = prInterval(c.db);
+  let polled: Polled;
+  try {
+    polled = readPoll(gh(['pr', 'view', row.url, '--json', FIELDS]), viewerLogin(c.db));
+  } catch (e) {
+    const msg = (e as Error).message;
+    const failures = row.failures + 1;
+    const backoff = Math.min(Math.max(interval, 1) * 2 ** (failures - 1), MAX_BACKOFF_S);
+    // Reported once: a repeat of the same failure only pushes the next poll back.
+    if (row.error !== msg) {
+      logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: gh pr view failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
+      c.out(`PR #${row.number} of ${row.task_id}: gh failed: ${msg}`);
+    }
+    run(c.db, 'UPDATE prs SET failures = ?, error = ?, error_at = CASE WHEN error IS ? THEN error_at ELSE ? END, due_at = ?, pushed_oid = ? WHERE task_id = ?',
+      failures, msg, msg, now(), later(backoff), pushed, row.task_id);
+    return;
+  }
+  const fingerprint = createHash('sha256').update(JSON.stringify(polled)).digest('hex').slice(0, 16);
+  const due = polled.state === 'MERGED' ? null
+    : polled.state === 'CLOSED' ? later(CLOSED_INTERVAL_S)
+    : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
+    : later(interval);
+  if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
+  // Nothing new: only the schedule moves.
+  if (fingerprint === row.fingerprint) {
+    run(c.db, 'UPDATE prs SET polled_at = ?, due_at = ?, pushed_oid = ?, failures = 0, error = NULL, error_at = NULL WHERE task_id = ?', now(), due, pushed, row.task_id);
+    return;
+  }
+  const at = now();
+  const stateAt = polled.state !== row.state ? at : row.state_at;
+  // Changes requested counts from when Callboard first saw it, unless a human's review is dated later.
+  const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
+  const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
+  run(c.db,
+    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, mergeable = ?, checks = ?, failing_json = ?,
+       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL
+     WHERE task_id = ?`,
+    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.mergeable, polled.checks, JSON.stringify(polled.failing),
+    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, row.task_id);
+  if (polled.state !== row.state) {
+    const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
+    logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });
+    c.out(`PR #${row.number} of ${row.task_id} ${what}`);
+    if (polled.state === 'MERGED') {
+      // Its base moved: the other open task PRs in the repository may conflict now, so poll them at once.
+      run(c.db, "UPDATE prs SET due_at = NULL WHERE repo = ? AND task_id != ? AND (state IS NULL OR state = 'OPEN')", row.repo, row.task_id);
+    }
+  }
+  if (polled.checks !== row.checks || polled.head !== row.head_oid) {
+    if (polled.checks === 'failing') logEvent(c.db, 'pr-checks', `PR #${row.number} checks failing on ${polled.head?.slice(0, 10)}: ${polled.failing.map((f) => f.name).join(', ')}`, { task: row.task_id });
+  }
+  if (polled.mergeable === 'CONFLICTING' && row.mergeable !== 'CONFLICTING') logEvent(c.db, 'pr-conflict', `PR #${row.number} conflicts with its base`, { task: row.task_id });
+}
+
+/** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */
+export function prSummary(p: PrRow | undefined): string | null {
+  if (!p) return null;
+  const head = `PR #${p.number}`;
+  if (p.state === 'MERGED') return `${head} merged${p.merge_commit ? ` as ${p.merge_commit.slice(0, 10)}` : ''}`;
+  if (p.state === 'CLOSED') return `${head} closed without merging`;
+  const parts = [p.state ? `${head} open` : `${head} (not polled yet)`];
+  if (p.checks === 'failing') parts.push('checks failing');
+  else if (p.checks === 'pending') parts.push('checks running');
+  else if (p.checks === 'passing') parts.push('checks passing');
+  if (p.mergeable === 'CONFLICTING') parts.push('conflicts with its base');
+  if (p.review_decision === 'CHANGES_REQUESTED') parts.push('changes requested');
+  else if (p.review_decision === 'APPROVED') parts.push('approved');
+  if (p.error) parts.push(`gh failing: ${p.error}`);
+  return parts.join(' · ');
+}
+
+export function failingChecks(p: PrRow): FailingCheck[] {
+  return p.failing_json ? (JSON.parse(p.failing_json) as FailingCheck[]) : [];
+}

@@ -463,9 +463,11 @@ export function sweep(c: Ctx, force = false): void {
     });
   }
   tx(c.db, () => {
+    // A finding still listed keeps when it was first found: its age in attention, and how long a delegate has left it, count from then.
+    const first = new Map(all<{ key: string; found_at: string }>(c.db, 'SELECT key, found_at FROM cleanup_findings').map((r) => [r.key, r.found_at]));
     run(c.db, 'DELETE FROM cleanup_findings');
     for (const f of found) {
-      run(c.db, 'INSERT INTO cleanup_findings (key, kind, subject, size, detail, client, found_at) VALUES (?, ?, ?, ?, ?, ?, ?)', f.key, f.kind, f.subject, f.size, f.detail, f.client, f.found_at);
+      run(c.db, 'INSERT INTO cleanup_findings (key, kind, subject, size, detail, client, found_at) VALUES (?, ?, ?, ?, ?, ?, ?)', f.key, f.kind, f.subject, f.size, f.detail, f.client, first.get(f.key) ?? f.found_at);
     }
   });
 }
