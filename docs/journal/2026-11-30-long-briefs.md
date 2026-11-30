@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [37]
 ---
 
 # Launch agents whose briefing is any length; let a delegate retry its own launch
