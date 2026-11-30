@@ -2,7 +2,11 @@
 // test gives it: no machine is measured here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { added, before, capFor, DEFAULT, gone, high, judge, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
+import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tempDir } from './helpers.ts';
+import { added, before, capFor, DEFAULT, gone, high, judge, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -157,4 +161,20 @@ test('one run with end-to-end files at a time; unit-only runs start beside anyth
   assert.equal(judge(idle, [running(60_000)], suite, rules, NOW, 0, true).ok, false, 'a run of unknown kind counts as end-to-end');
   assert.equal(judge(idle, [unitOnly], suite, rules, NOW, 0, true).ok, true, 'beside a unit-only run');
   assert.equal(judge(idle, [full], suite, rules, NOW, 0, false).ok, true, 'a unit-only run beside a full one');
+});
+
+test('a locked ticket without a pid holds nobody; an unlocked one is a dead waiter, swept', async (t) => {
+  const dir = tempDir(t);
+  const lock = async (name: string, text: string) => {
+    writeFileSync(join(dir, name), text);
+    const h = spawn('flock', [join(dir, name), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    t.after(() => h.kill());
+    await new Promise<void>((ok) => h.stdout!.once('data', () => ok()));
+  };
+  await lock('callboard-test-wait-11.ticket', JSON.stringify({ pid: 11, arrived: 5 }));
+  await lock('callboard-test-wait-12.ticket', ''); // recreated empty by flock after a sweep
+  writeFileSync(join(dir, 'callboard-test-wait-13.ticket'), JSON.stringify({ pid: 13, arrived: 1 })); // its waiter died
+  assert.deepEqual(waiters(dir, true), [{ pid: 11, arrived: 5 }]);
+  assert.ok(!existsSync(join(dir, 'callboard-test-wait-13.ticket')), 'the dead waiter\'s ticket was swept');
+  assert.ok(existsSync(join(dir, 'callboard-test-wait-12.ticket')), 'a locked ticket is never swept');
 });

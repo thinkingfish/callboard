@@ -337,3 +337,18 @@ test("a run with end-to-end files waits while an older runner holds its slot", a
   old.stdin!.end();
   await until('it runs once the older runner is done', () => a.testPid() !== null);
 });
+
+test('a waiting run registers its ticket under the admission lock, so no check can sweep it half made', async (t) => {
+  const dir = tempDir(t);
+  const m = machine(t, dir);
+  // Another run's admission check, holding the lock.
+  const check = spawn('flock', [join(dir, 'callboard-test-admit.lock'), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => check.kill());
+  await new Promise<void>((ok) => check.stdout!.once('data', () => ok()));
+  const a = runner(t, dir, 'a', m.env);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.ok(!existsSync(join(dir, `callboard-test-wait-${a.child.pid}.ticket`)), 'no ticket while another check holds the lock');
+  check.stdin!.end();
+  await until('the run starts once the check is done', () => a.testPid() !== null);
+  assert.ok(!existsSync(join(dir, `callboard-test-wait-${a.child.pid}.ticket`)), 'admitted, it leaves the line');
+});

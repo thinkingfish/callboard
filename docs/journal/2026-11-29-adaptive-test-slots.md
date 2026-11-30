@@ -219,7 +219,15 @@ CPU and disk use the test sets.
   waiter may start, even onto an empty machine, and the others say "1
   earlier run waiting first". A dead waiter's ticket is skipped and
   removed. The first revision kept no order: the admission lock was held
-  only for a check, so a later, smaller run could go first. Runners from
+  only for a check, so a later, smaller run could go first. Review round 7
+  (codex-reviewer) found that a ticket was written, then locked, outside
+  the admission lock, so another run's check could sweep it in between;
+  flock then recreated it empty, and its owner, reading it as an earlier
+  waiter of pid 0, waited forever and held everyone behind it (reproduced
+  by the reviewer with a paused flock). Fixed: a ticket is registered
+  under the admission lock, and a locked ticket without a pid and an
+  arrival time holds nobody; both have tests, and the registration test
+  fails without the fix. Runners from
   before this change still take their slot without a ticket.
 - `resources.max-pressure` and `resources.min-available` are read from the
   developer's database with `node:sqlite` in read-only mode, global layer

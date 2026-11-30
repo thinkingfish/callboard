@@ -445,7 +445,8 @@ export function waiters(lockDir: string, sweep: boolean): Waiter[] {
     } catch {
       w = {};
     }
-    out.push({ pid: Number(w.pid) || 0, arrived: Number(w.arrived) || 0 });
+    // A locked ticket without a pid and an arrival is no place in line: never let it hold anyone.
+    if (Number(w.pid) > 0 && Number(w.arrived) > 0) out.push({ pid: Number(w.pid), arrived: Number(w.arrived) });
   }
   return out;
 }
@@ -563,11 +564,23 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
   const me: Waiter = { pid: process.pid, arrived: asked };
   const ticketFile = join(o.lockDir, `callboard-test-wait-${process.pid}.ticket`);
-  writeFileSync(ticketFile, JSON.stringify(me));
-  const ticket = await hold(ticketFile, false);
-  if (!ticket) return pidLock(o.lockDir, o.say);
+  // Registered under the admission lock, as a run's lock file is: a check
+  // sweeps tickets whose lock is free, and this one has its file before its lock.
+  const registering = await hold(join(o.lockDir, 'callboard-test-admit.lock'), true);
+  if (!registering) return pidLock(o.lockDir, o.say);
+  let ticket: Holder | null;
+  try {
+    writeFileSync(ticketFile, JSON.stringify(me));
+    ticket = await hold(ticketFile, false);
+  } finally {
+    registering.release();
+  }
+  if (!ticket) {
+    rmSync(ticketFile, { force: true });
+    return pidLock(o.lockDir, o.say);
+  }
   const leaveLine = () => {
-    ticket.release();
+    ticket!.release();
     rmSync(ticketFile, { force: true });
   };
   let said = '';

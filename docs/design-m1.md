@@ -1657,7 +1657,10 @@ day). `test/admission.ts` decides:
   arrival time, locked with flock(1) like a run's lock file. Only the
   earliest live waiter may start; the others wait behind it, even on an
   empty machine, and say "1 earlier run waiting first". A ticket whose
-  lock is free is a dead waiter's: it is skipped and removed. Asked on
+  lock is free is a dead waiter's: it is skipped and removed. A run
+  registers its ticket under `callboard-test-admit.lock`, as it does its
+  run lock file, since its ticket exists before its lock does; a locked
+  ticket without a pid and an arrival time holds nobody. Asked on
   2026-11-29 after a run waited 31 minutes on the old single slot while
   later runs took it first. Runners from before this change take their
   slot without a ticket, so they can still go out of turn.
