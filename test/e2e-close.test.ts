@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, ROOT, basicInitiative, rows, screen, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string; worktree_created: number | null }
@@ -128,7 +128,7 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   const out = e.cb('close', task, '--abandon', '--reason', 'spec changed');
   assert.match(out, /demo\.1 closed as abandoned: spec changed/);
   assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; pane dead after [\d.]+s \(exit status 0\); tmux session killed/);
-  assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 2s; left running\. Close it in tmux attach .*callboard close demo\.1 --force/);
+  assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 2s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\. Close it in tmux attach .*callboard close demo\.1 --force/);
   assert.match(out, /worktree .*feat-demo-reviewer: kept; demo\.1\.reviewer's session was not ended/);
   // The author committed nothing, so its branch tip is main's: nothing to lose.
   assert.match(out, /worktree .*feat-demo-author: removed \(clean; [0-9a-f]{10} is merged into main\)/);
@@ -138,7 +138,7 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   // The leftover session is listed in attention, which otherwise hides the closed task.
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-reviewer \(fake, cb\w+-demo-1-reviewer-L2\) is still running \(L2 reviewer: \/exit typed; no exit within 2s; left running\)/);
+  assert.match(att, /fake-reviewer \(fake, cb\w+-demo-1-reviewer-L2\) is still running \(L2 reviewer: \/exit typed; no exit within 2s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\)/);
   assert.match(att, /callboard close demo\.1 --force/);
 
   const forced = e.cb('close', task, '--force');
@@ -146,6 +146,50 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   assert.equal(e.sessions().length, 0);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   assert.match(e.cb('status', '--all'), /Closed\s+abandoned .*: spec changed/);
+});
+
+/** Claude Code's confirmation on /exit while a background shell runs, as 2.1.332 draws it. */
+const EXIT_CONFIRM = [
+  '  Background work is running',
+  '  The following will stop when you exit:',
+  '  shell · Wait for the check to finish',
+  '  ❯ 1. Exit and stop tasks',
+  '    2. Move to background and exit',
+  '    3. Stay',
+  '  Enter to confirm · Esc to cancel',
+].join('\n');
+
+test("close confirms Claude Code's prompt to stop background work, and leaves any other prompt alone", (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', { author: [], reviewer: [] });
+  // The author asks to confirm, as with a background shell running. The
+  // reviewer's prompt focuses Stay, as Claude Code does when the dialog
+  // shows an error, so it is not the one the close answers.
+  writeFileSync(join(prof, 'author.exit-prompt'), EXIT_CONFIRM);
+  writeFileSync(join(prof, 'reviewer.exit-prompt'), EXIT_CONFIRM.replace('  ❯ 1.', '  ✗ The shell could not be stopped\n    1.').replace('    3. Stay', '  ❯ 3. Stay'));
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  idleBoth(e, task);
+  e.cb('config', 'set', 'close-grace', '4');
+  const reviewerRef = part(e, `${task}.reviewer`).adapter_ref!;
+
+  const out = e.cb('close', task, '--abandon', '--reason', 'spec changed');
+  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; asked to confirm the exit after [\d.]+s; pressed 1 \(Exit and stop tasks\), stopping "shell · Wait for the check to finish"; SessionEnd hook after [\d.]+s; pane dead after [\d.]+s \(exit status 0\); tmux session killed/);
+  assert.equal(part(e, `${task}.author`).status, 'ended');
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'session-ended'")[0]!.detail, /stopping "shell · Wait for the check to finish"/,
+    'the event records what the exit stopped');
+
+  // Not the confirmation the close knows: nothing is pressed, and the output quotes the screen.
+  assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 4s; left running; its screen ends with: "[^"]*Background work is running \/ The following will stop when you exit: \/ shell · Wait for the check to finish \/ ✗ The shell could not be stopped \/ 1\. Exit and stop tasks \/ 2\. Move to background and exit \/ ❯ 3\. Stay \/ Enter to confirm · Esc to cancel"\. Close it in tmux attach/);
+  assert.doesNotMatch(screen(reviewerRef), /exit prompt:/, 'no key reached the reviewer');
+  assert.equal(e.sessions().length, 1);
+  const att = e.cb('attention');
+  assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
+  assert.match(att, /is still running \(L2 reviewer: \/exit typed; no exit within 4s; left running; its screen ends with: "[^"]*❯ 3\. Stay \/ Enter to confirm · Esc to cancel"\)/);
+
+  assert.match(e.cb('close', task, '--force'), /demo\.1\.reviewer \([^)]*\): killed with --force without \/exit/);
+  assert.equal(e.sessions().length, 0);
 });
 
 test('an external participant is left alone; archive refuses open tasks and can close them first', (t) => {

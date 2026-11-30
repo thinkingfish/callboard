@@ -114,7 +114,7 @@ test('close --all that leaves a session running raises [close-left] once it fini
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 4s; left running\)/);
+  assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 4s; left running; its screen ends with: "[^"]*"\)/);
   assert.equal(closeLeftPushes(e), 1, 'the leftover session is pushed');
   const end = Date.now() + 10000;
   while (!(existsSync(log) && /close-left/.test(readFileSync(log, 'utf8'))) && Date.now() < end) sleep(200);
