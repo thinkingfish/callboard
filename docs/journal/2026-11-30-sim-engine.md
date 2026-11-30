@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -249,7 +249,9 @@ version reaches:
 
 ## Outcome
 
-Open: in review. Against the criteria:
+Shipped on branch `sim-engine`, which merges it. The review converged at
+round 3 (codex-reviewer, commit `e05a5b3`), after round 1's two findings
+were fixed. Against the criteria:
 
 1. Met. 2,000 seeds, twice; in 1,835 of them at least one actor
    misbehaves, in 943 both (counted from `configFor`).
@@ -299,4 +301,4 @@ regression); end-to-end 98 passed, 0 failed; nothing left behind.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry.
+- `engineering-journal` — opened this entry, and closed it as shipped.
