@@ -25,4 +25,4 @@ date is the effort's first commit, in the developer's time zone (UTC−8).
 | 2026-11-29 | [A local web console with vim-style panes, attention, and repositories](2026-11-29-web-console.md) | shipped | `callboard console` and `watch --console`: workstreams, attention, and repositories, with the view model in `src/board.ts` (#12) |
 | 2026-11-29 | [Solo reports: explicit outcome, labeled evidence, skills used](2026-11-29-solo-report-outcome.md) | shipped | `done --outcome no-go`, `[no-go]`, and the report contract in the worker briefing (#13) |
 | 2026-11-29 | [Queued and planned tasks: honest states, --after, and [ready]](2026-11-29-queued-tasks.md) | shipped | `queued` and `planned` states with no hold, `task add --after`, and `[ready]` (#14) |
-| 2026-11-29 | [Memory-aware launches, test cleanup, and watcher health](2026-11-29-resource-manager.md) | open | — |
+| 2026-11-29 | [Memory-aware launches, test cleanup, and watcher health](2026-11-29-resource-manager.md) | shipped | Launches wait for memory, per-client limits, `callboard resources` and `cleanup`; tests leave nothing behind, four end-to-end files at once (peak load 7 against 51) |

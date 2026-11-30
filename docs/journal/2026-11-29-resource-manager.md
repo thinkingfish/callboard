@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -223,7 +223,21 @@ Three findings, all fixed:
 
 ## Outcome
 
-Open. The implementation is complete and under review.
+Shipped on branch `resource-manager`: memory measured from `/proc`
+(`src/resources.ts`); launches that wait below the thresholds and start by
+themselves, or at once with `--force`, with per-client `max-sessions` and
+`resources.reserve`; `callboard resources`, the console's status line,
+and the `[waiting: memory]`, `[memory]`, `[cleanup]`, and `[watcher]`
+items, scoped to one client under `--client` or in a launched session;
+session temp files removed on close; the sweep and `callboard cleanup`;
+`watch` waiting for the lock; and tests that leave nothing behind, run by
+`test/run.ts` one suite per machine, end-to-end files four at once. Agent
+review converged at round 3 on `6c79f58`, after round 1's three findings
+were fixed. The decision criteria hold on the evidence above: the suite
+leaves nothing behind, a launch waits and starts by itself or with
+`--force`, and `callboard resources` reports from injected files. Real
+Claude and Codex launches were not exercised; the tests use the fake
+harness.
 
 ## Derived Documents
 
