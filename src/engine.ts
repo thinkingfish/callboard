@@ -707,7 +707,7 @@ function assigned(p: ParticipantRow | undefined): Assigned | null {
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch) };
 }
 
 /**
@@ -730,7 +730,7 @@ export function prefsReceived(db: DB, p: ParticipantRow): string | null {
 
 /** The Developer preferences section a task's sessions get, in their briefing or appended to a handoff. */
 export function prefsSection(db: DB, task: TaskRow): string {
-  return renderPrefs(prefsForTask(db, task), { journal: keepsJournal(task.repo, task.base) });
+  return renderPrefs(prefsForTask(db, task), { journal: keepsJournal(task.repo, task.base, task.branch) });
 }
 
 /** The section to append to a prompt for this session now, or null when it already has the current one. */

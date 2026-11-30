@@ -10,7 +10,7 @@ import { basicInitiative, setup, tempDir } from './helpers.ts';
 import { renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { docsSection } from '../src/core/docs.ts';
 import { briefing, convergedPrompt, prBodyAnswerPrompt, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
-import { keepsJournal } from '../src/followup.ts';
+import { journalState, keepsJournal } from '../src/followup.ts';
 import { prefsSection, taskCtx } from '../src/engine.ts';
 import { openDb } from '../src/db.ts';
 import { q } from '../src/store.ts';
@@ -51,20 +51,22 @@ test('a repository with a journal: the briefing names the journal step, the pref
   assert.match(x['answer']!, /5\. Add the PR number to the journal entry's prs: frontmatter/);
 });
 
-test('keepsJournal reads docs/journal at the base, not the working tree or another branch', (t) => {
+test("keepsJournal reads docs/journal committed at the base or on the task's branch, not the working tree or another branch", (t) => {
   const repo = tempDir(t);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   git('-c', 'user.email=t@example.invalid', '-c', 'user.name=T', 'commit', '-q', '--allow-empty', '-m', 'init');
   mkdirSync(join(repo, 'docs', 'journal'), { recursive: true });
   writeFileSync(join(repo, 'docs', 'journal', 'README.md'), '# Journal\n');
-  assert.equal(keepsJournal(repo, 'main'), false, 'uncommitted');
+  assert.equal(keepsJournal(repo, 'main', 'main'), false, 'uncommitted');
   git('checkout', '-q', '-b', 'feat');
   git('add', '.');
   git('-c', 'user.email=t@example.invalid', '-c', 'user.name=T', 'commit', '-qm', 'journal');
-  assert.equal(keepsJournal(repo, 'main'), false, 'only on another branch');
-  assert.equal(keepsJournal(repo, 'feat'), true);
-  assert.equal(keepsJournal(repo, 'no-such-base'), false);
+  git('branch', 'other', 'main');
+  assert.equal(keepsJournal(repo, 'main', 'other'), false, 'only on another branch');
+  assert.equal(keepsJournal(repo, 'main', 'feat'), true, 'the task branch adopts one');
+  assert.equal(keepsJournal(repo, 'feat', 'other'), true, 'the base keeps one');
+  assert.equal(keepsJournal(repo, 'no-such-base', 'no-such-branch'), false);
 });
 
 test("a task's context, preference section, and docs skills follow whether its repository keeps a journal", (t) => {
@@ -86,6 +88,20 @@ test("a task's context, preference section, and docs skills follow whether its r
   assert.doesNotMatch(briefing(without.tctx, part('author')), JOURNAL);
   assert.doesNotMatch(without.section, JOURNAL);
   assert.doesNotMatch(without.docs, JOURNAL);
+
+  // The pair task's branch adopts a journal: its convergence closes the entry (journalState reads the
+  // branch), so the prompts after it, through recording the PR number, name the journal too.
+  e.git('checkout', '-q', '-b', 'feat/demo');
+  mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(e.repo, 'docs', 'journal', '2026-11-30-demo.md'), '---\nstatus: shipped\n---\n# Demo\n');
+  e.git('add', 'docs');
+  e.git('commit', '-qm', 'Open a journal');
+  e.git('checkout', '-q', 'main');
+  assert.deepEqual(journalState(e.repo, 'main', 'feat/demo'), { kind: 'closed' });
+  const adopted = read();
+  assert.equal(adopted.tctx.journal, true);
+  assert.match(prBodyAnswerPrompt(adopted.tctx, { id: 2, qid: 1, question: 'q', answer: 'open it', body: '/h/v1.md' }), /Add the PR number to the journal entry's prs: frontmatter/);
+  assert.doesNotMatch(adopted.docs, JOURNAL, "the docs task's branch did not adopt one");
 
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
   writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');

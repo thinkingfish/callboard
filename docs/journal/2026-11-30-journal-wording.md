@@ -58,10 +58,17 @@ The journal convergence step itself already ran only with `docs/journal`
 
 ## Design and Implementation
 
-- `keepsJournal(repo, base)` in `src/followup.ts`: `git cat-file -e
-  <base>:docs/journal`. The base, not the working tree, so an uncommitted
-  or branch-only directory does not count; an unresolvable base counts as
-  no journal.
+- `keepsJournal(repo, base, branch)` in `src/followup.ts`: `git cat-file
+  -e <ref>:docs/journal` at the base or on the task's branch. Committed
+  refs, not the working tree, so an uncommitted directory or one on an
+  unrelated branch does not count; refs that do not resolve count as no
+  journal. At launch the branch is the base, so the briefing follows the
+  base. Round 1 of review found that the first revision read the base
+  alone: a branch that adopts a journal has its entry closed at
+  convergence (`journalState` reads the converged commit), but the
+  PR-body answer then left out recording the PR number in it. Reading the
+  branch too keeps every prompt after the adoption consistent with
+  `journalState`.
 - `TaskCtx.journal` (required) carries the fact into `src/core/`;
   `taskCtx` in `src/engine.ts` fills it.
 - `renderPrefs(eff, { journal })` drops the `skills.journal` line without
@@ -77,25 +84,25 @@ The journal convergence step itself already ran only with `docs/journal`
 - `docsCtx` in `src/docs.ts` drops template skill entries whose work is
   `journal` without one.
 
-A repository that gains `docs/journal` on its base after a session started
+A journal committed to the base or the branch after a session started
 changes that session's preferences section, which then rides its next
-handoff as a preferences update; the briefing is not re-sent. A branch
-that adds `docs/journal` itself still gets the journal convergence step,
-since `journalState` reads the converged commit: that branch created the
-journal.
+handoff as a preferences update; the briefing is not re-sent.
 
 ## Outcome
 
-Implemented; review not yet started. `test/journal-wording.test.ts`:
+Implemented; review round 1's finding (a branch adopting a journal) fixed. `test/journal-wording.test.ts`:
 
 - Every author, reviewer, and worker briefing, the preferences section,
   the `pr-body`, `push`, and `private` convergence prompts, and the
   PR-body answer prompt, rendered for a repository without a journal and
   with a `skills.journal` preference set, never match `/journal/i`; with
   a journal they name the step, the preference, and the `prs:` update.
-- `keepsJournal` reads the base only.
-- In a real home and repository, `taskCtx`, `prefsSection`, and a docs
-  task's skill list follow a commit that adds `docs/journal` to `main`.
+- `keepsJournal` reads the base and the task's branch, and nothing else.
+- In a real home and repository, a pair task whose branch adopts a journal
+  gets the `prs:` step in its PR-body answer, agreeing with `journalState`,
+  while a docs task on another branch still hears nothing; then `taskCtx`,
+  `prefsSection`, and the docs task's skill list follow a commit that adds
+  `docs/journal` to `main`.
 
 Two assertions in `test/followup.test.ts` that pinned the old wording were
 updated to the new text.

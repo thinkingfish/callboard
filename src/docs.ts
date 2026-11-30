@@ -154,7 +154,7 @@ export function docsCtx(db: DB, task: TaskRow): DocsCtx | null {
   const worktrees = trackedWorktreesOf(db, task.id);
   const skills: DocsCtx['skills'] = {};
   // A repository without an engineering journal gets no journal skill to read about.
-  const journal = keepsJournal(task.repo, task.base);
+  const journal = keepsJournal(task.repo, task.base, task.branch);
   for (const [role, entries] of Object.entries(t?.skills ?? {}) as [Role, NonNullable<Template['skills']>[Role]][]) {
     skills[role] = resolveSkills((entries ?? []).filter((e) => journal || e.work !== 'journal'), prefs);
   }

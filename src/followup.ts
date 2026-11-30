@@ -30,11 +30,13 @@ export function entryStatus(text: string): string | null {
 }
 
 /**
- * Whether the repository keeps an engineering journal: docs/journal exists
- * at the task's base. Briefings and prompts name the journal only then.
+ * Whether a task's repository keeps an engineering journal: docs/journal
+ * is committed at its base, or on its branch, which may adopt one (and then
+ * gets the journal steps at convergence, from journalState). Briefings and
+ * prompts name the journal only then.
  */
-export function keepsJournal(repo: string, base: string): boolean {
-  return git(repo, ['cat-file', '-e', `${base}:${JOURNAL}`]) !== null;
+export function keepsJournal(repo: string, base: string, branch: string): boolean {
+  return [base, branch].some((ref) => git(repo, ['cat-file', '-e', `${ref}:${JOURNAL}`]) !== null);
 }
 
 /**

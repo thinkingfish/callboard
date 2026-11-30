@@ -15,7 +15,7 @@ export interface TaskCtx {
   prefs: Effective[];
   /** A docs task, or a task that tracks repositories: its charter, readers, tracked repositories, and skills. */
   docs?: DocsCtx | null;
-  /** Whether the task's repository keeps an engineering journal (docs/journal at the base). Without one, no text names a journal. */
+  /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
   journal: boolean;
 }
 
