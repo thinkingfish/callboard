@@ -859,7 +859,7 @@ function withShadow(detail: { task: unknown; items: unknown[]; reasons: unknown[
   return p;
 }
 
-test(':1 to :5 open the numbered views, Tab cycles through all five, and bare digits still move between panes', () => {
+test(':1 to :6 open the numbered views, Tab cycles through all six, and bare digits still move between panes', () => {
   const p = withBoard();
   p.run(`B.shadow = []; B.counts.shadow = 0;`);
   p.run("runCommand(':2');");
@@ -876,14 +876,17 @@ test(':1 to :5 open the numbered views, Tab cycles through all five, and bare di
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':6');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :5 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 shadow/);
-  // Tab: workstreams → attention → delegated → repositories → shadow → workstreams.
+  assert.equal(p.run('S.mode'), 'agents');
+  p.run("runCommand(':1');");
+  p.run("runCommand(':7');");
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 shadow, 6 agents/);
+  // Tab: workstreams → attention → delegated → repositories → shadow → agents → workstreams.
   const seen = [];
-  for (let i = 0; i < 5; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'shadow', 'streams']);
+  for (let i = 0; i < 6; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'shadow', 'agents', 'streams']);
   // The tabs are in the same order, and the help names each view by its number.
-  assert.deepEqual(p.byId('tabs').children.slice(0, 5).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 shadow']);
-  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → shadow');
+  assert.deepEqual(p.byId('tabs').children.slice(0, 6).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 shadow', '6 agents']);
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → shadow → agents');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -1442,4 +1445,68 @@ test('a session pane names its harness and state, not its profile', () => {
   const p = withBoard();
   p.run("runCommand(':e demo.1'); render();");
   assert.deepEqual(String(p.run('panesNow().slice(0, 2).map((x) => x.tag).join("|")')), 'fake · idle|fake · idle');
+});
+
+const agentRow = (id: string, o: Record<string, unknown> = {}) => ({
+  id, task: id.split('.').slice(0, 2).join('.'), role: id.split('.')[2], label: id.split('.')[2], agent: `agent-${id}`, client: 'acme',
+  harness: 'claude', model: 'claude-opus-5-5', effort: 'high', profile: '~/.claude', state: 'working', stateText: 'running/working',
+  since: '2026-11-30T10:00:00Z', sinceAgo: '5m ago', background: null, context: { used: 42005, window: 200000, assumed: true, pct: 21 }, used: 74157,
+  launchedAt: '2026-11-30T09:00:00Z', launchedAgo: '1h ago', lastAt: null, lastAgo: '', rss: 512 * 1024 ** 2, done: false, attach: null, ...o,
+});
+const AGENTS = {
+  sessions: [
+    agentRow('demo.1.author', { state: 'background', stateText: 'running/idle · waiting on background work: npm run check, 3m 10s', context: { used: 180000, window: 200000, assumed: false, pct: 90 } }),
+    agentRow('demo.1.reviewer', { harness: 'codex', model: 'gpt-6-astra', effort: 'default', profile: '~/.codex', state: 'permission', stateText: 'waiting for permission' }),
+    agentRow('demo.2.author', { state: 'exited', stateText: 'exited', done: true }),
+  ],
+  hidden: 0, readAt: '2026-11-30T10:05:00Z', readAgo: '10s ago',
+  profiles: [
+    { harness: 'claude', profile: '~/.claude', path: '/h/.claude', clients: ['acme'], source: "measured by Callboard, not the provider's quota: Claude Code reports its limits to the status line only for a subscription, after a reply, and none has yet",
+      reportedAt: null, reportedAgo: '', running: 1, windows: [{ key: 'last-5h', label: 'last 5 hours', usedPct: null, minutes: 300, resetsAt: null, source: 'callboard', stale: false, resets: '', share: { total: 74157, tasks: [{ task: 'demo.1', tokens: 74157 }] } }] },
+    { harness: 'codex', profile: '~/.codex', path: '/h/.codex', clients: ['acme'], source: 'reported by Codex in its session logs', reportedAt: '2026-11-30T10:00:00Z', reportedAgo: '5m ago', running: 1,
+      windows: [{ key: 'codex:primary', label: 'weekly', usedPct: 32, minutes: 10080, resetsAt: '2026-12-04T00:00:00Z', source: 'provider', stale: false, resets: 'resets in 3d', share: { total: 0, tasks: [] } }] },
+  ],
+};
+
+test('the agents view: a row per running session, the ended left out until :agents all, and a pane per profile', () => {
+  const p = withBoard();
+  p.run(`B.agents = ${JSON.stringify(AGENTS)};`);
+  p.run("runCommand(':agents'); render();");
+  assert.equal(p.run('S.mode'), 'agents');
+  const panes = p.panes();
+  assert.deepEqual(panes.map((e) => e.dataset['key']), ['agents:sessions', 'agents:profile:claude:/h/.claude', 'agents:profile:codex:/h/.codex']);
+  const table = panes[0]!.text;
+  assert.match(table, /demo\.1 author.*claude · claude-opus-5-5effort high~\/\.claude.*running\/idle · waiting on background work: npm run check, 3m 10s/);
+  assert.match(table, /180k \/ 200k · 90%/);
+  assert.match(table, /demo\.1 reviewer.*codex · gpt-6-astraeffort default~\/\.codex.*waiting for permission/);
+  assert.doesNotMatch(table, /demo\.2/, 'an exited session is left out');
+  assert.match(table, /1 ended session not shown: :agents all lists them\./);
+  assert.match(panes[1]!.text, /measured by Callboard, not the provider's quota/);
+  assert.match(panes[1]!.text, /Callboard: 74k tokens · demo\.1 74k/);
+  assert.match(panes[2]!.text, /weekly32% used · resets in 3d/);
+  assert.equal(p.byId('tabs').children[5]!.textContent, '6 agents (2)');
+
+  p.run("runCommand(':agents all'); render();");
+  assert.match(p.panes()[0]!.text, /demo\.2 author/);
+  p.run("runCommand(':sort state'); render();");
+  assert.match(p.panes()[0]!.text, /reviewer[\s\S]*demo\.1 author[\s\S]*demo\.2 author/, 'waiting for permission first, exited last');
+  p.run("runCommand(':filter profile=~/.codex'); render();");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['agents:sessions', 'agents:profile:codex:/h/.codex']);
+  assert.doesNotMatch(p.panes()[0]!.text, /demo\.1 author/);
+  p.run("runCommand(':filter state=idle'); render();");
+  assert.match(p.panes()[0]!.text, /demo\.1 author/, 'idle also matches idle on background work');
+  p.run("runCommand(':filter state=asleep');");
+  assert.match(String(p.run('S.msg')), /^E475: state is one of working, idle/);
+  p.run("runCommand(':filter'); runCommand(':sort size');");
+  assert.match(String(p.run('S.msg')), /^E475: :sort takes task\|state\|profile\|context\|age/);
+  assert.equal(p.run('focusedTask()'), null, 'no command acts on a task from here unless it names one');
+  assert.equal(p.sent.length, 0);
+});
+
+test('a session pane says when an idle session waits on background work', () => {
+  const p = withBoard();
+  p.run("B.tasks[0].sessions[0].background = 'waiting on background work: npm run check, 3m 10s';");
+  p.run("openTask('demo.1', 'streams'); render();");
+  const pane = p.panes()[0]!;
+  assert.match(pane.text, /idle · waiting on background work: npm run check, 3m 10s/);
 });

@@ -128,6 +128,18 @@ a { color: var(--focus); }
 .md th { background: var(--sel); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .detail { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+/* The agents view: one row per session, and a meter for context and quota use. */
+table.agents { border-collapse: collapse; width: 100%; }
+table.agents th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
+table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
+table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
+table.agents tr.agent { cursor: pointer; }
+table.agents tr.agent:hover td { background: var(--sel); }
+.meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
+.meter > i { display: block; height: 100%; background: var(--go); }
+.meter > i.hold { background: var(--hold); }
+.meter > i.bad { background: var(--bad); }
+.meter.none { background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); }
 .summary { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The editor (Editor below) and the answer dialog. */
@@ -196,7 +208,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → shadow</span>. <span id="help-jump">:1 to :5</span> jump to one.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → shadow → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
@@ -222,6 +234,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r).</td></tr>
       <tr><td><span class="vk" data-view="shadow">:5</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
+      <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -268,6 +283,8 @@ const S = {
   sh: { task: null, pick: null, ask: null, after: null, focusId: null },
   /** The shadow view includes predictions made while delivery was on (A toggles). Off: only those made while it was off. */
   shAll: false,
+  /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
+  ag: { sort: 'task', all: false, f: {} },
 };
 /** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
 let SH = null;
@@ -746,7 +763,7 @@ const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : ['converg
 // A task waiting its turn: shown dimmed, with what it waits for.
 const waiting = (t) => t.state === 'queued' || t.state === 'planned';
 const sessTone = (s) => (s.external ? 'dim' : s.typed ? 'hold' : s.status !== 'running' ? (s.status === 'failed' || s.status === 'offline' ? 'bad' : 'dim') : s.state === 'permission' ? 'hold' : s.state === 'working' ? 'go' : '');
-const sessState = (s) => (s.external ? 'external' : s.status === 'running' ? s.state : s.status);
+const sessState = (s) => (s.external ? 'external' : s.status === 'running' ? (s.background ? `${s.state} · ${s.background}` : s.state) : s.status);
 function clock(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
@@ -1425,8 +1442,139 @@ function shadowKey(k) {
   }
 }
 
+// ---------------------------------------------------------------- agents
+
+const AG_SORTS = ['task', 'state', 'profile', 'context', 'age'];
+const AG_FILTERS = ['task', 'state', 'profile'];
+const AG_STATES = ['working', 'idle', 'background', 'permission', 'dialog', 'typed', 'starting', 'exited', 'failed', 'unknown'];
+const AG_ORDER = { permission: 0, dialog: 1, typed: 2, working: 3, background: 4, idle: 5, starting: 6, unknown: 7, failed: 8, exited: 9 };
+const agTone = (st) => (st === 'working' ? 'go' : st === 'permission' || st === 'dialog' || st === 'typed' ? 'hold' : st === 'failed' ? 'bad' : st === 'exited' || st === 'starting' || st === 'background' ? 'dim' : '');
+const fmtTokens = (n) => (n === null || n === undefined ? '—' : n < 1000 ? String(Math.round(n)) : n < 1e6 ? `${(n / 1000).toFixed(n < 1e4 ? 1 : 0).replace(/\.0$/, '')}k` : `${(n / 1e6).toFixed(n < 1e7 ? 2 : 1).replace(/\.?0+$/, '')}M`);
+const fmtBytes = (n) => { if (n === null || n === undefined) return '—'; const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return `${i ? n.toFixed(1).replace(/\.0$/, '') : n} ${u[i]}`; };
+
+/** A bar for a percentage, coloured by how full it is; dotted when there is no figure. */
+function meter(pct, title) {
+  if (pct === null || pct === undefined || !isFinite(pct)) return h('span', { class: 'meter none', title: title || 'no figure yet' });
+  const fill = h('i', { class: pct >= 90 ? 'bad' : pct >= 70 ? 'hold' : '' });
+  fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  return h('span', { class: 'meter', title: title || `${Math.round(pct)}%` }, fill);
+}
+
+/** The sessions the agents view shows, filtered and sorted as chosen. */
+function agentRowsShown() {
+  const A = B && B.agents;
+  if (!A) return [];
+  const f = S.ag.f;
+  const num = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+  const cmp = {
+    task: (a, b) => num(a.task, b.task) || a.role.localeCompare(b.role),
+    state: (a, b) => AG_ORDER[a.state] - AG_ORDER[b.state] || (a.since || '').localeCompare(b.since || ''),
+    profile: (a, b) => a.profile.localeCompare(b.profile) || num(a.task, b.task),
+    context: (a, b) => (b.context.pct ?? -1) - (a.context.pct ?? -1),
+    age: (a, b) => (a.launchedAt || '').localeCompare(b.launchedAt || ''),
+  }[S.ag.sort];
+  return A.sessions
+    .filter((r) => (S.ag.all || !r.done) && (!f.task || r.task === f.task || r.task.startsWith(`${f.task}.`))
+      && (!f.state || r.state === f.state || (f.state === 'idle' && r.state === 'background')) && (!f.profile || r.profile === f.profile))
+    .sort((a, b) => cmp(a, b) || a.id.localeCompare(b.id));
+}
+
+const agFilterText = () => Object.entries(S.ag.f).map(([k, v]) => `${k}=${v}`).join(' ');
+
+function agentTr(r) {
+  const c = r.context;
+  const ctx = c.used === null ? h('span', { class: 'dim' }, 'no reading yet')
+    : [meter(c.pct, c.window ? `${c.used} of ${c.window} tokens${c.assumed ? ': the window is assumed, as the harness has not reported it' : ''}` : `${c.used} tokens`),
+      `${fmtTokens(c.used)}${c.window ? ` / ${fmtTokens(c.window)}${c.assumed ? '?' : ''} · ${c.pct}%` : ''}`];
+  return h('tr', { class: 'agent', title: r.attach ? `Enter on this pane, or a click, opens ${r.task}; the terminal: ${r.attach}` : `a click opens ${r.task}`,
+    onclick: (e) => { e.stopPropagation(); if (selecting()) return; if (task(r.task)) { openTask(r.task, 'streams'); render(); } else say(`${r.task} is closed`, 'dim'); } },
+  h('td', null, h('div', null, `${r.task} ${r.label}`), h('div', { class: 'dim' }, r.agent)),
+  h('td', null, h('div', null, `${r.harness} · ${r.model}`), h('div', { class: 'dim' }, `effort ${r.effort}`)),
+  h('td', { class: 'dim' }, r.profile),
+  h('td', { class: 'wrap' }, h('div', { class: agTone(r.state) }, r.stateText), r.sinceAgo ? h('div', { class: 'dim' }, `since ${r.sinceAgo}`) : ''),
+  h('td', null, ctx),
+  h('td', null, fmtTokens(r.used)),
+  h('td', null, h('div', null, r.launchedAgo || '—'), h('div', { class: 'dim' }, r.lastAgo ? `active ${r.lastAgo}` : 'no activity yet')),
+  h('td', null, fmtBytes(r.rss)));
+}
+
+function agentsSessionsPane() {
+  const A = B.agents;
+  const rows = agentRowsShown();
+  const ended = A.sessions.filter((r) => r.done).length;
+  const filt = agFilterText();
+  const none = filt ? `No session matches ${filt}. :filter alone shows every session again.`
+    : `No session${S.ag.all ? '' : ' running'}${B.client ? ` for client ${B.client}` : ''}.${ended && !S.ag.all ? ' :agents all also lists those that ended.' : ''}`;
+  return {
+    key: 'agents:sessions', kind: 'thread', minCol: 110, title: 'sessions',
+    tag: `${rows.length} shown · by ${S.ag.sort}${filt ? ` · ${filt}` : ''}${S.ag.all ? ' · with ended' : ''}`,
+    body: () => [
+      rows.length ? h('table', { class: 'agents' },
+        h('tr', null, ...['session', 'type', 'profile', 'state', 'context', 'used', 'launched', 'memory'].map((x) => h('th', null, x))),
+        ...rows.map(agentTr)) : h('div', { class: 'dim' }, none),
+      sep(),
+      h('div', { class: 'dim' }, A.readAt ? `Token counts read ${A.readAgo} by the watcher, at most every 30 s; states are live.` : 'The watcher has not read any session\'s token counts yet: they show once callboard watch runs.'),
+      ended && !S.ag.all ? h('div', { class: 'dim' }, `${plural(ended, 'ended session')} not shown: :agents all lists them.`) : '',
+      h('div', { class: 'dim' }, ':sort task|state|profile|context|age · :filter task=T state=S profile=P (:filter alone clears) · a click on a row opens its task'),
+    ],
+    act: () => say(':sort task|state|profile|context|age orders the sessions; :filter task=T state=S profile=P narrows them; :agents all adds those that ended', 'fx'),
+  };
+}
+
+function profilePane(p) {
+  const provider = p.windows.some((w) => w.source === 'provider');
+  return {
+    key: `agents:profile:${p.harness}:${p.path}`, kind: 'item', title: `${p.profile} · ${p.harness}`,
+    tag: `client ${p.clients.join(', ')} · ${p.running} running`,
+    tone: provider && p.windows.some((w) => w.usedPct >= 90 && !w.stale) ? 'bad' : '',
+    body: () => [
+      h('div', { class: provider ? 'dim' : 'hold' }, `${p.source}${p.reportedAgo ? `, ${p.reportedAgo}` : ''}.`),
+      sep(),
+      ...p.windows.flatMap((w) => [
+        w.source === 'provider'
+          ? row(w.label, [meter(w.usedPct), h('span', { class: w.stale ? 'dim' : '' }, `${Math.round(w.usedPct)}% used`), h('span', { class: 'dim' }, ` · ${w.resets}`)])
+          : row(w.label, h('span', { class: 'dim' }, 'no quota reported'), ''),
+        row('', h('span', { class: 'dim' }, w.share.total
+          ? `Callboard: ${fmtTokens(w.share.total)} tokens · ${w.share.tasks.map((t) => `${t.task} ${fmtTokens(t.tokens)}`).join(', ')}`
+          : 'Callboard: no tokens in this window')),
+      ]),
+    ],
+    act: () => say(`:filter profile=${p.profile} lists only its sessions`, 'fx'),
+  };
+}
+
+function agentsPanes() {
+  if (!B.agents) return [];
+  const f = S.ag.f.profile;
+  return [agentsSessionsPane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane)];
+}
+
+/** :sort KEY. */
+function agentsSort(key) {
+  if (!AG_SORTS.includes(key)) return say(`E475: :sort takes ${AG_SORTS.join('|')}`, 'bad');
+  S.ag.sort = key;
+  if (S.mode !== 'agents') { S.mode = 'agents'; S.level = 0; S.focus = 0; S.only = false; }
+  return say(`sessions sorted by ${key}`, 'dim');
+}
+
+/** :filter task=T state=S profile=P; alone, it clears. */
+function agentsFilter(args) {
+  const f = {};
+  for (const a of args) {
+    const m = /^(task|state|profile)=(.+)$/.exec(a);
+    if (!m) return say(`E475: :filter takes ${AG_FILTERS.map((k) => `${k}=…`).join(' ')}; alone, it clears`, 'bad');
+    if (m[1] === 'state' && !AG_STATES.includes(m[2])) return say(`E475: state is one of ${AG_STATES.join(', ')}`, 'bad');
+    f[m[1]] = m[2];
+  }
+  S.ag.f = f;
+  if (S.mode !== 'agents') S.mode = 'agents';
+  S.level = 0; S.focus = 0; S.only = false;
+  return say(args.length ? `showing sessions with ${agFilterText()}` : 'showing every session', 'dim');
+}
+
 function panesNow() {
   if (!B) return [];
+  if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'shadow') return S.level === 0 ? shadowList().map(shadowTaskPane) : [shadowTimelinePane()];
   if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
@@ -1466,6 +1614,7 @@ function emptyText() {
   if (!B) return 'connecting to Callboard…';
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
+  if (S.mode === 'agents') return 'No sessions and no profiles in view: callboard client set binds a profile to a client.';
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.mode === 'shadow') {
     const n = shadowHidden();
@@ -1676,7 +1825,8 @@ function tabLabel(mode) {
   const n = VIEWS.findIndex((v) => v.mode === mode);
   const c = B && B.counts;
   const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && shadowCount() ? ` (${shadowCount()})`
-    : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})` : '';
+    : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
+    : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
 }
@@ -1694,6 +1844,7 @@ function renderTabs() {
   c.replaceChildren();
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
+    S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; profiles and their quotas`] :
     S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
@@ -1704,7 +1855,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
     : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
@@ -2523,7 +2674,7 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'agents', 'ag', 'sort', 'filter', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan'];
 
 function focusedPane() {
@@ -2549,6 +2700,7 @@ function focusedTask() {
     const i = focusedItem();
     return i && i.task !== '-' ? i.task : null;
   }
+  if (S.mode === 'agents') return null;
   if (S.level === 2) return S.task;
   const p = focusedPane();
   return p && p.key.startsWith('task:') ? p.key.slice(5) : null;
@@ -2578,6 +2730,12 @@ function names(head) {
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
   if (head === 'layout') return LAYOUT_RULES;
+  if (head === 'sort') return AG_SORTS;
+  if (head === 'agents' || head === 'ag') return ['all'];
+  if (head === 'filter') {
+    const A = B.agents;
+    return A ? [...new Set([...A.sessions.map((r) => `task=${r.task}`), ...AG_STATES.map((x) => `state=${x}`), ...A.profiles.map((p) => `profile=${p.profile}`)])] : [];
+  }
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
   if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
   if (head === 'title') return B.tasks.map((t) => t.id);
@@ -2652,6 +2810,17 @@ function runCommand(line) {
       S.confirm = { text: `Start ${t}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
       return;
     }
+    case 'agents': case 'ag': {
+      if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :agents opens the agents view; :agents all also lists sessions that ended, or leaves them out again', 'bad');
+      if (args[0] === 'all') S.ag.all = !S.ag.all;
+      S.mode = 'agents'; S.level = 0; S.focus = 0; S.only = false;
+      const n = B && B.agents ? B.agents.sessions.filter((r) => !r.done).length : 0;
+      return say(args[0] === 'all' ? (S.ag.all ? 'listing sessions that ended too' : 'leaving out sessions that ended') : `${plural(n, 'session')} running: :sort and :filter change the list`, 'dim');
+    }
+    case 'sort':
+      return agentsSort(args[0] || '');
+    case 'filter':
+      return agentsFilter(args);
     case 'delegated': case 'del':
       openDelegated();
       return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');

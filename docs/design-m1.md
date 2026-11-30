@@ -641,7 +641,7 @@ checks them:
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
-- **Reads** are `status`, `attention`, `shadow list|report`,
+- **Reads** are `status`, `agents`, `attention`, `shadow list|report`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
@@ -1191,6 +1191,13 @@ An author working on a first revision
 is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you.
 
+A launched session that finished its turn while a command it started still
+runs (for example `npm run check` waiting for a test slot) is idle, but not
+stuck. Its item says so: "idle on its turn since …, waiting on background
+work: npm run check, 12m 05s. It goes on once that finishes, so it may not
+be stuck." It stays listed, so a command that hangs still reaches you.
+How Callboard sees the command is under Agents below.
+
 ## Converged and finished tasks, and pushes
 
 With delivery on, an exchange can run from submission to convergence
@@ -1541,9 +1548,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Five views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 shadow`), opened with
-`:1` to `:5` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 delegated`, `4 repositories`, `5 shadow`, `6 agents`),
+opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1608,8 +1615,9 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:5`, `:streams` (`:ws`), `:attention`
-(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:shadow`, `:e <workstream|task|repository>` with Tab completion, `:only`,
+Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
+(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:shadow`, `:agents`
+(`:ag`; `:agents all`), `:sort` and `:filter` (in agents), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1829,6 +1837,108 @@ screen text goes into the page as text nodes, never as markup. With
 `--client`, the board, the screen mirror, and every action are limited to
 that client's initiatives, and a request for another client's task looks
 the same as one for a task that does not exist.
+
+## Agents (callboard.22, requested by Yao on 2026-11-29)
+
+The console's agents view (`:6`, `:agents`) and `callboard agents
+[--client C] [--all] [--task T] [--state S] [--profile P] [--sort
+task|state|profile|context|age]` show what each session Callboard launched
+is using, and each profile's quota. The data comes from `src/agents.ts`;
+the page and the CLI only render it.
+
+**One row per session.** Its type (harness, model, reasoning effort, and
+profile, such as `~/.claude`); its name (agent, task, and role); its state
+and for how long: running/working, running/idle, idle and waiting on
+background work, waiting for permission, at a dialog, typed into (yours
+until you release it), starting, exited, or failed; the tokens in its
+context against the model's window, as a number and a bar; the tokens used
+so far in the session; when it was launched and last active; and its
+memory (the resident memory of its process tree, as `callboard resources`
+measures it). Ended, exited, and failed sessions are left out unless asked
+for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
+first), profile, context (fullest first), or age, and filter by task,
+state, or profile.
+
+The model and effort are the ones in effect: what the session's own log
+last reported (Claude Code writes the effort on each assistant message, and
+Codex's `turn_context` carries model and effort), then the launch's
+`--model`, then the profile's settings (`settings.json` `model` and
+`effortLevel`; `config.toml` `model` and `model_reasoning_effort`), and
+"default" when nothing states one. Callboard passes no effort at launch
+today.
+
+**Where the counts come from.** Only from sessions Callboard launched, and
+only counts, never prompt or response text:
+
+- Claude Code (and the fake harness, which writes the same shape): the
+  transcript a hook named (`transcript_path`), checked to be under the
+  session's profile. The tokens in context are the latest assistant
+  message's input, cache read, and cache creation tokens. A message written
+  once per content block counts once; a subagent's messages count toward
+  tokens used, not toward context.
+- Codex: the rollout under `CODEX_HOME/sessions` for the session's thread.
+  Its latest `token_count` gives the tokens in context
+  (`last_token_usage`), the window (`model_context_window`), and the
+  cumulative total.
+
+The watcher reads them: each pass reads what was appended to each file
+since the offset it last reached, at most every 30 s per file, and keeps
+the counts in `session_usage` (tokens by five-minute bucket, kept for eight
+days, so a window's share can be added up). A long transcript is therefore
+read once, as it grows, and the console and the CLI read only the table.
+State comes from the hooks, as everywhere else, so it is live in the
+console; the counts are at most 30 s behind while the watcher runs.
+
+**One pane per profile.** Each profile bound to a client in view, and each
+profile a recent session ran under, shows the quota windows its provider
+reports: for each, percent used, when it resets, and any model-specific
+limit; and Callboard's share, the tokens its sessions on that profile used
+in that window, overall and by task.
+
+- Codex reports its limits in the rollout (`rate_limits` on `token_count`:
+  primary and secondary windows, each with percent used, length, and reset
+  time; a model-specific limit has its own `limit_id` and name). The pane
+  shows the latest report for each limit, from Callboard's sessions and
+  from the end of the profile's newest rollout: only its rate-limit
+  records, which hold the same account's limits.
+- Claude Code reports the account's limits to the status line command:
+  `rate_limits.five_hour` and `seven_day`, each with percent used and reset
+  time, for a subscription, after the first reply (documented in Claude
+  Code 2.1.332's status line schema). Callboard launches each Claude
+  session with its own status line command, `callboard statusline --launch
+  N`, which keeps those figures, the context window's size, and the effort
+  level in `<home>/status/L<N>.json`, then runs the profile's own status
+  line command (from its `settings.json`) with the same input and prints
+  what it prints, so the screen shows what it did before. Callboard calls
+  no undocumented endpoint and never reads a credentials file.
+- Where the provider has reported nothing (Claude Code under an API key,
+  or before a reply), the pane says "measured by Callboard, not the
+  provider's quota" and shows only Callboard's own count over the last 5
+  hours and the last 7 days. A window whose reset time has passed since the
+  report is marked out of date.
+
+**Accounts stay separate.** Rows and panes come from the database scoped
+like every view: a console started with `--client iop` lists iop's
+sessions and iop's profiles only, and an agent running `callboard agents`
+sees its own client (the command is in the read lane). Reading is limited
+to the files of sessions Callboard launched under each profile, plus the
+end of a Codex profile's newest rollout for its rate-limit records.
+
+**Idle, but waiting on background work.** A session idle while a command
+it started still runs is shown as `idle · waiting on background work:
+<command>, <how long>` in the agents view, in `status`, and on the
+console's session panes, and its idle-turn item says so (see Idle turns).
+Callboard sees the command in the session's process tree, never only on
+the screen: the pane's process is the harness, and each command an agent
+runs is a direct child of it. A child counts when it is a shell running a
+script (`<shell> -c <script>`; Claude Code 2.1.332 wraps every command so,
+and the command shown is the one inside its `eval '…'`), or when its
+standard input is a terminal or `/dev/null` (a command a harness runs in a
+terminal of its own, as Codex does). The harness's MCP servers and helpers
+talk to it over a pipe or socket and run no shell script, so they are left
+out (checked on this machine with Claude Code 2.1.332 and Codex 0.172), as
+are Callboard's own hook and status line commands. The longest-running
+command is shown, with how many others run.
 
 ## Memory and cleanup (decided with Yao)
 
@@ -2313,6 +2423,11 @@ SQLite holds:
   session (`typing_claims`), when each typed hold began, and the items
   the developer took back (`take_backs`)
 - each change to a round the developer acknowledged (`round_change_acks`)
+- for each launch's transcript or rollout, the offset the watcher read to
+  and the counts it found (`session_usage`): model, effort, tokens in
+  context, tokens used by five-minute bucket, and Codex's rate limits; and,
+  as files under `<home>/status/`, the figures each Claude session's status
+  line received (rate limits, context window, effort). No text from either
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a

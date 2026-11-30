@@ -29,6 +29,7 @@ import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIME
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
 import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
+import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineCommand } from './agents.ts';
 import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
@@ -204,10 +205,14 @@ Preferences (the developer's settings; agents never set them)
 
 Views
   status [--all] [--client C]           every initiative and participant
+  agents [--client C] [--all] [--task T] [--state S] [--profile P] [--sort task|state|profile|context|age]
+                                        each session Callboard launched: harness, model, effort, profile,
+                                        state, tokens in context, age, and memory; and each profile's quota
+                                        windows with Callboard's share. --all adds ended sessions
   console [--port N] [--client C] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
-                                        repositories (where n starts a new task and / searches), and
-                                        shadow predictions.
+                                        repositories (where n starts a new task and / searches),
+                                        shadow predictions, and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
@@ -698,6 +703,8 @@ const DEV: LaneSpec = { lane: 'developer' };
 export const LANES: Record<string, LaneEntry> = {
   help: { lane: 'read', scope: 'none' },
   hook: SIGNAL,
+  // Claude Code's status line: keeps its figures for the session's own launch, like a hook.
+  statusline: SIGNAL,
   'notify-run': DEV,
   submit: SIGNAL,
   ask: SIGNAL,
@@ -729,6 +736,7 @@ export const LANES: Record<string, LaneEntry> = {
   handoff: DEV,
   signal: DEV,
   status: READ,
+  agents: READ,
   console: DEV,
   attention: READ,
   probe: DEV,
@@ -903,6 +911,8 @@ export function laneGate(argv: string[]): string[] {
       }
       return argv;
     }
+    // Another launch's figures are not kept; the profile's own status line still shows.
+    if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
     if (TASK_SIGNALS.includes(argv[0]!) && flagValues(argv, 'task').some((t) => t !== caller.task)) {
       refuseAgent(caller, argv, 'signal', `${argv[0]}: a session sends signals only for its own task, ${caller.task}; run it again with --task ${caller.task}. Work on another task is the developer's to arrange: raise it with callboard ask --task ${caller.task} "<what you need>"`);
     }
@@ -1042,6 +1052,18 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
   if (cmd === 'hook') return hookCommand(rest);
+  if (cmd === 'statusline') {
+    // Must never fail the harness: what the profile's own status line prints, or nothing.
+    const a = parseArgs({ args: rest, options: { launch: { type: 'string' } }, allowPositionals: true, strict: false });
+    let stdin = '';
+    try {
+      stdin = io.stdin ?? readFileSync(0, 'utf8');
+    } catch {
+      /* no input */
+    }
+    process.stdout.write(statuslineCommand(typeof a.values.launch === 'string' ? a.values.launch : null, stdin));
+    return;
+  }
   if (cmd === 'notify-run') return runNotify();
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
@@ -2077,6 +2099,17 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'status': {
       const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' } });
       say(statusText(c, { all: a.values.all, client: a.values.client }));
+      return;
+    }
+    case 'agents': {
+      const a = args(rest, { client: { type: 'string' }, all: { type: 'boolean' }, task: { type: 'string' }, state: { type: 'string' }, profile: { type: 'string' }, sort: { type: 'string' } });
+      const own = agentClient(db);
+      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's agents; run callboard agents without --client");
+      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+      const sort = a.values.sort ?? 'task';
+      if (!(AGENT_SORTS as string[]).includes(sort)) die(`--sort takes ${AGENT_SORTS.join(', ')}`);
+      if (a.values.state !== undefined && !(AGENT_STATES as string[]).includes(a.values.state)) die(`--state takes ${AGENT_STATES.join(', ')}`);
+      say(agentsText(c, { client: a.values.client, all: a.values.all, task: a.values.task, state: a.values.state, profile: a.values.profile, sort: sort as AgentSort }));
       return;
     }
     case 'probe': {

@@ -31,6 +31,7 @@ import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
+import { collectUsage } from './agents.ts';
 
 export interface Ctx {
   db: DB;
@@ -1289,8 +1290,9 @@ export function tick(c: Ctx): void {
     }
   }
   // Memory: a launch that waits starts once memory is available; the sweep
-  // lists what Callboard does not track. Neither stops the pass.
-  for (const [what, step] of [['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)]] as const) {
+  // lists what Callboard does not track; usage reads what sessions appended
+  // to their transcripts, for the agents view. None stops the pass.
+  for (const [what, step] of [['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

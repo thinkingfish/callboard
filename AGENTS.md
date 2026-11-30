@@ -78,6 +78,10 @@ text. Change it here, not in a harness-specific copy.
   engine's post-convergence prompts depend on. `test/fake-gh.ts` stands in
   for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/agents.ts` holds the agents view's data: what the watcher reads
+  from sessions' transcripts and rollouts, the status line's quota
+  figures, and each profile's windows; `src/background.ts` finds the
+  background work an idle session waits on in its process tree.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, discard);
   `src/reposearch.ts` is the console's repository search;
