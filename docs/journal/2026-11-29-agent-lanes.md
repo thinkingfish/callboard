@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -169,8 +169,15 @@ task. The change stays in command dispatch, because callboard.16
 
 ## Outcome
 
-Open: the implementation is submitted for review. The namespaced-lanes
-design is a proposal in `docs/design-m1.md` for a follow-up task.
+Shipped on branch `agent-lanes`: the lane table and gate in `src/cli.ts`
+(reads scoped to the session's client by default, signals only for its
+own task, developer actions refused), the own-task check and refusal
+records at ingest, and the repeated-refusal item in attention. Agent
+review converged at round 3 on d80a3c4, after one finding (a task waiting
+for another client's task named it in a scoped view) was fixed in round 2.
+The whole suite passed 140 of 140 run with `--test-concurrency=1`. The
+namespaced-lanes design is a proposal in `docs/design-m1.md` for a
+follow-up task; this branch does not isolate clients.
 
 **The limit, stated plainly.** This is a check on Callboard's own
 commands, keyed on the environment Callboard sets. Every session runs as
