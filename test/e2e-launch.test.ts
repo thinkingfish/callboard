@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, advance, basicInitiative, rows, setup, waitForScreen } from './helpers.ts';
 
 
 interface L { id: number; participant_id: string; status: string; cause: string | null; adapter_ref: string }
@@ -85,11 +85,19 @@ test('lost startup acknowledgment: unconfirmed, then reconciled without a duplic
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   writeFileSync(join(prof, 'reviewer.drop'), 'SessionStart');
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('config', 'set', 'launch-timeout', '3');
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
+  // The author confirms; the reviewer, its SessionStart dropped, cannot.
+  e.tickUntil(() => rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'author' AND l.status = 'confirmed'").length === 1
+    && rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'reviewer' AND l.status = 'started'").length === 1, 20000);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length, 0);
+  // Its screen settles at the prompt, so the timeout finds it idle.
+  const ref = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM participants WHERE id = 'demo.1.reviewer'")[0]!.adapter_ref;
+  waitForScreen(ref, (s) => s.trimEnd().endsWith('\n❯'));
+  // Past launch-timeout (60s by default) on Callboard's clock.
+  advance(e, 61_000);
   e.tickUntil(() => rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length > 0, 20000);
-  assert.match(e.cb('log', task), /launch-unconfirmed .*no startup confirmation after \d+s \(limit 3s\)/);
+  assert.match(e.cb('log', task), /launch-unconfirmed .*no startup confirmation after \d+s \(limit 60s\)/);
   e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
   assert.match(e.cb('log', task), /startup acknowledgment was missing/);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.reviewer'").length, 1);

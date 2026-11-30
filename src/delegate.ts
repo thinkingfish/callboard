@@ -5,6 +5,7 @@
 // name. That records who acted; it is not authentication, since every session
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now } from './db.ts';
+import { nowMs } from './clock.ts';
 import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { readyItem } from './queue.ts';
@@ -310,8 +311,8 @@ export function markDelegated(db: DB, items: AttentionItem[]): void {
     if (!d) continue;
     const note = i.task === '-' ? null : latestNote(db, i.task, d.agent);
     const since = [note?.at, i.at, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
-    const quietMin = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
-    i.delegated = { agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null, quietMin, stale: Date.now() - Date.parse(since) > limit * 60_000 };
+    const quietMin = Math.max(0, Math.floor((nowMs() - Date.parse(since)) / 60_000));
+    i.delegated = { agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null, quietMin, stale: nowMs() - Date.parse(since) > limit * 60_000 };
   }
 }
 

@@ -115,6 +115,14 @@ test('each prompt names the next command, and the push approval follows the push
   assert.match(rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' }), /--rebase-of abc/);
 });
 
+test('the journal prompts name the entry and its frontmatter, never an index row', () => {
+  const close = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['docs/journal/2026-11-29-x.md'] });
+  assert.match(close, /1\. Close docs\/journal\/2026-11-29-x\.md with the engineering-journal skill: set its status to shipped \(or no-go\), record the result, and name the branch feat\/x as the one that merges it\.\n/);
+  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it' });
+  assert.match(approved, /add the PR number to the entry's prs: frontmatter, in one docs-only commit/);
+  for (const p of [close, approved]) assert.doesNotMatch(p, /README|index|row/i);
+});
+
 test('a merge commit is scanned for what its resolution added, not for what its parents already had', (t) => {
   const repo = tempDir(t);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

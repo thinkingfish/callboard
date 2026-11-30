@@ -21,9 +21,15 @@
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
 //   <role>.ignore-exit  if present, /exit and /quit do nothing (a harness that
-//                       does not exit, for the close-grace timeout)
+//                       does not exit, for the close-grace timeout); each one
+//                       ignored adds a line to <role>.exits-ignored, so a test
+//                       knows when a close has started waiting out its grace
 //   <role>.exit-delay   milliseconds to wait after /exit before exiting (a
 //                       harness that takes a while to shut down)
+//   <role>.exit-prompt  text to show on /exit instead of exiting, as Claude
+//                       Code shows a confirmation while background work runs.
+//                       Typing 1, or Enter, then exits; any other key is
+//                       logged on the screen and changes nothing
 // /exit or /quit, as callboard close types it, emits SessionEnd and exits 0,
 // as Claude Code does; like a real slash command it is not a prompt, so it
 // emits no UserPromptSubmit.
@@ -210,9 +216,30 @@ async function act(rule: Rule, prompt: string): Promise<void> {
   }
 }
 
+/** Set while the exit prompt is shown: what a keystroke does to it. */
+let exitPrompt: ((key: string) => void) | null = null;
+let exitConfirmed = false;
+
 function onExit(cmd: string): void {
+  if (existsSync(roleFile('exit-prompt')) && !exitConfirmed) {
+    const text = readFileSync(roleFile('exit-prompt'), 'utf8').replace(/\n+$/, '');
+    exitPrompt = (key) => {
+      if (key === '1' || key === '\r' || key === '\n') {
+        exitPrompt = null;
+        exitConfirmed = true;
+        log.push(`(exit prompt: chose ${key === '1' ? '1' : 'Enter'})`);
+        draw('');
+        return onExit(cmd);
+      }
+      log.push(`(exit prompt: key ${JSON.stringify(key)} ignored)`);
+      draw(text);
+    };
+    draw(text);
+    return;
+  }
   if (existsSync(roleFile('ignore-exit'))) {
     log.push(`(${cmd} ignored)`);
+    appendFileSync(roleFile('exits-ignored'), `${cmd}\n`);
     draw('❯ ');
     return;
   }
@@ -278,6 +305,10 @@ process.stdin.on('data', (chunk: string) => {
     const ch = s[0]!;
     s = s.slice(1);
     if (ch === '\x03') process.exit(0);
+    if (exitPrompt && !inPaste) {
+      exitPrompt(ch);
+      continue;
+    }
     if (waitingPermission && !inPaste) {
       if (ch === '1') { const r = waitingPermission; waitingPermission = null; r(); }
       continue;

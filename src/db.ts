@@ -1,6 +1,7 @@
 // SQLite store for Callboard's own state. The review thread stays the record of
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
+import { nowIso } from './clock.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -657,8 +658,9 @@ export function openDbReadOnly(path: string): DB {
   }
 }
 
+/** The time now as Callboard records it: on its clock (src/clock.ts). */
 export function now(): string {
-  return new Date().toISOString();
+  return nowIso();
 }
 
 export function tx<T>(db: DB, fn: () => T): T {

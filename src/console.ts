@@ -9,6 +9,10 @@
 // types goes into the session through the adapter's bracketed paste, exactly
 // as if typed in tmux, so the typed-prompt hold engages.
 //
+// The token and the port persist in CALLBOARD_HOME (console.json, mode 0600),
+// so a restarted console serves the same URL and an open page reconnects by
+// itself. `--new-token` replaces the token.
+//
 // Security: every request must carry the token printed with the URL, the Host
 // must be this server, and a state-changing request must be JSON and must not
 // come from a foreign Origin. Any page the developer visits can send requests
@@ -16,17 +20,67 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
-import { callboardBin, dbPath } from './paths.ts';
-import { TmuxAdapter } from './adapters/tmux.ts';
+import { nowIso, nowMs } from './clock.ts';
+import { callboardBin, callboardHome, dbPath } from './paths.ts';
+import { SESSION_COLS, TmuxAdapter } from './adapters/tmux.ts';
+import { layoutPanes } from './core/layout.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { type PrSection, buildBoard, githubRepo, parsePrs } from './board.ts';
 import type { Ctx } from './engine.ts';
 import { type ParticipantRow, one, q } from './store.ts';
 
 export const PAGE_PATH = join(import.meta.dirname, 'console.html');
+
+/** Where the page's script takes the shared pane geometry (src/core/layout.ts). */
+const LAYOUT_MARK = '/* @layout: the console puts layoutPanes and SESSION_COLS here */';
+
+/**
+ * The page as served, before its script nonce: console.html with the pane
+ * geometry function put in. The function is its own source, as Node runs it
+ * with the types stripped, so the page and the tmux board share one rule.
+ */
+export function pageSource(): string {
+  const page = readFileSync(PAGE_PATH, 'utf8');
+  if (!page.includes(LAYOUT_MARK)) throw new Error(`${PAGE_PATH} has lost its layout mark`);
+  return page.replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}`);
+}
+
+/** What persists across console starts: the token, and the port each console (by --client) last served on. */
+interface Saved {
+  token: string;
+  ports: Record<string, number>;
+}
+
+export function consoleStatePath(): string {
+  return join(callboardHome(), 'console.json');
+}
+
+const TOKEN_RE = /^[\w-]{32}$/;
+
+function readSaved(): Saved | null {
+  try {
+    const j = JSON.parse(readFileSync(consoleStatePath(), 'utf8')) as Partial<Saved>;
+    if (typeof j.token !== 'string' || !TOKEN_RE.test(j.token)) return null;
+    const ports: Record<string, number> = {};
+    for (const [k, v] of Object.entries(j.ports ?? {})) if (Number.isInteger(v) && v > 0 && v < 65536) ports[k] = v;
+    return { token: j.token, ports };
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the state readable by the developer only, replacing the file in one step. */
+function writeSaved(s: Saved): void {
+  const file = consoleStatePath();
+  mkdirSync(callboardHome(), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(s, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+}
 
 /** How long a repository's pull request list is reused before gh is asked again. */
 const PR_TTL_MS = 60_000;
@@ -37,8 +91,11 @@ const BODY_LIMIT = 512 * 1024;
 const TYPE_LIMIT = 16 * 1024;
 
 export interface ConsoleOpts {
+  /** 0: the port this console served on last time, or any free one. */
   port: number;
   client?: string;
+  /** Replace the saved token: pages opened with the old one stop working. */
+  newToken?: boolean;
   /** How often to look for a change in Callboard's state while a page is connected. */
   refreshMs?: number;
 }
@@ -201,8 +258,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const db = openDb(dbPath());
   const c: Ctx = { db, adapter: new TmuxAdapter(), out: () => {} };
-  const token = randomBytes(24).toString('base64url');
-  const page = readFileSync(PAGE_PATH, 'utf8');
+  const saved = (!o.newToken && readSaved()) || { token: randomBytes(24).toString('base64url'), ports: readSaved()?.ports ?? {} };
+  const token = saved.token;
+  const portKey = o.client ?? '*';
+  const page = pageSource();
   let port = 0;
 
   // ---------------------------------------------------------- pull requests
@@ -219,7 +278,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       { timeout: 30_000, maxBuffer: 4 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
       (err, stdout, stderr) => {
         e.busy = false;
-        e.at = Date.now();
+        e.at = nowMs();
         if (err && (err as { code?: unknown }).code === 'ENOENT') ghMissing = true;
         else if (err) {
           e.error = `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed';
@@ -237,11 +296,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     if (!githubRepo(remote)) return { status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] };
     if (ghMissing) return { status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] };
     const e = prCache.get(remote);
-    if (!e || (!e.busy && Date.now() - e.at > PR_TTL_MS)) fetchPrs(remote);
+    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote);
     if (!e || (e.json === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
     if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
     try {
-      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((Date.now() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
+      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
     } catch {
       return { status: 'error', note: 'gh printed something other than JSON', prs: [] };
     }
@@ -259,10 +318,10 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
 
   const current = (): string => {
     const v = dataVersion();
-    if (board && v === lastVersion && !dirty && Date.now() - builtAt < SLOW_MS) return board;
+    if (board && v === lastVersion && !dirty && nowMs() - builtAt < SLOW_MS) return board;
     lastVersion = v;
     dirty = false;
-    builtAt = Date.now();
+    builtAt = nowMs();
     let b: Record<string, unknown>;
     try {
       b = buildBoard(c, { client: o.client, prs }) as unknown as Record<string, unknown>;
@@ -378,7 +437,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const { ref } = ownSession(u.searchParams.get('participant'));
       const info = c.adapter.inspect(ref);
       const text = (info?.screen ?? '').split('\n').map((l) => l.trimEnd()).join('\n').trimEnd();
-      sendJson(res, 200, { ok: true, text, at: new Date().toISOString() });
+      sendJson(res, 200, { ok: true, text, cols: info?.width ?? null, at: nowIso() });
       return;
     }
     if (route === 'POST /api/action') {
@@ -425,29 +484,50 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     });
   });
 
-  return new Promise((ok, fail) => {
-    server.once('error', (e) => {
-      clearInterval(timer);
-      clearInterval(ping);
-      db.close();
-      fail(e);
-    });
-    server.listen(o.port, '127.0.0.1', () => {
-      const addr = server.address();
-      port = typeof addr === 'object' && addr ? addr.port : o.port;
-      ok({
-        url: `http://127.0.0.1:${port}/?token=${token}`,
-        port,
-        close: () => new Promise<void>((done) => {
-          clearInterval(timer);
-          clearInterval(ping);
-          for (const s of streams) s.end();
-          server.close(() => {
-            db.close();
-            done();
-          });
-        }),
-      });
+  const stop = () => {
+    clearInterval(timer);
+    clearInterval(ping);
+    db.close();
+  };
+  // The port asked for; or, with none, the one this console served on last time, then any.
+  const tries = o.port ? [o.port] : [...(saved.ports[portKey] ? [saved.ports[portKey]] : []), 0];
+  const listen = (at: number): Promise<void> => new Promise((ok, fail) => {
+    const onError = (e: Error) => fail(e);
+    server.once('error', onError);
+    server.listen(at, '127.0.0.1', () => {
+      server.off('error', onError);
+      ok();
     });
   });
+  return (async (): Promise<ConsoleHandle> => {
+    for (let i = 0; ; i++) {
+      try {
+        await listen(tries[i]!);
+        break;
+      } catch (e) {
+        if (i + 1 < tries.length && (e as NodeJS.ErrnoException).code === 'EADDRINUSE') continue;
+        stop();
+        throw e;
+      }
+    }
+    const addr = server.address();
+    port = typeof addr === 'object' && addr ? addr.port : o.port;
+    // Saved only now, so a console that never served leaves the state as it was.
+    const latest = readSaved();
+    writeSaved({ token, ports: { ...(latest?.token === token ? latest.ports : saved.ports), [portKey]: port } });
+    return {
+      url: `http://127.0.0.1:${port}/?token=${token}`,
+      port,
+      close: () => new Promise<void>((done) => {
+        clearInterval(timer);
+        clearInterval(ping);
+        for (const s of streams) s.end();
+        server.closeAllConnections();
+        server.close(() => {
+          db.close();
+          done();
+        });
+      }),
+    };
+  })();
 }

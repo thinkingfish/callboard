@@ -2,10 +2,10 @@
 // with the bridge, fake-harness profiles, and a CLI runner. Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -37,6 +37,8 @@ export interface Env {
   tickUntil: (pred: () => boolean, ms?: number) => void;
   sessions: () => string[];
   cleanup: () => void;
+  /** The test clock file every Callboard process of this test reads; null outside a run of npm test. */
+  clock: string | null;
   /** Rewrites the fake /proc files Callboard reads memory from (sizes in GiB, pressure in percent). */
   memory: (m: { available: number; total?: number; swapTotal?: number; swapFree?: number; pressure?: number }) => void;
 }
@@ -147,6 +149,16 @@ export function setup(t: Cleanup): Env {
     ...process.env, CALLBOARD_HOME: home, TMPDIR: join(dir, 'tmp'),
     CALLBOARD_MEMINFO: proc.meminfo, CALLBOARD_PRESSURE: proc.pressure, CALLBOARD_MOUNTS: proc.mounts,
   };
+  // Callboard's clock, which the test advances instead of waiting (see
+  // advance). Callboard reads it only for a home inside a run's cb-run-*
+  // root, so outside npm test the variable is not set at all.
+  delete env['CALLBOARD_TEST_CLOCK'];
+  let clock: string | null = null;
+  if (resolve(dir).split('/').some((part) => part.startsWith('cb-run-'))) {
+    clock = join(dir, 'clock');
+    writeFileSync(clock, '0');
+    env['CALLBOARD_TEST_CLOCK'] = clock;
+  }
   // Callboard under test sweeps its own temp directory, not the whole run's.
   delete env['CALLBOARD_TEST_TMP'];
   // A session Callboard launched (an author running these tests) exports its
@@ -183,7 +195,7 @@ export function setup(t: Cleanup): Env {
   });
   t.after(cleanup);
   return {
-    dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory,
+    dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock,
     profile(name, scripts = {}) {
       const p = join(dir, `profile-${name}`);
       mkdirSync(p, { recursive: true });
@@ -202,6 +214,76 @@ export function setup(t: Cleanup): Env {
       }
     },
   };
+}
+
+function clockFile(e: Env): string {
+  if (!e.clock) throw new Error('this test advances Callboard\'s clock, which Callboard reads only in a run of npm test (test/run.ts); run it as: npm test -- <file>');
+  return e.clock;
+}
+
+function offsetOf(e: Env): number {
+  return Number(readFileSync(clockFile(e), 'utf8').trim()) || 0;
+}
+
+/**
+ * Moves Callboard's clock forward by ms for every process of this test: the
+ * CLI, the watcher, the console, and the hooks of the sessions it launched.
+ * A wait on that clock (close-grace, the lock wait) ends at once.
+ */
+export function advance(e: Env, ms: number): void {
+  const path = clockFile(e);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, String(offsetOf(e) + ms));
+  renameSync(tmp, path);
+}
+
+/** The time now on Callboard's clock in this test, in milliseconds. */
+export function clockNow(e: Env): number {
+  return Date.now() + (e.clock ? offsetOf(e) : 0);
+}
+
+/** Runs the CLI without blocking, so the test can act while the command waits. */
+export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
+  const child = spawn(BIN, args, { cwd: e.repo, env: e.env });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  return new Promise((r) => child.on('close', (status) => r({ status, out })));
+}
+
+/** Waits, without blocking the event loop, until pred holds. */
+export async function until(pred: () => boolean, what: string, ms = 20000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** How many times a fake agent with <role>.ignore-exit has ignored /exit. */
+export function exitsIgnored(profile: string, role: string): number {
+  try {
+    return readFileSync(join(profile, `${role}.exits-ignored`), 'utf8').split('\n').filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Runs a CLI command (a close) that types /exit into a fake agent that
+ * ignores it, then waits out close-grace. Once the agent has ignored that
+ * /exit, advances Callboard's clock past graceS instead of waiting for it.
+ * `meanwhile` runs after the /exit and before the advance.
+ */
+export async function closePastGrace(
+  e: Env, ignoring: { profile: string; role: string; graceS: number }, args: string[], meanwhile?: () => void | Promise<void>,
+): Promise<{ status: number | null; out: string }> {
+  const before = exitsIgnored(ignoring.profile, ignoring.role);
+  const running = cbAsync(e, ...args);
+  await until(() => exitsIgnored(ignoring.profile, ignoring.role) > before, `/exit to reach the ${ignoring.role}`);
+  await meanwhile?.();
+  advance(e, (ignoring.graceS + 1) * 1000);
+  return running;
 }
 
 /** Standard scripts: author drafts and submits, fixes findings; reviewer finds, then converges. */

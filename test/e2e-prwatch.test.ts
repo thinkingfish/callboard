@@ -5,7 +5,7 @@
 // compares with git range-diff.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basicInitiative, fakeGh, rows, setup, sleep, type Env } from './helpers.ts';
+import { advance, basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -119,7 +119,8 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   const e = setup(t);
   const gh = fakeGh(e);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('config', 'set', 'pr-poll', '0');
+  // A minute between polls, so a failure backs off a minute: the passes below never outrun it.
+  e.cb('config', 'set', 'pr-poll', '60');
   assert.match(e.cbRaw({}, 'pr', '--task', task, '--url', 'https://github.com/other/repo/pull/3').out, /queued/);
   e.cb('tick');
   assert.match(e.cb('attention'), /pr for demo\.1: https:\/\/github\.com\/other\/repo\/pull\/3 is in other\/repo, but the task's repository is acme\/demo/);
@@ -134,7 +135,7 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
 
   gh.fail(null);
   gh.pr(5, { state: 'CLOSED', head: e.git('rev-parse', 'main') });
-  sleep(2100);
+  advance(e, 61_000);
   e.tickUntil(() => /\[pr-closed\]/.test(e.cb('attention')), 20000);
   assert.doesNotMatch(e.cb('attention'), /pr-watch/);
   assert.match(e.cb('attention', '--client', 'acme'), /\[pr-closed\] Initiative demo · demo\.1[^\n]*\n {3}PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\) was closed without merging\. Its author has not been told\./);

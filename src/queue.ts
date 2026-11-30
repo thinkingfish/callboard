@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { type DB, logEvent, now } from './db.ts';
 import { type TaskRow, all, one, q, run } from './store.ts';
+import { mergedDecision } from './core/merged.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import type { AttentionItem } from './view.ts';
 
@@ -43,26 +44,21 @@ function gitOut(cwd: string, args: string[]): string | null {
 /**
  * Whether a task's work is merged into its base, as the repository's refs
  * show it: the local base branch or origin's copy of it, so a merge shows
- * once it is pulled or fetched. Only a task with work recorded (a submission,
- * a round, or a report) can have merged; an empty branch is in its base from
- * the start. A squash merge leaves no ancestry, so it counts only once the
- * task is closed.
+ * once it is pulled or fetched. A squash merge leaves no ancestry, so it
+ * counts only once the task is closed. The decision is mergedDecision.
  */
 export function mergedInto(db: DB, t: TaskRow): string | null {
   const round = one<{ n: number; commit_sha: string }>(db, 'SELECT n, commit_sha FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
   const sub = q.latestSubmission(db, t.id);
-  const report = !!q.currentReport(db, t.id);
-  if (!round && !sub && !report) return null;
-  // With the branch gone, the newest recorded revision stands for it: a
-  // submission made after round n has rounds_before >= n.
-  const recorded = sub && (!round || sub.rounds_before >= round.n) ? sub.commit_sha : round?.commit_sha;
-  const tip = gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]) ?? recorded;
-  if (!tip) return null;
-  for (const ref of [`refs/heads/${t.base}`, `refs/remotes/origin/${t.base}`]) {
-    if (!gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])) continue;
-    if (gitOk(t.repo, ['merge-base', '--is-ancestor', tip, ref])) return `merged into ${ref.replace(/^refs\/(heads|remotes)\//, '')}`;
-  }
-  return null;
+  return mergedDecision({
+    round: round ? { n: round.n, commit: round.commit_sha } : null,
+    submission: sub ? { commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
+    report: !!q.currentReport(db, t.id),
+  }, t.base, {
+    branchTip: () => gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]),
+    has: (ref) => gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]),
+    isAncestor: (commit, ref) => gitOk(t.repo, ['merge-base', '--is-ancestor', commit, ref]),
+  });
 }
 
 /** How a view scoped to one client names a task of another, which it never identifies. */

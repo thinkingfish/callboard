@@ -158,9 +158,7 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
   // On a terminal it asks; anything but yes closes nothing.
   const onTty = (answer: string) => {
     const cmd = `${join(ROOT, 'bin', 'callboard')} close --all --initiative demo`;
-    const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: e.home };
-    for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
-    const s = spawnSync('script', ['-qec', cmd, '/dev/null'], { input: `${answer}\n`, env, encoding: 'utf8' });
+    const s = spawnSync('script', ['-qec', cmd, '/dev/null'], { input: `${answer}\n`, env: e.env, encoding: 'utf8' });
     return { status: s.status, out: s.stdout + s.stderr };
   };
   const no = onTty('n');

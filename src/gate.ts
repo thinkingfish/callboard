@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, now, setSetting, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { all, one, q, run, type FindingRow, type ParticipantRow, type TaskRow, type WaitRow } from './store.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
@@ -317,7 +318,7 @@ export function watcherHealth(db: DB, client?: string | null): WatcherHealth {
   const since = [lastPass, ...live.map((l) => l.requested_at)].filter((x): x is string => !!x).map((x) => Date.parse(x));
   const ref = Math.max(...since);
   const limitMs = Math.max(3 * intervalS, 30) * 1000;
-  return { stale: Date.now() - ref > limitMs, lastPass, intervalS, sessions: live.length };
+  return { stale: nowMs() - ref > limitMs, lastPass, intervalS, sessions: live.length };
 }
 
 /** The command that starts a watcher for this Callboard home. */
@@ -395,7 +396,7 @@ export function testTemp(db: DB): TestTemp | null {
  */
 export function sweep(c: Ctx, force = false): void {
   const last = getSetting(c.db, SWEPT_AT, '');
-  if (!force && last && Date.now() - Date.parse(last) < SWEEP_EVERY_S * 1000) return;
+  if (!force && last && nowMs() - Date.parse(last) < SWEEP_EVERY_S * 1000) return;
   setSetting(c.db, SWEPT_AT, now());
   const at = now();
   const found: FindingRow[] = [];
@@ -581,12 +582,12 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   // Ended tasks whose sessions have sat idle longer than idle-after.
   const idleMs = idleAfterMinutes(c.db) * 60_000;
   // Measured only when some session has been idle that long: attention runs on every pass.
-  const quietBefore = new Date(Date.now() - idleMs).toISOString();
+  const quietBefore = new Date(nowMs() - idleMs).toISOString();
   const anyQuiet = !!one(c.db, `SELECT 1 FROM participants WHERE status IN ${LIVE_PARTS} AND state = 'idle' AND state_at < ?`, quietBefore);
   const ended = (m?.tasks ?? (anyQuiet ? byTask(sessionUses(c, v.client)) : [])).filter((x) => x.done && x.ended !== 'closed');
   for (const x of ended) {
     const quiet = x.uses.map((u) => u.p.state_at ?? '').sort().at(-1) ?? '';
-    if (!quiet || Date.now() - Date.parse(quiet) < idleMs) continue;
+    if (!quiet || nowMs() - Date.parse(quiet) < idleMs) continue;
     const ini = q.initiative(c.db, x.task.initiative_id)!;
     items.push({
       key: `cleanup:idle:${x.task.id}:${quiet}`, kind: 'cleanup', initiative: ini.name, task: x.task.id, at: quiet,

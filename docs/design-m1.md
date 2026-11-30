@@ -1140,9 +1140,21 @@ for the task, in three steps.
    `close-grace` seconds (default 15; `callboard config set close-grace
    <s>`) for either a `SessionEnd` hook event or the tmux pane reporting
    it is dead (`remain-on-exit` keeps the pane), and then kills the tmux
-   session. A session that does not exit in time is killed only with
+   session. While a background shell or agent runs, Claude Code asks
+   before it exits ("Background work is running … The following will stop
+   when you exit:", then `1. Exit and stop tasks`, an optional `2. Move
+   to background and exit`, and `Stay`). The close answers that dialog
+   and no other. When the screen ends with exactly that dialog, with
+   option 1 focused, it presses `1` once and records the work the dialog
+   listed as stopping. It presses `1`, not Enter, because a digit picks
+   its option directly, while Claude Code focuses `Stay` instead when
+   the dialog shows an error. Any other screen is left alone. Codex
+   0.172.0 asks nothing on `/exit` with a background terminal running.
+   A session that does not exit in time is killed only with
    `--force`. Otherwise it is left running and listed in `attention` as
-   `[close-left]` once the close finishes, until the session ends. Run
+   `[close-left]` once the close finishes, until the session ends. Both
+   the output and the `[close-left]` item quote the last lines of its
+   screen, so the developer can see what it waits on. Run
    `close` again to finish: on a closed
    task it skips the outcome and ends what is still running. Each
    participant's result, the exit path and the seconds it took, is a
@@ -1284,14 +1296,19 @@ reported a no-go shows `⊘` in red instead, and so do its `[no-go]`
 attention item and the report's row in its thread. `a` on either offers
 `:ack`, as for a finished task.
 
-**Keys and commands.** Normal mode: `h`/`l`, arrows, or `1`–`9` move
-focus, `Enter` zooms in, `-` or Backspace zooms out, `o` shows only the
-focused pane, `a` runs the focused pane's action, `i` types into a
-session, `?` shows help. Command mode (`:`): `:attention` (`:att`),
-`:streams` (`:ws`), `:repos` (`:r`), `:e <workstream|task|repository>`
-with Tab completion, `:only`, `:help`, and the developer actions below.
+**Keys and commands.** Normal mode: `h`/`l`, left and right arrows, or
+`1`–`9` move focus to the previous, next, or numbered pane; `j`/`k` and
+the up and down arrows move to the pane below or above; `Enter` zooms in,
+`-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
+every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
+runs the focused pane's action, `i` types into a session, `?` shows help.
+Command mode (`:`): `:attention` (`:att`), `:streams` (`:ws`), `:repos`
+(`:r`), `:e <workstream|task|repository>` with Tab completion, `:only`,
+`:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
+or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
-INSERT, or COMMAND, the level, the focused pane, and counts of decisions,
+INSERT, or COMMAND, the level, the focused pane, the layout in use (for
+example `grid 3×2` or `columns 3`), and counts of decisions,
 items, idle turns, typed holds, and live sessions. It also shows available
 memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
@@ -1308,6 +1325,67 @@ decision or `:release <participant>` for a typed hold; Enter runs it.
 `:delivery` and `:close` ask for `y` first. Agents' signals (`submit`,
 `ask`, `done`, `derive`) are not actions. A question is the exception to
 `a`: it opens the answer dialog (below).
+
+**Pane geometry (requested by Yao on 2026-11-29).** Columns side by side
+fail at both ends: a dozen attention items make slivers that wrap a
+session's screen into fragments, and one or two panes on a wide screen
+make lines too long to read. The rule, in `src/core/layout.ts`: a column
+is comfortable between `minCol` (60) and `maxCol` (120) characters wide,
+and a row is useful at `minRow` (16) lines or more. The console takes the
+fewest rows whose columns stay at or above their minimum and whose rows
+stay at or above 16 lines. When no arrangement fits, rows get 16 lines
+each and the pane area scrolls down, keeping the focused pane in view;
+the scrollbar's width comes off the panes first. No column is narrower
+than its minimum unless the window is, and none wider than its maximum:
+the panes narrow and centre instead. A short last row shares the full
+width. A session mirror asks for its terminal's width plus the pane's
+padding (Callboard starts tmux at 200 columns, and `/api/screen` reports
+the pane's width as it is now), capped at the window, so it wraps as
+little as the room allows; a PR body asks for 100. On a 1440×900 laptop
+(181 by 40 characters) three panes sit side by side, six form a 3×2
+grid, thirteen form a scrolling 2×7 grid, and one pane is 120 wide.
+
+- *One function for both boards.* `layoutPanes` takes the room in
+  characters and lines, each pane's kind (`session`, `thread`, `item`,
+  `repo`, `stream`, `task`) and width range, the focus, `only`, the rule,
+  and whether sizes are equal. It returns each pane's cell (column track,
+  row, span), the tracks, the width when it differs from the room, the
+  row height when the area scrolls, and a label. It is pure, with no DOM,
+  so the planned tmux-pane board can use it. The page cannot import a
+  TypeScript module, so the console puts the function's own source into
+  the page (`Function.prototype.toString` gives the code Node runs, with
+  the types stripped). The function therefore refers to nothing outside
+  itself; a unit test runs its source alone in a VM.
+- *Rendering.* The pane area is a CSS grid. The page measures its font's
+  character width and line height and sets the tracks, the rows, and the
+  width from the layout. It recomputes 150 ms after a resize, when the
+  pane count changes, and when a mirrored terminal changes width.
+  Redraws keep the selection, scroll, and focus behavior from #12: pane
+  scroll positions are restored only after every pane is placed, and the
+  pane area keeps its own scroll position.
+- *Rules and sizes.* `:layout auto` is the default. `columns` puts every
+  pane side by side across the full width, and scrolls sideways rather
+  than go under 60 characters; `rows` stacks them; `grid` is auto with
+  no more panes in a row than the square root of their count. `=` makes
+  every pane the same size, ignoring session and document widths, and
+  `=` again gives them back. The choice is per viewer, kept in the
+  browser's `localStorage` (`callboard.view`) when it allows and for the
+  page otherwise.
+
+**Quiet workstreams fold (requested by Yao on 2026-11-29).** In the list
+of workstreams, an initiative with no open task and no attention item is
+quiet, and folds into one pane at the end, `N quiet workstreams`, which
+lists each one's name, its last activity (the latest time it or a task
+of it was created, or a task closed), and its count of closed tasks. The
+fold is one pane to the layout, so quiet initiatives push no active one
+into scrolling. `zo` on the fold shows its workstreams as panes, `zc` on
+one folds it again, `za` toggles, `zR` opens all, and `zM` closes all;
+`:unfold` and `:fold` do the same from the command line. Only a quiet
+workstream folds. One that gets an open task or an attention item is no
+longer quiet and shows by itself, and it folds again the next time it is
+quiet. The board marks each stream `quiet` and carries `closed`, `last`,
+and `lastAgo`, so the tmux board can fold the same way. The workstreams
+opened are kept per viewer with the layout.
 
 **Session panes.** A pane for a session Callboard launched mirrors its
 tmux screen, captured with the adapter's `inspect`, refreshed every 1.5 s
@@ -1375,8 +1453,15 @@ empty file, and one over 64 KiB.
   box, as in the workstreams view, and `a` focuses the input. It keeps
   the question's place after the item resolves. Typing there holds the
   session as typing anywhere does, and the pane says how to release it.
-  The pane stays until the developer leaves the attention view or the
+  The pane stays until the developer closes it with `-` or Backspace
+  (Esc first, from the input box), leaves the attention view, or the
   task's stage changes from what it was once the answer was recorded.
+  Closing it focuses the item that followed it, or the last one. In the
+  attention view, which has one level, `-` first turns off `o`; on any
+  other pane it says there is nothing to zoom out of. In the grid the
+  conversation is a session pane: it asks for its terminal's width and
+  may take a row of its own, and the other items stay in the grid below
+  it, reached with `j` and `k` or by scrolling.
 - *The author's side.* The author's briefing says only that the steps
   to an open PR arrive as prompts after convergence (see After
   convergence); the convergence prompt says how to ask, so no
@@ -1408,9 +1493,24 @@ one, where the watcher holds the lock. A `:close` behaves exactly as
 `callboard close` typed in a terminal, including its brief look at hook
 events when no watcher holds the lock.
 
-**Security.** The server binds to `127.0.0.1` only. Each start makes a
-random token, printed in the URL, and every request must carry it,
-including the page and the event stream. The `Host` header must name the
+**One URL across restarts (requested by Yao on 2026-11-29).** Each start
+used to make a new token, so after a restart an open page's event stream
+was refused and the page kept showing its last board: the developer saw a
+`[ready]` item that had already cleared. The token now lives in
+`<home>/console.json` (mode 0600), with the port each console served on,
+keyed by `--client`. A restarted console takes the same token and, when
+it is free, the same port, so an open page reconnects by itself.
+`callboard console --new-token` (and `watch --console --new-token`)
+replaces the token. While the page can't reach the console, or the
+console refuses its token, a banner across the top says "This page lost
+its connection; what you see may be out of date", says whether it will
+reconnect by itself or the URL changed, and points to the URL
+`callboard console` printed; the board is dimmed until the stream is
+back.
+
+**Security.** The server binds to `127.0.0.1` only. A random token,
+kept across restarts as above and printed in the URL, must be carried by
+every request, including the page and the event stream. The `Host` header must name the
 server, which stops a DNS-rebinding page. A state-changing request must be
 JSON and must not carry a foreign `Origin`: any page the developer visits
 can send requests to localhost, and the token and the Origin check are
@@ -1689,6 +1789,21 @@ wait, and whether the run started on room or because it was alone) and a
 `finished` line per run that ends (what it added, and how many windows it
 measured alone or shared); the projection reads the `finished` lines.
 Without flock, runs go one at a time with a pid lock file.
+
+Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
+`nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
+`Date.now()` or `new Date()`. With `CALLBOARD_TEST_CLOCK=<file>`, the clock
+is the real one plus the offset in milliseconds in that file, read on every
+call, so the CLI, the watcher, the console, and the hooks of the sessions
+Callboard launched (which get the variable in their environment) all move
+together. A test calls `advance(e, ms)` instead of waiting out close-grace,
+idle-after, launch-timeout, the watcher-health limit, the sweep interval,
+or a PR poll's backoff; a wait on the clock (close waiting out its grace,
+`watch` between passes, the tick-lock wait) polls it in short real steps,
+so an advance ends it at once. The variable is ignored, with a warning,
+unless `CALLBOARD_HOME` is inside `CALLBOARD_TEST_TMP` or a `cb-run-*`
+directory, so it never moves a real home's clock; a session launched
+without it has it removed from its environment.
 
 ## Docs tasks (decided with Yao)
 

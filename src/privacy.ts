@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
+import { nowMs } from './clock.ts';
 import { remoteOf } from './derive.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
@@ -44,7 +45,7 @@ export function visibilityOf(remote: string | null, db?: DB): { visibility: Visi
   const key = `visibility:${slug}`;
   if (db) {
     const [v, at] = getSetting(db, key, '').split(' ');
-    if (v && at && Date.now() - Date.parse(at) < VISIBILITY_TTL_MS) return { visibility: v as Visibility, why: null };
+    if (v && at && nowMs() - Date.parse(at) < VISIBILITY_TTL_MS) return { visibility: v as Visibility, why: null };
   }
   try {
     const v = String((JSON.parse(gh(['repo', 'view', slug, '--json', 'visibility'])) as { visibility?: string }).visibility ?? '').toLowerCase();

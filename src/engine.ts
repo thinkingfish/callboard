@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
@@ -37,7 +38,7 @@ export interface Ctx {
   out: (line: string) => void;
 }
 
-const sec = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : Infinity);
+const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : Infinity);
 
 export function launchTimeout(db: DB): number {
   return Number(getSetting(db, 'launch_timeout_s', '60'));
@@ -456,7 +457,7 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
     const root = join(profile, 'sessions');
     const t0 = Date.parse(launch.requested_at) - 60_000;
     const days = new Set<string>();
-    for (const t of [t0, Date.now()]) {
+    for (const t of [t0, nowMs()]) {
       const d = new Date(t);
       days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
     }
@@ -837,11 +838,37 @@ function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | 
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
 
+/**
+ * A handoff deliverPending cancelled because the prediction moved away from
+ * its trigger. Only a pending handoff is cancelled that way, so it was never
+ * sent.
+ */
+function superseded(h: HandoffRow): boolean {
+  return h.status === 'cancelled' && !!h.hold_reason?.startsWith('superseded:');
+}
+
+/**
+ * Puts a superseded handoff back to pending when its trigger is current
+ * again: the developer lowered the cap and raised it again, or changed a
+ * verdict and changed it back. It was never sent, so it is still delivered
+ * at most once. Its prompt is composed anew, under its own id.
+ */
+function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commit: string | null, prompt: string): void {
+  run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, commit_sha = ?, prompt = ? WHERE id = ?", hold, commit, prompt, h.id);
+  logEvent(c.db, 'handoff-revived', `H${h.id} is pending again: ${h.trigger_key} is current again`, { task: task.id, participant: h.to_participant });
+}
+
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   if (existing) {
+    if (superseded(existing)) {
+      const target = q.participant(c.db, existing.to_participant)!;
+      revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null,
+        p.submission?.commit ?? p.round?.commit ?? null, composePrompt(c, task, p, target, existing.id, rounds));
+      return;
+    }
     // The submission it was held for has arrived: carry its commit and inputs.
     if (existing.status === 'pending' && existing.hold_reason === NEEDS_SUBMISSION && p.submission) {
       const target = q.participant(c.db, existing.to_participant)!;
@@ -896,7 +923,11 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
 function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
-  if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
+  const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
+  if (existing) {
+    if (superseded(existing)) revive(c, task, existing, null, commit, compose(existing.id));
+    return;
+  }
   tx(c.db, () => {
     // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
     const r = run(c.db,

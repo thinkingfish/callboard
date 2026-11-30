@@ -6,41 +6,21 @@
 // --close-tasks, and close --all.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ROOT, basicInitiative, rows, setup, sleep, waitForScreen, type Env } from './helpers.ts';
+import { basicInitiative, cbAsync, clockNow, closePastGrace, rows, setup, sleep, until, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
 const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
 
-/** Runs the CLI without blocking, so the test can tick while a close waits on a session. */
-function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: e.home };
-  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
-  const child = spawn(join(ROOT, 'bin', 'callboard'), args, { env });
-  let out = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (out += d));
-  return new Promise((r) => child.on('close', (status) => r({ status, out })));
-}
-
-async function until(pred: () => boolean, what: string, ms = 20000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!pred()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
 /**
  * demo.1, converged, with a launched author and an external reviewer, and a
  * notify-command that logs each push. `slow` sets how the author takes /exit.
  */
-function convergedTask(e: Env, slow: { exitDelayMs?: number; ignoreExit?: boolean }): { task: string; log: string } {
+function convergedTask(e: Env, slow: { exitDelayMs?: number; ignoreExit?: boolean }): { task: string; log: string; prof: string } {
   const prof = e.profile('acme', { author: [] });
   if (slow.exitDelayMs) writeFileSync(join(prof, 'author.exit-delay'), String(slow.exitDelayMs));
   if (slow.ignoreExit) writeFileSync(join(prof, 'author.ignore-exit'), '');
@@ -56,7 +36,7 @@ function convergedTask(e: Env, slow: { exitDelayMs?: number; ignoreExit?: boolea
   const notify = join(e.dir, 'notify.sh');
   writeFileSync(notify, `#!/bin/sh\nprintf '%s\\t%s\\n' "$CALLBOARD_NOTIFY_KIND" "$CALLBOARD_NOTIFY_TEXT" >> '${log}'\n`, { mode: 0o755 });
   e.cb('config', 'set', 'notify-command', notify);
-  return { task, log };
+  return { task, log, prof };
 }
 
 const closeLeftPushes = (e: Env) => rows(e, "SELECT 1 FROM notified WHERE kind = 'close-left'").length;
@@ -100,21 +80,23 @@ test('initiative archive --close-tasks: a tick during its close raises no [close
 
 test('close --all that leaves a session running raises [close-left] once it finishes; so does a close that died', async (t) => {
   const e = setup(t);
-  const { task, log } = convergedTask(e, { ignoreExit: true });
-  e.cb('config', 'set', 'close-grace', '4');
-  const closing = cbAsync(e, 'close', '--all', '--yes');
-  await until(() => rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length === 1, 'the close to be recorded');
-  e.cb('tick');
-  assert.doesNotMatch(e.cb('attention'), /close-left/, 'nothing is left over while the close waits out its grace');
-  assert.equal(closeLeftPushes(e), 0);
-  const r = await closing;
+  const { task, log, prof } = convergedTask(e, { ignoreExit: true });
+  // Long, so the test advances Callboard's clock past it instead of waiting.
+  e.cb('config', 'set', 'close-grace', '300');
+  const author = { profile: prof, role: 'author', graceS: 300 };
+  const r = await closePastGrace(e, author, ['close', '--all', '--yes'], () => {
+    assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length, 1, 'the close is recorded');
+    e.cb('tick');
+    assert.doesNotMatch(e.cb('attention'), /close-left/, 'nothing is left over while the close waits out its grace');
+    assert.equal(closeLeftPushes(e), 0);
+  });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /\/exit typed; no exit within 4s; left running/);
+  assert.match(r.out, /\/exit typed; no exit within 300s; left running/);
 
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 4s; left running\)/);
+  assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*"\)/);
   assert.equal(closeLeftPushes(e), 1, 'the leftover session is pushed');
   const end = Date.now() + 10000;
   while (!(existsSync(log) && /close-left/.test(readFileSync(log, 'utf8'))) && Date.now() < end) sleep(200);
@@ -123,19 +105,20 @@ test('close --all that leaves a session running raises [close-left] once it fini
   // A close whose process died: a start with no finish counts as in progress
   // only while its last progress is within close-grace plus the margin.
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
-  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const ago = (s: number) => new Date(clockNow(e) - s * 1000).toISOString();
   const died = (progressAgo: number) =>
     db.prepare('UPDATE tasks SET close_started_at = ?, close_progress_at = ?, close_finished_at = NULL WHERE id = ?').run(ago(progressAgo + 1), ago(progressAgo), task);
   try {
     died(1);
     assert.doesNotMatch(e.cb('attention'), /close-left/, 'a close that recorded progress a second ago may still be running');
-    died(4 + 30 + 5);
+    died(300 + 30 + 5);
     assert.match(e.cb('attention'), /\[close-left\].*demo\.1/, 'past close-grace plus the margin, the close is presumed dead');
   } finally {
     db.close();
   }
 
-  e.cb('close', task, '--force');
+  const forced = await closePastGrace(e, author, ['close', task, '--force']);
+  assert.equal(forced.status, 0, forced.out);
   assert.equal(e.sessions().length, 0);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });

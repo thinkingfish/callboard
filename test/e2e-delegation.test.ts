@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
 function addTask(e: Env, ini: string, branch: string, converge = true): string {
@@ -64,12 +64,12 @@ test('a converged task delegated to claude-lead is listed under Delegated, and o
   assert.match(yours(att), /^Nothing needs your attention\./);
   assert.match(delegatedPart(att), /\[converged\] Initiative demo · demo\.2/);
 
-  // The note does not answer for the delegate forever: with no update for delegate-stale minutes, it is the developer's again.
-  e.cb('config', 'set', 'delegate-stale', '0.001');
+  // The note does not answer for the delegate forever: with no update for delegate-stale minutes (30 by default), it is the developer's again.
+  assert.match(e.cb('config', 'show'), /delegate-stale 30 min/);
+  advance(e, 31 * 60_000);
   att = e.cb('attention');
-  assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 · .* · delegated to claude-lead, no update for \d+ min\n {3}claude-lead: "drafting the PR body"/);
+  assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 · .* · delegated to claude-lead, no update for 31 min\n {3}claude-lead: "drafting the PR body"/);
   assert.doesNotMatch(att, /\nDelegated \(/);
-  assert.match(e.cb('config', 'show'), /delegate-stale 0\.001 min/);
 });
 
 test('an author\'s pr-body question is the developer\'s, even when the converged follow-up is delegated', (t) => {

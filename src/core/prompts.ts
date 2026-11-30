@@ -354,7 +354,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `${head} No PR is open yet.\n` +
       `\nNext: close the engineering journal entry, so that it merges with the change.\n` +
       `1. Close ${entries.length === 1 ? entries[0] : entries.join(', ')} with the ${skill} skill: set its status to shipped (or no-go), record the result, ` +
-      `and name the branch ${t.branch} as the one that merges it. Update its row in the journal's index (docs/journal/README.md).\n` +
+      `and name the branch ${t.branch} as the one that merges it.\n` +
       `2. Commit only that, in one docs-only commit.\n` +
       `3. Submit it: callboard submit --task ${t.taskId} --revision HEAD${entries.map((e) => ` --input ${e}`).join('')}\n` +
       `Then stop. The reviewer checks the commit as a catch-up. When it converges, Callboard tells you the next step: the PR body.`
@@ -411,7 +411,7 @@ export function prBodyAnswerPrompt(t: TaskCtx, a: { id: number; qid: number; que
     `3. Then open the PR with the text of ${body} exactly, without changes, even if your own file changed since you asked: ` +
     `gh pr create --base ${t.base} --head ${t.branch} --title "<subject, in the imperative mood>" --body-file ${body}\n` +
     `4. Record it, so Callboard watches it: callboard pr --task ${t.taskId} --url <the URL gh printed>\n` +
-    `5. If the repository keeps an engineering journal (docs/journal/), add the PR number to the entry and to its row in docs/journal/README.md, in one docs-only commit, ` +
+    `5. If the repository keeps an engineering journal (docs/journal/), add the PR number to the entry's prs: frontmatter, in one docs-only commit, ` +
     `and submit it: callboard submit --task ${t.taskId} --revision HEAD. The reviewer checks it as a catch-up; when it converges, Callboard tells you to push it.\n` +
     `Then stop.\n` +
     `\nAny other answer is a comment: revise the body as it says, starting from ${body}, check it again, and ask again the same way: ` +
