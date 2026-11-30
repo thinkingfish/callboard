@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -130,12 +130,29 @@ limit.
 
 ## Outcome
 
-Open, in review. `npm run check` passes on this branch (278 unit tests,
-114 end-to-end tests, and the leftovers check). An earlier full run failed
-`e2e-close` test 12 once, waiting for `/exit`; it passed alone and in the
-next full run, so it is load, not this change.
+Shipped on branch `long-briefs`, which merges this entry. Review converged
+at round 3 (codex-reviewer, commit f155599). Round 1 had one finding, that
+abandoning a replaced launch marked a running role failed; it was fixed in
+f155599 (Design and Implementation, above).
 
-Verification (on this branch, before review):
+Against the criteria:
+
+1. A 20 KB brief starts both roles with the fake harness, and the author's
+   first prompt names its briefing file: met. A reviewer's briefing does
+   not carry the brief, so it stays inline (Evidence).
+2. The same text for Claude and Codex, short briefings inline: met
+   (`test/harness.test.ts`). The bound is 8 KB, not 4 KB (above).
+3. A command still too long is refused before launch, saying what to do:
+   met, with the bound checked against the real tmux.
+4. A delegate retries and abandons its own launches under `ready`, logged
+   as its action, and is refused for the developer's: met.
+5. The launch event names who started it, and status shows it: met.
+6. `npm run check` passes: met at f155599 (278 unit tests, 114
+   end-to-end tests, and the leftovers check). An earlier full run failed
+   `e2e-close` test 12 once, waiting for `/exit`; it passed alone and in
+   the next two full runs, so it was load, not this change.
+
+Verification:
 
 - `test/e2e-long-briefs.test.ts`: a 20 KB brief starts both roles with the
   fake harness; the author's first prompt names its file, which holds the
@@ -158,4 +175,5 @@ Verification (on this branch, before review):
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry.
+- `engineering-journal` — opened this entry, and closed it.
+- `review-exchange` — answered review round 1.
