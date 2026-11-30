@@ -2,6 +2,8 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [33]
+beta_skills: [pr-guide]
 ---
 
 # End-to-end tests wait for what happened, each on a tmux server of its own
@@ -261,7 +263,18 @@ leftovers check), and so did a full `npm test` on the shared tmux server
   killed processes still running`): that names the process that once put
   a removed home back.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" made the
+  body say that the two review fixes came after the loaded runs and ran
+  only unloaded, instead of letting "5 of 5 passed" cover the merged
+  revision. The developer kept that paragraph and changed one line, the
+  pointer to `callboard.31`.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
 - `review-exchange` — answering review rounds 1 and 3.
+- `pr-guide` (beta) — the body of PR #33.
