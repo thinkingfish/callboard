@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [18]
 ---
 
 # Docs tasks, stage 1: the docs template and requested docs tasks
@@ -125,7 +126,7 @@ Choices made here that the brief left open or worded differently:
 
 ## Outcome
 
-Shipped on branch `docs-template`: the `docs` template (Codex author,
+Shipped on branch `docs-template`, PR #18: the `docs` template (Codex author,
 Claude editor), docs tasks with readers and tracked repositories, the
 `[docs-scope]`, `[text-only]`, and `[skills]` checks with `callboard
 verdict <task> text-only|skills accept|return`, the recorded "checked
