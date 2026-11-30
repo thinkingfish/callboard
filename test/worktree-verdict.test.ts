@@ -70,3 +70,28 @@ test('only worktrees Callboard created under .callboard-worktrees/ are candidate
   assert.match(worktreeVerdict(task('feat/b'), participant(repo, 'author', 1)).why, /^not under /);
   assert.deepEqual(worktreeVerdict(task('feat/b'), participant(wt('gone'), 'author', 1)), { remove: false, why: 'already gone' });
 });
+
+test('a worktree merged upstream is removable while the local base lags behind origin', () => {
+  // origin/main moves ahead of the local main, as when the developer has not pulled for days.
+  git(repo, 'push', '-q', 'origin', 'main');
+  const other = join(dir, 'other');
+  git(dir, 'clone', '-q', '-b', 'main', remote, other);
+  git(other, 'config', 'user.email', 't@example.invalid');
+  git(other, 'config', 'user.name', 'T');
+  git(other, 'commit', '-q', '--allow-empty', '-m', 'merged upstream');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(repo, 'fetch', '-q', 'origin');
+  git(repo, 'worktree', 'add', '-q', '-b', 'feat/c', wt('feat-c-author'), 'origin/main');
+  git(repo, 'branch', '-q', '--unset-upstream', 'feat/c');
+  const p = participant(wt('feat-c-author'), 'author', 1);
+  const short = git(repo, 'rev-parse', 'origin/main').slice(0, 10);
+  assert.notEqual(git(repo, 'rev-parse', 'main').slice(0, 10), short, 'the local main is behind');
+  assert.deepEqual(worktreeVerdict(task('feat/c'), p), { remove: true, why: `clean; ${short} is merged into origin/main` });
+  // Origin's default branch counts too, when the task's base is another branch.
+  git(repo, 'remote', 'set-head', 'origin', 'main');
+  const onRelease: TaskRow = { ...task('feat/c'), base: 'release' };
+  assert.deepEqual(worktreeVerdict(onRelease, p), { remove: true, why: `clean; ${short} is merged into origin/main` });
+  // A commit in none of them is kept, and the message names every ref checked.
+  git(wt('feat-c-author'), 'commit', '-q', '--allow-empty', '-m', 'local only');
+  assert.match(worktreeVerdict(task('feat/c'), p).why, /^[0-9a-f]{10} is not pushed \(feat\/c has no upstream\) and not merged into main or origin\/main$/);
+});
