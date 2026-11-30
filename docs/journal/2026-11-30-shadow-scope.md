@@ -90,8 +90,22 @@ already appear only with delivery off.
 
 ## Outcome
 
-Open. Implemented and submitted for review; `npm run check` result to be
-recorded here.
+Open. Implemented and submitted for review.
+
+`npm run check` on 276c7f0 did not pass in full: typecheck passed, and
+three tests failed, all in files this change does not touch:
+
+- `test/runner.test.ts`, "a run that ends logs what it added, and the
+  next run projects from it": it expected `projected-disk=0%` and got
+  `1%`. That figure comes from this machine's disk use.
+- `test/e2e-converged.test.ts`, "notify-command pushes each new item
+  once…": `database is locked` while reading rows in the test helper.
+- The leftover check then found that test's `cb-e2e-*` directory.
+
+Run alone with `node test/run.ts test/runner.test.ts
+test/e2e-converged.test.ts`, both files passed: 14 of 14 and 3 of 3,
+and the leftover check passed. Every other test passed in the full run,
+including the four new or changed shadow tests.
 
 Tests added: `test/e2e-shadow-scope.test.ts` (the brief's done-when
 scenario through the real engine), a board test in `test/board.test.ts`,
