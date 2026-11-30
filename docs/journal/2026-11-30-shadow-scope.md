@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -99,7 +99,30 @@ already appear only with delivery off.
 
 ## Outcome
 
-Open. Implemented and submitted for review.
+Shipped on branch `shadow-scope`, which merges it. Agent review by
+codex-reviewer took two rounds. Round 1, on `acf4f4f`, had one finding:
+a timeline read for the other delivery filter could replace the scoped
+one ("Stale timelines" above). It was fixed in `5d65d90`. Round 3, on
+`f41524f`, converged with no findings. The reviewer ran typecheck,
+`git diff --check`, and the console-page, board, and migration tests
+(48 passed, with the leftover check). It did not rerun the end-to-end
+tests or the full suite, and its review rests on the author's full run
+below. Nobody exercised the console in a real browser; the page tests
+run it in a VM.
+
+The criteria hold:
+
+- With one initiative delivering and one in shadow, `shadow review` and
+  `shadow list` list only the shadow-mode predictions and say how many
+  others are hidden, and `--all` lists both. A prediction made before
+  delivery turned on stays listed. `test/e2e-shadow-scope.test.ts`
+  shows each, through the real engine.
+- The console's shadow tab does the same, with `A` or `:shadow all` as
+  the toggle. The board test and the console-page tests show this.
+- `shadow report` still counts every prediction, whatever the delivery
+  when it was made (the same e2e test).
+- `npm run check` passed in full on `5d65d90`. The two commits after it
+  change only this entry.
 
 `npm run check` on 276c7f0 did not pass in full: typecheck passed, and
 three tests failed, all in files this change does not touch:
@@ -126,7 +149,7 @@ the toggle in `test/console-page.test.ts`.
 
 ## Deferred or Reopen Items
 
-- None yet.
+- None.
 
 ## Appendix: Skills Invoked
 
