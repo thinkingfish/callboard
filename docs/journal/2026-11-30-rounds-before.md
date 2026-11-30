@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -118,8 +118,23 @@ by it.
 
 ## Outcome
 
-Open until review converges. Results so far, all measured in this
-session on 2026-11-30:
+Shipped on branch `rounds-before`, which merges it. The review converged
+at round 3 (codex-reviewer, commit `c400e1e`), after round 1's one
+finding (branch names that are `Object.prototype` members) was fixed in
+`ced18a7`. Against the criteria:
+
+1. Met. `rounds_before` is the count `callboard submit` read when the
+   author ran it. `ingestSubmit` was the only ingest that counted the
+   thread; the other places checked are listed under Design and
+   Implementation.
+2. Met. `test/sim/known.ts` is empty, and the regression passes as a
+   plain test.
+3. Met. 2,000 seeds, no invariant failure (below).
+4. Met. `npm run check` passes (below); `src/core/predict.ts` is
+   unchanged, and the new code in `src/core/` only reads and parses the
+   bridge's list.
+
+Measured in this session on 2026-11-30:
 
 - **The regression** passes as a plain test; `test/sim/known.ts` lists
   nothing.
@@ -146,7 +161,12 @@ session on 2026-11-30:
 
 ## Deferred or Reopen Items
 
-None yet.
+- **A round signed while `callboard submit` runs**, between its list and
+  its spool write, counts as after the submission (see "Which way a race
+  leans"). The simulator does not interleave inside one CLI command, so
+  this narrower case was reasoned about, not exercised. Reopen if
+  interleaving inside a command is added to the simulator and it fails
+  there.
 
 ## Appendix: Skills Invoked
 
