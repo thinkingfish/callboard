@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [35]
 ---
 
 # Show each agent's model, state, context use, and quota in the console
