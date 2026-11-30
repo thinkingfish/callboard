@@ -19,6 +19,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
+import { nowIso, nowMs } from './clock.ts';
 import { callboardBin, dbPath } from './paths.ts';
 import { TmuxAdapter } from './adapters/tmux.ts';
 import { judgePrompts } from './adapters/harness.ts';
@@ -219,7 +220,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       { timeout: 30_000, maxBuffer: 4 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
       (err, stdout, stderr) => {
         e.busy = false;
-        e.at = Date.now();
+        e.at = nowMs();
         if (err && (err as { code?: unknown }).code === 'ENOENT') ghMissing = true;
         else if (err) {
           e.error = `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed';
@@ -237,11 +238,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     if (!githubRepo(remote)) return { status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] };
     if (ghMissing) return { status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] };
     const e = prCache.get(remote);
-    if (!e || (!e.busy && Date.now() - e.at > PR_TTL_MS)) fetchPrs(remote);
+    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote);
     if (!e || (e.json === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
     if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
     try {
-      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((Date.now() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
+      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
     } catch {
       return { status: 'error', note: 'gh printed something other than JSON', prs: [] };
     }
@@ -259,10 +260,10 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
 
   const current = (): string => {
     const v = dataVersion();
-    if (board && v === lastVersion && !dirty && Date.now() - builtAt < SLOW_MS) return board;
+    if (board && v === lastVersion && !dirty && nowMs() - builtAt < SLOW_MS) return board;
     lastVersion = v;
     dirty = false;
-    builtAt = Date.now();
+    builtAt = nowMs();
     let b: Record<string, unknown>;
     try {
       b = buildBoard(c, { client: o.client, prs }) as unknown as Record<string, unknown>;
@@ -378,7 +379,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const { ref } = ownSession(u.searchParams.get('participant'));
       const info = c.adapter.inspect(ref);
       const text = (info?.screen ?? '').split('\n').map((l) => l.trimEnd()).join('\n').trimEnd();
-      sendJson(res, 200, { ok: true, text, at: new Date().toISOString() });
+      sendJson(res, 200, { ok: true, text, at: nowIso() });
       return;
     }
     if (route === 'POST /api/action') {

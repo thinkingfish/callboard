@@ -6,12 +6,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, ROOT, basicInitiative, rows, screen, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, basicInitiative, closePastGrace, rows, screen, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string; worktree_created: number | null }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
 const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
+/**
+ * close-grace in these tests. Long, so a session that does exit never runs
+ * into it under load; a test that waits it out advances Callboard's clock.
+ */
+const GRACE = 300;
 
 /** Runs passes until both roles are confirmed, running, and idle at their prompts. */
 function idleBoth(e: Env, task: string): void {
@@ -88,7 +93,7 @@ test('closing a converged task ends both sessions with /exit, removes clean merg
   e.tickUntil(() => rows(e, "SELECT 1 FROM launches WHERE id = 3 AND status = 'confirmed'").length === 1, 30000);
 });
 
-test('close refuses a busy, typed-into, or unconverged task; times out on a harness that ignores /exit; --force kills it', (t) => {
+test('close refuses a busy, typed-into, or unconverged task; times out on a harness that ignores /exit; --force kills it', async (t) => {
   const e = setup(t);
   // The author's briefing keeps it busy for a while; the reviewer never exits.
   const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [{ sleep: 4000 }] }], reviewer: [] });
@@ -123,12 +128,16 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   e.cb('release', `${task}.author`);
 
   // The author exits on /exit without a SessionEnd hook (pane dead); the reviewer ignores it.
-  e.cb('config', 'set', 'close-grace', '2');
-  assert.match(e.cb('config', 'show'), /close-grace 2s/);
-  const out = e.cb('close', task, '--abandon', '--reason', 'spec changed');
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  assert.match(e.cb('config', 'show'), /close-grace 300s/);
+  const reviewer = { profile: prof, role: 'reviewer', graceS: GRACE };
+  const closed = await closePastGrace(e, reviewer, ['close', task, '--abandon', '--reason', 'spec changed']);
+  assert.equal(closed.status, 0, closed.out);
+  const out = closed.out;
   assert.match(out, /demo\.1 closed as abandoned: spec changed/);
-  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; pane dead after [\d.]+s \(exit status 0\); tmux session killed/);
-  assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 2s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\. Close it in tmux attach .*callboard close demo\.1 --force/);
+  // Under load tmux can report the pane dead before it has the exit status; close then leaves the status out.
+  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; pane dead after [\d.]+s( \(exit status 0\))?; tmux session killed/);
+  assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\. Close it in tmux attach .*callboard close demo\.1 --force/);
   assert.match(out, /worktree .*feat-demo-reviewer: kept; demo\.1\.reviewer's session was not ended/);
   // The author committed nothing, so its branch tip is main's: nothing to lose.
   assert.match(out, /worktree .*feat-demo-author: removed \(clean; [0-9a-f]{10} is merged into main\)/);
@@ -138,11 +147,12 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   // The leftover session is listed in attention, which otherwise hides the closed task.
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-reviewer \(fake, cb\w+-demo-1-reviewer-L2\) is still running \(L2 reviewer: \/exit typed; no exit within 2s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\)/);
+  assert.match(att, /fake-reviewer \(fake, cb\w+-demo-1-reviewer-L2\) is still running \(L2 reviewer: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\)/);
   assert.match(att, /callboard close demo\.1 --force/);
 
-  const forced = e.cb('close', task, '--force');
-  assert.match(forced, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 2s; killed with --force/);
+  const forced = await closePastGrace(e, reviewer, ['close', task, '--force']);
+  assert.equal(forced.status, 0, forced.out);
+  assert.match(forced.out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 300s; killed with --force/);
   assert.equal(e.sessions().length, 0);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   assert.match(e.cb('status', '--all'), /Closed\s+abandoned .*: spec changed/);
@@ -229,27 +239,8 @@ test('an external participant is left alone; archive refuses open tasks and can 
   assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NULL').length, 0);
 });
 
-/** Runs the CLI without blocking, so the test can act while a close waits on a session. */
-function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_HOME: e.home };
-  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete env[k];
-  const child = spawn(join(ROOT, 'bin', 'callboard'), args, { env });
-  let out = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (out += d));
-  return new Promise((r) => child.on('close', (status) => r({ status, out })));
-}
-
-async function until(pred: () => boolean, what: string, ms = 20000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!pred()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
 /** demo.1 with a launched author that ignores /exit and an external reviewer that converged it. */
-function convergedWithStubbornAuthor(e: Env): string {
+function convergedWithStubbornAuthor(e: Env): { task: string; author: { profile: string; role: string; graceS: number } } {
   const prof = e.profile('acme', { author: [] });
   writeFileSync(join(prof, 'author.ignore-exit'), '');
   const task = basicInitiative(e, { profileDir: prof });
@@ -259,40 +250,40 @@ function convergedWithStubbornAuthor(e: Env): string {
   e.tickUntil(() => part(e, `${task}.author`).state === 'idle', 30000);
   waitForScreen(part(e, `${task}.author`).adapter_ref!, atPrompt);
   e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
-  e.cb('config', 'set', 'close-grace', '4');
-  return task;
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  return { task, author: { profile: prof, role: 'author', graceS: GRACE } };
 }
 
 test('a close leaves alone the tick lock a watcher took while it waited', async (t) => {
   const e = setup(t);
-  const task = convergedWithStubbornAuthor(e);
+  const { task, author } = convergedWithStubbornAuthor(e);
   const lock = join(e.home, 'tick.lock');
-  const closing = cbAsync(e, 'close', task);
-  await until(() => rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length === 1, 'the close to be recorded');
-  // A watcher starts while the close waits on the session.
   const watcher = spawn('sleep', ['60']);
   after(() => watcher.kill());
-  assert.ok(!existsSync(lock), 'close released its brief hold before ending sessions');
-  writeFileSync(lock, String(watcher.pid));
-  const r = await closing;
+  const r = await closePastGrace(e, author, ['close', task], () => {
+    assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE closed_at IS NOT NULL').length, 1, 'the close is recorded');
+    // A watcher starts while the close waits on the session.
+    assert.ok(!existsSync(lock), 'close released its brief hold before ending sessions');
+    writeFileSync(lock, String(watcher.pid));
+  });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /no exit within 4s; left running/);
+  assert.match(r.out, /no exit within 300s; left running/);
   assert.equal(readFileSync(lock, 'utf8'), String(watcher.pid), "the watcher's lock survives the close's exit");
 });
 
 test('archive --close-tasks does not archive when a close is refused after the first check', async (t) => {
   const e = setup(t);
-  convergedWithStubbornAuthor(e);
+  const { author } = convergedWithStubbornAuthor(e);
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two');
   e.git('branch', 'feat/two');
   e.cb('assign', 'demo.2', '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
   e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/two', '-m', 'Nothing actionable.');
 
-  const archiving = cbAsync(e, 'initiative', 'archive', 'demo', '--close-tasks');
-  await until(() => rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.1' AND closed_at IS NOT NULL").length === 1, 'demo.1 to close');
-  // While demo.1 waits on its author, demo.2's reviewer reopens the review.
-  e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'findings', '--branch', 'feat/two', '-m', 'Findings\n1. one more thing');
-  const r = await archiving;
+  const r = await closePastGrace(e, author, ['initiative', 'archive', 'demo', '--close-tasks'], () => {
+    assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.1' AND closed_at IS NOT NULL").length, 1, 'demo.1 is closed');
+    // While demo.1 waits on its author, demo.2's reviewer reopens the review.
+    e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'findings', '--branch', 'feat/two', '-m', 'Findings\n1. one more thing');
+  });
   assert.equal(r.status, 2, r.out);
   assert.match(r.out, /refused: demo\.2 has not converged/);
   assert.match(r.out, /initiative demo not archived; still open: demo\.2; closed: demo\.1/);

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { readSpool } from './spool.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
@@ -166,7 +167,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   }
 
   const since = now();
-  const t0 = Date.now();
+  const t0 = nowMs();
   const res = c.adapter.deliver(ref, '/exit');
   if (!res.accepted) {
     if (o.force) {
@@ -187,7 +188,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   for (;;) {
     const info = c.adapter.inspect(ref);
     if (!info || info.launchId !== launch.id || !info.alive) {
-      deadAt = Date.now();
+      deadAt = nowMs();
       exitStatus = info?.exitStatus ?? null;
       break;
     }
@@ -197,16 +198,16 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       const r = c.adapter.press(ref, EXIT_CONFIRM_KEY);
       const stopping: string = `stopping ${ask.stopping.map((s) => `"${s}"`).join(', ')}`;
       confirmed = r.accepted
-        ? `asked to confirm the exit after ${secs(Date.now() - t0)}; pressed ${EXIT_CONFIRM_KEY} (Exit and stop tasks), ${stopping}`
+        ? `asked to confirm the exit after ${secs(nowMs() - t0)}; pressed ${EXIT_CONFIRM_KEY} (Exit and stop tasks), ${stopping}`
         : `asked to confirm the exit; pressing ${EXIT_CONFIRM_KEY} failed (${r.detail})`;
     }
-    if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = Date.now();
+    if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = nowMs();
     // After SessionEnd, give the process a moment to finish exiting on its own.
-    if (hookAt !== null && Date.now() - hookAt > 2000) break;
-    if (Date.now() > deadline) break;
+    if (hookAt !== null && nowMs() - hookAt > 2000) break;
+    if (nowMs() > deadline) break;
     sleepMs(200);
   }
-  if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = deadAt ?? Date.now();
+  if (hookAt === null && sessionEndAt(c.db, launch.id, since)) hookAt = deadAt ?? nowMs();
 
   const typed = `/exit typed${confirmed ? `; ${confirmed}` : ''}`;
   if (hookAt === null && deadAt === null) {
@@ -520,7 +521,7 @@ export function closeInProgress(db: DB, task: TaskRow): boolean {
   if (!task.close_started_at) return false;
   if (task.close_finished_at && task.close_finished_at >= task.close_started_at) return false;
   const last = Date.parse(task.close_progress_at ?? task.close_started_at);
-  return Date.now() - last <= (closeGrace(db) + CLOSE_STALL_MARGIN_S) * 1000;
+  return nowMs() - last <= (closeGrace(db) + CLOSE_STALL_MARGIN_S) * 1000;
 }
 
 /** Sessions of closed tasks that a finished close left running, for attention. */

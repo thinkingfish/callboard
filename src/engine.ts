@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
@@ -37,7 +38,7 @@ export interface Ctx {
   out: (line: string) => void;
 }
 
-const sec = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : Infinity);
+const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : Infinity);
 
 export function launchTimeout(db: DB): number {
   return Number(getSetting(db, 'launch_timeout_s', '60'));
@@ -456,7 +457,7 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
     const root = join(profile, 'sessions');
     const t0 = Date.parse(launch.requested_at) - 60_000;
     const days = new Set<string>();
-    for (const t of [t0, Date.now()]) {
+    for (const t of [t0, nowMs()]) {
       const d = new Date(t);
       days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
     }

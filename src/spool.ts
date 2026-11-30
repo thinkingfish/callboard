@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { spoolDir } from './paths.ts';
+import { nowIso, nowMs } from './clock.ts';
 
 export interface SpoolEntry {
   name: string;
@@ -13,9 +14,9 @@ export interface SpoolEntry {
 export function writeSpool(kind: string, data: Record<string, unknown>): string {
   const dir = spoolDir();
   mkdirSync(dir, { recursive: true });
-  const name = `${Date.now().toString().padStart(15, '0')}-${kind}-${randomBytes(4).toString('hex')}.json`;
+  const name = `${nowMs().toString().padStart(15, '0')}-${kind}-${randomBytes(4).toString('hex')}.json`;
   const tmp = join(dir, `.${name}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ kind, at: new Date().toISOString(), ...data }));
+  writeFileSync(tmp, JSON.stringify({ kind, at: nowIso(), ...data }));
   renameSync(tmp, join(dir, name));
   return name;
 }
