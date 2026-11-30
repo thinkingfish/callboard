@@ -78,6 +78,21 @@ task. The change stays in command dispatch, because callboard.16
     reads nothing and may still signal.
   - A full exchange with delivery on runs next to agrippa's work, and no
     briefing or handoff prompt the iop sessions received names agrippa.
+- **Review finding, round 1 (P2, at fe088b2): a task waiting for
+  another client's task named it.** After the rebase onto #14, a
+  developer can make an iop task wait for an agrippa task
+  (`task after`). From the iop session, `status` printed
+  `planned after agrwork.1` and `waits for agrwork.1 to close or merge`,
+  and after the agrippa task closed, `attention` printed
+  `agrwork.1 closed as abandoned`. `--client` filtered the task list
+  but not the tasks a listed task waits for. Fixed: `waited` in
+  `src/queue.ts` takes the view's client, and names a task of another
+  client only as "a task of another client", done or not. `status`,
+  `attention`, and the console pass their client. The regression test
+  in `test/e2e-lanes.test.ts` covers `status` and `attention` from a
+  session and with `--client`, before and after the other task closes.
+  The waits-for link is the only one that crosses tasks this way:
+  a derived task joins its source's initiative.
 - **Existing tests changed.** `test/e2e-prefs.test.ts` expects the new
   refusal text for `pref set`. `test/e2e-restart.test.ts` now expects an
   `ask` for another task to be refused when it runs, and checks the

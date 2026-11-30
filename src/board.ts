@@ -312,7 +312,7 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[])
   return 'live';
 }
 
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[]): TaskView {
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client?: string): TaskView {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -332,7 +332,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[]): 
     };
   }
   const mine = items.filter((i) => i.task === t.id);
-  const waits = notStartedLines(c.db, t.id, snap.prediction);
+  const waits = notStartedLines(c.db, t.id, snap.prediction, client);
   return {
     ...base,
     bridge: snap.bridge,
@@ -577,7 +577,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const items = attentionViews(c, o.client);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const draft = openTasks.map((t) => taskView(c, t, '', items));
+  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client));
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);

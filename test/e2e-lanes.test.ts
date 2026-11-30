@@ -138,6 +138,35 @@ test('a session of one client sees none of another client\'s identifiers in any 
   }
 });
 
+test('a task that waits for another client\'s task names it only in the developer\'s full view', (t) => {
+  const { e, agrRepo, agrProfile } = twoClients(t);
+  e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop-later', '--title', 'Iop later');
+  e.cb('task', 'after', 'iopwork.2', 'agrwork.1');
+  e.cb('task', 'after', 'iopwork.2', 'iopwork.1');
+  const ids = agrippaIds(agrRepo, agrProfile);
+  const clean = (out: string, what: string) => { for (const id of ids) assert.doesNotMatch(out, id, `${what} shows ${id}:\n${out}`); };
+  const waiting = e.cbRaw(IOP, 'status');
+  assert.equal(waiting.status, 0, waiting.out);
+  clean(waiting.out, 'status from an iop session');
+  assert.match(waiting.out, /queued after a task of another client, iopwork\.1/);
+  assert.match(waiting.out, /waits for a task of another client, iopwork\.1 to close or merge/);
+  clean(e.cb('status', '--client', 'iop'), 'status --client iop');
+  // The developer's full view names it.
+  assert.match(e.cb('status'), /queued after agrwork\.1, iopwork\.1/);
+  // Both close: [ready] in the iop views says only that the other client's task is done.
+  // iopwork.1's session reads nothing once its task closes, so a session of iopwork.2 reads.
+  e.cb('plan', 'iopwork.2', '--template', 'fakepair');
+  const later = { CALLBOARD_PARTICIPANT: 'iopwork.2.author', CALLBOARD_TASK: 'iopwork.2' };
+  e.cb('close', 'agrwork.1', '--abandon', '--reason', 'AGR-REASON');
+  e.cb('close', 'iopwork.1', '--abandon', '--reason', 'not needed');
+  for (const [what, out] of [['attention from an iop session', e.cbRaw(later, 'attention').out], ['attention --client iop', e.cb('attention', '--client', 'iop')], ['status from an iop session', e.cbRaw(later, 'status').out]] as const) {
+    clean(out, what);
+  }
+  assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), not started/);
+  assert.match(e.cbRaw(later, 'attention').out, /\[ready\][\s\S]*Task iopwork\.2 "Iop later" can start now: a task of another client done, iopwork\.1 closed as abandoned\./);
+  assert.match(e.cb('attention'), /can start now: agrwork\.1 closed as abandoned, iopwork\.1 closed as abandoned\./);
+});
+
 test('a session sends signals only for its own task, checked when it runs and again at ingest', (t) => {
   const { e } = twoClients(t);
   const spool = () => readdirSync(join(e.home, 'spool')).filter((n) => n.endsWith('.json'));

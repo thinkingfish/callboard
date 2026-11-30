@@ -509,6 +509,12 @@ checks them:
   every client with a task there. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `client list`, and `config show`. They count as the developer's.
+- **Links to another client's work.** A task can wait for a task of
+  another client (`task after`). A view scoped to one client, whether
+  from a session or with `--client`, calls that task "a task of another
+  client" and says only whether it is done. Its ID and how it ended
+  appear only in the developer's full view. Derived tasks cannot cross
+  clients, because a derived task joins its source's initiative.
 - **Signals.** `submit`, `ask`, `done`, and `derive` must name the
   session's own task (`CALLBOARD_TASK`). The CLI checks this when the
   command runs, and ingest checks it again against the participant the

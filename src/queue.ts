@@ -65,13 +65,23 @@ export function mergedInto(db: DB, t: TaskRow): string | null {
   return null;
 }
 
-/** Each task this one waits for, and whether it is done. */
-export function waited(db: DB, taskId: string): Waited[] {
+/** How a view scoped to one client names a task of another, which it never identifies. */
+export const OTHER_CLIENT_TASK = 'a task of another client';
+
+/**
+ * Each task this one waits for, and whether it is done. With a client (a view
+ * scoped with --client, as every view from an agent's session is), a task of
+ * another client is named only as one, and said only to be done or not.
+ */
+export function waited(db: DB, taskId: string, client?: string): Waited[] {
   return afterOf(db, taskId).map((id) => {
     const t = q.task(db, id);
     if (!t) return { id, done: 'deleted', at: null };
-    if (t.closed_at) return { id, done: t.outcome ? `closed as ${t.outcome}` : 'closed', at: t.closed_at };
-    return { id, done: mergedInto(db, t), at: null };
+    const w: Waited = t.closed_at
+      ? { id, done: t.outcome ? `closed as ${t.outcome}` : 'closed', at: t.closed_at }
+      : { id, done: mergedInto(db, t), at: null };
+    if (client === undefined || q.initiative(db, t.initiative_id)?.client === client) return w;
+    return { id: OTHER_CLIENT_TASK, done: w.done ? 'done' : null, at: null };
   });
 }
 
@@ -87,9 +97,9 @@ export function startCommand(taskId: string, p: Prediction): string {
  * stage ("queued after callboard.16") and how it starts. Null for a task that
  * has started.
  */
-export function notStartedLines(db: DB, taskId: string, p: Prediction): { stage: string; start: string } | null {
+export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: string): { stage: string; start: string } | null {
   if (!isNotStarted(p)) return null;
-  const ws = waited(db, taskId);
+  const ws = waited(db, taskId, client);
   const open = ws.filter((w) => !w.done);
   const after = ws.length ? ` after ${ws.map((w) => (w.done ? `${w.id} (${w.done})` : w.id)).join(', ')}` : '';
   const stage = p.next === 'queued' ? `queued${after}` : `planned${after}, not started`;
@@ -105,9 +115,9 @@ export function notStartedLines(db: DB, taskId: string, p: Prediction): { stage:
  * merged can start now. A task that waits for nothing raises none: it starts
  * when the developer chooses.
  */
-export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Prediction): AttentionItem | null {
+export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Prediction, client?: string): AttentionItem | null {
   if (!isNotStarted(p)) return null;
-  const ws = waited(db, t.id);
+  const ws = waited(db, t.id, client);
   if (!ws.length || ws.some((w) => !w.done)) return null;
   const at = ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null;
   const how = ws.map((w) => `${w.id} ${w.done}`).join(', ');
