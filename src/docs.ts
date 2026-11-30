@@ -13,7 +13,7 @@ import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Tem
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
-import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, syntaxFor } from './core/textonly.ts';
+import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, skeleton, syntaxFor } from './core/textonly.ts';
 import { currentExchangeStart, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
 
@@ -333,15 +333,16 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
   const ts = hasTypescript(root);
   const hunksOf = (c: Change, before: string, after: string) => {
     const diff = gitOr(task.repo, ['diff', '-U0', '--no-ext-diff', '-M', fork, commit, '--', ...(c.old !== c.path ? [c.old] : []), c.path]) ?? '';
-    const s = syntaxFor(c.path);
-    const hunks = parseHunks(diff);
-    const shown = s ? codeHunks(hunks, before, after, s) : hunks;
-    const hunkLines = (h: (typeof shown)[number], max: number) => [...h.oldLines.slice(0, max).map((l) => `-${l}`), ...h.newLines.slice(0, max).map((l) => `+${l}`)];
+    const s = syntaxFor(c.path)!;
+    const shown = codeHunks(parseHunks(diff), before, after, s);
+    const hunkLines = (h: (typeof shown)[number]) => [...h.oldLines.slice(0, 6).map((l) => `-${l}`), ...h.newLines.slice(0, 6).map((l) => `+${l}`)];
     return {
-      hunks: shown.slice(0, 6).map((h) => [`  ${h.header}`, ...hunkLines(h, 6).map((l) => `  ${l}`)].join('\n')).join('\n') +
+      hunks: shown.slice(0, 6).map((h) => [`  ${h.header}`, ...hunkLines(h).map((l) => `  ${l}`)].join('\n')).join('\n') +
         (shown.length > 6 ? `\n  … ${shown.length - 6} more hunk(s)` : ''),
-      // Line numbers left out: they move when documentation above the code changes.
-      whole: shown.map((h) => hunkLines(h, Infinity).join('\n')).join('\n@@\n'),
+      // The whole file's code at both ends, not the hunks shown: a comment
+      // opener elsewhere in the file can turn unchanged lines into comment.
+      // Comments and line numbers are left out, so moving docs keeps it equal.
+      whole: `${skeleton(before, s).join('\n')}\0${skeleton(after, s).join('\n')}`,
     };
   };
   for (const c of files) {

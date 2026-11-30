@@ -1448,9 +1448,10 @@ read is the final judgment.
 - **Your decisions.** `callboard verdict <task> text-only accept` and
   `verdict <task> skills accept` record that you accept what attention
   lists; an acceptance carries over to a later commit only when its
-  changes are exactly the same (every changed code line, and the blobs of
-  every other changed file, hashed; hunk line numbers left out so moving
-  docs above them does not matter). `... return [--note TEXT]` sends it back, and
+  changes are exactly the same (each changed source file's code with
+  comments removed, at the merge base and at the commit, and the blobs of
+  every other changed file, hashed; so a comment edit or moved docs keep
+  it, and a new comment opener that hides code does not). `... return [--note TEXT]` sends it back, and
   is available once the editor has converged, because before that nobody
   waits on it: the code changes go to the author to revert and submit
   again, a missed skill to the role that missed it. The prediction for a

@@ -100,10 +100,13 @@ Choices made here that the brief left open or worded differently:
   nobody waits on the check, so attention offers `accept` and says when
   `return` becomes available.
 - An acceptance of code changes carries over to a later commit whose
-  changes are exactly the same: a hash of every changed code line and of
-  the blobs of every other changed file, without hunk line numbers. The
-  first revision compared attention's shortened text, which round 1 of
-  review showed could carry an acceptance to code the developer never saw.
+  changes are exactly the same: a hash of each changed source file's
+  code (its comment-stripped skeleton at the merge base and at the
+  commit) and of the blobs of every other changed file. Comment edits and
+  moved lines leave it equal. The first revision compared attention's
+  shortened text (review round 1), and the second hashed only the hunks
+  attention shows, which miss a comment opener on a line of its own that
+  turns other code into comment (review round 3).
 - With `typescript` available, the transpile comparison decides for
   TypeScript and JavaScript files, both ways. A change to a type alone
   therefore passes, as the brief's rule ("identical output passes")

@@ -234,6 +234,25 @@ test('an accepted code change carries over only to exactly the same changes, eve
   assert.equal(decisionOf(w.db, 'd.1', 'text-only', json), null);
 });
 
+test('an accepted code change does not cover a comment opener added later that turns other code into comment', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  w.commit({ 'src/d.js': 'const a = 1;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  const edit = w.commit({ 'src/d.js': 'const a = 2;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
+  assert.equal(checkTextOnly(w.db, task, edit).ok, 0);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'text-only', ?, 'accept', NULL, 'now')", edit);
+  // A comment reworded in the same file: the same code change, still accepted.
+  const reworded = w.commit({ 'src/d.js': '// The answer.\nconst a = 2;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
+  assert.equal(checkTextOnly(w.db, task, reworded).ok, 0);
+  assert.equal(decisionOf(w.db, 'd.1', 'text-only', reworded)?.decision, 'accept');
+  // The side effect commented out on lines of its own: a new change, not accepted.
+  const muted = w.commit({ 'src/d.js': '// The answer.\nconst a = 2;\n\nconsole.log(a);\n\n/*\nconsole.log("side effect");\n*/\n' });
+  assert.equal(checkTextOnly(w.db, task, muted).ok, 0);
+  assert.equal(decisionOf(w.db, 'd.1', 'text-only', muted), null);
+});
+
 test('deleting the last source file does not switch the check off', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;
