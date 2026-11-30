@@ -134,7 +134,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       // A template without a reviewer reads no bridge, so none is shown.
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
       out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
-      const waits = notStartedLines(c.db, t.id, snap.prediction);
+      const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
@@ -414,7 +414,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
         items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
       }
-      const ready = readyItem(c.db, t, p);
+      const ready = readyItem(c.db, t, p, client);
       if (ready) items.push(ready);
       if (p.next === 'converged') {
         const item = convergedItem(c, t, p.round, snap.rounds, snap.submissions);
@@ -446,8 +446,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     });
   }
   items.push(...resourceItems(c, client));
-  for (const r of client ? [] : all<{ id: number; at: string; reason: string }>(c.db, 'SELECT id, at, reason FROM rejected_signals WHERE dismissed = 0')) {
-    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: '-', task: '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
+  // A session refused repeatedly (keyed lane:<participant>) belongs to its client; other rejected signals only to the full view.
+  const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
+    `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
+     LEFT JOIN participants p ON r.spool_name = 'lane:' || p.id LEFT JOIN tasks t ON t.id = p.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id
+     WHERE r.dismissed = 0 ORDER BY r.id`);
+  for (const r of rejected.filter((x) => !client || x.client === client)) {
+    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
   // the rest, and converged, finished, and no-go tasks last: they are news, not

@@ -36,7 +36,7 @@ test('briefings carry the preferences; a later change rides each session\'s next
   // Agents cannot change preferences, and the refusal changes nothing.
   const refused = e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author` }, 'pref', 'set', 'push.policy', 'allowed');
   assert.equal(refused.status, 2);
-  assert.match(refused.out, /preferences are the developer's settings/);
+  assert.match(refused.out, /pref set: this is the developer's action; raise it with callboard ask --task demo\.1/);
   assert.match(e.cb('pref', 'show'), /push\.policy\s+ask\s+\(default\)/);
 
   // Shadow first, so the sessions start and the author submits before anything is delivered.

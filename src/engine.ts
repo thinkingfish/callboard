@@ -40,7 +40,9 @@ export function ingestSpool(c: Ctx): void {
   for (const { name, data } of readSpool()) {
     const kind = String(data['kind'] ?? '');
     try {
-      if (kind === 'hook') ingestHook(c, name, data);
+      if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
+      if (kind === 'refused') ingestRefused(c, data);
+      else if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data);
@@ -53,12 +55,64 @@ export function ingestSpool(c: Ctx): void {
   }
 }
 
+/** Signals that name a task: a session sends them only for its own. */
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+
+/**
+ * The second check of a session's lane (the CLI makes the first): a signal
+ * from a session names that session's own task. Throws, so the signal is
+ * rejected, when it names another.
+ */
+function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
+  const pid = d['participant'];
+  const p = typeof pid === 'string' && pid ? q.participant(c.db, pid) : undefined;
+  // An unknown participant is the kind's own check to report.
+  if (p && p.task_id !== String(d['task'] ?? '')) {
+    throw new Error(`${kind} for ${String(d['task'] ?? '')} came from ${p.id}, a session of task ${p.task_id}; a session sends signals only for its own task`);
+  }
+}
+
+/** Refusals from one session before the developer is told. */
+export const LANE_REFUSALS_TO_ATTEND = 2;
+
+/**
+ * A command the CLI refused to a session Callboard launched: it is logged,
+ * and once one session has been refused repeatedly, the developer is told.
+ * The item reuses a rejected signal keyed on the session, so dismissing it
+ * (callboard signal dismiss) works as for any other; refusals after that
+ * raise it again.
+ */
+function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
+  const pid = String(d['participant'] ?? '');
+  const p = pid ? q.participant(c.db, pid) : undefined;
+  const command = String(d['command'] ?? '');
+  const who = p ? `${p.agent_name} (${p.role} on ${p.task_id})` : `a session claiming to be participant ${pid || '(none)'}`;
+  logEvent(c.db, 'lane-refused', `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
+  const key = `lane:${pid}`;
+  const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
+  // After a dismissal, only refusals since it count again.
+  const since = prev?.dismissed ? prev.at : '';
+  const recent = all<{ detail: string }>(c.db, "SELECT detail FROM events WHERE kind = 'lane-refused' AND participant_id = ? AND at > ? ORDER BY id", pid, since);
+  // A participant Callboard does not know is told at once.
+  if (p && recent.length < LANE_REFUSALS_TO_ATTEND) return;
+  const commands = [...new Set(recent.map((e) => /ran callboard (.*?); refused/.exec(e.detail)?.[1] ?? '?'))];
+  const reason = `${who} was refused ${recent.length === 1 ? 'a command' : `${recent.length} commands`} that a session cannot run: ${commands.map((x) => `callboard ${x}`).join(', ')}. `
+    + 'A session reads only its own client\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
+  run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)
+             ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0`,
+    now(), key, reason, JSON.stringify(d));
+}
+
 function reject(c: Ctx, name: string, reason: string, data: Record<string, unknown>): void {
   run(c.db, 'INSERT OR IGNORE INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)', now(), name, reason, JSON.stringify(data));
   c.out(`rejected signal ${name}: ${reason}`);
 }
 
 function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
+  // A hook reports the session it runs in; the CLI refuses one naming another launch, and so does ingest.
+  if (d['session_launch'] && d['launch'] && String(d['session_launch']) !== String(d['launch'])) {
+    throw new Error(`hook event for launch L${String(d['launch'])} came from the session of launch L${String(d['session_launch'])}`);
+  }
   const launchId = d['launch'] ? Number(d['launch']) : null;
   const launch = launchId ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ?', launchId) : undefined;
   const at = String(d['at'] ?? now());

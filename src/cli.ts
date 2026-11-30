@@ -4,6 +4,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
@@ -31,6 +32,10 @@ import { diskUsage } from './resources.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
+
+From a session Callboard launched, the views show only that session's client, signals
+must name its own task, and every other command is the developer's: ask for it with
+callboard ask --task <your task> "<what you need>".
 
 Setup
   client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
@@ -439,6 +444,8 @@ function hookCommand(argv: string[]): void {
     writeSpool('hook', {
       harness,
       launch: a.values['launch'] ?? process.env['CALLBOARD_LAUNCH'] ?? null,
+      // The session's own launch, which ingest checks against the one named.
+      session_launch: process.env['CALLBOARD_LAUNCH'] ?? null,
       event,
       session_id: session ?? null,
       transcript_path: payload['transcript_path'] ?? null,
@@ -486,7 +493,254 @@ function resolveRevision(cwd: string, revision: string): { commit: string; commo
   }
 }
 
+// ---------------------------------------------------------------- lanes
+//
+// A session Callboard launched carries CALLBOARD_PARTICIPANT, CALLBOARD_TASK,
+// and CALLBOARD_LAUNCH. From such a session, a read shows only the session's
+// own client, a signal names only its own task, and a developer action is
+// refused. This is a check on Callboard's own commands, keyed on the
+// environment Callboard sets: it keeps a well-behaved agent in its lane, and
+// it is not isolation (see "Agent lanes" in docs/design-m1.md).
+
+/** What a command is: a read, an agent's signal, or the developer's action. */
+export type Lane = 'read' | 'signal' | 'developer';
+
+/** A session Callboard launched, as its environment names it. */
+export interface Agent {
+  participant: string;
+  task: string;
+  launch: string | null;
+}
+
+/** The session behind a command: the developer, or an agent and, once the database is read, its client. */
+export type Caller =
+  | { kind: 'developer' }
+  | (Agent & { kind: 'agent'; initiative?: string; client?: string; problem?: string });
+
+/** How a read is limited to the agent's client: its arguments as they run, or a refusal. */
+type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string };
+
+export interface LaneSpec {
+  lane: Lane;
+  /**
+   * For a read. Left out, which is the default: the command runs with
+   * --client <the agent's client>, and a --client naming another is refused,
+   * so the command must take --client. 'none' opts out for a command that
+   * prints no client's data. A function scopes the arguments itself.
+   */
+  scope?: 'none' | Scope;
+}
+
+type LaneEntry = LaneSpec | { subs: Record<string, LaneSpec>; other: LaneSpec };
+
+const READ: LaneSpec = { lane: 'read' };
+const SIGNAL: LaneSpec = { lane: 'signal' };
+const DEV: LaneSpec = { lane: 'developer' };
+
+/**
+ * Every command's lane, applied by laneGate before dispatch. A command with
+ * no entry is refused to every agent, and test/lanes.test.ts fails until it
+ * has one. A subcommand with no entry takes the command's `other` lane.
+ */
+export const LANES: Record<string, LaneEntry> = {
+  help: { lane: 'read', scope: 'none' },
+  hook: SIGNAL,
+  'notify-run': DEV,
+  submit: SIGNAL,
+  ask: SIGNAL,
+  done: SIGNAL,
+  derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
+  client: DEV,
+  initiative: DEV,
+  delivery: DEV,
+  task: DEV,
+  template: { subs: { list: { lane: 'read', scope: 'none' } }, other: DEV },
+  pref: { subs: { show: { lane: 'read', scope: prefShowScope } }, other: DEV },
+  config: DEV,
+  plan: DEV,
+  start: DEV,
+  retry: DEV,
+  resources: { lane: 'read', scope: ownViewScope },
+  cleanup: DEV,
+  launch: DEV,
+  assign: DEV,
+  release: DEV,
+  answer: DEV,
+  answered: DEV,
+  verdict: DEV,
+  cap: DEV,
+  ack: DEV,
+  close: DEV,
+  reopen: DEV,
+  handoff: DEV,
+  signal: DEV,
+  status: READ,
+  console: DEV,
+  attention: READ,
+  probe: DEV,
+  log: DEV,
+  report: DEV,
+  shadow: { subs: { list: READ, report: READ }, other: DEV },
+  tick: DEV,
+  watch: DEV,
+};
+
+/** The four signals that name a task, which must be the session's own. */
+const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+
+/** The command name LANES knows it by: help has three spellings. */
+function laneCommand(cmd: string | undefined): string {
+  return !cmd || cmd === '--help' || cmd === '-h' ? 'help' : cmd;
+}
+
+/** A command's lane, and how many leading words (command, subcommand) name it. */
+export function laneOf(argv: string[]): { spec: LaneSpec; words: number } | undefined {
+  const e = LANES[laneCommand(argv[0])];
+  if (!e) return undefined;
+  if (!('subs' in e)) return { spec: e, words: 1 };
+  const sub = argv[1];
+  return sub !== undefined && Object.hasOwn(e.subs, sub) ? { spec: e.subs[sub]!, words: 2 } : { spec: e.other, words: 1 };
+}
+
+/** The command as a refusal names it: the command, and its subcommand when the next word is one. */
+function commandWords(argv: string[]): string {
+  return argv.slice(0, /^[a-z][a-z-]*$/.test(argv[1] ?? '') ? 2 : 1).join(' ');
+}
+
+/** Every value given for --name, as --name V or --name=V, up to a bare --. */
+function flagValues(tokens: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t === '--') break;
+    if (t === `--${name}`) {
+      if (i + 1 < tokens.length) out.push(tokens[++i]!);
+    } else if (t.startsWith(`--${name}=`)) out.push(t.slice(name.length + 3));
+  }
+  return out;
+}
+
+/**
+ * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
+ * otherwise the participant and its task, and, given the database, its
+ * initiative and client. A participant Callboard does not know, or one whose
+ * task is closed, comes back with a problem: it may send signals, which
+ * ingest judges, and nothing else.
+ */
+export function resolveCaller(db?: DB): Caller {
+  const participant = process.env['CALLBOARD_PARTICIPANT'];
+  if (!participant) return { kind: 'developer' };
+  // Participant IDs are <task>.<role>, so the task is known without the database.
+  const task = process.env['CALLBOARD_TASK'] || participant.replace(/\.[^.]*$/, '');
+  const who = { kind: 'agent' as const, participant, task, launch: process.env['CALLBOARD_LAUNCH'] || null };
+  if (!db) return who;
+  const row = one<{ task_id: string; closed_at: string | null; initiative_id: string; client: string }>(db,
+    `SELECT p.task_id, t.closed_at, t.initiative_id, i.client FROM participants p JOIN tasks t ON t.id = p.task_id
+     JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?`, participant);
+  if (!row) {
+    return { ...who, problem: `this session is participant ${participant}, which Callboard does not know, so it can read nothing from Callboard. Raise it with: callboard ask --task ${task} "<what you need>"` };
+  }
+  if (row.closed_at) {
+    return { ...who, task: row.task_id, problem: `this session's task ${row.task_id} is closed, so it can read nothing from Callboard. Stop here: the developer reopens the task if there is more to do` };
+  }
+  return { ...who, task: row.task_id, initiative: row.initiative_id, client: row.client };
+}
+
+/** The default scope: the agent's own client, and never another's. */
+const clientScope: Scope = (args, who) => {
+  const named = flagValues(args, 'client');
+  if (named.some((c) => c !== who.client)) {
+    return { refuse: `you can read only your own client's work (client ${who.client}); leave out --client, or pass --client ${who.client}` };
+  }
+  return named.length ? args : ['--client', who.client, ...args];
+};
+
+/** pref show: the agent's client, initiative, or task; never another client's, and no repository layer. */
+function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const mine = { refuse: `you can read only your own client's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
+  if (flagValues(args, 'repo').length) return mine;
+  if (flagValues(args, 'client').some((c) => c !== who.client)) return mine;
+  // Another client's task or initiative is refused just as one that does not exist.
+  for (const t of flagValues(args, 'for')) {
+    if (one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t)?.client !== who.client) return mine;
+  }
+  for (const i of flagValues(args, 'initiative')) {
+    if (q.initiative(db, i)?.client !== who.client) return mine;
+  }
+  const named = ['client', 'for', 'initiative'].some((f) => flagValues(args, f).length);
+  return named ? args : ['--client', who.client, ...args];
+}
+
+/** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its client in detail and refuses another's --client. */
+function ownViewScope(args: string[]): string[] {
+  return args;
+}
+
+/**
+ * Refuses the command, telling the agent what to do instead, and records the
+ * refusal in the spool, which a sandboxed agent can write: the next pass logs
+ * it, and repeated refusals from one session raise an attention item.
+ */
+function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): never {
+  try {
+    writeSpool('refused', {
+      participant: who.participant, task: who.task, launch: who.launch, lane,
+      // The command words only, never the text an agent passed with them.
+      command: commandWords(argv).slice(0, 80), reason,
+    });
+  } catch {
+    /* The refusal stands even when it cannot be recorded. */
+  }
+  die(reason);
+}
+
+/**
+ * The lane check, applied before dispatch: returns the arguments the command
+ * runs with. The developer's commands run unchanged. An agent's read is
+ * limited to its client, its signal must name its own task, and a developer
+ * action is refused.
+ */
+export function laneGate(argv: string[]): string[] {
+  const caller = resolveCaller();
+  if (caller.kind === 'developer') return argv;
+  const found = laneOf(argv);
+  // A command with no lane is unknown, or new and not yet classed: it never runs for an agent.
+  if (!found) die(`unknown command "${argv[0]}"; run callboard help`);
+  const { spec, words } = found;
+  const shown = commandWords(argv);
+  if (spec.lane === 'developer') {
+    refuseAgent(caller, argv, 'developer', `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`);
+  }
+  if (spec.lane === 'signal') {
+    if (argv[0] === 'hook') {
+      // A hook reports the session it runs in, and never fails the harness.
+      if (caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) {
+        try {
+          writeSpool('refused', { participant: caller.participant, task: caller.task, launch: caller.launch, lane: 'signal', command: 'hook', reason: 'a hook event for another launch' });
+        } catch {
+          /* never fail the harness */
+        }
+        process.exit(0);
+      }
+      return argv;
+    }
+    if (TASK_SIGNALS.includes(argv[0]!) && flagValues(argv, 'task').some((t) => t !== caller.task)) {
+      refuseAgent(caller, argv, 'signal', `${argv[0]}: a session sends signals only for its own task, ${caller.task}; run it again with --task ${caller.task}. Work on another task is the developer's to arrange: raise it with callboard ask --task ${caller.task} "<what you need>"`);
+    }
+    return argv;
+  }
+  if (spec.scope === 'none') return argv;
+  const db = openDb(dbPath());
+  const who = resolveCaller(db);
+  if (who.kind !== 'agent') return argv;
+  if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
+  const scoped = (spec.scope ?? clientScope)(argv.slice(words), { ...who, client: who.client }, db);
+  if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`);
+  return [...argv.slice(0, words), ...scoped];
+}
+
 function main(argv: string[]): void {
+  argv = laneGate(argv);
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write(USAGE);
@@ -763,8 +1017,6 @@ function main(argv: string[]): void {
         : { layer: 'global', scope: '' };
       const where = layerLabel(scope.layer, scope.scope);
       if (sub === 'set' || sub === 'unset') {
-        // A Callboard-launched session carries its identity; refuse it here so an agent cannot rewrite its own conventions.
-        if (process.env['CALLBOARD_PARTICIPANT']) die('preferences are the developer\'s settings; a session Callboard launched cannot change them');
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
         if (!key) die(`usage: pref ${sub} [--client C | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
@@ -1451,4 +1703,5 @@ function main(argv: string[]): void {
 if (!existsSync(callboardHome())) {
   /* created on first database open */
 }
-main(process.argv.slice(2));
+// Run as the CLI, not when a test imports the lane table.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));

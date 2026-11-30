@@ -21,6 +21,8 @@ function world(tc: Cleanup): { c: Ctx; sent: string[] } {
   process.env['CALLBOARD_HOME'] = home;
   // The pass's sweep reads the temp directory: this test's own.
   process.env['TMPDIR'] = home;
+  // The hook runs as a session's would, not as the session running these tests (an author Callboard launched).
+  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const db: DB = openDb(join(home, 'callboard.db'));
