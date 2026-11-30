@@ -859,9 +859,9 @@ function withShadow(detail: { task: unknown; items: unknown[]; reasons: unknown[
   return p;
 }
 
-test(':1 to :6 open the numbered views, Tab cycles through all six, and bare digits still move between panes', () => {
+test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare digits still move between panes', () => {
   const p = withBoard();
-  p.run(`B.shadow = []; B.counts.shadow = 0;`);
+  p.run(`B.shadow = []; B.counts.shadow = 0; B.ideas = []; B.counts.proposed = 0;`);
   p.run("runCommand(':2');");
   assert.equal(p.run('S.mode'), 'attention');
   p.run("runCommand(':3');");
@@ -869,24 +869,26 @@ test(':1 to :6 open the numbered views, Tab cycles through all six, and bare dig
   p.run("runCommand(':4');");
   assert.equal(p.run('S.mode'), 'repos');
   p.run("runCommand(':5');");
+  assert.equal(p.run('S.mode'), 'ideas');
+  p.run("runCommand(':6');");
   assert.equal(p.run('S.mode'), 'shadow');
   assert.equal(p.run('S.msg'), 'No predictions to judge.');
   p.run("render();");
   assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\.$/);
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
-  p.run("runCommand(':6');");
+  p.run("runCommand(':7');");
   assert.equal(p.run('S.mode'), 'agents');
   p.run("runCommand(':1');");
-  p.run("runCommand(':7');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 shadow, 6 agents/);
-  // Tab: workstreams → attention → delegated → repositories → shadow → agents → workstreams.
+  p.run("runCommand(':8');");
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :7 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 ideas, 6 shadow, 7 agents/);
+  // Tab: workstreams → attention → delegated → repositories → ideas → shadow → agents → workstreams.
   const seen = [];
-  for (let i = 0; i < 6; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'shadow', 'agents', 'streams']);
+  for (let i = 0; i < 7; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'shadow', 'agents', 'streams']);
   // The tabs are in the same order, and the help names each view by its number.
-  assert.deepEqual(p.byId('tabs').children.slice(0, 6).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 shadow', '6 agents']);
-  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → shadow → agents');
+  assert.deepEqual(p.byId('tabs').children.slice(0, 7).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 ideas', '6 shadow', '7 agents']);
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → shadow → agents');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -915,7 +917,7 @@ test('the shadow view leaves out predictions made while delivery was on, says ho
   p.run(`B.shadow = ${JSON.stringify(scoped)}; B.shadowAll = ${JSON.stringify(every)}; B.counts.shadow = 2; B.counts.shadowHidden = 4;`);
   p.run("runCommand(':shadow'); render();");
   assert.equal(p.run('S.msg'), '2 predictions to judge in 1 task: Enter opens one 4 more predictions to judge were made while delivery was on: A includes them.');
-  assert.equal(p.run("tabLabel('shadow').text"), '5 shadow (2)');
+  assert.equal(p.run("tabLabel('shadow').text"), '6 shadow (2)');
   assert.match(p.byId('crumbs').text, /made while delivery was off$/);
   let panes = p.panes();
   assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1']);
@@ -924,7 +926,7 @@ test('the shadow view leaves out predictions made while delivery was on, says ho
   // A: both tasks, every count, and the timeline asks the server for all of them.
   p.run("key('A'); render();");
   assert.match(String(p.run('S.msg')), /^Including predictions made while delivery was on\./);
-  assert.equal(p.run("tabLabel('shadow').text"), '5 shadow (6)');
+  assert.equal(p.run("tabLabel('shadow').text"), '6 shadow (6)');
   panes = p.panes();
   assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1', 'shadow:live.1']);
   assert.doesNotMatch(panes[0]!.text, /hidden|These were made/);
@@ -1484,7 +1486,7 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(panes[1]!.text, /measured by Callboard, not the provider's quota/);
   assert.match(panes[1]!.text, /Callboard: 74k tokens · demo\.1 74k/);
   assert.match(panes[2]!.text, /weekly32% used · resets in 3d/);
-  assert.equal(p.byId('tabs').children[5]!.textContent, '6 agents (2)');
+  assert.equal(p.byId('tabs').children[6]!.textContent, '7 agents (2)');
 
   p.run("runCommand(':agents all'); render();");
   assert.match(p.panes()[0]!.text, /demo\.2 author/);
@@ -1509,4 +1511,173 @@ test('a session pane says when an idle session waits on background work', () => 
   p.run("openTask('demo.1', 'streams'); render();");
   const pane = p.panes()[0]!;
   assert.match(pane.text, /idle · waiting on background work: npm run check, 3m 10s/);
+});
+
+// ---------------------------------------------------------------- ideas
+
+const ideaView = (n: number, o: Record<string, unknown> = {}) => ({
+  id: `I${n}`, n, client: 'acme', initiative: 'ops', title: `Idea ${n}`, labels: [], status: 'open', shown: 'open', progress: '',
+  blockerKind: 'none', blockerRef: null, blocker: null, blockerLabel: '', firstDiscussed: '2026-11-01', source: null, proposedBy: null,
+  dropReason: null, parent: null, children: [], tasks: [], brief: null, briefPath: null, hasBrief: false, updatedAt: 't0', ...o,
+});
+/** In the board's order: proposed first, then newest first discussed. */
+const IDEAS = [
+  ideaView(5, { status: 'proposed', shown: 'proposed', proposedBy: 'fake-reviewer', title: 'Pages the list', firstDiscussed: '2026-11-29', source: 'proposed by fake-reviewer (reviewer on demo.1)', hasBrief: true }),
+  ideaView(4, { shown: 'in progress', progress: '2 tasks: 1 merged, 1 running', title: 'Shows ideas in the console', labels: ['console', 'soon'], firstDiscussed: '2026-11-20',
+    blockerKind: 'task', blockerRef: 'demo.2', blockerLabel: 'waits on demo.2', hasBrief: true, initiative: 'demo',
+    tasks: [{ id: 'demo.1', title: 'Shows ideas', stage: 'merged', closed: true }, { id: 'demo.2', title: 'Filters', stage: 'running', closed: false }] }),
+  ideaView(3, { title: 'Keeps ideas in Callboard', firstDiscussed: '2026-11-10', blockerKind: 'decision', blocker: 'which table', blockerLabel: 'needs you', briefPath: '/w/design.md', hasBrief: true, labels: ['soon'] }),
+  ideaView(2, { status: 'done', shown: 'done', firstDiscussed: '2026-11-05' }),
+  ideaView(1, { status: 'dropped', shown: 'dropped', dropReason: 'not needed', firstDiscussed: '2026-11-01' }),
+];
+
+/** A page on the ideas view; /api/idea answers with the brief, /api/branch as for the new-task form. */
+function withIdeas() {
+  const p = withRepos({ board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
+  const briefs: Record<string, string> = { I4: '# Ideas tab\n\n- a table\n- filters', I5: 'Page it.' };
+  // The page's realm has no URL: the query is read with URLSearchParams.
+  p.run(`fetch = (url) => { asked.push(url); const [path, query] = url.split('?'); const u = new URLSearchParams(query || ''); const id = u.get('id');
+    const body = path === '/api/idea' ? { ok: true, idea: { ...B.ideas.find((x) => x.id === id), brief: ${JSON.stringify(briefs)}[id] || null } }
+      : path === '/api/branch' ? { ok: true, name: u.get('name') || 'shows-ideas-in', suggested: true, valid: true, where: null, remoteChecked: true }
+      : { ok: false, error: 'no' };
+    return Promise.resolve({ json: () => Promise.resolve(body) }); }; var asked = [];`);
+  p.run("runCommand(':ideas'); render();");
+  return p;
+}
+
+const rowsOf = (p: Page) => p.byId('panes').all().filter((e) => e.tagName === 'TR' && e.dataset['idea']).map((e) => e.dataset['idea']);
+
+test('the ideas view: a table of the proposed and open ideas, proposed first and marked; A adds done and dropped; :filter narrows it; the tab counts proposals', async () => {
+  const p = withIdeas();
+  assert.equal(p.run('S.mode'), 'ideas');
+  assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3']);
+  const text = p.byId('panes').text;
+  assert.match(text, /labelsidtitlestatusblockerfirst discussedsource/);
+  assert.match(text, /—I5Pages the list◇ proposed by fake-reviewer—2026-11-29proposed by fake-reviewer \(reviewer on demo\.1\)/);
+  assert.match(text, /consolesoonI4Shows ideas in the consolein progress2 tasks: 1 merged, 1 runningwaits on demo\.22026-11-20—/);
+  assert.match(text, /soonI3Keeps ideas in Callboardopenneeds you2026-11-10/);
+  assert.match(text, /2 done or dropped ideas not shown: A shows them\./);
+  assert.equal(p.byId('tabs').children[4]!.textContent, '5 ideas (1 proposed)');
+  p.run("key('A');");
+  assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3', 'I2', 'I1']);
+  p.run("key('A');");
+  p.run("runCommand(':filter label=soon'); render();");
+  assert.deepEqual(rowsOf(p), ['I4', 'I3']);
+  p.run("runCommand(':filter blocker=decision'); render();");
+  assert.deepEqual(rowsOf(p), ['I3']);
+  p.run("runCommand(':filter status=in-progress'); render();");
+  assert.deepEqual(rowsOf(p), ['I4']);
+  p.run("runCommand(':filter status=dropped'); render();");
+  assert.deepEqual(rowsOf(p), ['I1']);
+  p.run("runCommand(':filter status=later');");
+  assert.match(String(p.run('S.msg')), /^E475: status is one of proposed, open, in-progress, done, dropped/);
+  p.run("runCommand(':filter'); render();");
+  assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3']);
+  // Ideas are not in attention.
+  p.run("runCommand(':attention'); render();");
+  assert.doesNotMatch(p.byId('panes').text, /Pages the list/);
+});
+
+test('the picked idea shows its brief rendered, or its document\'s path, with its tasks; j and k move the pick', async () => {
+  const p = withIdeas();
+  await settle(); await settle();
+  assert.equal(p.run('S.ideas.pick'), 'I5');
+  let detail = p.panes()[1]!;
+  assert.match(detail.text, /I5 · Pages the list/);
+  assert.match(detail.text, /proposed by fake-reviewer: a accepts it, x drops it/);
+  p.run("key('j');");
+  await settle(); await settle();
+  p.run('render();');
+  detail = p.panes()[1]!;
+  assert.equal(p.run('S.ideas.pick'), 'I4');
+  assert.match(detail.text, /progress2 tasks: 1 merged, 1 running/);
+  assert.match(detail.text, /blockerwaits on demo\.2/);
+  assert.match(detail.text, /tasks \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  // The brief, drawn by the Markdown renderer.
+  const md = detail.all().find((e) => e.className === 'md')!;
+  assert.ok(md, 'the brief is rendered');
+  assert.ok(md.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'));
+  assert.ok(md.all().some((e) => e.tagName === 'LI' && e.text === 'filters'));
+  p.run("key('j'); render();");
+  assert.match(p.panes()[1]!.text, /The brief is the document at \/w\/design\.md/);
+  p.run("key('j');");
+  assert.equal(p.run('S.msg'), 'this is the last idea');
+  const asked = p.run('asked') as string[];
+  assert.ok(asked.some((u) => u.startsWith('/api/idea?id=I4')));
+  assert.ok(!asked.some((u) => u.startsWith('/api/idea?id=I3')), 'a document brief is not fetched');
+});
+
+test('the ideas view\'s keys run callboard idea: accept, drop with a reason, done, reopen, labels, split, and edit', async () => {
+  const p = withIdeas();
+  await settle();
+  // a accepts the proposed idea in focus.
+  p.run("key('a');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['accept', 'I5'] });
+  // x asks for the reason first.
+  p.run("key('x');");
+  assert.equal(p.run('DLG.kind'), 'idea');
+  await p.run('DLG.save()');
+  assert.equal(p.run('DLG.err.textContent'), 'Say why it is dropped.');
+  p.run("DLG.input.value = 'folded into I4';");
+  await p.run('DLG.save()');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I5', '--reason=folded into I4'] });
+  assert.equal(p.run('DLG'), null);
+  // D asks, then marks it done.
+  p.run("S.ideas.pick = 'I3'; key('D');");
+  assert.match(String(p.run('S.confirm.text')), /^Mark I3 done\? Closed tasks never do it for you/);
+  p.run('S.confirm.run();');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['done', 'I3'] });
+  // L: labels as words; new ones are added and removed ones taken off.
+  p.run("S.ideas.pick = 'I4'; key('L');");
+  assert.equal(p.run('DLG.input.value'), 'console soon');
+  p.run("DLG.input.value = 'soon testing';");
+  await p.run('DLG.save()');
+  assert.deepEqual(p.sent.slice(-2), [{ cmd: 'idea', args: ['label', 'I4', 'testing'] }, { cmd: 'idea', args: ['label', 'I4', 'console', '--remove'] }]);
+  // s: one stage per line.
+  p.run("key('s');");
+  p.run("DLG.input.set('The table\\n\\nThe filters\\n');");
+  await p.run('DLG.save()');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['split', 'I4', 'The table', 'The filters'] });
+  // e: only what changed; the brief reaches the server whole.
+  await settle(); await settle();
+  p.run("key('e');");
+  assert.equal(p.run('DLG.kind'), 'idea-edit');
+  await p.run('DLG.save()');
+  assert.equal(p.run('DLG.err.textContent'), 'Nothing changed.');
+  p.run("DLG.fields.title.value = 'Shows your ideas in the console'; DLG.fields.kind.value = 'decision'; DLG.fields.what.value = 'which order'; DLG.fields.brief.set('# Ideas tab\\n\\nWith filters.');");
+  p.run("DLG.fields.ref.disabled = true;");
+  await p.run('DLG.save()');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['edit', 'I4', '--title=Shows your ideas in the console', '--blocker-kind=decision', '--blocker=which order', '--brief=# Ideas tab\n\nWith filters.'] });
+  // R reopens a done or dropped idea.
+  p.run("key('A'); S.ideas.pick = 'I1'; key('R');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['reopen', 'I1'] });
+});
+
+test('q opens the new-task form from the picked idea, prefilled, and adds the task linked to it', async () => {
+  const p = withIdeas();
+  // I4's initiative uses two repositories: q says which, and :queue names one.
+  p.run("S.ideas.pick = 'I4'; key('q');");
+  assert.equal(p.run('S.msg'), 'I4 can go in app, lib: :queue I4 <repository> (Tab completes)');
+  p.run("runCommand(':queue I4 app');");
+  await settle(); await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'new');
+  assert.match(p.byId('dialog').text, /New task in app from I4/);
+  assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the idea\'s initiative');
+  assert.equal(p.run('DLG.fields.title.value'), 'Shows ideas in the console');
+  assert.equal(p.run('DLG.fields.brief.value()'), '# Ideas tab\n\n- a table\n- filters');
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent[0], { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=shows-ideas-in', '--base=main', '--template=pair', '--brief=# Ideas tab\n\n- a table\n- filters', '--idea=I4', '--title=Shows ideas in the console'] });
+  p.run("closeDialog();");
+  // A document brief: left empty, task add reads the document; I3's initiative, ops, uses one repository.
+  p.sent.length = 0;
+  p.run("S.ideas.pick = 'I3'; key('q');");
+  await settle(); await settle();
+  assert.match(p.byId('dialog').text, /New task in lib from I3/);
+  assert.equal(p.run('DLG.fields.ini.value'), 'ops');
+  assert.equal(p.run('DLG.problem()'), null, 'no brief needed: the document is the brief');
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent[0]!.args.filter((a) => /^--(brief|idea)/.test(a)), ['--idea=I3']);
+  // A proposed idea is accepted first.
+  p.run("closeDialog(); S.ideas.pick = 'I5'; key('q');");
+  assert.equal(p.run('S.msg'), 'I5 is proposed: a accepts it first');
 });

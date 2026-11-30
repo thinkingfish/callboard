@@ -1,0 +1,450 @@
+-- The schema openDb created for a new database at 833db15, 3d7c94f (2026-11-29).
+-- Written by generate.ts from src/db.ts at that commit; do not edit.
+
+CREATE TABLE acks (
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  round      INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  via        TEXT,                -- ack | close; NULL before Callboard recorded it
+  PRIMARY KEY (task_id, round)
+);
+
+CREATE TABLE cleanup_findings (
+  key      TEXT PRIMARY KEY,
+  kind     TEXT NOT NULL,           -- session | temp | tests
+  subject  TEXT NOT NULL,           -- session name or path
+  size     INTEGER,                 -- bytes: resident memory of a session, disk use of a path
+  detail   TEXT NOT NULL,
+  client   TEXT,                    -- the client it belongs to, when Callboard knows; NULL otherwise
+  found_at TEXT NOT NULL
+);
+
+CREATE TABLE clients (
+  name           TEXT PRIMARY KEY,
+  claude_profile TEXT,
+  codex_profile  TEXT,
+  fake_profile   TEXT
+);
+
+CREATE TABLE derivations (
+  id             INTEGER PRIMARY KEY,
+  at             TEXT NOT NULL,
+  source_task    TEXT NOT NULL REFERENCES tasks(id),
+  by_participant TEXT,
+  repo           TEXT NOT NULL,
+  remote         TEXT,              -- normalized origin, e.g. github.com/owner/name
+  branch         TEXT NOT NULL,
+  base           TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  note           TEXT NOT NULL,
+  inputs_json    TEXT NOT NULL DEFAULT '[]',
+  status         TEXT NOT NULL,     -- proposed | started | rejected
+  reason         TEXT,              -- why a proposal waits for the developer
+  task_id        TEXT,
+  resolved_at    TEXT
+);
+
+CREATE TABLE docs_checked (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  repo    TEXT NOT NULL,
+  rev     TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round, repo)
+);
+
+CREATE TABLE docs_checks (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  kind    TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  ok      INTEGER NOT NULL,
+  detail  TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  identity TEXT,                     -- a failed text-only check's changes in full, hashed
+  PRIMARY KEY (task_id, kind, subject)
+);
+
+CREATE TABLE docs_converged (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
+);
+
+CREATE TABLE docs_decisions (
+  task_id  TEXT NOT NULL REFERENCES tasks(id),
+  kind     TEXT NOT NULL,
+  subject  TEXT NOT NULL,
+  decision TEXT NOT NULL,            -- accept | return
+  note     TEXT,
+  at       TEXT NOT NULL,
+  PRIMARY KEY (task_id, kind, subject)
+);
+
+CREATE TABLE docs_reads (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  round   INTEGER NOT NULL,
+  helped  TEXT NOT NULL,             -- yes | partly | no
+  note    TEXT,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, round)
+);
+
+CREATE TABLE documents (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  version     INTEGER NOT NULL,
+  by          TEXT NOT NULL,       -- agent | developer
+  source      TEXT,                -- the file the asker named, for version 1
+  path        TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  UNIQUE (question_id, version)
+);
+
+CREATE TABLE events (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  at             TEXT NOT NULL,
+  task_id        TEXT,
+  participant_id TEXT,
+  kind           TEXT NOT NULL,
+  detail         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE handoffs (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  trigger_key    TEXT NOT NULL,
+  kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer, or a follow-up to the author:
+                                    -- journal | pr-body | push | private | rebase | checks | pr-merged
+  to_participant TEXT NOT NULL REFERENCES participants(id),
+  branch         TEXT NOT NULL,
+  round          INTEGER,           -- round this handoff concerns, if any
+  base_round     INTEGER NOT NULL,  -- thread length when the handoff was created
+  commit_sha     TEXT,
+  round_hash     TEXT,
+  prompt         TEXT NOT NULL,
+  status         TEXT NOT NULL,     -- pending | sending | sent | uncertain | cancelled
+  hold_reason    TEXT,
+  prefs          TEXT,              -- preferences appended when sent (the recipient had others, or none)
+  launch_id      INTEGER,           -- the launch whose session it was sent to
+  created_at     TEXT NOT NULL,
+  sending_at     TEXT,
+  sent_at        TEXT,
+  read_at        TEXT,
+  acted_at       TEXT,
+  UNIQUE (task_id, trigger_key)
+);
+
+CREATE TABLE hook_events (
+  spool_name     TEXT PRIMARY KEY,
+  at             TEXT NOT NULL,
+  launch_id      INTEGER,
+  participant_id TEXT,
+  harness        TEXT NOT NULL,
+  event          TEXT NOT NULL,
+  session_id     TEXT,
+  payload        TEXT NOT NULL
+);
+
+CREATE TABLE initiatives (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  goal        TEXT NOT NULL DEFAULT '',
+  progress    TEXT NOT NULL DEFAULT '',
+  progress_at TEXT,
+  lifecycle   TEXT NOT NULL DEFAULT 'active',   -- active | archived
+  delivery    INTEGER NOT NULL DEFAULT 0,       -- 0 = shadow (predict only), 1 = deliver
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE launch_waits (
+  participant_id TEXT PRIMARY KEY REFERENCES participants(id),
+  since          TEXT NOT NULL,
+  via            TEXT NOT NULL,     -- start | retry | derive
+  reason         TEXT NOT NULL,     -- why it waits, as of checked_at
+  checked_at     TEXT NOT NULL
+);
+
+CREATE TABLE launches (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id  TEXT NOT NULL REFERENCES participants(id),
+  status          TEXT NOT NULL,   -- requested | started | confirmed | failed | unconfirmed | ambiguous | superseded | ended
+  adapter_ref     TEXT NOT NULL,
+  harness_session TEXT,
+  cause           TEXT,
+  prefs           TEXT,            -- the Developer preferences section its briefing carried
+  temp_dir        TEXT,            -- the harness's own temp files for this session, removed by close
+  requested_at    TEXT NOT NULL,
+  started_at      TEXT,
+  resolved_at     TEXT
+);
+
+CREATE TABLE notified (
+  key     TEXT PRIMARY KEY,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  at      TEXT NOT NULL,
+  how     TEXT NOT NULL              -- pushed | seeded
+);
+
+CREATE TABLE participants (
+  id              TEXT PRIMARY KEY,
+  task_id         TEXT NOT NULL REFERENCES tasks(id),
+  role            TEXT NOT NULL,                 -- author | reviewer | worker
+  harness         TEXT NOT NULL,                 -- claude | codex | fake
+  model           TEXT NOT NULL DEFAULT '',
+  permission_mode TEXT NOT NULL DEFAULT '',
+  worktree        TEXT NOT NULL,
+  agent_name      TEXT NOT NULL,
+  profile         TEXT NOT NULL DEFAULT '',      -- resolved profile directory
+  context_json    TEXT NOT NULL DEFAULT '[]',    -- explicitly supplied context paths
+  status          TEXT NOT NULL DEFAULT 'planned',
+  adapter         TEXT NOT NULL DEFAULT 'tmux',
+  adapter_ref     TEXT,                          -- e.g. tmux session name
+  adapter_tag     TEXT,                          -- e.g. tmux session creation stamp
+  harness_session TEXT,                          -- harness-reported session id
+  verified        INTEGER NOT NULL DEFAULT 0,    -- identity, account, role all match
+  state           TEXT NOT NULL DEFAULT 'unknown', -- idle | working | permission | dialog | exited | unknown
+  state_at        TEXT,
+  last_seen_at    TEXT,
+  -- A prompt with no Callboard nonce reached the session: someone typed into
+  -- it, and delivery is held until callboard release. No prompt text is kept.
+  typed_at        TEXT,                          -- when, per the hook event
+  typed_hook      TEXT,                          -- hook_events.spool_name it came from
+  released_at     TEXT,                          -- prompts typed before this never hold
+  -- 1: Callboard created the worktree; 0: it already existed at launch;
+  -- NULL: not recorded (launched before Callboard kept track).
+  worktree_created INTEGER,
+  UNIQUE (task_id, role)
+);
+
+CREATE TABLE predictions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  at          TEXT NOT NULL,
+  rounds      INTEGER NOT NULL,
+  next        TEXT NOT NULL,        -- author | reviewer | worker | converged | finished | waiting-on-yao
+  agent       TEXT,
+  profile     TEXT,
+  reason      TEXT NOT NULL,
+  key         TEXT NOT NULL,        -- what the prediction rests on; a new row only when it changes
+  mark        TEXT,                 -- right | wrong
+  mark_reason TEXT,                 -- wrong-role | wrong-account | missed-pause | other
+  mark_note   TEXT,
+  marked_at   TEXT
+);
+
+CREATE TABLE prefs (
+  layer  TEXT NOT NULL,             -- global | client | initiative | repo
+  scope  TEXT NOT NULL,
+  key    TEXT NOT NULL,
+  value  TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  PRIMARY KEY (layer, scope, key)
+);
+
+CREATE TABLE private_checks (
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  commit_sha   TEXT NOT NULL,
+  names_key    TEXT NOT NULL,        -- hash of the list checked against; a new list checks again
+  remote       TEXT,
+  visibility   TEXT NOT NULL,        -- public | private | internal | none | unknown
+  why          TEXT,                 -- for unknown: why gh could not tell
+  hits_json    TEXT NOT NULL,        -- [{place, name}]
+  checked_at   TEXT NOT NULL,
+  dismissed_at TEXT,                 -- the developer said it is fine to publish
+  PRIMARY KEY (task_id, commit_sha)
+);
+
+CREATE TABLE prs (
+  task_id         TEXT PRIMARY KEY REFERENCES tasks(id),
+  url             TEXT NOT NULL,
+  repo            TEXT NOT NULL,     -- owner/name on GitHub
+  number          INTEGER NOT NULL,
+  recorded_at     TEXT NOT NULL,
+  recorded_by     TEXT,
+  state           TEXT,              -- OPEN | MERGED | CLOSED, as gh last reported it
+  state_at        TEXT,              -- when Callboard first saw that state
+  merged_at       TEXT,
+  merge_commit    TEXT,
+  head_oid        TEXT,
+  mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
+  checks          TEXT,              -- passing | failing | pending | none, for head_oid
+  failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid
+  review_decision TEXT,
+  review_at       TEXT,              -- latest human review or comment, or when changes were first requested
+  seen_at         TEXT,              -- the developer saw PR activity up to here (callboard pr seen)
+  fingerprint     TEXT,              -- what the last poll returned; an unchanged poll changes nothing
+  pushed_oid      TEXT,              -- the local origin/<branch> at the last poll: a push polls at once
+  polled_at       TEXT,
+  due_at          TEXT,              -- no poll before this
+  failures        INTEGER NOT NULL DEFAULT 0,
+  error           TEXT,              -- the last gh failure, until a poll succeeds
+  error_at        TEXT
+);
+
+CREATE TABLE questions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  raised_by    TEXT,                -- participant id, or a free name for external sessions
+  text         TEXT NOT NULL,
+  status       TEXT NOT NULL,       -- open | answered
+  answer       TEXT,
+  answered_via TEXT,                -- callboard | terminal
+  created_at   TEXT NOT NULL,
+  answered_at  TEXT
+, kind TEXT);
+
+CREATE TABLE readers (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  n       INTEGER NOT NULL,
+  text    TEXT NOT NULL,
+  PRIMARY KEY (task_id, n)
+);
+
+CREATE TABLE rejected_signals (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at         TEXT NOT NULL,
+  spool_name TEXT NOT NULL UNIQUE,
+  reason     TEXT NOT NULL,
+  payload    TEXT NOT NULL,
+  dismissed  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE relays (
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  trigger_key TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  PRIMARY KEY (task_id, trigger_key)
+);
+
+CREATE TABLE reports (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  by_participant TEXT NOT NULL REFERENCES participants(id),
+  text           TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  acked_at       TEXT,
+  acked_via      TEXT,             -- ack | close
+  superseded_at  TEXT,
+  outcome        TEXT NOT NULL DEFAULT 'done' -- done | no-go
+);
+
+CREATE TABLE repos (
+  initiative_id TEXT NOT NULL REFERENCES initiatives(id),
+  path          TEXT NOT NULL,
+  PRIMARY KEY (initiative_id, path)
+);
+
+CREATE TABLE rounds (
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  n          INTEGER NOT NULL,
+  agent      TEXT NOT NULL,
+  role       TEXT NOT NULL,
+  verdict    TEXT,
+  commit_sha TEXT NOT NULL,
+  hash       TEXT NOT NULL,
+  written    TEXT,
+  seen_at    TEXT NOT NULL,
+  PRIMARY KEY (task_id, n)
+);
+
+CREATE TABLE scope (
+  initiative_id TEXT NOT NULL REFERENCES initiatives(id),
+  pattern       TEXT NOT NULL,
+  PRIMARY KEY (initiative_id, pattern)
+);
+
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE skill_uses (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  launch_id      INTEGER,
+  skill          TEXT NOT NULL,
+  how            TEXT NOT NULL,      -- observed | declared
+  source         TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  UNIQUE (participant_id, source, skill)
+);
+
+CREATE TABLE submissions (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  revision       TEXT NOT NULL,
+  commit_sha     TEXT NOT NULL,
+  inputs_json    TEXT NOT NULL,
+  note           TEXT NOT NULL DEFAULT '',
+  rounds_before  INTEGER NOT NULL,   -- thread length when submitted
+  by_participant TEXT,
+  created_at     TEXT NOT NULL,
+  warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
+  rebase_of      TEXT               -- submit --rebase-of: the head this revision rebases
+);
+
+CREATE TABLE task_after (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  after   TEXT NOT NULL REFERENCES tasks(id),
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, after)
+);
+
+CREATE TABLE tasks (
+  id            TEXT PRIMARY KEY,
+  initiative_id TEXT NOT NULL REFERENCES initiatives(id),
+  repo          TEXT NOT NULL,
+  branch        TEXT NOT NULL,
+  base          TEXT NOT NULL DEFAULT 'main',
+  title         TEXT NOT NULL DEFAULT '',
+  origin        TEXT NOT NULL DEFAULT '',
+  brief         TEXT NOT NULL DEFAULT '',
+  cap           INTEGER,            -- reviewer-round cap override set by the developer
+  derived_from  TEXT,               -- the task whose author handed this work off
+  created_at    TEXT NOT NULL,
+  -- callboard close: a closed task stops ticking and is hidden from the views.
+  closed_at     TEXT,
+  outcome       TEXT,               -- converged | finished | no-go | abandoned
+  close_reason  TEXT,
+  -- The latest close's shutdown of the task's sessions. A start with no
+  -- finish after it is a close still ending sessions, or one whose process
+  -- died; close_progress_at, written before each session it ends, tells
+  -- the two apart.
+  close_started_at  TEXT,
+  close_progress_at TEXT,
+  close_finished_at TEXT,
+  template      TEXT,               -- the template the task was last planned from
+  UNIQUE (repo, branch)
+);
+
+CREATE TABLE tracked (
+  task_id   TEXT NOT NULL REFERENCES tasks(id),
+  repo      TEXT NOT NULL,           -- repository root
+  rev       TEXT,
+  paths     TEXT NOT NULL DEFAULT '', -- comma-separated paths the docs describe; '' for the whole repository
+  pinned    TEXT,
+  pinned_at TEXT,
+  PRIMARY KEY (task_id, repo)
+);
+
+CREATE TABLE tracked_worktrees (
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  repo           TEXT NOT NULL,
+  path           TEXT NOT NULL,
+  rev            TEXT NOT NULL,
+  created        INTEGER NOT NULL,   -- 1: Callboard created it, so close may remove it
+  PRIMARY KEY (participant_id, repo)
+);
+
+CREATE TABLE verdict_overrides (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  n       INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (task_id, n)
+);

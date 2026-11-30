@@ -103,6 +103,9 @@ test('a session of one client sees none of another client\'s identifiers in any 
   const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list') + e.cb('shadow', 'list');
   for (const id of [/custwork\.1/, /CUST-QUESTION/, /cust-derived/, /iopwork\.1/]) assert.match(dev, id);
   assert.match(e.cb('attention'), /Customer Initiative · custwork\.1[\s\S]*fake-author \(author on custwork\.1\) was refused 2 commands/);
+  // An idea of each client: I1 is iop's, I2 customer's.
+  e.cb('idea', 'add', 'Iop idea', '--client', 'iop');
+  e.cb('idea', 'add', 'CUST-IDEA for later', '--client', 'customer', '--initiative', 'custwork', '--source', 'CUST-SOURCE');
 
   const reads = [
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
@@ -111,6 +114,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
     ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
     ['agents'], ['agents', '--all'], ['agents', '--client', 'iop'],
+    ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -122,11 +126,19 @@ test('a session of one client sees none of another client\'s identifiers in any 
   }
   // Its own work is there.
   assert.match(e.cbRaw(IOP, 'status').out, /iopwork\.1\s+Iop task/);
+  assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
   assert.match(e.cbRaw(IOP, 'shadow', 'list').out, /iopwork\.1/);
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;
-  for (const r of [['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  // idea show names one idea: another client's is refused as one that does not exist.
+  for (const r of [['idea', 'show', 'I2'], ['idea', 'show', 'I9']]) {
+    const got = e.cbRaw(IOP, ...r);
+    assert.equal(got.status, 2, r.join(' '));
+    assert.match(got.out, new RegExp(`no idea ${r[2]} for client iop; callboard idea list shows them`));
+  }
+  assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--client', 'customer').out, /you can read only your own client's ideas \(client iop\); leave out --client/);
+  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -193,6 +205,7 @@ test('a session sends signals only for its own task, checked when it runs and ag
     ['done', '--task', 'custwork.1', '--note-file', join(e.dir, 'report.md')],
     ['derive', '--task', 'custwork.1', '--repo', e.repo, '--branch', 'x', '--note-file', join(e.dir, 'note.md')],
     ['pr', '--task', 'custwork.1', '--url', 'https://github.com/acme/demo/pull/1'],
+    ['idea', 'propose', '--task', 'custwork.1', 'Later work'],
   ];
   for (const r of other) {
     const got = e.cbRaw(IOP, ...r);
@@ -244,6 +257,7 @@ const DEVELOPER: string[][] = [
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
+  ['idea', 'done', 'I999'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

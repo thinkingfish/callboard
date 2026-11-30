@@ -23,6 +23,7 @@ import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
 import { recordPass, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
+import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
@@ -68,6 +69,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'derive') ingestDerive(c, data);
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'pr') ingestPr(c, data);
+      else if (kind === 'idea') ingestIdea(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -77,7 +79,7 @@ export function ingestSpool(c: Ctx): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -429,6 +431,25 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
   });
   c.out(`PR #${pr.number} recorded for ${task.id}`);
+}
+
+/**
+ * callboard idea propose: an agent's idea for later work, proposed in the
+ * client of its own task. The developer accepts or drops it.
+ */
+function ingestIdea(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`idea names unknown task "${d['task']}"`);
+  refuseClosed(task, 'idea');
+  const by = resolveParticipant(c, task, d);
+  if (!by) throw new Error(`idea for ${task.id} must come from a session of that task (pass --as <name>); the developer adds ideas with callboard idea add`);
+  if (by.task_id !== task.id) throw new Error(`idea for ${task.id} came from ${by.id}, which is not a participant in that task`);
+  const title = String(d['title'] ?? '').trim();
+  if (!title) throw new Error(`idea for ${task.id} has no title`);
+  const note = typeof d['note'] === 'string' ? d['note'] : null;
+  if (note && Buffer.byteLength(note) > IDEA_NOTE_LIMIT) throw new Error(`idea for ${task.id} has a note of ${Buffer.byteLength(note)} bytes; the limit is ${IDEA_NOTE_LIMIT}`);
+  const n = proposeIdea(c.db, by, title, note);
+  c.out(`idea I${n} proposed by ${by.agent_name} on ${task.id}`);
 }
 
 /**

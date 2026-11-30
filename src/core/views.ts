@@ -8,6 +8,7 @@ export const CONSOLE_VIEWS = [
   { mode: 'attention', label: 'attention' },
   { mode: 'delegated', label: 'delegated' },
   { mode: 'repos', label: 'repositories' },
+  { mode: 'ideas', label: 'ideas' },
   { mode: 'shadow', label: 'shadow' },
   { mode: 'agents', label: 'agents' },
 ] as const;

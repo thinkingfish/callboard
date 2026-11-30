@@ -4,7 +4,7 @@
 // Run it again after a schema change merges:
 //   node test/fixtures/schemas/generate.ts origin/main
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,9 +17,15 @@ const work = mkdtempSync(join(tmpdir(), 'cb-schemas-'));
 const bySql = new Map<string, string[]>();
 try {
   for (const sha of shas) {
-    // Each version of src/db.ts imports only node: modules, so it runs on its own.
-    const src = join(work, `db-${sha}.ts`);
-    writeFileSync(src, git('show', `${sha}:src/db.ts`));
+    // Each version of src/db.ts imports node: modules and, since b86c43e, its
+    // sibling ./clock.ts, which imports only node: modules: each sibling it
+    // names is written beside it, from the same commit.
+    const dir = join(work, sha);
+    mkdirSync(dir);
+    const text = git('show', `${sha}:src/db.ts`);
+    for (const m of text.matchAll(/from '\.\/([\w-]+\.ts)'/g)) writeFileSync(join(dir, m[1]!), git('show', `${sha}:src/${m[1]}`));
+    const src = join(dir, 'db.ts');
+    writeFileSync(src, text);
     const { openDb } = (await import(src)) as { openDb: (p: string) => import('node:sqlite').DatabaseSync };
     const db = openDb(join(work, `${sha}.db`));
     const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC, name").all() as { sql: string }[])

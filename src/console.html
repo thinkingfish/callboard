@@ -135,6 +135,16 @@ table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowr
 table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
 table.agents tr.agent { cursor: pointer; }
 table.agents tr.agent:hover td { background: var(--sel); }
+/* The ideas view: one row per idea; the picked row is the one the pane beside it shows. */
+table.ideas { border-collapse: collapse; width: 100%; }
+table.ideas th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
+table.ideas td { padding: 2px 8px 2px 0; vertical-align: top; }
+table.ideas td.nw { white-space: nowrap; }
+table.ideas td.wrap { overflow-wrap: anywhere; min-width: 12ch; }
+table.ideas tr.idea { cursor: pointer; }
+table.ideas tr.idea:hover td, table.ideas tr.pick td { background: var(--sel); }
+table.ideas tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
+.label { border: 1px solid var(--line); padding: 0 4px; margin-right: 3px; font-size: 11px; white-space: nowrap; }
 .meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
 .meter > i { display: block; height: 100%; background: var(--go); }
 .meter > i.hold { background: var(--hold); }
@@ -208,7 +218,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → shadow → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → shadow → agents</span>. <span id="help-jump">:1 to :7</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
@@ -216,7 +226,16 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
-    <h2 style="margin-top:12px">Judging predictions (<span class="vk" data-view="shadow">:5</span> shadow, then Enter on a task)</h2>
+    <h2 style="margin-top:12px">Choosing from your ideas (<span class="vk" data-view="ideas">:5</span> ideas)</h2>
+    <table>
+      <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
+      <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task.</td></tr>
+      <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
+      <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief); change its labels; split it into stages, each its own idea under it.</td></tr>
+      <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
+      <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
+    </table>
+    <h2 style="margin-top:12px">Judging predictions (<span class="vk" data-view="shadow">:6</span> shadow, then Enter on a task)</h2>
     <table>
       <tr><td>y</td><td>Callboard predicted right: that party acted next, under that account.</td></tr>
       <tr><td>n</td><td>It predicted wrong: press the number of the reason, then type a note (optional, except for other) and press Enter. Esc cancels.</td></tr>
@@ -233,8 +252,11 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r).</td></tr>
-      <tr><td><span class="vk" data-view="shadow">:5</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones.</td></tr>
+      <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
+      <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q).</td></tr>
+      <tr><td><span class="vk" data-view="shadow">:6</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:7</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
@@ -285,6 +307,8 @@ const S = {
   shAll: false,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
   ag: { sort: 'task', all: false, f: {} },
+  /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
+  ideas: { pick: null, f: {}, all: false },
 };
 /** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
 let SH = null;
@@ -1442,6 +1466,318 @@ function shadowKey(k) {
   }
 }
 
+// ---------------------------------------------------------------- ideas
+// The ideas view: work discussed but not yet scheduled, to choose the next
+// work from (callboard idea). One pane is the table, with a picked row; the
+// other shows the picked idea's brief, tasks, and stages, read from
+// /api/idea. Every action runs callboard idea, or for queue the new-task
+// form, which runs callboard task add --idea.
+
+const IDEA_STATUS_FILTERS = ['proposed', 'open', 'in-progress', 'done', 'dropped'];
+const IDEA_BLOCKERS = ['none', 'decision', 'task', 'idea', 'outside'];
+const IDEA_FILTERS = ['status', 'blocker', 'label'];
+/** The picked idea as /api/idea last returned it: { id, idea }. */
+let IDEA = null;
+let ideaAsked = 0;
+
+const ideaById = (id) => (B && B.ideas ? B.ideas.find((x) => x.id === id) || null : null);
+const ideaFilterText = () => Object.entries(S.ideas.f).map(([k, v]) => `${k}=${v}`).join(' ');
+
+/** The ideas the table shows, in the board's order: proposed first, then newest first discussed. */
+function ideaRowsShown() {
+  if (!B || !B.ideas) return [];
+  const f = S.ideas.f;
+  return B.ideas.filter((x) => (f.status ? x.shown === f.status.replace('-', ' ') : S.ideas.all || (x.status !== 'done' && x.status !== 'dropped'))
+    && (!f.blocker || x.blockerKind === f.blocker) && (!f.label || x.labels.includes(f.label)));
+}
+
+/** The picked idea, kept while it is shown; otherwise the first one shown. */
+function pickedIdea() {
+  const rows = ideaRowsShown();
+  const x = rows.find((r) => r.id === S.ideas.pick) || rows[0] || null;
+  S.ideas.pick = x ? x.id : null;
+  return x;
+}
+
+const ideaTone = (x) => (x.shown === 'proposed' ? 'hold' : x.shown === 'in progress' ? 'go' : x.shown === 'done' || x.shown === 'dropped' ? 'dim' : '');
+const labelChips = (labels) => labels.map((l) => h('span', { class: 'label' }, l));
+
+function ideaTr(x) {
+  const pick = x.id === S.ideas.pick;
+  return h('tr', { class: `idea${pick ? ' pick' : ''}`, data: { idea: x.id }, title: `a click picks ${x.id}; its brief and tasks show beside the table`,
+    onclick: (e) => { e.stopPropagation(); if (selecting()) return; S.ideas.pick = x.id; loadIdea(); render(); } },
+  h('td', null, x.labels.length ? labelChips(x.labels) : h('span', { class: 'dim' }, '—')),
+  h('td', { class: 'nw' }, x.id),
+  h('td', { class: 'wrap' }, x.title),
+  h('td', { class: 'wrap' }, h('div', { class: ideaTone(x) }, x.shown === 'proposed' ? `◇ proposed by ${x.proposedBy || 'an agent'}` : x.shown),
+    x.progress ? h('div', { class: 'dim' }, x.progress) : ''),
+  h('td', { class: 'wrap' }, x.blockerLabel ? h('span', { class: x.blockerKind === 'decision' ? 'hold' : '' }, x.blockerLabel) : h('span', { class: 'dim' }, '—')),
+  h('td', { class: 'nw' }, x.firstDiscussed),
+  h('td', { class: 'wrap dim' }, x.source || '—'));
+}
+
+function ideasTablePane() {
+  const rows = ideaRowsShown();
+  const filt = ideaFilterText();
+  const hidden = B.ideas.filter((x) => x.status === 'done' || x.status === 'dropped').length;
+  const none = filt ? `No idea matches ${filt}. :filter alone shows them all again.`
+    : `No ideas${B.client ? ` for client ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose.`;
+  return {
+    key: 'ideas:table', kind: 'thread', minCol: 110, title: 'ideas',
+    tag: `${rows.length} shown${filt ? ` · ${filt}` : ''}${S.ideas.all ? ' · with done and dropped' : ''}`,
+    body: () => [
+      rows.length ? h('table', { class: 'ideas' },
+        h('tr', null, ...['labels', 'id', 'title', 'status', 'blocker', 'first discussed', 'source'].map((x) => h('th', null, x))),
+        ...rows.map(ideaTr)) : h('div', { class: 'dim' }, none),
+      sep(),
+      !S.ideas.all && !S.ideas.f.status && hidden ? h('div', { class: 'dim' }, `${plural(hidden, 'done or dropped idea')} not shown: A shows ${hidden === 1 ? 'it' : 'them'}.`) : '',
+      h('div', { class: 'dim' }, 'j k pick · q queue a task · e edit · L labels · s split · D done · x drop · a accept · R reopen · A all · :filter status=S blocker=K label=L'),
+    ],
+    enter: () => { S.focus = 1; },
+    act: () => ideaAct(pickedIdea()),
+  };
+}
+
+function ideaDetailPane(x) {
+  const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
+  const keys = x.status === 'proposed' ? 'a accept · x drop' : x.status === 'open' ? 'q queue a task · e edit · L labels · s split · D done · x drop' : 'R reopen';
+  return {
+    key: 'ideas:detail', kind: 'thread', minCol: 70, title: `${x.id} · ${x.title}`, tone: ideaTone(x),
+    tag: [x.client, x.initiative].filter(Boolean).join(' · '),
+    body: () => [
+      row('status', [h('span', { class: ideaTone(x) }, x.shown === 'proposed' ? `proposed by ${x.proposedBy || 'an agent'}: a accepts it, x drops it` : x.shown),
+        x.dropReason ? h('span', { class: 'dim' }, ` · dropped because: ${x.dropReason}`) : '']),
+      x.progress ? row('progress', x.progress) : '',
+      x.blockerLabel ? row('blocker', `${x.blockerLabel}${x.blocker ? `: ${x.blocker}` : ''}`, x.blockerKind === 'decision' ? 'hold' : '') : '',
+      x.labels.length ? row('labels', labelChips(x.labels)) : '',
+      row('discussed', `${x.firstDiscussed}${x.source ? ` · ${x.source}` : ''}`, 'dim'),
+      x.parent ? row('stage of', x.parent, 'dim') : '',
+      x.children.length ? row('stages', x.children.map((c) => { const k = ideaById(c); return k ? `${c} ${k.shown}` : c; }).join(' · ')) : '',
+      x.tasks.length ? [heading(`tasks (${x.tasks.length})`), x.tasks.map((t) => row(t.id, [t.stage, t.title ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''], t.closed ? 'dim' : ''))] : '',
+      row('keys', keys, 'dim'),
+      heading('brief'),
+      x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), h('div', { class: 'dim' }, 'q queues a task with its text as the brief, read when the task is added.'))
+        : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet: e adds one.')
+        : full ? MD.render(full.brief || '')
+        : h('div', { class: 'dim' }, 'reading the brief…'),
+    ],
+    act: () => ideaAct(x),
+  };
+}
+
+function ideasPanes() {
+  if (!B || !B.ideas) return [];
+  const x = pickedIdea();
+  return x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : []);
+}
+
+/** a on an idea: accept a proposed one; otherwise say what the keys do. */
+function ideaAct(x) {
+  if (!x) return say('no idea picked', 'dim');
+  if (x.status === 'proposed') return runAction('idea', ['accept', x.id]);
+  return say(x.status === 'open' ? `${x.id}: q queues a task from it, e edits it, L labels it, s splits it into stages, D marks it done, x drops it` : `${x.id} is ${x.status}: R opens it again`, 'fx');
+}
+
+/** Reads the picked idea's brief and tasks. background: a board push, which keeps the view as it is while you select text. */
+async function loadIdea(background) {
+  const x = S.mode === 'ideas' ? pickedIdea() : null;
+  if (!x || !x.hasBrief || x.briefPath) return;
+  if (background && IDEA && IDEA.id === x.id && IDEA.at === x.updatedAt) return;
+  const n = ++ideaAsked;
+  const j = await getJson(`/api/idea?id=${encodeURIComponent(x.id)}`);
+  if (n !== ideaAsked || S.ideas.pick !== x.id) return;
+  if (!j.ok) { if (!background) { say(`E: cannot read ${x.id}: ${j.error}`, 'bad'); renderCmd(); } return; }
+  IDEA = { id: x.id, at: j.idea.updatedAt, idea: j.idea };
+  if (holds($('panes'))) heldBoard = true;
+  else renderPanes();
+}
+
+/** :filter in the ideas view: status=S blocker=K label=L; alone, it clears. */
+function ideasFilter(args) {
+  const f = {};
+  for (const a of args) {
+    const m = /^(status|blocker|label)=(.+)$/.exec(a);
+    if (!m) return say(`E475: :filter takes ${IDEA_FILTERS.map((k) => `${k}=…`).join(' ')} here; alone, it clears`, 'bad');
+    if (m[1] === 'status' && !IDEA_STATUS_FILTERS.includes(m[2])) return say(`E475: status is one of ${IDEA_STATUS_FILTERS.join(', ')}`, 'bad');
+    if (m[1] === 'blocker' && !IDEA_BLOCKERS.includes(m[2])) return say(`E475: blocker is one of ${IDEA_BLOCKERS.join(', ')}`, 'bad');
+    f[m[1]] = m[2];
+  }
+  S.ideas.f = f;
+  S.focus = 0; S.only = false;
+  loadIdea();
+  return say(args.length ? `showing ideas with ${ideaFilterText()}` : 'showing every proposed and open idea', 'dim');
+}
+
+/** :queue [I<n>] [repository]: the new-task form for the idea, in the repository its initiative uses. */
+function queueIdea(x, repoKey) {
+  if (!x) return say('E471: name the idea (:queue I3), or pick one in the ideas view', 'bad');
+  if (x.status === 'proposed') return say(`${x.id} is proposed: a accepts it first`, 'hold');
+  if (x.status !== 'open') return say(`${x.id} is ${x.status}: R opens it again first`, 'hold');
+  // The repositories of its initiative, or with none named, of its client's initiatives.
+  const inis = x.initiative ? [x.initiative] : B.streams.filter((s) => s.client === x.client).map((s) => s.id);
+  let repos = B.repos.filter((r) => r.initiatives.some((i) => inis.includes(i)));
+  if (repoKey) {
+    const r = repo(repoKey);
+    if (!r) return say(`E94: no repository ${repoKey} in view (Tab completes)`, 'bad');
+    repos = [r];
+  }
+  if (!repos.length) return say(`${x.id}'s ${x.initiative ? `initiative ${x.initiative}` : `client ${x.client}`} has no repository in view: find one in ${viewKey('repos')} with /, then :queue ${x.id} <repository>`, 'dim');
+  if (repos.length > 1) return say(`${x.id} can go in ${repos.map((r) => r.key).join(', ')}: :queue ${x.id} <repository> (Tab completes)`, 'dim');
+  if (!x.hasBrief || x.briefPath) return openNewTask([repos[0]], { idea: x });
+  // The brief's text, which the board leaves out.
+  return getJson(`/api/idea?id=${encodeURIComponent(x.id)}`).then((j) => {
+    if (!j.ok) { say(`E: cannot read ${x.id}'s brief: ${j.error}`, 'bad'); return; }
+    openNewTask([repos[0]], { idea: x, brief: j.idea.brief || '' });
+  });
+}
+
+/** A one-box dialog: a title, what it does, a text box or editor, and Save. save(value) returns the action's reply. */
+function ideaDialog(o) {
+  const ed = o.lines ? Editor({ label: o.label, value: o.value || '', rows: o.lines, placeholder: o.placeholder }) : null;
+  const input = ed ? null : textInput({ 'aria-label': o.label, value: o.value || '', placeholder: o.placeholder });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'idea', el: null, keep: () => {}, busy: false, err };
+  const value = () => (ed ? ed.value() : input.value);
+  const save = async () => {
+    if (d.busy) return;
+    const p = o.check ? o.check(value()) : null;
+    if (p) { err.textContent = p; return; }
+    d.busy = true;
+    const r = await o.save(value());
+    d.busy = false;
+    if (!r || !r.ok) { err.textContent = r ? r.error || r.output || `${o.what} failed` : `${o.what} failed`; return; }
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    render();
+  };
+  if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': o.title, tabindex: '-1' },
+    h('h2', null, o.title), o.intro ? h('div', { class: 'v' }, o.intro) : '', ed ? ed.el : input, err,
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, o.button || 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, o.help));
+  d.save = save;
+  d.input = ed || input;
+  showDialog(d);
+  (ed || input).focus();
+  return d;
+}
+
+/** x: drop an idea, with the reason, which is kept so it is not proposed again. */
+function dropIdeaDialog(x) {
+  return ideaDialog({ title: `${x.id} · drop`, intro: x.title, label: `Why ${x.id} is dropped`, placeholder: 'why: kept with the idea, so it is not proposed again', what: 'callboard idea drop',
+    check: (v) => (v.trim() ? null : 'Say why it is dropped.'), button: 'Drop',
+    save: (v) => runAction('idea', ['drop', x.id, `--reason=${v.trim()}`]),
+    help: 'Drop keeps the idea, with your reason, in callboard idea list --all, so nobody proposes it again (callboard idea drop). R reopens it.' });
+}
+
+/** L: the idea's labels, as words; Save adds the new ones and takes off the ones you removed. */
+function labelIdeaDialog(x) {
+  return ideaDialog({ title: `${x.id} · labels`, intro: x.title, label: `Labels of ${x.id}`, value: x.labels.join(' '), placeholder: 'words, such as soon console testing', what: 'callboard idea label',
+    save: async (v) => {
+      const want = [...new Set(v.split(/[\s,]+/).filter(Boolean))];
+      const add = want.filter((l) => !x.labels.includes(l));
+      const drop = x.labels.filter((l) => !want.includes(l));
+      if (!add.length && !drop.length) return { ok: true };
+      let r = null;
+      if (add.length) r = await runAction('idea', ['label', x.id, ...add]);
+      if ((!r || r.ok) && drop.length) r = await runAction('idea', ['label', x.id, ...drop, '--remove']);
+      return r;
+    },
+    help: 'Labels are your own words for choosing work (soon, console, testing): any number, with no fixed meaning. :filter label=L shows only the ideas with one (callboard idea label).' });
+}
+
+/** s: stages under the idea, one title per line. */
+function splitIdeaDialog(x) {
+  return ideaDialog({ title: `${x.id} · split into stages`, intro: x.title, label: 'Stages', lines: 6, placeholder: 'One stage per line: what each does for you.', what: 'callboard idea split',
+    check: (v) => (lines(v).length ? null : 'Write at least one stage.'), button: 'Split',
+    save: (v) => runAction('idea', ['split', x.id, ...lines(v)]),
+    help: `Each line becomes an idea under ${x.id}, with its client, initiative, first discussed day, and source (callboard idea split). ${x.id} then shows its stages' progress.` });
+}
+
+/** e: the idea's title, blocker, source, first discussed day, and brief. */
+function editIdeaDialog(x) {
+  const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
+  const title = textInput({ 'aria-label': 'Title', value: x.title, placeholder: 'one line: what it does for you' });
+  const kind = selectInput({ 'aria-label': 'Blocker' }, IDEA_BLOCKERS.map((k) => [k, k === 'none' ? 'nothing: it can start' : k === 'decision' ? 'a decision of yours' : k === 'task' ? 'a task' : k === 'idea' ? 'another idea' : 'something outside Callboard']));
+  kind.value = x.blockerKind;
+  const ref = textInput({ 'aria-label': 'Waits on', value: x.blockerRef || '', placeholder: 'the task (callboard.41) or idea (I3)' });
+  const what = textInput({ 'aria-label': 'What it waits for', value: x.blocker || '', placeholder: 'what it waits for, in words' });
+  const discussed = textInput({ 'aria-label': 'First discussed', value: x.firstDiscussed, placeholder: 'YYYY-MM-DD' });
+  const source = textInput({ 'aria-label': 'Source', value: x.source || '', placeholder: 'a conversation, journal entry, design doc, PR, or review finding' });
+  const briefPath = textInput({ 'aria-label': 'Brief document', value: x.briefPath || '', placeholder: 'or the path of a design document that is the brief' });
+  const brief = Editor({ label: 'Brief', value: full ? full.brief || '' : '', original: full ? full.brief || '' : '', rows: 10, placeholder: 'What the work is and why; a task queued from the idea starts from this.' });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'idea-edit', el: null, keep: () => {}, busy: false, err, fields: { title, kind, ref, what, discussed, source, briefPath, brief } };
+  const sync = () => { ref.disabled = kind.value !== 'task' && kind.value !== 'idea'; what.disabled = kind.value === 'none'; };
+  kind.addEventListener('change', sync);
+  const save = async () => {
+    if (d.busy) return;
+    if (!title.value.trim()) { err.textContent = 'Write the title: one line on what it does for you.'; return; }
+    if (x.hasBrief && !x.briefPath && !full) { err.textContent = 'The brief is still being read; try again in a moment.'; return; }
+    const args = ['edit', x.id];
+    if (title.value.trim() !== x.title) args.push(`--title=${title.value.trim()}`);
+    const k = kind.value;
+    const r = ref.disabled ? '' : ref.value.trim();
+    const w = what.disabled ? '' : what.value.trim();
+    if (k !== x.blockerKind || r !== (x.blockerRef || '') || w !== (x.blocker || '')) {
+      args.push(`--blocker-kind=${k}`);
+      if (r) args.push(`--blocker-ref=${r}`);
+      if (w) args.push(`--blocker=${w}`);
+    }
+    if (discussed.value.trim() !== x.firstDiscussed) args.push(`--first-discussed=${discussed.value.trim()}`);
+    if (source.value.trim() !== (x.source || '')) args.push(`--source=${source.value.trim()}`);
+    if (briefPath.value.trim() && briefPath.value.trim() !== (x.briefPath || '')) args.push(`--brief-path=${briefPath.value.trim()}`);
+    else if (brief.changed() && brief.value().trim()) args.push(`--brief=${brief.value()}`);
+    if (args.length === 2) { err.textContent = 'Nothing changed.'; return; }
+    d.busy = true;
+    const out = await runAction('idea', args);
+    d.busy = false;
+    if (!out || !out.ok) { err.textContent = out ? out.error || out.output || 'callboard idea edit failed' : 'callboard idea edit failed'; return; }
+    IDEA = null;
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    loadIdea();
+    render();
+  };
+  d.save = save;
+  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit ${x.id}`, tabindex: '-1' },
+    h('h2', null, `${x.id} · edit`),
+    field('title', title), field('blocker', kind), field('waits on', ref), field('waits for', what),
+    field('discussed', discussed), field('source', source), field('document', briefPath), brief.el, err,
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief.'));
+  sync();
+  showDialog(d);
+  title.focus();
+  return d;
+}
+
+/** A key in the ideas view; false for one it leaves to the other views. */
+function ideasKey(k) {
+  const rows = ideaRowsShown();
+  const x = pickedIdea();
+  const move = (d) => {
+    const i = rows.findIndex((r) => r.id === S.ideas.pick);
+    const next = rows[i + d];
+    if (next) { S.ideas.pick = next.id; loadIdea(); } else say(d > 0 ? 'this is the last idea' : 'this is the first idea', 'dim');
+  };
+  switch (k) {
+    case 'j': case 'ArrowDown': move(1); return true;
+    case 'k': case 'ArrowUp': move(-1); return true;
+    case 'A':
+      S.ideas.all = !S.ideas.all;
+      say(S.ideas.all ? 'showing done and dropped ideas too; A again leaves them out' : 'leaving out done and dropped ideas; A shows them', 'dim');
+      return true;
+    default:
+  }
+  const acts = { q: () => queueIdea(x), e: () => editIdeaDialog(x), L: () => labelIdeaDialog(x), s: () => splitIdeaDialog(x), x: () => dropIdeaDialog(x),
+    D: () => { S.confirm = { text: `Mark ${x.id} done? Closed tasks never do it for you (callboard idea done).`, run: () => runAction('idea', ['done', x.id]) }; },
+    R: () => runAction('idea', ['reopen', x.id]),
+    a: () => ideaAct(x) };
+  if (!acts[k]) return false;
+  if (!x) { say('no idea picked', 'dim'); return true; }
+  acts[k]();
+  return true;
+}
+
 // ---------------------------------------------------------------- agents
 
 const AG_SORTS = ['task', 'state', 'profile', 'context', 'age'];
@@ -1575,6 +1911,7 @@ function agentsFilter(args) {
 function panesNow() {
   if (!B) return [];
   if (S.mode === 'agents') return agentsPanes();
+  if (S.mode === 'ideas') return ideasPanes();
   if (S.mode === 'shadow') return S.level === 0 ? shadowList().map(shadowTaskPane) : [shadowTimelinePane()];
   if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
@@ -1615,6 +1952,7 @@ function emptyText() {
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
   if (S.mode === 'agents') return 'No sessions and no profiles in view: callboard client set binds a profile to a client.';
+  if (S.mode === 'ideas') return `No ideas${B.client ? ` for client ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose, and they show here for you to accept or drop.`;
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.mode === 'shadow') {
     const n = shadowHidden();
@@ -1826,7 +2164,8 @@ function tabLabel(mode) {
   const c = B && B.counts;
   const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && shadowCount() ? ` (${shadowCount()})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
-    : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})` : '';
+    : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
+    : mode === 'ideas' && c.proposed ? ` (${c.proposed} proposed)` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
 }
@@ -1844,6 +2183,7 @@ function renderTabs() {
   c.replaceChildren();
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
+    S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
     S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; profiles and their quotas`] :
     S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
@@ -1855,7 +2195,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
     : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
@@ -1923,6 +2263,7 @@ function renderCmd() {
 }
 
 function render() {
+  if (S.mode === 'ideas') loadIdea(true);
   renderTabs();
   renderPanes();
   renderStatus();
@@ -2187,13 +2528,17 @@ const selectInput = (o, options) => h('select', { data: { edit: '' }, style: 'fo
  * docs template the first is the repository the task writes to and the rest
  * are tracked; with another template, one task is added in each.
  */
-function openNewTask(targets) {
+function openNewTask(targets, from) {
   if (!B) return;
   const repos = targets.map(repoTarget);
   const first = repos[0];
-  const key = NEW_KEY + first.path;
+  // From an idea (q in the ideas view): its title and brief to start from, its client's initiatives only, and the task linked to it.
+  const idea = from && from.idea ? from.idea : null;
+  const key = NEW_KEY + (idea ? `idea:${idea.id}:` : '') + first.path;
   const saved = Drafts.load(`${key}.form`) || {};
-  const choices = initiativeChoices(repos);
+  const offered = initiativeChoices(repos);
+  const mine = idea ? offered.filter((s) => s.client === idea.client) : offered;
+  const choices = idea && !mine.length ? B.streams.filter((s) => s.client === idea.client) : mine;
   const clients = [...new Set(choices.map((s) => s.client))];
   const manyClients = clients.length > 1;
   const err = h('div', { class: 'err bad', role: 'alert' });
@@ -2204,7 +2549,8 @@ function openNewTask(targets) {
     ...choices.map((s) => [s.id, `${s.id} · ${s.name} · client ${s.client}${manyClients ? ` (${profilesOf(s.client)})` : ''}`]),
     ['+new', 'a new initiative…']];
   const ini = selectInput({ 'aria-label': 'Initiative' }, iniOpts);
-  ini.value = saved.ini !== undefined && iniOpts.some(([v]) => v === saved.ini) ? saved.ini : choices.length === 1 ? choices[0].id : '';
+  ini.value = saved.ini !== undefined && iniOpts.some(([v]) => v === saved.ini) ? saved.ini
+    : idea && idea.initiative && choices.some((s) => s.id === idea.initiative) ? idea.initiative : choices.length === 1 ? choices[0].id : '';
   const binds = h('div', { class: 'detail' });
   const newId = textInput({ 'aria-label': 'New initiative id', placeholder: 'id, e.g. hub', value: saved.newId || '' });
   const newName = textInput({ 'aria-label': 'New initiative name', placeholder: 'its name', value: saved.newName || '' });
@@ -2221,7 +2567,7 @@ function openNewTask(targets) {
   swap.checked = !!saved.swap;
   const swapBox = h('label', { class: 'dim' }, swap, ' swap the two roles\' harnesses (--swap)');
 
-  const title = textInput({ 'aria-label': 'Title', placeholder: 'one sentence: what the task does, e.g. "Lets you start tasks from the console"', value: saved.title || '' });
+  const title = textInput({ 'aria-label': 'Title', placeholder: 'one sentence: what the task does, e.g. "Lets you start tasks from the console"', value: saved.title !== undefined ? saved.title : idea ? idea.title : '' });
   const branch = textInput({ 'aria-label': 'Branch', value: saved.branch || '' });
   const branchNote = h('div', { class: 'detail' });
   const base = textInput({ 'aria-label': 'Base', value: saved.base || first.defaultBranch });
@@ -2232,7 +2578,8 @@ function openNewTask(targets) {
   const readers = Editor({ label: 'Readers', rows: 3, draft: `${key}.readers`, placeholder: 'One per line: who the docs are for, and what each wants to do with them.' });
   const tracks = Editor({ label: 'Tracked repositories', rows: 2, draft: `${key}.tracks`, value: repos.slice(1).map((r) => r.path).join('\n'),
     placeholder: 'One per line: REPO[@REV][:PATHS], a repository the docs describe and never change.' });
-  const brief = Editor({ label: 'Brief', rows: 14, draft: `${key}.brief`, placeholder: 'What the author should do and why, and what done means. The author reads only this, the title, and the files you name in it.' });
+  const brief = Editor({ label: 'Brief', rows: 14, draft: `${key}.brief`, value: from && from.brief ? from.brief : '',
+    placeholder: idea && idea.briefPath ? `Left empty, the brief is the text of ${idea.briefPath}, read when the task is added.` : 'What the author should do and why, and what done means. The author reads only this, the title, and the files you name in it.' });
   const docsBox = h('div', null, readers.el, tracks.el);
   const each = h('div', { class: 'hold' });
 
@@ -2295,7 +2642,7 @@ function openNewTask(targets) {
     if (!template()) return 'Choose a template.';
     if (!branch.value.trim()) return 'Name the branch, or write a title to name it from.';
     if (docs() && !lines(readers.value()).length) return 'A docs task names its readers: write at least one, with what they want to do.';
-    if (!brief.value().trim()) return 'Write the brief: the author reads only the brief, the title, and the files it names.';
+    if (!brief.value().trim() && !(idea && idea.briefPath)) return 'Write the brief: the author reads only the brief, the title, and the files it names.';
     return null;
   }
 
@@ -2324,7 +2671,10 @@ function openNewTask(targets) {
     const t = template();
     for (const r of targetsNow()) {
       const args = ['add', id, `--repo=${r.path}`, `--branch=${branch.value.trim()}`, `--base=${targetsNow().length > 1 ? r.defaultBranch : base.value.trim() || r.defaultBranch}`,
-        `--template=${t.name}`, `--brief=${brief.value()}`];
+        `--template=${t.name}`];
+      // Left empty for an idea whose brief is a document, task add reads the document.
+      if (brief.value().trim()) args.push(`--brief=${brief.value()}`);
+      if (idea) args.push(`--idea=${idea.id}`);
       if (title.value.trim()) args.push(`--title=${title.value.trim()}`);
       if (after.value) args.push(`--after=${after.value}`);
       if (t.docs) {
@@ -2419,8 +2769,9 @@ function openNewTask(targets) {
   const addBtn = h('button', { type: 'button', class: 'primary', onclick: submit }, 'Add and plan');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
   const where = repos.length > 1 ? `${first.name} and ${repos.slice(1).map((r) => r.name).join(', ')}` : first.name;
-  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `New task in ${where}`, tabindex: '-1' },
-    h('h2', null, `New task in ${where}`),
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `New task in ${where}${idea ? ` from ${idea.id}` : ''}`, tabindex: '-1' },
+    h('h2', null, `New task in ${where}${idea ? ` from ${idea.id}` : ''}`),
+    idea ? h('div', { class: 'detail' }, `Queued from ${idea.id}, "${idea.title}": the task is linked to it, and the ideas view counts its progress. Its title and brief start as the idea's.`) : '',
     h('div', { class: 'detail' }, repos.map((r) => r.path).join(' · ')),
     field('initiative', ini, binds), newBox,
     field('title', title),
@@ -2675,7 +3026,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'agents', 'ag', 'sort', 'filter', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan'];
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan', 'ideas', 'queue'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -2732,6 +3083,10 @@ function names(head) {
   if (head === 'layout') return LAYOUT_RULES;
   if (head === 'sort') return AG_SORTS;
   if (head === 'agents' || head === 'ag') return ['all'];
+  if (head === 'filter' && S.mode === 'ideas') {
+    return [...IDEA_STATUS_FILTERS.map((x) => `status=${x}`), ...IDEA_BLOCKERS.map((x) => `blocker=${x}`), ...new Set((B.ideas || []).flatMap((x) => x.labels).map((l) => `label=${l}`))];
+  }
+  if (head === 'ideas') return ['all'];
   if (head === 'filter') {
     const A = B.agents;
     return A ? [...new Set([...A.sessions.map((r) => `task=${r.task}`), ...AG_STATES.map((x) => `state=${x}`), ...A.profiles.map((p) => `profile=${p.profile}`)])] : [];
@@ -2739,6 +3094,7 @@ function names(head) {
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
   if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
   if (head === 'title') return B.tasks.map((t) => t.id);
+  if (head === 'queue') return [...(B.ideas || []).filter((x) => x.status === 'open').map((x) => x.id), ...B.repos.map((r) => r.key)];
   if (head === 'start') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
 }
@@ -2820,7 +3176,21 @@ function runCommand(line) {
     case 'sort':
       return agentsSort(args[0] || '');
     case 'filter':
-      return agentsFilter(args);
+      return S.mode === 'ideas' ? ideasFilter(args) : agentsFilter(args);
+    case 'ideas': {
+      if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :ideas opens the ideas view; :ideas all also lists done and dropped ideas, or leaves them out again', 'bad');
+      if (args[0] === 'all') S.ideas.all = !S.ideas.all;
+      S.mode = 'ideas'; S.level = 0; S.focus = 0; S.only = false;
+      loadIdea();
+      const n = B && B.counts ? B.counts.proposed : 0;
+      return say(args[0] === 'all' ? (S.ideas.all ? 'listing done and dropped ideas too' : 'leaving out done and dropped ideas') : `${plural(ideaRowsShown().length, 'idea')}${n ? `, ${n} proposed: a accepts one, x drops it` : ''}. q queues a task from the picked idea`, 'dim');
+    }
+    case 'queue': {
+      const named = args[0] && /^I\d+$/i.test(args[0]) ? ideaById(args[0].toUpperCase()) : null;
+      if (args[0] && /^I\d+$/i.test(args[0]) && !named) return say(`E94: no idea ${args[0]} in view`, 'bad');
+      const x = named || (S.mode === 'ideas' ? pickedIdea() : null);
+      return queueIdea(x, named ? args[1] : args[0]);
+    }
     case 'delegated': case 'del':
       openDelegated();
       return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
@@ -2978,6 +3348,11 @@ function key(k) {
     revealPick();
     const note = document.querySelector('.shadow-note');
     if (note) note.focus();
+    return;
+  }
+  if (S.mode === 'ideas' && $('help').hidden && ideasKey(k)) {
+    render();
+    revealPick();
     return;
   }
   const inSearch = S.mode === 'repos' && S.level === 0 && S.search;
@@ -3206,6 +3581,8 @@ function applyBoard(board) {
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The open task's predictions may have changed: a new one, or a mark made elsewhere.
   if (S.mode === 'shadow' && S.level === 1) loadShadow(true);
+  // The picked idea's brief, once: the board carries the rest.
+  if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
   renderTabs();

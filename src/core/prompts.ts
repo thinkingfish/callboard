@@ -38,6 +38,11 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
+/** One line: where work for later goes, instead of the place each role would otherwise put it. */
+export const IDEA_LINE = (t: TaskCtx, role: PartCtx['role']) =>
+  `Work you think should be done later, outside this task, goes to the developer's ideas, not into ${role === 'author' ? 'the PR body' : role === 'reviewer' ? 'a finding' : 'the report'}: ` +
+  `callboard idea propose --task ${t.taskId} "<what it would do for the developer>" [--note-file <file>]\n`;
+
 /**
  * The author's briefing only says that the steps to an open PR come later:
  * each one arrives as its own prompt when it is due (convergedPrompt, and
@@ -96,6 +101,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `If you need the developer's judgment or permission, run:\n` +
     `  callboard ask --task ${t.taskId} "<your question>"\n` +
     `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
+    IDEA_LINE(t, 'worker') +
     `\nGuardrails:\n` +
     `- Never open a pull request, and never push to a branch someone else is using.\n` +
     (pushPolicy(t.prefs) === 'allowed'
@@ -131,6 +137,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
+      IDEA_LINE(t, 'author') +
       PR_BODY(t) +
       SIGNALS(t)
     );
@@ -142,6 +149,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
     `\n${renderPrefs(t.prefs, t)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
+    IDEA_LINE(t, 'reviewer') +
     `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`
   );
 }
