@@ -47,6 +47,7 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'pr', sub: 'seen', what: 'your read of review on a PR, or of a PR closed without merging' },
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
   { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
+  { cmd: 'delegated', sub: 'take', what: 'taking a delegated item back' },
 ];
 
 export function neverDelegated(argv: string[]): string | null {
@@ -248,6 +249,39 @@ export interface Delegated {
   quietMin: number;
   /** No update for longer than delegate-stale: the item is the developer's again. */
   stale: boolean;
+  /** Minutes until the item comes back to the developer as stale; 0 once stale. */
+  leftMin: number;
+  /** It comes back to the developer soon (nearStaleMinutes). */
+  near: boolean;
+  /** The Callboard command the delegate would run for it. */
+  command: string;
+}
+
+/** Within this many minutes of going stale, a delegated item is near: the delegated tab's title shows a sign. */
+export function nearStaleMinutes(limit: number): number {
+  return Math.min(5, Math.max(1, Math.floor(limit / 3)));
+}
+
+/** The Callboard command a delegate runs for an item it holds, as the delegate would type it. */
+export function delegateCommand(db: DB, i: AttentionItem, agent: string): string {
+  const as = `--as ${agent}`;
+  switch (i.kind) {
+    case 'converged':
+      return `callboard ack ${i.task} ${as}, once the follow-up is done; callboard close ${i.task} ${as} after the PR merges`;
+    case 'merged':
+      return `callboard close ${i.task} ${as}`;
+    case 'ready':
+      return `callboard plan ${i.task} ${as}, then callboard start ${i.task} ${as}`;
+    case 'typed':
+      return `callboard release ${i.key.split(':')[1]} ${as}`;
+    case 'cleanup': {
+      if (i.key.startsWith('cleanup:idle:')) return `callboard close ${i.task} ${as}`;
+      const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
+      return f ? `callboard cleanup temp ${f.subject} ${as}` : i.action;
+    }
+    default:
+      return i.action;
+  }
 }
 
 /**
@@ -310,20 +344,86 @@ export function markDelegated(db: DB, items: AttentionItem[]): void {
     const d = coverOf(db, i);
     if (!d) continue;
     const note = i.task === '-' ? null : latestNote(db, i.task, d.agent);
+    // Taken back: the developer's until the delegate posts a status on the task again.
+    const took = takenBack(db, i.key, d.agent);
+    if (took && (!note || note.at <= took.at)) {
+      i.takenBack = { agent: d.agent, at: took.at };
+      continue;
+    }
     const since = [note?.at, i.at, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
-    const quietMin = Math.max(0, Math.floor((nowMs() - Date.parse(since)) / 60_000));
-    i.delegated = { agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null, quietMin, stale: nowMs() - Date.parse(since) > limit * 60_000 };
+    const quietMs = nowMs() - Date.parse(since);
+    const leftMs = limit * 60_000 - quietMs;
+    i.delegated = {
+      agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null,
+      quietMin: Math.max(0, Math.floor(quietMs / 60_000)), stale: leftMs < 0,
+      leftMin: Math.max(0, Math.ceil(leftMs / 60_000)), near: leftMs >= 0 && leftMs <= nearStaleMinutes(limit) * 60_000,
+      command: delegateCommand(db, i, d.agent),
+    };
   }
+}
+
+/** The developer's latest take-back of an item from an agent, if any. */
+function takenBack(db: DB, key: string, agent: string): { at: string } | null {
+  return one<{ at: string }>(db, 'SELECT at FROM take_backs WHERE item_key = ? AND agent = ? ORDER BY id DESC LIMIT 1', key, agent) ?? null;
+}
+
+/** Whether an item is held by a delegate now: delegated and not gone stale. */
+export function isHeld(i: AttentionItem): boolean {
+  return !!i.delegated && !i.delegated.stale;
+}
+
+/**
+ * The developer takes back the delegated items a reference names: one item
+ * by its key, or every item of a task. Each is the developer's until its
+ * delegate posts a status on the task again. Logged as a developer action.
+ */
+export function takeBack(db: DB, items: AttentionItem[], ref: string): { ok: boolean; lines: string[] } {
+  const named = items.filter((i) => i.key === ref || (i.task !== '-' && i.task === ref));
+  const held = named.filter(isHeld);
+  if (!held.length) {
+    if (named.some((i) => i.takenBack)) return { ok: false, lines: [`${ref}: already yours; you took it back, and it stays yours until its delegate posts a status on the task`] };
+    if (named.some((i) => i.delegated?.stale)) return { ok: false, lines: [`${ref}: already yours; its delegate has posted no status for ${staleAfterMinutes(db)} min`] };
+    return { ok: false, lines: [`${ref}: no delegated item; callboard delegated lists them, each with what to pass here`] };
+  }
+  const at = now();
+  const lines: string[] = [];
+  for (const i of held) {
+    const agent = i.delegated!.agent;
+    run(db, 'INSERT INTO take_backs (item_key, task_id, agent, at) VALUES (?, ?, ?, ?)', i.key, i.task, agent, at);
+    logEvent(db, 'take-back', `developer took back [${i.kind}] from ${agent}`, { task: i.task === '-' ? null : i.task });
+    const again = i.task === '-' ? '' : `, until ${agent} posts a status on ${i.task} again`;
+    lines.push(`[${i.kind}] ${i.task === '-' ? i.text : i.task}: taken back from ${agent}; attention lists it as yours${again}`);
+  }
+  return { ok: true, lines };
+}
+
+/** The one line attention keeps for delegated items: "4 delegated to claude-lead", by delegate. */
+export function delegatedSummary(items: AttentionItem[]): string | null {
+  const held = items.filter(isHeld);
+  if (!held.length) return null;
+  const by = new Map<string, number>();
+  for (const i of held) by.set(i.delegated!.agent, (by.get(i.delegated!.agent) ?? 0) + 1);
+  const parts = [...by].sort((a, b) => a[0].localeCompare(b[0])).map(([agent, n], k) => (k ? `${n} to ${agent}` : `${n} delegated to ${agent}`));
+  const near = held.filter((i) => i.delegated!.near);
+  const soon = near.length ? ` (${near.length} ${near.length === 1 ? 'comes' : 'come'} back to you within ${Math.max(...near.map((i) => i.delegated!.leftMin))} min)` : '';
+  return `${parts.join(', ')}${soon}`;
 }
 
 /** Whether an item is the developer's: not delegated, or delegated and gone quiet. */
 export function isYours(i: AttentionItem): boolean {
-  return !i.delegated || i.delegated.stale;
+  return !isHeld(i);
 }
 
 /** The label an item carries: "delegated to claude-lead", with how long it has gone quiet once stale. */
 export function delegatedLabel(d: Delegated): string {
   return d.stale ? `delegated to ${d.agent}, no update for ${d.quietMin} min` : `delegated to ${d.agent}`;
+}
+
+/** The label of an item the developer holds: delegated and gone quiet, or taken back. Null for any other. */
+export function yoursLabel(i: AttentionItem): string | null {
+  if (i.delegated) return delegatedLabel(i.delegated);
+  if (i.takenBack) return `you took it back from ${i.takenBack.agent}`;
+  return null;
 }
 
 // ---------------------------------------------------------------- actions

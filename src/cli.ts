@@ -18,7 +18,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template,
 } from './launch.ts';
-import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
@@ -38,7 +38,7 @@ import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, 
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
-  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, type DelegationKind,
+  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -140,7 +140,9 @@ Decisions
   cap <task> <n>                        raise the reviewer-round cap for a task
   ack <task>... | ack --all [--client C] [--initiative I]
                                         you have seen that the task converged or finished; clears its
-                                        [converged], [finished], or [no-go] item. --all: every such task not yet acknowledged
+                                        [converged], [finished], or [no-go] item, and a [round-changed] item
+                                        once you have read the round. --all: every converged or finished task
+                                        not yet acknowledged
   close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
   close --all [--client C] [--initiative I] [--yes] [--force]
@@ -157,8 +159,8 @@ Decisions
 
 Delegation (the developer's; delegates act with --as <agent>)
   delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH [--client C])
-                                        let an agent take some of your actions; attention lists the items
-                                        they answer under Delegated, not as yours. Kinds:
+                                        let an agent take some of your actions; the items they answer
+                                        are listed by callboard delegated, not as yours. Kinds:
                                         converged  ack and close a converged pair task, after its PR
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  release a typed hold it caused (callboard typing first)
@@ -168,6 +170,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         answered, verdict, delegate add|rm, and another client's work
   delegate rm <agent> [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
   delegate list [--client C]
+  delegated take <task>|<item>          take a delegated item back: it is yours until its delegate
+                                        posts a status on the task again (never delegated)
   <action> ... --as <agent>             take a delegated action; refused unless a delegation covers it,
                                         and logged as by <agent> under delegation. A name is not proof
                                         of identity: every session runs as the same Unix user
@@ -188,10 +192,14 @@ Preferences (the developer's settings; agents never set them)
 Views
   status [--all] [--client C]           every initiative and participant
   console [--port N] [--client C] [--new-token]
-                                        a web console on 127.0.0.1: workstreams, attention, and repositories.
+                                        a web console on 127.0.0.1: workstreams, attention, repositories,
+                                        shadow predictions, and delegated items.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
-  attention [--client C]                what needs you, across initiatives
+  attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
+                                        delegates hold; --delegated lists those items instead
+  delegated [--client C]                the items your delegates hold, by delegate: each one's latest
+                                        status, the command it would run, and when it comes back to you
   journal [--status open|shipped|no-go|superseded] [--repo PATH]
                                         the engineering journal's entries (docs/journal/), from each
                                         entry's frontmatter: date, status, PR, and title. Prints only;
@@ -684,6 +692,8 @@ export const LANES: Record<string, LaneEntry> = {
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   delegate: DEV,
+  // The delegated items, as attention --delegated lists them; taking one back is the developer's.
+  delegated: { subs: { take: DEV }, other: READ },
   note: DEV,
   typing: DEV,
   tick: DEV,
@@ -1678,6 +1688,13 @@ function main(argv: string[]): void {
         say(`acknowledged ${plural(todo.length, 'task')}`);
         return;
       }
+      // A change to a round already read ([round-changed]) is the developer's to acknowledge, never a delegate's.
+      const ackChange = (id: string, e: { id: number; detail: string }) => {
+        const n = /round (\d+)/.exec(e.detail)?.[1] ?? '?';
+        run(db, 'INSERT OR IGNORE INTO round_change_acks (event_id, task_id, at) VALUES (?, ?, ?)', e.id, id, now());
+        logEvent(db, 'ack', `developer acknowledged that round ${n} changed after Callboard first read it (event ${e.id})`, { task: id });
+        say(`${id}: you have read the change to round ${n}${several ? '' : '; a later change to a round is listed again'}`);
+      };
       let acked = 0;
       const already: string[] = [];
       const failed: string[] = [];
@@ -1688,27 +1705,41 @@ function main(argv: string[]): void {
           failed.push(id);
           continue;
         }
+        const changed = acting ? null : pendingRoundChange(db, id);
         let p;
         try {
           p = taskSnapshot(c, t).prediction;
         } catch (e) {
+          if (changed) {
+            ackChange(id, changed);
+            acked++;
+            continue;
+          }
           failLine(`${id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
         const end = endingOf(db, p);
+        const was = end ? endingAck(db, id, end) : null;
+        if (!end || was) {
+          if (changed) {
+            ackChange(id, changed);
+            acked++;
+            continue;
+          }
+        }
         if (!end) {
           failLine(`${id} has not ${isSolo(db, id) ? 'finished' : 'converged'} (${describePrediction(p)}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
-        const was = endingAck(db, id, end);
         if (was) {
           say(`${id}: ${end.kind === 'converged' ? `round ${end.round.n}` : `report R${end.report.id}`} was already acknowledged at ${clock(was.at)} ${ackVia(was.via)}`);
           already.push(id);
           continue;
         }
         ack(id, end);
+        if (changed) ackChange(id, changed);
         acked++;
       }
       if (several) {
@@ -1860,8 +1891,22 @@ function main(argv: string[]): void {
       return;
     }
     case 'attention': {
+      const a = args(rest, { client: { type: 'string' }, delegated: { type: 'boolean' } });
+      say(attentionText(c, a.values.client, { delegated: a.values.delegated }));
+      return;
+    }
+    case 'delegated': {
+      if (rest[0] === 'take') {
+        // A developer action (LANES; never delegated): the item is the developer's until its delegate posts again.
+        const ref = rest[1];
+        if (!ref || rest.length !== 2) die('usage: delegated take <task>|<item>; callboard delegated lists each item with what to pass');
+        const r = takeBack(db, attention(c), ref);
+        if (!r.ok) die(r.lines.join('\n'));
+        r.lines.forEach((l) => say(l));
+        return;
+      }
       const a = args(rest, { client: { type: 'string' } });
-      say(attentionText(c, a.values.client));
+      say(attentionText(c, a.values.client, { delegated: true }));
       return;
     }
     case 'docs': {

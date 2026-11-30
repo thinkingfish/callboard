@@ -823,15 +823,32 @@ developer's read ("did it help?", `callboard docs helped`), so its
 `[converged]` item stays the developer's, and a delegate may not `ack`
 or `close` the task, until that read is recorded for the converged
 round.
-`callboard attention` lists the developer's items first, then a section:
+`callboard attention` lists only the developer's items, then one line
+for the items delegates hold (callboard.36, requested on 2026-11-29: "I
+think Delegated should be a separate tab"):
 
 ```
-Delegated (1 item, not counted as yours; each comes back to you after 30 min with no status update):
-- [converged] Callboard M1 · callboard.18 · 12m ago · delegated to claude-lead
-   claude-lead: "drafting the PR body" (3m ago)
-   Task callboard.18 "…" converged: …
-   → callboard ack callboard.18
+4 delegated to claude-lead: see callboard delegated
 ```
+
+With more than one delegate the line names each ("3 delegated to
+claude-lead, 1 to codex-lead"), and it adds "(1 comes back to you
+within 3 min)" when an item is near going stale.
+`callboard delegated`, or `callboard attention --delegated`, lists the
+items in full, grouped by delegate:
+
+```
+Delegated to claude-lead (1 item):
+- [converged] Callboard M1 · callboard.18 · 12m ago
+   claude-lead: "drafting the PR body" (3m ago)
+   comes back to you in 27 min unless claude-lead posts a status
+   Task callboard.18 "…" converged: …
+   claude-lead would run: callboard ack callboard.18 --as claude-lead, once the follow-up is done; …
+   → to take it back: callboard delegated take callboard.18
+```
+
+Both are reads, scoped to the agent's own client from a launched
+session, like `attention`.
 
 The delegate posts that status with
 `callboard note <task> "<text>" --as <agent>`, at most 300 characters.
@@ -841,10 +858,24 @@ latest note, the item, or the delegation, whichever is newest, is the
 developer's again. A `[cleanup]` finding's time is when the sweep first
 found it: each sweep keeps that time for a finding it finds again, so a
 sweep never counts as a delegate's update. It is listed among the developer's items as
-`delegated to claude-lead, no update for 45 min`. notify-command pushes
-a delegated item only once it is the developer's again. The console
-counts only the developer's items in "N need you", and shows "N
-delegated" beside it.
+`delegated to claude-lead, no update for 45 min`, and leaves the
+delegated list. Within `min(5, delegate-stale / 3)` minutes of going
+stale (at least 1), an item is *near*: the summary line says so, and the
+console's delegated tab shows ⚠. notify-command pushes a delegated item
+only once it is the developer's again. The console counts only the
+developer's items in "N need you", and shows "N delegated" beside it.
+
+**Taking an item back.** `callboard delegated take <task>|<item>` makes
+a delegated item the developer's (the console's `:take`). A task names
+every item delegates hold on it; an item key names one, which is what
+the listing shows when a task has more than one. The item is listed in
+attention as `you took it back from claude-lead` until the delegate
+posts a status on that task (`callboard note`) after the take-back;
+then it is the delegate's again. An item of no task (a Callboard
+session's temp files) stays the developer's until it goes away. Taking
+back is a developer action, logged as a `take-back` event and never
+delegated. Take-backs are kept by item key (`take_backs`), so a new item
+on the same task, such as a later convergence, is delegated as usual.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
 author, who opens the PR, also asks for approval of its body, with
@@ -866,10 +897,16 @@ it. Any other hold stays the developer's to release. Callboard keeps
 when each hold began (`participants.hold_since`), since `typed_at` moves
 to the latest prompt typed.
 
-**The console** lists a Delegated group after the developer's items,
-collapsed and showing its count. Enter opens it, and lists each item's
-delegate and status. A task's pane shows its delegates, and its thread
-shows each note and each delegated action.
+**The console** has a `delegated` view (`:5`): one pane per item a
+delegate holds, grouped by delegate, with its kind, task, delegate, the
+delegate's latest status and its age, and the minutes until it comes
+back to the developer. The tab's title counts the items, with ⚠ while one
+is near going stale. `a` on an item shows the delegate's latest notes
+(up to three) and the command it would run; `:take` takes it back. The
+attention view ends with one pane carrying the summary line, "4
+delegated to claude-lead: see :5", which `Enter` or `a` opens. A task's
+pane shows its delegates, and its thread shows each note and each
+delegated action.
 
 ## Pauses, caps, and signatures
 
@@ -993,7 +1030,18 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
 - **`callboard ack <task>`** acknowledges the converged round or the
   finished report, not the task. A new `callboard submit` that reopens
   the task and converges again gives a new round and a new `[converged]`
-  item. `ack` refuses for a task that has neither converged nor finished.
+  item. `ack` refuses for a task that has neither converged nor finished,
+  and has no `[round-changed]` item.
+- **`[round-changed]`.** When a round's content changes after Callboard
+  first read it, the engine logs a `round-changed` event, and attention
+  lists the task's latest such event: "read the round, then callboard
+  ack <task>". `ack` records the event it acknowledged
+  (`round_change_acks`), which clears the item; a later change, to the
+  same round or another, is a new event and a new item. `ack` clears
+  both a convergence and a round change when the task has both. A
+  delegate's `ack` never clears it, and `ack --all` covers only
+  convergences and reports. In the console, `a` on the item offers
+  `:ack <task>`.
 - **Several at once.** `callboard ack <task>...` handles each task on its
   own: one that is unknown or has not converged or finished gets its own
   error line, the rest are acknowledged, and the exit status is non-zero
@@ -1301,9 +1349,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Four views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 repositories`, `4 shadow`), opened with `:1` to `:4` and
-cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
+**Modes and levels.** Five views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 repositories`, `4 shadow`, `5 delegated`), opened with
+`:1` to `:5` and cycled with `Tab`. A later view takes the next number. Bare `1`–`9` still
 move focus between panes:
 
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
@@ -1312,8 +1360,9 @@ move focus between panes:
   dimmed, with its stage ("queued after callboard.16"), and its task
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
-- *Attention*: one pane per item, idle turns included. `Enter` opens the
-  item's task.
+- *Attention*: one pane per item of the developer's, idle turns
+  included, then one pane for the items delegates hold, which opens the
+  delegated view. `Enter` opens the item's task.
 - *Repositories*: one pane per repository Callboard works in. Each shows
   the open tasks in it across initiatives, with branch, state, and
   template; the worktrees under `.callboard-worktrees/`, with the session each
@@ -1339,6 +1388,10 @@ move focus between panes:
   After each mark, focus moves to the next prediction to judge. A mark
   runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
   console's action list, so agents cannot send one.
+- *Delegated*: one pane per item a delegate holds, grouped by delegate
+  ("Delegations" above). `Enter` opens the item's task, `a` shows the
+  delegate's notes and the command it would run, and `:take` takes the
+  item back.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1354,8 +1407,8 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:4`, `:streams` (`:ws`), `:attention`
-(`:att`), `:repos` (`:r`), `:shadow`, `:e <workstream|task|repository>` with Tab completion, `:only`,
+Command mode (`:`): `:1` to `:5`, `:streams` (`:ws`), `:attention`
+(`:att`), `:repos` (`:r`), `:shadow`, `:delegated` (`:del`), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1367,7 +1420,7 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:release`, `:delivery on|off`, `:close`, the shadow
+`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`, the shadow
 view's marks (`shadow mark` and `shadow unmark`, sent by its keys), and
 `:start <task> --role <role> --force` (only to start a launch that waits
 for memory) each run the `callboard` command of the same name as a child
@@ -2026,7 +2079,9 @@ SQLite holds:
   commit (`private_checks`), whose names only the unscoped views show
 - the developer's delegations, each delegate's status lines
   (`delegate_notes`), its announcements that it is about to type into a
-  session (`typing_claims`), and when each typed hold began
+  session (`typing_claims`), when each typed hold began, and the items
+  the developer took back (`take_backs`)
+- each change to a round the developer acknowledged (`round_change_acks`)
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a

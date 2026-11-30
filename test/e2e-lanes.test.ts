@@ -109,7 +109,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
-    ['journal', '--repo', ROOT],
+    ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -125,7 +125,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;
-  for (const r of [['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  for (const r of [['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -242,7 +242,7 @@ const DEVELOPER: string[][] = [
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
-  ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
+  ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['typing', 'nosuch'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

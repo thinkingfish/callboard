@@ -211,6 +211,43 @@ test('with --client, nothing about another client reaches the page', async (t) =
   assert.equal(screen.status, 404);
 });
 
+test('delegated items reach the page with their notes, and take takes one back, only within --client', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/a', '--title', 'Task A');
+  e.git('branch', 'feat/a');
+  e.cb('assign', 'demo.2', '--role', 'reviewer', '--agent', 'rev-demo', '--harness', 'codex', '--profile', e.dir);
+  e.cb('assign', 'demo.2', '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', e.dir);
+  e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Nothing actionable.');
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'demo');
+  tick(e);
+  e.cb('note', 'demo.2', 'drafting the PR body', '--as', 'lead');
+
+  // Another client's console cannot take it back, by task or by item, and cannot tell it exists.
+  const other = await startConsole(e, 'console', '--client', 'globex');
+  assert.equal((await action(other, 'take', ['demo.2'])).error, 'no task demo.2 for client globex');
+  assert.equal((await action(other, 'take', ['converged:demo.2:1'])).error, 'no attention item converged:demo.2:1 for client globex');
+  assert.equal((await action(other, 'take', ['converged:nope.9:1'])).error, 'no attention item converged:nope.9:1 for client globex');
+
+  const c = await startConsole(e, 'console', '--client', 'acme');
+  const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { counts: { attention: number; delegated: number; nearStale: number }; delegatedSummary: string; attention: { key: string; notes: { text: string }[]; takeRef: string; delegated: { leftMin: number; command: string } }[] };
+  assert.equal(b.counts.delegated, 1);
+  assert.equal(b.counts.nearStale, 0);
+  assert.equal(b.delegatedSummary, '1 delegated to lead');
+  const i = b.attention.find((x) => x.key === 'converged:demo.2:1')!;
+  assert.deepEqual(i.notes.map((n) => n.text), ['drafting the PR body']);
+  assert.equal(i.takeRef, 'demo.2');
+  assert.ok(i.delegated.leftMin >= 29);
+  assert.match(i.delegated.command, /^callboard ack demo\.2 --as lead/);
+
+  const r = await action(c, 'take', [i.key]);
+  assert.ok(r.ok, r.output);
+  assert.match(r.output!, /\[converged\] demo\.2: taken back from lead/);
+  assert.equal(rows(e, 'SELECT 1 FROM take_backs').length, 1);
+});
+
 test('the shadow view: one task\'s predictions with what happened next, marked from the console and counted by shadow report', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme');
