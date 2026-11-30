@@ -1,6 +1,6 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
-import { pushPolicy, renderPrefs, type Effective } from './prefs.ts';
+import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 
 export interface TaskCtx {
@@ -36,22 +36,21 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
-/** How an author asks for the PR body's approval, and what it does with the answer. */
-const PR_BODY = (t: TaskCtx) =>
-  `When the review converges, ask the developer to approve the PR body before you open the PR. Write the body to a file and run:\n` +
-  `  callboard ask --task ${t.taskId} --kind pr-body --file <path> "PR body ready for ${t.branch}: <one line on the change>"\n` +
-  `Callboard keeps a copy of the file as it is when you ask; the developer reads and may edit that copy. ` +
-  `An answer that starts with "open it" approves the body. Callboard's answer names the file that holds the approved body, which is the developer's version when they edited it: open the PR with that file's text exactly, without changes, even if your own file changed since you asked. ` +
-  `Any other answer is a comment: revise the body as it says, starting from the file the answer names, and ask again the same way.\n` +
-  `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.\n` +
-  checkedAgainstLine(t);
+/**
+ * The author's briefing only says that the steps to an open PR come later:
+ * each one arrives as its own prompt when it is due (convergedPrompt, and
+ * answerPrompt for the PR-body answer), so no instruction is given twice.
+ */
+const PR_BODY = () =>
+  `When the review converges, Callboard tells you each next step through to an open PR: closing the journal entry, ` +
+  `drafting the PR body and asking the developer to approve it, pushing, and recording the PR. Follow those prompts; do not open a PR before the developer approves its body.\n`;
 
 /**
  * A docs task's PR body says what the docs were checked against: each
  * tracked repository at the revision it was pinned to, as status shows it
  * once the task converges.
  */
-function checkedAgainstLine(t: TaskCtx): string {
+export function checkedAgainstLine(t: TaskCtx): string {
   const pinned = (t.docs?.tracked ?? []).filter((x) => /^[0-9a-f]{40}$/.test(x.rev));
   if (!pinned.length) return '';
   return `The PR body of this docs task states what the docs were checked against, in one line: Checked against ${pinned.map((x) => `${x.name}@${short(x.rev)}`).join(', ')}.\n`;
@@ -130,7 +129,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
-      PR_BODY(t) +
+      PR_BODY() +
       SIGNALS(t)
     );
   }
@@ -152,6 +151,7 @@ export interface FirstReviewArgs {
   inputs: string[];
   note: string;
   verdictRule?: boolean;
+  rebase?: RebaseOf;
 }
 
 function reviewerSteps(t: TaskCtx, p: PartCtx): string {
@@ -172,6 +172,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
       ? `The author supplied these inputs for review. They are the only context from the author:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n`
       : `The author supplied no inputs beyond the diff.\n`) +
     (a.note ? `Author's note: ${a.note}\n` : '') +
+    rebaseLine(t, a.rebase) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Review the changes since the merge base with ${t.base}, following the review-exchange skill.\n` +
@@ -182,12 +183,13 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[] },
+  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
     (a.inputs.length ? `Inputs the author named with this revision:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
+    rebaseLine(t, a.rebase) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Read the unread rounds: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
@@ -238,18 +240,13 @@ export function findingsPrompt(
  * changed since, so the PR uses this one.
  */
 export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null }): string {
+  if (a.kind === 'pr-body') return prBodyAnswerPrompt(t, a);
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
-    (a.kind === 'pr-body'
-      ? `This question asked the developer to approve a PR body. ` +
-        (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
-        `An answer that starts with "open it" approves it: open the PR with ${a.body ? `the text of ${a.body}` : 'the approved body'} exactly, without changes. ` +
-        `Any other answer is a comment: revise the body as it says${a.body ? `, starting from ${a.body}` : ''}, and ask again with callboard ask --task ${t.taskId} --kind pr-body --file <path>.\n` +
-        `Before you push, grep the PR body, the diff, and the commit messages for the name of any client the work is for: a public repository must not name one.`
-      : `Continue the work that was waiting on this answer.`)
+    `Continue the work that was waiting on this answer.`
   );
 }
 
@@ -271,5 +268,194 @@ export function derivedBrief(src: DerivedFrom, note: string, inputs: { path: str
     `Its author, ${src.by}, wrote this handoff note:\n\n${note.trim()}\n` +
     files +
     `\nNothing else from that session carries over. If the note leaves out something you need, ask the developer with callboard ask.`
+  );
+}
+
+// ---------------------------------------------------------------- after convergence
+// What the author does once its review converges, through to an open PR, and
+// what it is told when that PR changes. The engine decides which prompt is
+// due; these say exactly which command to run next.
+
+/** A submission that rebases the branch (submit --rebase-of), for its reviewer. */
+export interface RebaseOf {
+  old: string;
+  /** The git range-diff command comparing the old commits with the rebased ones, when Callboard could work it out. */
+  range: string | null;
+}
+
+function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
+  if (!r) return '';
+  return (
+    `This revision is a rebase: the author rebased the branch, which was at ${r.old}, onto ${t.base} to resolve conflicts with changes merged there since. ` +
+    `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
+    `Check the conflict resolutions closely; the rest was reviewed before.\n`
+  );
+}
+
+/** What a convergence prompt asks for: the stage of the task on its way to an open PR. */
+export type ConvergedStage = 'journal' | 'pr-body' | 'push' | 'private';
+
+export interface ConvergedArgs {
+  id: number;
+  round: number;
+  commit: string;
+  reviewer: string;
+  stage: ConvergedStage;
+  /** journal: the entries this branch changed that are not closed yet. */
+  entries?: string[];
+  /** pr-body: why there is no journal step. */
+  journal?: 'closed' | 'no-entry' | 'none';
+  /** push: the open PR, and whether the branch was rewritten since its head. */
+  pr?: { number: number; url: string; force: boolean };
+  /** private: where a private name is, never the name. */
+  places?: string[];
+  /** private: the origin, and whether it is public or Callboard cannot tell. */
+  remote?: string;
+  publicity?: 'public' | 'possibly public';
+  /** pr-body: the file to write the body to. */
+  bodyFile?: string;
+}
+
+const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
+
+function convergedHead(t: TaskCtx, a: ConvergedArgs): string {
+  return `${handoffNonce(a.id)}\nYour review converged: ${a.reviewer} signed round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict converged.`;
+}
+
+/** The text of the PR-body question, which the developer reads in attention above the body itself. */
+export function prBodyQuestion(t: TaskCtx): string {
+  const pushes = pushPolicy(t.prefs) === 'ask' ? ` Approving it also approves pushing ${t.branch}, opening the PR, and pushing again after each review of it converges.` : '';
+  return `PR body for ${t.branch} is ready for your approval.${pushes} Answer 'open it', or say what to change.`;
+}
+
+/** A public repository must not name a client, whether or not the developer has listed names yet. */
+const NO_CLIENT_NAMES = 'Whatever it reports, also make sure the body, the diff, and the commit messages name no client the work is for: a public repository must not name one.';
+
+export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
+  const head = convergedHead(t, a);
+  if (a.stage === 'private') {
+    return (
+      `${head} Do not push it, and do not open a PR: the branch holds a name the developer marked private, and ${a.remote ?? 'its origin'} is ${a.publicity ?? 'public'}. ` +
+      `The name is in (it is not shown here):\n${(a.places ?? []).map((p) => `  - ${p}`).join('\n')}\n` +
+      `\nNext:\n` +
+      `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
+      `(git commit --amend for the latest commit; for older ones, git reset --soft ${t.base} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
+      `since an interactive editor will not work here).\n` +
+      `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
+      `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +
+      `Then stop. When that review converges, Callboard tells you the next step.\n` +
+      `If you think the name is fine to publish here, do not decide it yourself: ask the developer with callboard ask --task ${t.taskId} "<why>", then stop and wait.`
+    );
+  }
+  if (a.stage === 'journal') {
+    const skill = valueOf(t.prefs, 'skills.journal') ?? 'engineering-journal';
+    const entries = a.entries ?? [];
+    return (
+      `${head} No PR is open yet.\n` +
+      `\nNext: close the engineering journal entry, so that it merges with the change.\n` +
+      `1. Close ${entries.length === 1 ? entries[0] : entries.join(', ')} with the ${skill} skill: set its status to shipped (or no-go), record the result, ` +
+      `and name the branch ${t.branch} as the one that merges it. Update its row in the journal's index (docs/journal/README.md).\n` +
+      `2. Commit only that, in one docs-only commit.\n` +
+      `3. Submit it: callboard submit --task ${t.taskId} --revision HEAD${entries.map((e) => ` --input ${e}`).join('')}\n` +
+      `Then stop. The reviewer checks the commit as a catch-up. When it converges, Callboard tells you the next step: the PR body.`
+    );
+  }
+  if (a.stage === 'push') {
+    const pr = a.pr!;
+    const push = pr.force ? `git push --force-with-lease origin ${t.branch} (the branch was rebased, so a plain push is refused)` : `git push origin ${t.branch}`;
+    const approval = pushPolicy(t.prefs) === 'ask'
+      ? `   The developer approved this push when approving the PR body, which covers pushing after each converged review. If this PR was opened without that approval, ask first with callboard ask --task ${t.taskId} and wait.\n`
+      : '';
+    return (
+      `${head} PR #${pr.number} (${pr.url}) is open, and the reviewed commits now go to it.\n` +
+      `\nNext:\n` +
+      `1. Check for private names: ${PRIVATE_CHECK(t)}. Fix whatever it reports, and submit that for review instead of pushing.\n` +
+      `2. Push: ${push}\n` +
+      approval +
+      `3. If the change affects what the PR body says (what changed, how it was tested), update it: gh pr edit ${pr.number} --body-file <file>\n` +
+      `Then stop. Callboard watches the PR and tells you if its checks fail, if it needs a rebase, or when it merges.`
+    );
+  }
+  const skill = valueOf(t.prefs, 'skills.pr-body') ?? 'pr-guide';
+  const file = a.bodyFile ?? '<file>';
+  const why = a.journal === 'closed' ? 'the journal entry is closed' : a.journal === 'no-entry' ? 'this branch changes no journal entry' : 'this repository keeps no journal';
+  return (
+    `${head} No PR is open yet, and ${why}.\n` +
+    `\nNext: draft the PR body and ask the developer to approve it.\n` +
+    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
+    (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
+    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_CLIENT_NAMES}\n` +
+    `3. Ask the developer to approve it:\n` +
+    `   callboard ask --task ${t.taskId} --kind pr-body --file ${file} "${prBodyQuestion(t)}"\n` +
+    `   Callboard keeps a copy of the file as it is when you ask; the developer reads, and may edit, that copy.\n` +
+    `Then stop and wait. Do not push yet. The answer arrives here, with the next steps.`
+  );
+}
+
+/**
+ * The answer to a PR-body question (ask --kind pr-body): open the PR with
+ * the approved copy if the answer approves it, revise if not. body is
+ * Callboard's copy the developer answered about (see answerPrompt).
+ */
+export function prBodyAnswerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; body?: string | null }): string {
+  const body = a.body ?? '<the file the answer names>';
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n` +
+    `Question: ${a.question}\n` +
+    `Answer: ${a.answer}\n` +
+    (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
+    `\nAn answer that starts with "open it" approves it. Then:\n` +
+    `1. Check it once more: ${PRIVATE_CHECK(t, body)}. If it reports anything, fix it and ask again instead of pushing. ${NO_CLIENT_NAMES}\n` +
+    `2. Push: git push -u origin ${t.branch}\n` +
+    `3. Then open the PR with the text of ${body} exactly, without changes, even if your own file changed since you asked: ` +
+    `gh pr create --base ${t.base} --head ${t.branch} --title "<subject, in the imperative mood>" --body-file ${body}\n` +
+    `4. Record it, so Callboard watches it: callboard pr --task ${t.taskId} --url <the URL gh printed>\n` +
+    `5. If the repository keeps an engineering journal (docs/journal/), add the PR number to the entry and to its row in docs/journal/README.md, in one docs-only commit, ` +
+    `and submit it: callboard submit --task ${t.taskId} --revision HEAD. The reviewer checks it as a catch-up; when it converges, Callboard tells you to push it.\n` +
+    `Then stop.\n` +
+    `\nAny other answer is a comment: revise the body as it says, starting from ${body}, check it again, and ask again the same way: ` +
+    `callboard ask --task ${t.taskId} --kind pr-body --file <path> "${prBodyQuestion(t)}". Then stop and wait.`
+  );
+}
+
+export function prMergedPrompt(t: TaskCtx, a: { id: number; number: number; url: string; sha: string | null }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `PR #${a.number} (${a.url}) merged${a.sha ? ` as ${a.sha}` : ''}. Your work on task ${t.taskId} is done: stop here.\n` +
+    `Do not push to ${t.branch} again, and do not start anything new. The developer closes the task, which ends this session and removes its worktree.`
+  );
+}
+
+export function checksPrompt(
+  t: TaskCtx,
+  a: { id: number; number: number; url: string; repo: string; head: string; failing: { name: string; run: string | null }[] },
+): string {
+  const runs = [...new Set(a.failing.map((f) => f.run).filter((r): r is string => !!r))];
+  const logs = runs.length
+    ? runs.map((r) => `gh run view ${r} --repo ${a.repo} --log-failed`).join('\n   ')
+    : `gh pr checks ${a.number} --repo ${a.repo}, then gh run view <run id> --repo ${a.repo} --log-failed`;
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Checks failed on PR #${a.number} (${a.url}) at ${a.head}: ${a.failing.map((f) => f.name).join(', ')}.\n` +
+    `\nNext:\n` +
+    `1. Read the failure logs:\n   ${logs}\n` +
+    `2. Fix the cause, rerun the repository's checks, and commit.\n` +
+    `3. Submit the fix for review, as a normal round: callboard submit --task ${t.taskId} --revision HEAD\n` +
+    `Then stop. When the review converges, Callboard tells you to push.\n` +
+    `If the failure is not caused by this branch (for example, the same check fails on ${t.base}), do not fix it here: ` +
+    `ask the developer with callboard ask --task ${t.taskId} "<the check, and what you found>", then stop and wait.`
+  );
+}
+
+export function rebasePrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `PR #${a.number} (${a.url}) now conflicts with ${t.base}: changes merged into ${t.base} after your last push. The PR's head is ${a.old}.\n` +
+    `\nNext:\n` +
+    `1. git fetch origin, then git rebase origin/${t.base}, and resolve the conflicts.\n` +
+    `2. Rerun the repository's checks.\n` +
+    `3. Submit the rebased branch with its old head, so the reviewer can compare the two: callboard submit --task ${t.taskId} --revision HEAD --rebase-of ${a.old}\n` +
+    `Then stop. When the review converges, Callboard tells you to push.`
   );
 }

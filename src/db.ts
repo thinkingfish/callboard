@@ -1,7 +1,7 @@
 // SQLite store for Callboard's own state. The review thread stays the record of
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const SCHEMA = `
@@ -176,7 +176,8 @@ CREATE TABLE IF NOT EXISTS submissions (
   rounds_before  INTEGER NOT NULL,   -- thread length when submitted
   by_participant TEXT,
   created_at     TEXT NOT NULL,
-  warning        TEXT               -- accepted, but not on the task's branch: shown in attention
+  warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
+  rebase_of      TEXT               -- submit --rebase-of: the head this revision rebases
 );
 
 -- Rounds as Callboard observed them, with a content hash so an edited round
@@ -199,7 +200,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id        TEXT NOT NULL REFERENCES tasks(id),
   trigger_key    TEXT NOT NULL,
-  kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer
+  kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer, or a follow-up to the author:
+                                    -- journal | pr-body | push | private | rebase | checks | pr-merged
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
@@ -245,6 +247,52 @@ CREATE TABLE IF NOT EXISTS documents (
   text        TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   UNIQUE (question_id, version)
+);
+
+-- A task's pull request, recorded by its author (callboard pr --task T --url)
+-- or the developer. The watcher polls it with gh (read-only) and keeps what
+-- it last saw here; prompts and attention items follow from these fields.
+CREATE TABLE IF NOT EXISTS prs (
+  task_id         TEXT PRIMARY KEY REFERENCES tasks(id),
+  url             TEXT NOT NULL,
+  repo            TEXT NOT NULL,     -- owner/name on GitHub
+  number          INTEGER NOT NULL,
+  recorded_at     TEXT NOT NULL,
+  recorded_by     TEXT,
+  state           TEXT,              -- OPEN | MERGED | CLOSED, as gh last reported it
+  state_at        TEXT,              -- when Callboard first saw that state
+  merged_at       TEXT,
+  merge_commit    TEXT,
+  head_oid        TEXT,
+  mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
+  checks          TEXT,              -- passing | failing | pending | none, for head_oid
+  failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid
+  review_decision TEXT,
+  review_at       TEXT,              -- latest human review or comment, or when changes were first requested
+  seen_at         TEXT,              -- the developer saw PR activity up to here (callboard pr seen)
+  fingerprint     TEXT,              -- what the last poll returned; an unchanged poll changes nothing
+  pushed_oid      TEXT,              -- the local origin/<branch> at the last poll: a push polls at once
+  polled_at       TEXT,
+  due_at          TEXT,              -- no poll before this
+  failures        INTEGER NOT NULL DEFAULT 0,
+  error           TEXT,              -- the last gh failure, until a poll succeeds
+  error_at        TEXT
+);
+
+-- Whether a commit of a task's branch holds a name the developer marked
+-- private (privacy.names), and whether its origin is public. hits_json keeps
+-- the names, which are shown only in the developer's unscoped view.
+CREATE TABLE IF NOT EXISTS private_checks (
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  commit_sha   TEXT NOT NULL,
+  names_key    TEXT NOT NULL,        -- hash of the list checked against; a new list checks again
+  remote       TEXT,
+  visibility   TEXT NOT NULL,        -- public | private | internal | none | unknown
+  why          TEXT,                 -- for unknown: why gh could not tell
+  hits_json    TEXT NOT NULL,        -- [{place, name}]
+  checked_at   TEXT NOT NULL,
+  dismissed_at TEXT,                 -- the developer said it is fine to publish
+  PRIMARY KEY (task_id, commit_sha)
 );
 
 -- Shadow mode: the developer's acknowledgement that a turn's prompt was
@@ -503,6 +551,7 @@ export function openDb(path: string): DB {
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');
   addColumn(db, 'submissions', 'warning', 'TEXT');
+  addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
@@ -514,6 +563,8 @@ export function openDb(path: string): DB {
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
+  // Convergences seen before Callboard prompted authors after them were followed up by hand.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
   return db;
 }
 
@@ -547,6 +598,26 @@ export function addColumn(db: DB, table: string, column: string, decl: string): 
   } catch (e) {
     db.exec('ROLLBACK');
     if (!/duplicate column name/i.test(String((e as Error).message))) throw e;
+  }
+}
+
+/**
+ * Opens the database to read only, with no schema change: for a command a
+ * sandboxed agent runs (private-check), which may not write to Callboard's
+ * home. SQLite reads a WAL database that way while its -shm file exists. When
+ * neither -wal nor -shm exists, everything is in the main file and no writer
+ * is open, so it is opened immutable, which needs no shared memory.
+ */
+export function openDbReadOnly(path: string): DB {
+  if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
+  try {
+    const db = new DatabaseSync(path, { readOnly: true });
+    db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    return db;
+  } catch (e) {
+    if (existsSync(`${path}-wal`)) throw e;
+    const uri = `file:${path.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
+    return new DatabaseSync(uri, { readOnly: true });
   }
 }
 

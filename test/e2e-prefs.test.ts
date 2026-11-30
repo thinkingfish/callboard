@@ -66,7 +66,8 @@ test('briefings carry the preferences; a later change rides each session\'s next
 
   e.cb('delivery', 'on', 'demo');
   e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
-  const hs = rows<{ id: number; kind: string; prefs: string | null }>(e, 'SELECT id, kind, prefs FROM handoffs ORDER BY id');
+  // The exchange's own handoffs; what the author is told after convergence is e2e-followup's.
+  const hs = rows<{ id: number; kind: string; prefs: string | null }>(e, "SELECT id, kind, prefs FROM handoffs WHERE kind IN ('first-review', 'findings', 're-review', 'catch-up') ORDER BY id");
   assert.deepEqual(hs.map((h) => h.kind), ['first-review', 'findings', 're-review']);
   // Each session gets the change with its first handoff after it, and not again.
   assert.match(hs[0]!.prefs ?? '', /NOTE-AFTER-START/);

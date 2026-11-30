@@ -5,7 +5,7 @@ import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
@@ -19,7 +19,8 @@ import {
 } from './launch.ts';
 import { attentionText, clock, endedTasks, endingAck, endingOf, endingText, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
-import { PREF_KEYS, layerLabel, renderPrefs } from './core/prefs.ts';
+import { PREF_KEYS, layerLabel, maskedValue, renderPrefs } from './core/prefs.ts';
+import { privateCheck } from './privacy.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -73,6 +74,7 @@ Setup
                                         writing and diagram skills and the text-only check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
                                         as its last argument; '' turns it off
   config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
@@ -97,8 +99,13 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  submit --task T --revision REV [--input PATH]... [--note TEXT] [--as NAME]
-                                        REV is resolved in the current checkout (HEAD is your worktree's HEAD)
+  submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
+                                        REV is resolved in the current checkout (HEAD is your worktree's HEAD).
+                                        --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
+  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh
+  private-check --task T [--file PATH]...
+                                        look for names the developer marked private in your branch's diff,
+                                        commit messages, and name, and in each file; prints places, never names
   ask --task T "<question>" [--as NAME]
   ask --task T --kind pr-body --file F "<question>" [--as NAME]
                                         ask the developer to approve a PR body; Callboard keeps a copy
@@ -136,6 +143,8 @@ Decisions
   reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
   signal dismiss <id>
+  pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
+  private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Preferences (the developer's settings; agents never set them)
@@ -637,10 +646,16 @@ export const LANES: Record<string, LaneEntry> = {
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   tick: DEV,
   watch: DEV,
+  // pr --task T --url U records the author's own task's PR, like submit; pr seen is the developer's acknowledgement.
+  pr: { subs: { seen: DEV }, other: SIGNAL },
+  // Changes nothing and opens the database read-only, so a sandboxed author can run it; laneGate's
+  // scoped reads open the database to write, so it checks itself that --task is the session's own.
+  'private-check': { lane: 'read', scope: 'none' },
+  'private-name': DEV,
 };
 
-/** The four signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive'];
+/** The signals that name a task, which must be the session's own. */
+const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -817,13 +832,14 @@ function main(argv: string[]): void {
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
   if (cmd === 'submit') {
-    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
     // HEAD, @, HEAD~1, and the like mean what they mean in the sender's
     // checkout, so the revision is resolved here, not where Callboard runs.
     const at = resolveRevision(process.cwd(), a.values.revision);
+    const rebaseOf = a.values['rebase-of'] !== undefined ? resolveRevision(process.cwd(), a.values['rebase-of']).commit : null;
     const name = writeSpool('submit', {
-      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '',
+      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
@@ -873,6 +889,36 @@ function main(argv: string[]): void {
     if (size > REPORT_LIMIT) die(`the report is ${size} bytes; the limit is ${REPORT_LIMIT}. Shorten it.`);
     const name = writeSpool('done', { task: a.values.task, outcome, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
     process.stdout.write(`${outcome} report queued for ${a.values.task} (${name}); Callboard validates it on its next pass and shows the task as ${outcome === 'no-go' ? 'a no-go' : 'finished'}. Stop here: the developer reads the report and closes the task.\n`);
+    return;
+  }
+
+  // Run by agents before they push, possibly from a sandbox that may not write Callboard's home: it only reads.
+  if (cmd === 'private-check') {
+    const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
+    if (!a.values.task) die('usage: private-check --task T [--file PATH]...');
+    const caller = resolveCaller();
+    if (caller.kind === 'agent' && a.values.task !== caller.task) {
+      refuseAgent(caller, argv, 'read', `private-check: a session checks only its own task, ${caller.task}; run it again with --task ${caller.task}`);
+    }
+    let rdb: DB;
+    try {
+      rdb = openDbReadOnly(dbPath());
+    } catch (e) {
+      die(`cannot read Callboard's database to check for private names: ${(e as Error).message}`);
+    }
+    const t = q.task(rdb, a.values.task);
+    if (!t) die(`no task ${a.values.task}`);
+    const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
+    process.stdout.write(`${r.text}\n`);
+    process.exitCode = r.code;
+    return;
+  }
+
+  if (cmd === 'pr' && rest[0] !== 'seen') {
+    const a = args(rest, { task: { type: 'string' }, url: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task || !a.values.url) die('pr needs --task and --url <the pull request URL>');
+    const name = writeSpool('pr', { task: a.values.task, url: a.values.url, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
+    process.stdout.write(`PR ${a.values.url} queued for ${a.values.task} (${name}); Callboard records it on its next pass and watches it from then on\n`);
     return;
   }
 
@@ -1140,7 +1186,7 @@ function main(argv: string[]): void {
         try {
           if (sub === 'set') {
             if (!words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
-            const value = setPref(db, scope, key, words.join(' '));
+            const value = maskedValue(key, setPref(db, scope, key, words.join(' ')));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
           } else {
             if (words.length) die('pref unset takes a key and no value');
@@ -1178,8 +1224,10 @@ function main(argv: string[]): void {
       const eff = prefsFor(db, chain);
       say(`${header}:`);
       const width = Math.max(...eff.map((e) => e.key.length));
+      // privacy.names is shown only in the developer's unscoped view.
+      const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
       for (const e of eff) {
-        const [first, ...cont] = (e.value ?? '-').split('\n');
+        const [first, ...cont] = (e.value === null ? '-' : unscoped ? e.value : maskedValue(e.key, e.value)).split('\n');
         say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
@@ -1209,6 +1257,11 @@ function main(argv: string[]): void {
       if (sub === 'set' && key === 'derive-limit' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
         setSetting(db, 'derive_limit', value);
         say(`each task may start ${value} derived task(s) without asking`);
+        return;
+      }
+      if (sub === 'set' && key === 'pr-poll' && value && Number.isInteger(Number(value)) && Number(value) >= 0) {
+        setSetting(db, 'pr_poll_s', String(Number(value)));
+        say(`each task's PR is polled with gh at most every ${value}s, and right after the task pushes`);
         return;
       }
       if (sub === 'set' && key === 'idle-after' && value && Number(value) > 0) {
@@ -1245,12 +1298,13 @@ function main(argv: string[]): void {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min`);
+        say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -1608,6 +1662,29 @@ function main(argv: string[]): void {
         return;
       }
       die('usage: handoff show|list|resolve');
+    }
+    case 'pr': {
+      // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
+      const t = q.task(db, rest[1] ?? '');
+      if (rest[0] !== 'seen' || !t) die('usage: pr seen <task>');
+      const pr = q.pr(db, t.id);
+      if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
+      run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
+      logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
+      say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
+      return;
+    }
+    case 'private-name': {
+      const t = q.task(db, rest[1] ?? '');
+      if (rest[0] !== 'dismiss' || !t) die('usage: private-name dismiss <task>');
+      const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
+      if (!r.changes) {
+        say(`${t.id} has no private name waiting on you; nothing changed`);
+        return;
+      }
+      logEvent(db, 'private-name-dismissed', `the developer said the private name found in ${plural(r.changes, 'checked commit')} may be published`, { task: t.id });
+      say(`${t.id}: the private name may be published. If its review has converged, the author's next step goes out on the next pass.`);
+      return;
     }
     case 'signal': {
       if (rest[0] !== 'dismiss') die('usage: signal dismiss <id>');

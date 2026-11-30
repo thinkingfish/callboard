@@ -22,10 +22,15 @@ export type PushPolicy = (typeof PUSH_POLICIES)[number];
 export const LAYERS = ['global', 'client', 'initiative', 'repo'] as const;
 export type Layer = (typeof LAYERS)[number];
 
-/** Keys that belong to one layer only, with the reason. */
-export const ONLY_ON: Record<string, { layer: Layer; why: string }> = {
-  'resources.reserve': { layer: 'client', why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
+/** Keys that belong to some layers only, with the reason. */
+export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
+  'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
+  'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
 };
+
+/** Longest list of private names, and longest name. */
+const NAMES_LIMIT = 50;
+const NAME_LIMIT = 100;
 
 export const NOTES_LIMIT = 1000;
 const VALUE_LIMIT = 500;
@@ -88,6 +93,21 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: 'short conventions appended to every briefing',
     default: null,
     check: (v) => plainText('notes', v, { multiline: true, limit: NOTES_LIMIT }),
+  },
+  {
+    key: 'privacy.names',
+    help: 'names that must not appear in a public repository, separated by commas; agents and scoped views never see them',
+    default: null,
+    check: (v) => {
+      const names = v.split(/[,\n]/).map((n) => n.trim()).filter(Boolean);
+      if (!names.length) throw new Error('privacy.names needs at least one name; to remove the list, use callboard pref unset');
+      if (names.length > NAMES_LIMIT) throw new Error(`privacy.names holds at most ${NAMES_LIMIT} names`);
+      for (const n of names) {
+        if (n.length < 2) throw new Error('each name in privacy.names is at least two characters');
+        plainText('privacy.names', n, { multiline: false, limit: NAME_LIMIT });
+      }
+      return [...new Set(names)].join('\n');
+    },
   },
   {
     key: 'resources.min-available',
@@ -206,6 +226,18 @@ export function valueOf(eff: readonly Effective[], key: string): string | null {
   return eff.find((e) => e.key === key)?.value ?? null;
 }
 
+/** The names the developer marked private, or none. */
+export function privateNames(eff: readonly Effective[]): string[] {
+  return (valueOf(eff, 'privacy.names') ?? '').split('\n').filter(Boolean);
+}
+
+/** How a preference's value is shown where its readers may not see it: privacy.names only as a count. */
+export function maskedValue(key: string, value: string): string {
+  if (key !== 'privacy.names') return value;
+  const n = value.split('\n').filter(Boolean).length;
+  return `${n} name${n === 1 ? '' : 's'} (shown only in callboard pref show with no scope)`;
+}
+
 export function pushPolicy(eff: readonly Effective[]): PushPolicy {
   return valueOf(eff, 'push.policy') === 'allowed' ? 'allowed' : 'ask';
 }
@@ -229,6 +261,8 @@ export function renderPrefs(eff: readonly Effective[]): string {
   lines.push(pushPolicy(eff) === 'allowed'
     ? '- You may push without asking the developer first.'
     : '- Ask the developer with callboard ask before every push, and wait for the answer.');
+  // The names themselves never reach a session: it checks with a command that does not print them.
+  if (privateNames(eff).length) lines.push('- The developer marked some names private; they must not appear in a public repository. Before every push, run callboard private-check --task <this task> [--file <PR body>], and remove whatever it reports.');
   const notes = valueOf(eff, 'notes');
   if (notes) lines.push(`- Notes:\n${indent(notes, '    ')}`);
   return `Developer preferences (set by the developer for this task):\n${lines.join('\n')}`;

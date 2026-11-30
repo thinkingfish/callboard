@@ -25,6 +25,11 @@ import { storeVersion } from './documents.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
+import { blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
+import { placesOf, redact } from './core/privacy.ts';
+import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
+import { isAncestor, journalState, prBodyPath, rangeDiff } from './followup.ts';
+import { remoteOf } from './derive.ts';
 
 export interface Ctx {
   db: DB;
@@ -51,6 +56,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'ask') ingestAsk(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data);
       else if (kind === 'done') ingestDone(c, data);
+      else if (kind === 'pr') ingestPr(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -261,12 +267,22 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   }
   if (missing.length) throw new Error(`submit inputs not found: ${missing.join(', ')}`);
   const rounds = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
+  if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
+    throw new Error(`submit for ${task.id}: --rebase-of ${rebaseOf.slice(0, 12)} is not a commit in ${task.repo}`);
+  }
   const r = run(
     c.db,
-    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(), warning,
+    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, now(), warning, rebaseOf,
   );
-  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
+  try {
+    checkCommit(c.db, task, commit);
+  } catch (e) {
+    logEvent(c.db, 'error', `private-name check of ${commit.slice(0, 10)}: ${(e as Error).message}`, { task: task.id });
+  }
   c.out(`submission S${r.lastId} recorded for ${task.id}${warning ? ` (${warning})` : ''}`);
   // The tracked worktrees are read-only: a session that changed one is listed as [docs-scope].
   const scope = checkScope(c.db, task, `S${r.lastId}`);
@@ -352,6 +368,30 @@ function ingestDone(c: Ctx, d: Record<string, unknown>): void {
   const r = run(c.db, 'INSERT INTO reports (task_id, by_participant, text, at, outcome) VALUES (?, ?, ?, ?, ?)', task.id, by.id, text, String(d['at'] ?? now()), outcome);
   logEvent(c.db, 'done', `R${r.lastId}: ${by.agent_name} signalled done, outcome ${outcome} (${size} bytes): ${reportSummary(text, 120)}`, { task: task.id, participant: by.id });
   c.out(`report R${r.lastId} (${outcome}) recorded for ${task.id}`);
+}
+
+/** callboard pr: the task's pull request, which the watcher polls from now on. */
+function ingestPr(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`pr names unknown task "${d['task']}"`);
+  refuseClosed(task, 'pr');
+  if (isSolo(c.db, task.id)) throw new Error(`pr for ${task.id}, which is a solo task: its worker never opens a pull request`);
+  const by = resolveParticipant(c, task, d);
+  if (by && (by.task_id !== task.id || by.role !== 'author')) throw new Error(`pr for ${task.id} came from ${by.id}, which is not that task's author`);
+  const url = String(d['url'] ?? '').trim();
+  const pr = parsePrUrl(url);
+  if (!pr) throw new Error(`pr for ${task.id}: "${url}" is not a GitHub pull request URL (https://github.com/<owner>/<repo>/pull/<number>)`);
+  const slug = githubSlug(remoteOf(task.repo));
+  if (slug && slug !== pr.repo) throw new Error(`pr for ${task.id}: ${url} is in ${pr.repo}, but the task's repository is ${slug}`);
+  const had = q.pr(c.db, task.id);
+  if (had?.url === url) return;
+  tx(c.db, () => {
+    run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
+    run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)',
+      task.id, url, pr.repo, pr.number, now(), by?.id ?? (d['as'] as string | undefined) ?? null);
+    logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
+  });
+  c.out(`PR #${pr.number} recorded for ${task.id}`);
 }
 
 /**
@@ -773,17 +813,24 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   if (p.kind === 'catch-up') {
     return P.catchUpPrompt(t, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit });
   }
+  const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
-    return P.firstReviewPrompt(t, pc, { id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note });
+    return P.firstReviewPrompt(t, pc, { id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase });
   }
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
   const commit = p.submission ? p.submission.commit : p.round!.commit;
   return P.reReviewPrompt(t, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', inputs,
+    author: p.round?.agent ?? 'the author', inputs, rebase,
   });
+}
+
+/** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */
+function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | undefined {
+  const old = s ? one<{ rebase_of: string | null }>(c.db, 'SELECT rebase_of FROM submissions WHERE id = ?', s.id)?.rebase_of : null;
+  return old && s ? { old, range: rangeDiff(task.repo, task.base, old, s.commit) } : undefined;
 }
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
@@ -834,6 +881,109 @@ function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
       logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
     });
   }
+}
+
+// ---------------------------------------------------------------- after convergence
+
+/**
+ * Prompts to the author after its review converged, and when its PR changes.
+ * They go through the handoff path, so each carries a nonce and creates no
+ * typed hold, and each trigger key is used once. Superseded when the task
+ * moves on (deliverPending cancels a follow-up whose key is not current).
+ */
+const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
+
+function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
+  if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
+  tx(c.db, () => {
+    // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
+    const r = run(c.db,
+      `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, prompt, status, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, rounds, commit, now());
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
+    logEvent(c.db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
+  });
+}
+
+/** Convergences Callboard saw before it sent follow-ups are left alone: their authors were nudged by hand. */
+function followUpsSince(db: DB): string {
+  return getSetting(db, 'followups_since', '');
+}
+
+/**
+ * Decides what the author is told next and creates that handoff; returns the
+ * trigger keys of the follow-ups that are current. A merged PR ends the work.
+ * At a convergence the stage follows where the task stands: a private name
+ * holds every push; an open PR gets the reviewed commits pushed; otherwise
+ * an open journal entry is closed first, then the PR body is drafted and
+ * the developer asked to approve it. With a PR open and the converged commit
+ * on it, failing checks and a conflict with the base each prompt once per head.
+ */
+function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnapshot>): Set<string> {
+  const current = new Set<string>();
+  const author = snap.parts.find((x) => x.role === 'author');
+  if (!author || snap.solo) return current;
+  const t = taskCtx(c.db, task);
+  const n = snap.rounds.length;
+  const pr = q.pr(c.db, task.id);
+  if (pr?.state === 'MERGED') {
+    const key = `pr-merged:${pr.number}`;
+    current.add(key);
+    createFollowUp(c, task, key, 'pr-merged', author, n, pr.merge_commit, (id) => P.prMergedPrompt(t, { id, number: pr.number, url: pr.url, sha: pr.merge_commit }));
+    return current;
+  }
+  if (pr?.state === 'CLOSED') return current; // The developer decides; [pr-closed] tells them.
+  const p = snap.prediction;
+  if (p.next !== 'converged') return current;
+  const round = p.round;
+  // A convergence seen before Callboard sent these was followed up by hand; its PR's events still are Callboard's.
+  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round.n)?.seen_at;
+  const fresh = !!seen && seen >= followUpsSince(c.db);
+  const base = { id: 0, round: round.n, commit: round.commit, reviewer: round.agent };
+
+  const check = checkCommit(c.db, task, round.commit);
+  if (blocks(check)) {
+    if (!fresh) return current;
+    const key = `converged:${round.n}:private`;
+    current.add(key);
+    createFollowUp(c, task, key, 'private', author, n, round.commit, (id) => P.convergedPrompt(t, {
+      ...base, id, stage: 'private', places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
+      publicity: check!.visibility === 'public' ? 'public' : 'possibly public',
+    }));
+    return current;
+  }
+
+  const key = `converged:${round.n}`;
+  if (fresh) current.add(key);
+  if (pr) {
+    // The PR's head as last polled: a converged commit that does not descend from it was rebased.
+    const force = !!pr.head_oid && !isAncestor(task.repo, pr.head_oid, round.commit);
+    if (fresh) createFollowUp(c, task, key, 'push', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'push', pr: { number: pr.number, url: pr.url, force } }));
+    if (pr.state === 'OPEN' && pr.head_oid === round.commit) {
+      const failing = failingChecks(pr);
+      if (pr.checks === 'failing' && failing.length) {
+        const k = `checks:${pr.head_oid}`;
+        current.add(k);
+        createFollowUp(c, task, k, 'checks', author, n, pr.head_oid, (id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
+      }
+      if (pr.mergeable === 'CONFLICTING') {
+        const k = `rebase:${pr.head_oid}`;
+        current.add(k);
+        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.rebasePrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid! }));
+      }
+    }
+    return current;
+  }
+  if (!fresh) return current;
+  const journal = journalState(task.repo, task.base, round.commit);
+  if (journal.kind === 'open') {
+    createFollowUp(c, task, key, 'journal', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries }));
+    return current;
+  }
+  createFollowUp(c, task, key, 'pr-body', author, n, round.commit, (id) => P.convergedPrompt(t, {
+    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch),
+  }));
+  return current;
 }
 
 /** Evidence that a handoff reached its recipient, strongest first. */
@@ -891,7 +1041,7 @@ function reconcileSending(c: Ctx, task: TaskRow, rounds: Round[]): void {
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
-    if (h.kind === 'answer') continue;
+    if (h.kind === 'answer' || FOLLOW_UPS.has(h.kind)) continue;
     const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
     if (acted) {
       run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
@@ -911,13 +1061,13 @@ function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
   if (why) logEvent(c.db, 'handoff-held', `H${h.id} held: ${why}`, { task: h.task_id, participant: h.to_participant });
 }
 
-function deliverPending(c: Ctx, task: TaskRow, p: Prediction): void {
+function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string>): void {
   const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id);
   const openQ = q.openQuestions(c.db, task.id);
   for (const h of pending) {
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
-    if (h.kind !== 'answer' && h.trigger_key !== current) {
+    if (FOLLOW_UPS.has(h.kind) ? !followUps.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;
@@ -980,14 +1130,21 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   recordPrediction(c, task, snap.prediction, snap.rounds.length);
   if (!delivery) return;
   ensureHandoff(c, task, snap.prediction, snap.rounds);
+  const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
-  deliverPending(c, task, snap.prediction);
+  deliverPending(c, task, snap.prediction, followUps);
 }
 
 export function tick(c: Ctx): void {
   ingestSpool(c);
   reconcileLaunches(c);
   refreshParticipants(c);
+  try {
+    watchPrs(c);
+  } catch (e) {
+    logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
+    c.out(`error watching pull requests: ${(e as Error).message}`);
+  }
   for (const ini of all<{ id: string; delivery: number }>(c.db, "SELECT id, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")) {
     for (const task of q.tasksOf(c.db, ini.id)) {
       if (task.closed_at) continue; // callboard close: no predictions, handoffs, or derive proposals.

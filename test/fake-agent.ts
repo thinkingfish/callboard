@@ -37,7 +37,7 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const a = parseArgs({ options: { launch: { type: 'string' }, 'session-id': { type: 'string' } }, allowPositionals: true });
@@ -69,10 +69,15 @@ interface Rule {
 type Action =
   | { note: { role: 'author' | 'reviewer'; verdict?: string; body: string; repliesTo?: number } }
   | { commit: { file: string; text: string; message: string } }
-  | { submit: { inputs: string[]; note?: string; revision?: string } }
+  | { submit: { inputs: string[]; note?: string; revision?: string; rebaseOf?: string } }
   | { ask: string }
   | { askDoc: { file: string; text: string; question: string } }
   | { quote: string }
+  | { askAsPrompted: true }
+  | { pr: string }
+  | { push: true }
+  | { rebaseOnto: string }
+  | { resetSoft: string }
   | { done: string; outcome?: string }
   | { checkout: string }
   | { sleep: number }
@@ -113,8 +118,10 @@ function sh(cmd: string, args: string[]): string {
   return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function sub(s: string, round: number | null): string {
-  return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId);
+function sub(s: string, round: number | null, prompt = ''): string {
+  return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId)
+    .replaceAll('{taskn}', taskId.split('.').pop() ?? '')
+    .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '');
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {
@@ -126,8 +133,9 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       if (x.note.role === 'author') args.push('--replies-to', String(x.note.repliesTo ?? replyRound ?? 1));
       log.push(`$ git review-note ... → ${sh('git', args)}`);
     } else if ('commit' in x) {
-      writeFileSync(x.commit.file, x.commit.text);
-      sh('git', ['add', x.commit.file]);
+      mkdirSync(dirname(resolve(sub(x.commit.file, replyRound))), { recursive: true });
+      writeFileSync(sub(x.commit.file, replyRound), sub(x.commit.text, replyRound));
+      sh('git', ['add', sub(x.commit.file, replyRound)]);
       sh('git', ['commit', '-qm', x.commit.message]);
       log.push(`$ git commit → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('submit' in x) {
@@ -135,6 +143,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const rev = x.submit.revision ?? sh('git', ['rev-parse', 'HEAD']);
       const args = ['submit', '--task', taskId, '--revision', rev, ...x.submit.inputs.flatMap((i) => ['--input', i])];
       if (x.submit.note) args.push('--note', x.submit.note);
+      if (x.submit.rebaseOf) args.push('--rebase-of', sub(x.submit.rebaseOf, replyRound, prompt));
       log.push(`$ callboard submit → ${sh(bin, args)}`);
     } else if ('ask' in x) {
       log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
@@ -145,6 +154,27 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('quote' in x) {
       // Shows the prompt's first line that matches, so a test can read it on the screen.
       log.push(`● ${prompt.split('\n').find((l) => new RegExp(x.quote).test(l)) ?? `(no line matches ${x.quote})`}`);
+    } else if ('askAsPrompted' in x) {
+      // The exact command the prompt gave, as an agent that follows it would run it; a PR body is written to its file first.
+      const m = /callboard ask --task \S+ (?:--kind (\S+) --file (\S+) )?"(.*)"/.exec(prompt);
+      if (!m) throw new Error('the prompt gives no question to ask');
+      const [, kind, file, q] = m;
+      if (kind && file) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, `## Summary\n\nThe change on ${branch}.\n`);
+      }
+      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--file', file] : []), q!])}`);
+    } else if ('pr' in x) {
+      log.push(`$ callboard pr → ${sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
+    } else if ('push' in x) {
+      // Stands in for git push: the remote-tracking ref moves, as a real push moves it.
+      sh('git', ['update-ref', `refs/remotes/origin/${branch}`, 'HEAD']);
+      log.push(`$ git push → origin/${branch} at ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+    } else if ('resetSoft' in x) {
+      sh('git', ['reset', '-q', '--soft', x.resetSoft]);
+    } else if ('rebaseOnto' in x) {
+      sh('git', ['rebase', '-q', x.rebaseOnto]);
+      log.push(`$ git rebase ${x.rebaseOnto} → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('done' in x) {
       const file = join(profile!, `report-${process.pid}.md`);
       writeFileSync(file, sub(x.done, replyRound));

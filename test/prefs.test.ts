@@ -12,7 +12,7 @@ import { all, q, run } from '../src/store.ts';
 test('the keys are one list; unknown keys and bad values are refused with the reason', () => {
   assert.deepEqual(PREF_KEYS.map((k) => k.key), [
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
-    'commit.trailer', 'pr.footer', 'push.policy', 'notes',
+    'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
   ]);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);

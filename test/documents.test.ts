@@ -155,17 +155,18 @@ test('a plain question takes a comment but not an approval; an agent session can
   assert.equal(answer(e, 2).answer, 'use --flagless text');
 });
 
-test("the author's briefing asks for approval with --kind pr-body; the answer prompt says to use the developer's version exactly", () => {
+test("the author's briefing points to the prompts after convergence; the answer prompt says to use the developer's version exactly", () => {
   const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [] };
   const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
-  assert.match(b, /callboard ask --task demo\.1 --kind pr-body --file <path> "PR body ready for feat\/x: /);
-  assert.match(b, /open the PR with that file's text exactly, without changes, even if your own file changed since you asked/);
-  assert.match(b, /grep the PR body, the diff, and the commit messages for the name of any client the work is for/);
-  assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /--kind pr-body/);
+  // The steps themselves arrive when they are due (convergedPrompt, then this answer), so the briefing does not repeat them.
+  assert.match(b, /When the review converges, Callboard tells you each next step through to an open PR/);
+  assert.match(b, /do not open a PR before the developer approves its body/);
+  assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /PR body/);
   const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body', body: '/h/v2-developer.md' });
   assert.match(a, /^\[callboard handoff H9\]\n/);
   assert.match(a, /open the PR with the text of \/h\/v2-developer\.md exactly, without changes/);
-  assert.match(a, /grep the PR body, the diff, and the commit messages/);
+  assert.match(a, /--body-file \/h\/v2-developer\.md/);
+  assert.match(a, /name no client the work is for/);
   assert.match(answerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'a' }), /Continue the work that was waiting on this answer\.$/);
 });
 

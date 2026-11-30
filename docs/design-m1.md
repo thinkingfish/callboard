@@ -511,7 +511,10 @@ checks them:
   every client with a task there. `docs show <task>` scopes itself too:
   another client's task is refused with the same message as one that does
   not exist, so its tracked repositories and pins never show. `docs
-  readers` and `docs helped` are the developer's. Some commands only read but are not
+  readers` and `docs helped` are the developer's. `private-check` reads
+  too, for the session's own task only, which it checks itself: it opens
+  the database read-only, and the scoped reads above open it to write,
+  which a sandbox may refuse. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `client list`, and `config show`. They count as the developer's.
 - **Links to another client's work.** A task can wait for a task of
@@ -520,7 +523,7 @@ checks them:
   client" and says only whether it is done. Its ID and how it ended
   appear only in the developer's full view. Derived tasks cannot cross
   clients, because a derived task joins its source's initiative.
-- **Signals.** `submit`, `ask`, `done`, and `derive` must name the
+- **Signals.** `submit`, `ask`, `done`, `derive`, and `pr --task` must name the
   session's own task (`CALLBOARD_TASK`). The CLI checks this when the
   command runs, and ingest checks it again against the participant the
   spool records. A signal whose environment names the wrong task passes
@@ -529,7 +532,8 @@ checks them:
   still exits 0 so the harness never fails, and ingest refuses one that
   gets through.
 - **Developer actions** are every other command, including `console`,
-  `watch`, `tick`, `cleanup`, `start --force`, and `pref set`. Each is refused with
+  `watch`, `tick`, `cleanup`, `start --force`, `pref set` (so only the
+  developer sets `privacy.names`), `pr seen`, and `private-name dismiss`. Each is refused with
   `<command>: this is the developer's action; raise it with callboard ask --task <task> "<what you need and why>" instead`.
 - **Refusals are recorded.** Each refusal writes a `refused` entry to the
   spool, which a sandboxed agent can write. The next pass logs it as a
@@ -862,6 +866,118 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
 
 `callboard config show` prints the command and timeout.
 
+## After convergence: to an open PR, and watching it (callboard.27)
+
+When Callboard accepts a reviewer's convergence on a pair task, including
+the catch-up check, it tells the author the next step. The prompt goes
+through the handoff path, with a nonce, so it creates no typed hold, and
+it goes once per converged round: its trigger key is `converged:<round>`.
+A typed hold delays it as usual. A new submission before delivery
+supersedes it. Convergences that Callboard saw before this version
+(`followups_since`, recorded when the database is first opened) get no
+convergence prompt, since their authors were nudged by hand. Their
+recorded PRs are still watched, and a merge, failing checks, or a
+conflict still reaches the author.
+
+What the prompt asks for depends on where the task stands, checked in
+this order:
+
+1. **A private name in the converged commit** (`private`). Do not push.
+   The prompt lists where the name is, without the name, and asks the
+   author to rewrite those commits and submit again.
+2. **A PR is open** (`push`). Push the reviewed commits, with
+   `--force-with-lease` when the commit does not descend from the PR's
+   head, and update the PR body if the change affects it. Then stop.
+3. **The branch changes a journal entry that is not closed** (`journal`).
+   Close it (`shipped`, naming the branch) in one docs-only commit and
+   submit it. The reviewer gets it as a catch-up, and the next
+   convergence brings the next prompt. Callboard reads the entry's
+   `status` from its frontmatter in the converged commit.
+4. **Otherwise** (`pr-body`). Draft the PR body with `skills.pr-body`
+   (default `pr-guide`) into `pr-bodies/<branch>.md` next to the
+   worktree, run `callboard private-check --task T --file <path>`, make
+   sure nothing names a client the work is for, and ask with the decision
+   dialog's question kind:
+   `callboard ask --task T --kind pr-body --file <path> "PR body for <branch> is ready for your approval. …"`.
+   For a docs task, the prompt also says that the PR body states what
+   the docs were checked against, in one line (`Checked against
+   <repo>@<rev>`). Then stop and wait. Under `push.policy ask`, the question also says
+   that approving it approves pushing after each converged review of the
+   PR, so the PR-number commit needs no second question.
+
+**The answer.** A PR-body question is one asked with `--kind pr-body`
+(see the decision dialog below), whose answer names Callboard's copy of
+the body the developer approved. The answer prompt (`answerPrompt`) is
+the one place with the steps after it: if the answer starts with
+`open it`, check that copy with `private-check`, push, open the PR with
+that copy's text exactly (`gh pr create --body-file <copy>`), record it with
+`callboard pr --task T --url <url>`, add the PR number to the journal
+entry in one docs-only commit, submit, and stop. If the answer asks for
+changes, revise and ask again. Callboard never interprets the answer
+itself. From convergence to an open PR with its number in the journal,
+the developer answers one question.
+
+**The PR watcher.** A task with a recorded PR is polled with `gh pr view
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments`,
+read-only. It polls at most every `pr-poll` seconds (default 120;
+`callboard config set pr-poll <s>`), and at once after the task's own
+push, which shows as a move of the local `origin/<branch>`. A poll that
+returns the same thing as the last only reschedules. A `gh` that fails is
+logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
+twice the interval each time, up to 30 minutes. A merged PR is no longer
+polled; a closed one is polled every 10 minutes.
+
+- **Merged.** The author is told "PR #N merged as <sha>; your work is
+  done: stop here" (`pr-merged:<n>`), and `[merged]` asks the developer
+  to `callboard close <task>`. Callboard does not close by itself. Every
+  other open task PR in the repository is polled at once.
+- **Conflicts.** When the PR reports `CONFLICTING` and its head is the
+  converged commit, the author is told to rebase, rerun the checks, and
+  `callboard submit … --rebase-of <old head>` (`rebase:<head>`). That
+  submission's review prompt says it is a rebase and gives
+  `git range-diff <fork>..<old> <base>..<new>`.
+- **Failing checks.** When a check on the head (the converged commit)
+  concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
+  author gets the failing check names and `gh run view <run> --log-failed`,
+  to fix and submit as a normal round (`checks:<head>`, once per head).
+- **Closed without merging.** `[pr-closed]` for the developer; the author
+  is told nothing.
+- **Review activity.** Changes requested, or a review or comment by a
+  person (not a bot, not the developer's own `gh` login), raises
+  `[pr-review]` with the PR link. Nothing goes to the author; the PR
+  workflow task decides how review threads become rounds.
+  `callboard pr seen <task>` clears `[pr-review]` and `[pr-closed]` until
+  newer activity.
+- **Status and console.** The task's line shows the PR on one line, for
+  example `PR #98 open · checks failing · changes requested`.
+
+**Private names.** `privacy.names` is a list of names that must not
+appear in a public repository, set by the developer on the global or
+client layer only. For a task, the global and client lists are joined.
+Callboard checks each submission's commit and each converged commit:
+every commit's own diff since the fork point (a push publishes every
+commit, so a name a later commit removed still counts), the commit
+messages, and the branch name. A merge of two parents counts for what its
+resolution added (`git show --remerge-diff`), not for what its parents
+already had. git skips that for an octopus merge, and still exits 0, so
+an octopus merge, and any merge on a git older than 2.36, counts for its
+whole diff against its first parent: it may report more, never less. The check applies when the origin is
+public according to `gh repo view`, cached for an hour, or when
+Callboard cannot tell. A hit raises `[private-name]` and turns the
+convergence prompt into `private`. `callboard private-name dismiss <task>`
+says the name is fine to publish there. Callboard's own text reports
+places, never names: prompts, events, `notify-command` pushes, scoped
+views, and agents' views. A name inside a path, a remote, or a branch in
+that text is replaced by `<private>` (`the path docs/<private>-notes.md`).
+The names appear only in the developer's unscoped `attention` and
+`pref show`. The author checks with
+`callboard private-check --task T [--file <path>]`, which prints places
+and exits 1 on a hit; briefings mention it when a list is set. It opens
+the database read-only and changes nothing, so it runs where the
+session may not write to Callboard's home, as in a Codex sandbox: through
+the WAL while a writer has the database open, and immutable when no
+`-wal` or `-shm` file exists.
+
 ## Closing a task
 
 `callboard close <task>` ends a converged or finished task; it is the
@@ -1124,15 +1240,17 @@ empty file, and one over 64 KiB.
   session as typing anywhere does, and the pane says how to release it.
   The pane stays until the developer leaves the attention view or the
   task's stage changes from what it was once the answer was recorded.
-- *The author's side.* The author's briefing says how to ask for the
-  approval and what an answer means. The answer prompt for a PR-body
+- *The author's side.* The author's briefing says only that the steps
+  to an open PR arrive as prompts after convergence (see After
+  convergence); the convergence prompt says how to ask, so no
+  instruction is given twice. The answer prompt for a PR-body
   question names Callboard's copy of the body the developer answered
   about: their version when they edited it, otherwise version 1. The
   author's own file may have changed since it asked, so an approval
   means opening the PR with that copy's text exactly, and a comment
   means revising from it and asking again. Before pushing, the author
-  greps the body, the diff, and the commit messages for the name of any
-  client the work is for. The prompts say "client", not "customer": the
+  runs `callboard private-check` on the copy, and makes sure the body,
+  the diff, and the commit messages name no client the work is for. The prompts say "client", not "customer": the
   lanes test checks that no prompt to one client's sessions contains the
   other client's name, and its other client is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
@@ -1510,6 +1628,8 @@ SQLite holds:
   tracked worktree, readers, skill invocations (observed or declared, with
   the launch and time), cached check results with your decisions, what
   each convergence was checked against, and your read of it
+- each task's PR as last polled (`prs`), and each private-name check by
+  commit (`private_checks`), whose names only the unscoped views show
 
 Hook events store only the event name, session ID, transcript path,
 notification type, and the Callboard nonces found in prompt text. For a
@@ -1518,8 +1638,9 @@ store no prompt text and no environment values.
 
 ## Not in M1
 
-- PR tracking, artifacts, knowledge capture, repo norms, TODOs, and the
-  cold-project view, as the letter scoped them out.
+- Artifacts, knowledge capture, repo norms, TODOs, and the cold-project
+  view, as the letter scoped them out. A task's own PR is watched (see
+  After convergence), but review threads are not yet rounds.
 - Enrolling sessions started elsewhere. `callboard assign` records an
   external session for shadow predictions, but it never makes that
   session deliverable.
