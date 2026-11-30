@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { bridgeVersion, readPosition, readThread } from '../src/core/thread.ts';
+import { bridgeVersion, parseThreadList, readPosition, readThread, readThreadCounts } from '../src/core/thread.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
 const INSTALL = resolve(import.meta.dirname, '../bridge/install.sh');
@@ -43,4 +43,18 @@ test('reads rounds with verdicts and keeps read positions', (t) => {
   assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', rounds), 1);
   // Hashes are stable.
   assert.equal(readThread(repo, 'feat/x')[0]!.hash, rounds[0]!.hash);
+});
+
+test('counts each thread\'s rounds from the bridge\'s list, by slug, without moving a read position', (t) => {
+  assert.deepEqual(parseThreadList('no threads yet\n'), {});
+  assert.deepEqual(parseThreadList('feat-x — 1 round, 0 unread\nmain — 12 rounds, 3 unread\n'), { 'feat-x': 1, main: 12 });
+  const repo = makeRepo(t);
+  assert.deepEqual(readThreadCounts(repo), {});
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. a.txt:1 bad');
+  note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
+  assert.deepEqual(readThreadCounts(repo), { 'feat-x': 2 });
+  assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', readThread(repo, 'feat/x')), 1);
+  // Without the bridge there is nothing to count.
+  assert.equal(readThreadCounts(tempDir(t)), null);
 });
