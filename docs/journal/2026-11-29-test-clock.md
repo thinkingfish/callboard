@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-29
 updated: 2026-11-29
+prs: [26]
 ---
 
 # One clock that tests advance instead of waiting for Callboard's timers
