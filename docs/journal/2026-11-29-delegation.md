@@ -1,5 +1,6 @@
 ---
 status: shipped
+prs: [20]
 opened: 2026-11-29
 updated: 2026-11-29
 ---
@@ -140,7 +141,7 @@ Decisions made in the work, against the brief's text:
 
 ## Outcome
 
-Shipped on branch `delegation`: delegations (`delegate add|rm|list`),
+Shipped on branch `delegation` (PR #20): delegations (`delegate add|rm|list`),
 `--as` and the lane rule for launched sessions, `note` and `typing`, the
 Delegated section in `attention`, `status`, the console, and
 notify-command, in `src/delegate.ts` and its callers. Agent review
