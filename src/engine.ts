@@ -11,7 +11,7 @@ import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
 } from './store.ts';
-import { bridgeVersion, readPosition, readThread, type Round } from './core/thread.ts';
+import { bridgeVersion, readPosition, readThread, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
@@ -278,7 +278,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     }
   }
   if (missing.length) throw new Error(`submit inputs not found: ${missing.join(', ')}`);
-  const rounds = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const atIngest = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const rounds = roundsAtSubmit(task, d, atIngest);
   const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
   if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
     throw new Error(`submit for ${task.id}: --rebase-of ${rebaseOf.slice(0, 12)} is not a commit in ${task.repo}`);
@@ -289,7 +290,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
     task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
   );
-  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  const later = atIngest > rounds ? `; submitted before round${atIngest > rounds + 1 ? `s ${rounds + 1}-${atIngest}` : ` ${atIngest}`}, signed before this pass read it` : '';
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {
     checkCommit(c.db, task, commit);
@@ -300,6 +302,27 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The tracked worktrees are read-only: a session that changed one is listed as [docs-scope].
   const scope = checkScope(c.db, task, `S${r.lastId}`);
   if (scope && !scope.ok) c.out(`S${r.lastId}: a tracked worktree was changed; listed as [docs-scope]`);
+}
+
+/**
+ * How many rounds preceded a submission: the count `callboard submit` read
+ * from the bridge when the author ran it, not the thread's length when this
+ * pass reads the signal. A round signed in between came after the
+ * submission. A signal that carries no count (sent by an older callboard, or
+ * from a checkout whose bridge could not list) is placed at this pass, as
+ * before; a count above the thread's length now is held to it.
+ */
+function roundsAtSubmit(task: TaskRow, d: Record<string, unknown>, atIngest: number): number {
+  const counts = d['thread_rounds'];
+  if (counts === null || typeof counts !== 'object' || Array.isArray(counts)) return atIngest;
+  // The bridge lists only threads that hold a round: none listed, none before.
+  // Own keys only: a branch may be named constructor or __proto__.
+  const slug = threadSlug(task.branch);
+  const n = Object.hasOwn(counts, slug) ? (counts as Record<string, unknown>)[slug] : 0;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
+    throw new Error(`submit for ${task.id} counts ${JSON.stringify(n)} rounds before it on ${task.branch}; submit it again`);
+  }
+  return Math.min(n, atIngest);
 }
 
 function gitOut(cwd: string, args: string[]): string | null {

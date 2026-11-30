@@ -27,7 +27,7 @@ import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, ty
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
 import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
-import { bridgeVersion, readThread } from './core/thread.ts';
+import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
@@ -1052,8 +1052,12 @@ export function main(argv: string[], given: CliIo = {}): void {
     // checkout, so the revision is resolved here, not where Callboard runs.
     const at = resolveRevision(process.cwd(), a.values.revision);
     const rebaseOf = a.values['rebase-of'] !== undefined ? resolveRevision(process.cwd(), a.values['rebase-of']).commit : null;
+    // The thread's length now, not when Callboard's pass reads this: a round
+    // signed in between comes after the submission.
+    const threadRounds = readThreadCounts(process.cwd());
     const name = writeSpool('submit', {
       task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
+      thread_rounds: threadRounds,
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;

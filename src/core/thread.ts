@@ -121,15 +121,51 @@ export function readThread(repo: string, branch: string): Round[] {
   return parseFeedback(out);
 }
 
+/** A thread's name in the bridge's store and in `--list`: its branch, with each `/` as `-`. */
+export function threadSlug(branch: string): string {
+  return branch.replaceAll('/', '-');
+}
+
+const LIST_LINE = /^(.*) — (\d+) rounds?, (\d+) unread$/;
+
+/**
+ * Parses `git review-feedback --list` into each thread's round count, by
+ * slug. The bridge lists only threads that hold a round. A slug is any
+ * branch name, `__proto__` and `constructor` included, so the record has
+ * no prototype: every key is its own.
+ */
+export function parseThreadList(text: string): Record<string, number> {
+  const counts = Object.create(null) as Record<string, number>;
+  for (const line of text.split('\n')) {
+    const m = LIST_LINE.exec(line);
+    if (m) counts[m[1]!] = Number(m[2]);
+  }
+  return counts;
+}
+
+/**
+ * How many rounds each thread in the repository holds now, by slug, read
+ * under the observer name so no read position moves; null when the bridge
+ * is not installed or cannot list.
+ */
+export function readThreadCounts(repo: string): Record<string, number> | null {
+  if (bridgeVersion(repo) === 0) return null;
+  try {
+    return parseThreadList(git(repo, ['review-feedback', '--as', OBSERVER, '--list']));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Highest round number the agent has read, derived from the bridge's own
  * `--list` unread count so Callboard does not depend on the cursor layout.
  */
 export function readPosition(repo: string, branch: string, agent: string, rounds: Round[]): number {
   const out = git(repo, ['review-feedback', '--as', agent, '--list']);
-  const slug = branch.replaceAll('/', '-');
+  const slug = threadSlug(branch);
   for (const line of out.split('\n')) {
-    const m = /^(.*) — (\d+) rounds?, (\d+) unread$/.exec(line);
+    const m = LIST_LINE.exec(line);
     if (!m || m[1] !== slug) continue;
     const unread = Number(m[3]);
     const sorted = rounds.map((r) => r.n).sort((a, b) => a - b);
