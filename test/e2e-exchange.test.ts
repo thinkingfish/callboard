@@ -1,12 +1,12 @@
 // Demos 2, 3 and 5; walkthroughs 2, 3, 5 and 20 — with the fake harness in tmux.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, attachPattern, basicInitiative, rows, setup, sleep } from './helpers.ts';
 
 
 interface H { id: number; kind: string; to_participant: string; prompt: string; status: string; acted_at: string | null }
 
-test('exchange runs to convergence without a relay, forwarding only explicit context', (t) => {
+test('exchange runs to convergence without a relay, forwarding only explicit context', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof, brief: 'Write the draft. ASSUME-PRIVATE-42: retries are per request.' });
@@ -14,11 +14,11 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   // The exchange's own handoffs; what the author is told after convergence is e2e-followup's.
   const hs = rows<H>(e, "SELECT * FROM handoffs WHERE kind IN ('first-review', 'findings', 're-review', 'catch-up') ORDER BY id");
   assert.deepEqual(hs.map((h) => h.kind), ['first-review', 'findings', 're-review']);
-  assert.ok(hs.every((h) => h.status === 'sent' && h.acted_at), 'every handoff acted on');
+  assert.ok(hs.every((h) => h.status === 'sent' && h.acted_at), `every handoff acted on: ${JSON.stringify(hs.map((h) => ({ id: h.id, kind: h.kind, status: h.status, acted_at: h.acted_at })))}`);
 
   // Demo 2 / walkthrough 20: the reviewer sees the draft and the explicit input, not the author's private assumption.
   assert.match(hs[0]!.prompt, /spec\.md at [0-9a-f]{12}/);
@@ -47,7 +47,7 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   assert.match(e.cb('handoff', 'show', `H${hs[1]!.id}`), /git review-note --as fake-author --role author --branch feat\/demo --replies-to 1/);
 });
 
-test('a question pauses only its task; the answer resumes the pending exchange', (t) => {
+test('a question pauses only its task; the answer resumes the pending exchange', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: [
@@ -69,20 +69,20 @@ test('a question pauses only its task; the answer resumes the pending exchange',
   e.cb('start', t1);
   e.cb('start', 'demo.2');
 
-  e.tickUntil(() => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0, 60000);
+  await e.tickUntil('the reviewer\'s question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
   const att = e.cb('attention');
   assert.match(att, /\[decision\].*demo\.1/);
   assert.match(att, /Should the retry budget apply per request or per operation\?/);
   assert.match(att, /callboard answer Q1/);
-  assert.match(att, /tmux attach -t '=cb[0-9a-f]{4}-demo-1-reviewer-L\d+'/);
+  assert.match(att, new RegExp(attachPattern(e, 'cb[0-9a-f]{4}-demo-1-reviewer-L\\d+')));
 
   // The independent task converges while the question is open.
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.2' AND next = 'converged'").length > 0, 60000);
+  await e.tickUntil('demo.2 to converge', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.2' AND next = 'converged'").length > 0);
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
   assert.match(e.cb('status'), /waiting on Yao: Q1/);
 
   e.cb('answer', 'Q1', 'Per operation.');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1' AND next = 'converged'").length > 0, 60000);
+  await e.tickUntil('demo.1 to converge', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1' AND next = 'converged'").length > 0);
   const answer = rows<H>(e, "SELECT * FROM handoffs WHERE kind = 'answer'");
   assert.equal(answer.length, 1);
   assert.match(answer[0]!.prompt, /Answer: Per operation\./);

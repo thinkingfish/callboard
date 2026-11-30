@@ -123,7 +123,7 @@ test('initiative list shows each active initiative with its client, delivery, an
   assert.match(e.cbRaw(as, 'initiative', 'add', 'x', '--client', 'acme').out, /this is the developer's action/);
 });
 
-test('task brief changes a queued or planned task\'s brief, keeping the old text in an event, until a session starts; task title changes at any time', (t) => {
+test('task brief changes a queued or planned task\'s brief, keeping the old text in an event, until a session starts; task title changes at any time', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme'), brief: 'First brief.' });
   const file = join(e.dir, 'brief.md');
@@ -147,7 +147,7 @@ test('task brief changes a queued or planned task\'s brief, keeping the old text
 
   assert.equal(e.cb('task', 'title', task, 'Writes', 'the', 'draft').trim(), 'demo.1\'s title is now "Writes the draft"');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length > 0);
+  await e.tickUntil('a session of the task running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length > 0);
   const refused = e.cbRaw({}, 'task', 'brief', task, '--brief', 'Fourth.');
   assert.equal(refused.status, 2);
   assert.match(refused.out, /demo\.1's brief can no longer change: demo\.1\.author has started \(L1 \w+\), so the brief belongs to the running exchange\. Tell the author what changed instead/);
@@ -158,7 +158,7 @@ test('task brief changes a queued or planned task\'s brief, keeping the old text
   assert.match(e.cb('status'), /▸ demo\.1 {2}Drafts the guide /);
 });
 
-test('task discard removes a task no session has worked on, and its ID is never used again', (t) => {
+test('task discard removes a task no session has worked on, and its ID is never used again', async (t) => {
   const e = setup(t);
   const first = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('task', 'add', 'demo', '--title', 'Second', '--after', first);
@@ -177,7 +177,7 @@ test('task discard removes a task no session has worked on, and its ID is never 
   // Once a session has started, discard is refused.
   e.cb('plan', first, '--template', 'fakepair');
   e.cb('start', first);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", first).length > 0);
+  await e.tickUntil('a session of the first task running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", first).length > 0);
   const started = e.cbRaw({}, 'task', 'discard', first);
   assert.equal(started.status, 2);
   assert.match(started.out, /demo\.1 cannot be discarded: demo\.1\.author has started .*\. Close it instead: callboard close demo\.1 --abandon --reason "<why>"/);

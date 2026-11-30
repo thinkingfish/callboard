@@ -1,10 +1,10 @@
 // Demos 1 and 4; walkthroughs 1, 15, 21, 22 and 23.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, advance, basicInitiative, rows, setup, waitForScreen } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, advance, agentDid, atPrompt, basicInitiative, openGate, rows, setup, waitFor, waitForScreen } from './helpers.ts';
 
 
 interface L { id: number; participant_id: string; status: string; cause: string | null; adapter_ref: string }
@@ -51,10 +51,11 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   assert.deepEqual(rows<{ harness: string }>(e, "SELECT harness FROM participants WHERE task_id = 'three.2' AND role = 'reviewer'").map((r) => r.harness), ['fake']);
 });
 
-test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', (t) => {
+test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
-    author: [{ match: 'You are the author', do: [{ sleep: 6000 }, { commit: { file: 'draft.md', text: 'v1\n', message: 'draft' } }, { submit: { inputs: [] } }] }, AUTHOR_STD[1]],
+    // The author works on its draft until the test opens the gate.
+    author: [{ match: 'You are the author', do: [{ gate: 'draft' }, { commit: { file: 'draft.md', text: 'v1\n', message: 'draft' } }, { submit: { inputs: [] } }] }, AUTHOR_STD[1]],
     reviewer: REVIEWER_STD,
   });
   writeFileSync(join(prof, 'reviewer.fail'), 'error: model "bogus" is not available for this account');
@@ -64,23 +65,24 @@ test('reviewer launch failure surfaces while the author works; retry fills only 
   e.cb('start', task);
   // Both launches requested by one Start, before any draft exists.
   assert.equal(rows(e, 'SELECT 1 FROM launches').length, 2);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM launches WHERE status = 'failed'").length > 0, 20000);
+  await e.tickUntil('a failed launch', () => rows(e, "SELECT 1 FROM launches WHERE status = 'failed'").length > 0);
   assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 0, 'the author is still working');
   const att = e.cb('attention');
   assert.match(att, /\[launch-failed\] Initiative demo · demo\.1/);
   assert.match(att, /reviewer fake-reviewer \(fake, profile .*profile-acme\)/);
   assert.match(att, /model "bogus" is not available/);
   assert.match(att, /callboard retry demo\.1\.reviewer/);
+  openGate(prof, 'draft');
 
   rmSync(join(prof, 'reviewer.fail'));
   assert.match(e.cb('retry', 'demo.1.reviewer'), /started/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  await e.tickUntil('the reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0);
   assert.doesNotMatch(e.cb('attention'), /launch-failed/);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.author'").length, 1, 'author untouched');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
 });
 
-test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', (t) => {
+test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   writeFileSync(join(prof, 'reviewer.drop'), 'SessionStart');
@@ -88,23 +90,24 @@ test('lost startup acknowledgment: unconfirmed, then reconciled without a duplic
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
   // The author confirms; the reviewer, its SessionStart dropped, cannot.
-  e.tickUntil(() => rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'author' AND l.status = 'confirmed'").length === 1
-    && rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'reviewer' AND l.status = 'started'").length === 1, 20000);
+  await e.tickUntil("the author's launch confirmed", () => rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'author' AND l.status = 'confirmed'").length === 1
+    && rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.role = 'reviewer' AND l.status = 'started'").length === 1);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length, 0);
   // Its screen settles at the prompt, so the timeout finds it idle.
   const ref = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM participants WHERE id = 'demo.1.reviewer'")[0]!.adapter_ref;
-  waitForScreen(ref, (s) => s.trimEnd().endsWith('\n❯'));
+  await waitFor("the reviewer's briefing turn to end", () => agentDid(prof, 'turn-end', { role: 'reviewer' }), { env: e });
+  await waitForScreen(e, ref, "the reviewer's screen at its prompt", atPrompt);
   // Past launch-timeout (60s by default) on Callboard's clock.
   advance(e, 61_000);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length > 0, 20000);
+  await e.tickUntil('the launch-unconfirmed event', () => rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unconfirmed'").length > 0);
   assert.match(e.cb('log', task), /launch-unconfirmed .*no startup confirmation after \d+s \(limit 60s\)/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  await e.tickUntil('the reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0);
   assert.match(e.cb('log', task), /startup acknowledgment was missing/);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.reviewer'").length, 1);
   assert.equal(e.sessions().filter((s) => s.includes('reviewer')).length, 1);
 });
 
-test('interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds', (t) => {
+test('interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
@@ -113,7 +116,7 @@ test('interrupted after the reviewer starts: restart reconciles one reviewer; am
   assert.equal(r.status, 70);
   assert.match(r.out, /simulated interruption at after-launch \(reviewer\)/);
   assert.equal(rows<L>(e, "SELECT * FROM launches WHERE participant_id = 'demo.1.reviewer'")[0]!.status, 'requested');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2, 20000);
+  await e.tickUntil('both sessions running', () => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
   assert.match(e.cb('log', task), /interrupted launch matched surviving session/);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.reviewer'").length, 1);
   assert.equal(e.sessions().filter((s) => s.includes('reviewer')).length, 1);
@@ -124,7 +127,7 @@ test('interrupted after the reviewer starts: restart reconciles one reviewer; am
   const r2 = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-launch', CALLBOARD_CRASH_ROLE: 'reviewer' }, 'start', 'demo.2');
   assert.equal(r2.status, 70);
   const l = rows<L>(e, "SELECT * FROM launches WHERE participant_id = 'demo.2.reviewer'")[0]!;
-  execFileSync('tmux', ['set-option', '-t', l.adapter_ref, '@callboard_launch', '999']);
+  e.tmux('set-option', '-t', l.adapter_ref, '@callboard_launch', '999');
   e.cb('tick');
   assert.equal(rows<L>(e, 'SELECT * FROM launches WHERE id = ?', l.id)[0]!.status, 'ambiguous');
   const att = e.cb('attention');
@@ -133,7 +136,7 @@ test('interrupted after the reviewer starts: restart reconciles one reviewer; am
   assert.match(e.cb('retry', 'demo.2.reviewer'), /refused: launch L\d+ is ambiguous/);
 });
 
-test('template on two clients, reversed, partial second launch reuses its author', (t) => {
+test('template on two clients, reversed, partial second launch reuses its author', async (t) => {
   const e = setup(t);
   const pa = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const pb = e.profile('bolt', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
@@ -152,12 +155,12 @@ test('template on two clients, reversed, partial second launch reuses its author
   e.cb('start', 'a.1');
   const r = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-launch', CALLBOARD_CRASH_ROLE: 'author' }, 'start', 'b.1');
   assert.equal(r.status, 70);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'b.1.author' AND status = 'running'").length > 0, 20000);
+  await e.tickUntil('b.1.author running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'b.1.author' AND status = 'running'").length > 0);
   assert.equal(rows(e, "SELECT status FROM participants WHERE id = 'b.1.reviewer'").map((x) => (x as { status: string }).status)[0], 'planned');
   const again = e.cb('start', 'b.1');
   assert.match(again, /b\.1\.author: kept existing running participant/);
   assert.match(again, /b\.1\.reviewer: started/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 4, 20000);
+  await e.tickUntil('four sessions running', () => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 4);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'b.1.author'").length, 1);
   const parts = rows<{ id: string; profile: string; verified: number }>(e, 'SELECT id, profile, verified FROM participants ORDER BY id');
   for (const p of parts) assert.equal(p.profile, p.id.startsWith('a.') ? pa : pb);
@@ -165,7 +168,7 @@ test('template on two clients, reversed, partial second launch reuses its author
   spawnSync('true');
 });
 
-test('one role alone: an external author is never launched; the reviewer starts by itself', (t) => {
+test('one role alone: an external author is never launched; the reviewer starts by itself', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
@@ -180,7 +183,7 @@ test('one role alone: an external author is never launched; the reviewer starts 
   assert.match(start, /demo\.1\.reviewer: started/);
   assert.match(e.cb('start', task, '--role', 'author'), /demo\.1\.author: refused: external session/);
   assert.match(e.cb('retry', 'demo.1.author'), /refused: external session/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0, 20000);
+  await e.tickUntil('the reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.author'").length, 0);
   assert.equal(e.sessions().length, 1);
 
@@ -194,4 +197,23 @@ test('one role alone: an external author is never launched; the reviewer starts 
   const st = e.cb('status');
   assert.match(st, /demo\.2[\s\S]*Next\s+nobody, waiting on Yao \(missing-role\): no author is assigned/);
   assert.match(st, /demo\.2[\s\S]*author\s+\(none: callboard plan demo\.2 --role author, or callboard assign\)/);
+});
+
+// Without a server of the test's own, the setting would start the session on a real server named work.
+const shared = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' && 'runs only on a tmux server of its own';
+test('the tmux server is a setting, which the variable overrides, and it does not change under running sessions', { skip: shared }, async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  assert.match(e.cb('config', 'show'), new RegExp(`^tmux-server ${e.server}$`, 'm'));
+  assert.match(e.cbRaw({}, 'config', 'set', 'tmux-server', 'a/b').out, /"a\/b" is not a tmux socket name/);
+  assert.match(e.cb('config', 'set', 'tmux-server', 'work'), new RegExp(`sessions start on tmux server work \\(tmux -L work\\); here CALLBOARD_TMUX_SERVER=${e.server} overrides it`));
+  e.cb('plan', 'demo.1', '--template', 'fakepair', '--role', 'author');
+  e.cb('start', 'demo.1');
+  await e.tickUntil('the author running', () => rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 1);
+  // The test's variable wins over the setting: the session runs on the test's own server.
+  assert.equal(e.sessions().length, 1);
+  const refused = e.cbRaw({}, 'config', 'set', 'tmux-server', 'default');
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /tmux-server: 1 Callboard session still running on the current server would be lost to Callboard; close their tasks first/);
+  assert.match(e.cb('config', 'set', 'tmux-server', 'work'), /tmux -L work/, 'setting the same server again is harmless');
 });

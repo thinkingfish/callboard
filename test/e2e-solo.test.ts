@@ -6,12 +6,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
+import { atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
-const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
 const lastNext = (e: Env, task: string) => rows<{ next: string }>(e, 'SELECT next FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0]?.next;
 
 const REPORT = 'Rebuilt skills-mcp from origin/main and installed it.\n\nVerified: the installed binary prints the new version.\nNot done: running servers were left alone; sessions pick it up when they restart.\n';
@@ -56,7 +55,7 @@ test('template list shows pair and solo with their roles; template set takes one
   assert.match(e.cbRaw({}, 'template', 'set', 'solo', '--author', 'fake', '--reviewer', 'fake').out, /solo is built in as a solo template/);
 });
 
-test('a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it', (t) => {
+test('a solo task needs no bridge: the worker signals done without --outcome, the developer reads the report, and close ends it', async (t) => {
   const e = setup(t);
   const log = join(e.dir, 'notified.log');
   const notify = join(e.dir, 'notify.sh');
@@ -70,7 +69,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   e.cb('delivery', 'on', 'ops');
   e.cb('start', task);
 
-  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  await e.tickUntil("the task's next step to be finished", () => lastNext(e, task) === 'finished');
   assert.deepEqual(rows<{ next: string }>(e, 'SELECT next FROM predictions WHERE task_id = ? ORDER BY id', task).map((r) => r.next), ['worker', 'finished']);
   assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 0, 'no review prompt is ever sent');
   assert.ok(!existsSync(join(repo, '.git', 'review-feedback')), 'no review thread');
@@ -87,8 +86,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\.\n/);
   assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
   e.cb('tick');
-  const end = Date.now() + 10000;
-  while (!(existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8'))) && Date.now() < end) execFileSync('sleep', ['0.1']);
+  await waitFor('the [finished] push', () => existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
 
   const shown = e.cb('report', 'show', task);
@@ -97,7 +95,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
 
   // A finished task cannot be abandoned; close ends it and acknowledges the report.
   assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 finished \(report R1\); close it without --abandon/);
-  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   const worktree = part(e, `${task}.worker`).worktree;
   const out = e.cb('close', task);
   assert.match(out, /ops\.1 closed as finished \(report R1 acknowledged\)/);
@@ -109,7 +107,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
-test('a solo worker asks, gets the answer, then finishes; ack clears the item', (t) => {
+test('a solo worker asks, gets the answer, then finishes; ack clears the item', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     worker: [
@@ -122,15 +120,15 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   e.cb('delivery', 'on', 'ops');
   e.cb('start', task);
 
-  e.tickUntil(() => lastNext(e, task) === 'waiting-on-yao', 30000);
+  await e.tickUntil("the task's next step to be waiting-on-yao", () => lastNext(e, task) === 'waiting-on-yao');
   const att = e.cb('attention');
   assert.match(att, /\[decision\] Ops · ops\.1/);
   assert.match(att, /Q1 from fake-worker \(worker, fake, .*\), blocking task ops\.1 "Refresh skills": Install into ~\/\.local\/bin over the running binary\?/);
   assert.match(e.cb('status'), /worker {3}fake-worker .*\n {13}waiting on Yao: Q1/);
-  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   e.cb('answer', 'Q1', 'Yes; leave the running servers alone.');
 
-  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  await e.tickUntil("the task's next step to be finished", () => lastNext(e, task) === 'finished');
   assert.deepEqual(rows<{ kind: string; status: string }>(e, 'SELECT kind, status FROM handoffs').map((h) => `${h.kind} ${h.status}`), ['answer sent']);
   assert.match(e.cb('attention'), /\[finished\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" finished: fake-worker signalled done after 1 question to you\. Report R1: Installed into ~\/\.local\/bin as you said\./);
   assert.match(e.cb('ack', task), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
@@ -139,7 +137,7 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
 });
 
-test('a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go', (t) => {
+test('a worker that could not do the chore reports a no-go: attention shows [no-go] with the first line, and close records no-go', async (t) => {
   const e = setup(t);
   const log = join(e.dir, 'notified.log');
   const notify = join(e.dir, 'notify.sh');
@@ -150,7 +148,7 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   e.cb('delivery', 'on', 'ops');
   e.cb('start', task);
 
-  e.tickUntil(() => lastNext(e, task) === 'finished', 30000);
+  await e.tickUntil("the task's next step to be finished", () => lastNext(e, task) === 'finished');
   assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM reports')[0]!.outcome, 'no-go');
   const status = e.cb('status');
   assert.match(status, /Stage {3}solo: no-go, report R1/);
@@ -161,21 +159,20 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   assert.doesNotMatch(att, /\[finished\]/);
   assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
   e.cb('tick');
-  const end = Date.now() + 10000;
-  while (!(existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8'))) && Date.now() < end) execFileSync('sleep', ['0.1']);
+  await waitFor('the [no-go] push', () => existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1: Task ops\.1 "Refresh skills" is a no-go: /m);
   assert.match(e.cb('report', 'show', task), /; outcome no-go; not acknowledged yet\n-----\n# Could not build skills-mcp/);
 
   // A no-go is how the task ended: close takes it without --abandon and records it.
   assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 no-go \(report R1\); close it without --abandon/);
-  waitForScreen(part(e, `${task}.worker`).adapter_ref!, atPrompt);
+  await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: no-go \(report R1\)[\s\S]*ops\.1 closed as no-go \(report R1 acknowledged\)/);
   assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM tasks WHERE id = ?', task)[0]!.outcome, 'no-go');
   assert.match(e.cb('status', '--all'), /Closed {2}no-go /);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
-test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', (t) => {
+test('done is refused unless the task\'s worker sends a report; submit is refused for a solo task; the shape is fixed once a session starts', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme');
   const pair = basicInitiative(e, { profileDir: prof });
@@ -220,14 +217,14 @@ test('done is refused unless the task\'s worker sends a report; submit is refuse
 
   // Once a session has started, the task keeps its shape.
   e.cb('start', solo);
-  e.tickUntil(() => part(e, `${solo}.worker`).status === 'running', 30000);
+  await e.tickUntil('the session running', () => part(e, `${solo}.worker`).status === 'running');
   const refused = e.cbRaw({}, 'plan', solo, '--template', 'fakepair');
   assert.equal(refused.status, 2);
   assert.match(refused.out, /demo\.2 already has demo\.2\.worker \(running\), which a pair template has no role for; a task keeps its shape once a session has started/);
   assert.match(e.cbRaw({}, 'close', solo).out, /refused: demo\.2 has not finished; to close it anyway: callboard close demo\.2 --abandon/);
 });
 
-test('a worker never launches into a path that is not its own worktree; a retry reuses its own', (t) => {
+test('a worker never launches into a path that is not its own worktree; a retry reuses its own', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
@@ -237,7 +234,7 @@ test('a worker never launches into a path that is not its own worktree; a retry 
   const own = part(e, 'demo.2.worker').worktree;
   assert.equal(part(e, 'demo.3.worker').worktree, own, 'chore/x and chore-x map to the same path');
   e.cb('start', 'demo.2');
-  e.tickUntil(() => part(e, 'demo.2.worker').status === 'running', 30000);
+  await e.tickUntil('the session running', () => part(e, 'demo.2.worker').status === 'running');
 
   // Another task's worktree, a foreign checkout, a plain directory, and the
   // developer's own checkout of the task branch at the planned path.
@@ -258,6 +255,6 @@ test('a worker never launches into a path that is not its own worktree; a retry 
   // Its own worktree, from an earlier launch, is reused.
   e.cb('launch', 'abandon', 'L1');
   assert.match(e.cb('retry', 'demo.2.worker'), /demo\.2\.worker: started/);
-  e.tickUntil(() => part(e, 'demo.2.worker').status === 'running', 30000);
+  await e.tickUntil('the session running', () => part(e, 'demo.2.worker').status === 'running');
   assert.equal(rows<{ worktree_created: number }>(e, "SELECT worktree_created FROM participants WHERE id = 'demo.2.worker'")[0]!.worktree_created, 1);
 });

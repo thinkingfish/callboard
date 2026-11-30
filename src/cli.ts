@@ -10,7 +10,7 @@ import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow } from './store.ts';
-import { TmuxAdapter } from './adapters/tmux.ts';
+import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, prefsReceived, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
@@ -325,7 +325,17 @@ export interface CliIo {
 let io: CliIo = {};
 
 function ctx(db: DB): Ctx {
-  return { db, adapter: io.adapter ?? new TmuxAdapter(), out: (l) => process.stdout.write(`${l}\n`) };
+  // Read for each use: the watcher keeps this context for every pass. An
+  // adapter passed in (the simulator's runtime) is used as it is.
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const given = io.adapter;
+  return {
+    db,
+    get adapter() {
+      return given ?? adapter();
+    },
+    out: (l) => process.stdout.write(`${l}\n`),
+  };
 }
 
 /** Takes the tick lock, or reports the live process that holds it. */
@@ -1600,6 +1610,18 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`derived tasks are planned from template ${value}`);
         return;
       }
+      if (sub === 'set' && key === 'tmux-server' && value) {
+        const name = value === 'default' ? '' : value;
+        if (name && !TMUX_SERVER_NAME.test(name)) die(`tmux-server: "${value}" is not a tmux socket name (letters, digits, '.', '_', '-'), or default`);
+        // Sessions already running stay on the server they started on, where Callboard would no longer look.
+        const live = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM launches WHERE status NOT IN ('failed', 'superseded', 'ended')")!.n;
+        if (live && name !== getSetting(db, TMUX_SERVER_SETTING, '')) die(`tmux-server: ${plural(live, 'Callboard session')} still running on the current server would be lost to Callboard; close their tasks first`);
+        setSetting(db, TMUX_SERVER_SETTING, name);
+        const env = process.env[TMUX_SERVER_ENV];
+        const overridden = env !== undefined && env !== name ? `; here ${TMUX_SERVER_ENV}=${env} overrides it` : '';
+        say(`${name ? `sessions start on tmux server ${name} (tmux -L ${name})` : 'sessions start on your default tmux server'}${overridden}`);
+        return;
+      }
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
@@ -1607,10 +1629,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s`);
+        say(`tmux-server ${c.adapter.server || '(default)'}`);
         say(`home ${callboardHome()}`);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {

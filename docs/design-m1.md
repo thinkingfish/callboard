@@ -1988,8 +1988,20 @@ home.
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
-sessions and removes its directory, pass or fail, with a process-exit
-hook as a backstop. Each test's Callboard gets its own `TMPDIR` and fake
+server and removes its directory, pass or fail, with a process-exit
+hook as a backstop. Before removing the directory it waits for every
+process started with the test's home (`CALLBOARD_HOME` in its
+environment) to end, and kills and names any still running, since one
+that outlived the directory would write it back. Each test's Callboard
+runs its sessions on a tmux server of its own, `tmux -L cb-test-<tag>`, named in
+`CALLBOARD_TMUX_SERVER` (Callboard's adapter takes a server name: that
+variable, else `callboard config set tmux-server <name>`, else the
+user's default server; the watcher and the console read the setting on
+each use, so a change reaches them while they run). tmux runs one
+command at a time per server, so on a shared server every test's `capture-pane` and paste queued behind
+every other test's and behind the developer's own sessions, and a test's
+cleanup ran on the developer's server. `CALLBOARD_TEST_SHARED_TMUX=1` puts
+the tests back on the default server, to compare. Each test's Callboard gets its own `TMPDIR` and fake
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
 runs `test/run.ts`, which first waits until the machine has room for the
@@ -2000,8 +2012,8 @@ seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under
 `CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
-directory, or any tmux session of a home the run made, is left, and
-finally removes the run's directory. The test processes run in a process
+directory, or any tmux session or server of a home the run made, is
+left, and finally removes the run's directory. The test processes run in a process
 group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
 to its pid alone, is passed to that group, the runner waits for it to
 exit (SIGKILL after 15 s), and only then sweeps the directory and frees
@@ -2113,6 +2125,21 @@ so an advance ends it at once. The variable is ignored, with a warning,
 unless `CALLBOARD_HOME` is inside `CALLBOARD_TEST_TMP` or a `cb-run-*`
 directory, so it never moves a real home's clock; a session launched
 without it has it removed from its environment.
+
+A test that waits for a real process (a fake agent in tmux, a watcher, a
+notify command) waits for the event, not a deadline: `waitFor(what,
+pred)` in `test/helpers.ts`, or `e.tickUntil`, which runs a pass between
+checks. The fake agent appends a progress marker to
+`<profile>/events/<role>-<session>.log` for each step (started, each
+prompt with its nonce, each round, commit, and submission, the end of its
+turn, its exit), and a script that must stay busy waits at a gate the
+test opens instead of sleeping. A wait's budget is 120 s by default and
+counts time at the rate a busy machine gives a process: `test/run.ts`
+writes the runnable processes per core to `<run root>/busy` every second,
+and a second at four per core counts as a quarter (up to six times
+stretched). A wait that runs out names what it waited for and prints the
+fake agents' last markers, Callboard's last events, and `status` and
+`attention`.
 
 ## Docs tasks (decided with Yao)
 

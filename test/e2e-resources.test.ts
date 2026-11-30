@@ -3,16 +3,16 @@
 // (test/helpers.ts), never from consuming real memory.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, rows, setup, sleep, type Env } from './helpers.ts';
+import { ROOT, advance, basicInitiative, rows, setup, waitFor, type Env } from './helpers.ts';
 
 interface P { id: string; status: string; state: string }
 const parts = (e: Env, task: string) => rows<P>(e, 'SELECT id, status, state FROM participants WHERE task_id = ? ORDER BY id', task);
 const running = (e: Env, task: string) => parts(e, task).filter((p) => p.status === 'running').length;
 
-test('a launch waits below the memory threshold, starts by itself once memory is available, oldest first, and at once with --force', (t) => {
+test('a launch waits below the memory threshold, starts by itself once memory is available, oldest first, and at once with --force', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('plan', task, '--template', 'fakepair');
@@ -34,7 +34,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
 
   // Memory frees up: each pass starts the oldest waiting launch, one at a time.
   e.memory({ available: 8 });
-  e.tickUntil(() => running(e, task) === 2, 30000);
+  await e.tickUntil('both sessions running', () => running(e, task) === 2);
   const order = rows<{ participant_id: string }>(e, 'SELECT participant_id FROM launches ORDER BY id').map((r) => r.participant_id);
   assert.deepEqual(order, ['demo.1.author', 'demo.1.reviewer'], 'oldest first, author before reviewer');
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits').length, 0);
@@ -63,7 +63,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits').length, 0);
 });
 
-test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'s sessions by task from injected files; [memory] and [cleanup] name ended tasks first', (t) => {
+test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'s sessions by task from injected files; [memory] and [cleanup] name ended tasks first', async (t) => {
   const e = setup(t);
   e.memory({ available: 5.5, total: 32, swapTotal: 4, swapFree: 0.25, pressure: 12.5 });
   const fakeTmpfs = join(e.dir, 'tmp');
@@ -86,7 +86,7 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
   e.cb('plan', 'demo.1', '--template', 'fakesolo');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', 'demo.1');
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'finished'").length > 0 && parts(e, 'demo.1')[0]!.state === 'idle', 30000);
+  await e.tickUntil('the worker finished and idle', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'finished'").length > 0 && parts(e, 'demo.1')[0]!.state === 'idle');
 
   r = e.cb('resources');
   assert.match(r, /^Sessions {3}1 Callboard session running/m);
@@ -126,10 +126,11 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   const foreign = `cb${e.tag.slice(2, 6) === 'ffff' ? 'fffe' : 'ffff'}-demo-9-author-L1`;
   const elsewhere = `cb${e.tag.slice(2, 6) === 'eeee' ? 'eeed' : 'eeee'}-demo-8-author-L1`;
   mkdirSync(join(tmp, 'work'));
-  execFileSync('tmux', ['new-session', '-d', '-s', orphan, '-c', tmp, 'sleep', '300']);
-  execFileSync('tmux', ['new-session', '-d', '-s', foreign, '-c', join(tmp, 'work'), 'sleep', '300']);
-  execFileSync('tmux', ['new-session', '-d', '-s', elsewhere, '-c', e.repo, 'sleep', '300']);
-  t.after(() => [foreign, elsewhere].forEach((s) => spawnSync('tmux', ['kill-session', '-t', `=${s}`])));
+  // On this test's tmux server, which the sweep looks at, as another home's left on a shared server.
+  e.tmux('new-session', '-d', '-s', orphan, '-c', tmp, 'sleep', '300');
+  e.tmux('new-session', '-d', '-s', foreign, '-c', join(tmp, 'work'), 'sleep', '300');
+  e.tmux('new-session', '-d', '-s', elsewhere, '-c', e.repo, 'sleep', '300');
+  t.after(() => [foreign, elsewhere].forEach((s) => spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'kill-session', '-t', `=${s}`])));
   // A large temp directory, and test directories left by an old run.
   mkdirSync(join(tmp, 'big'));
   writeFileSync(join(tmp, 'big', 'blob'), Buffer.alloc(2 * 1024 * 1024, 1));
@@ -167,7 +168,7 @@ test('status and attention say when the watcher has stopped while sessions run; 
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('plan', 'demo.1', '--template', 'fakepair', '--role', 'author');
   e.cb('start', 'demo.1');
-  e.tickUntil(() => running(e, 'demo.1') === 1, 30000);
+  await e.tickUntil('demo.1 running', () => running(e, 'demo.1') === 1);
   assert.doesNotMatch(e.cb('status'), /watcher is not running/);
 
   // No pass for 16 minutes, as on 2026-11-29. Across midnight, the last pass carries its date.
@@ -182,33 +183,28 @@ test('status and attention say when the watcher has stopped while sessions run; 
   const holder = spawn('sleep', ['3']);
   writeFileSync(join(e.home, 'tick.lock'), String(holder.pid));
   const w = spawn(join(ROOT, 'bin', 'callboard'), ['watch', '--interval', '1'], { env: e.env, stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => w.kill());
+  e.stopFirst(() => w.kill('SIGKILL'));
   let out = '';
   w.stdout.on('data', (d) => (out += d));
   w.stderr.on('data', (d) => (out += d));
-  const end = Date.now() + 20000;
-  while (!/watching every 1s/.test(out) && Date.now() < end && w.exitCode === null) await new Promise((r) => setTimeout(r, 200));
+  await waitFor('the watcher to start watching', () => /watching every 1s/.test(out) || w.exitCode !== null, { env: e });
   assert.match(out, new RegExp(`waiting up to 30s for callboard process ${holder.pid}, which holds the tick lock, to exit\\nwatching every 1s`));
   // Its passes clear the warning.
-  const until = Date.now() + 10000;
-  while (/watcher is not running/.test(e.cb('status')) && Date.now() < until) await new Promise((r) => setTimeout(r, 300));
-  assert.doesNotMatch(e.cb('status'), /watcher is not running/);
+  await waitFor("the watcher's passes to clear the warning", () => !/watcher is not running/.test(e.cb('status')), { env: e });
   assert.equal(rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'watch_interval_s'")[0]!.value, '1');
   w.kill();
 });
 
-test('a fake agent whose test directory is gone ends its own tmux session, so a test that dies leaves none running', (t) => {
+test('a fake agent whose test directory is gone ends its own tmux session, so a test that dies leaves none running', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme');
   basicInitiative(e, { profileDir: prof });
   e.cb('plan', 'demo.1', '--template', 'fakepair', '--role', 'author');
   e.cb('start', 'demo.1');
-  e.tickUntil(() => running(e, 'demo.1') === 1, 30000);
+  await e.tickUntil('demo.1 running', () => running(e, 'demo.1') === 1);
   assert.equal(e.sessions().length, 1);
   rmSync(prof, { recursive: true, force: true });
-  const end = Date.now() + 10000;
-  while (e.sessions().length && Date.now() < end) sleep(200);
-  assert.deepEqual(e.sessions(), [], 'the session ended itself, dead pane and all');
+  await waitFor('the fake agent to end its own session, dead pane and all', () => !e.sessions().length, { env: e });
 });
 
 /** The attention items this change adds, parsed out of attention's text. */
@@ -216,7 +212,7 @@ function resourceItemTexts(out: string): string[] {
   return out.split(/\n(?=\d+\. \[)/).filter((i) => /^\d+\. \[(waiting: memory|memory|cleanup|watcher)\]/.test(i));
 }
 
-test("two clients: the gate counts the whole machine and keeps a client's reserve; an agent's or --client view names nothing of the other client", (t) => {
+test("two clients: the gate counts the whole machine and keeps a client's reserve; an agent's or --client view names nothing of the other client", async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
@@ -227,7 +223,7 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   for (const task of ['demo.1', 'demo.2', 'demo.3', 'hush.1', 'hush.2', 'hush.3']) e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('start', 'demo.1');
   e.cb('start', 'hush.1');
-  e.tickUntil(() => running(e, 'demo.1') === 1 && running(e, 'hush.1') === 1, 30000);
+  await e.tickUntil('demo.1 and hush.1 running', () => running(e, 'demo.1') === 1 && running(e, 'hush.1') === 1);
   const secret = /globex|hush|Hush/;
 
   // Machine-wide memory holds both clients' launches.
@@ -301,10 +297,10 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   e.cb('pref', 'set', 'resources.cleanup-size', '1MiB');
   const l = rows<{ temp_dir: string; adapter_ref: string }>(e, "SELECT temp_dir, adapter_ref FROM launches WHERE participant_id = 'hush.1.author'")[0]!;
   writeFileSync(join(l.temp_dir, 'big'), Buffer.alloc(2 * 1024 * 1024, 1));
-  spawnSync('tmux', ['kill-session', '-t', `=${l.adapter_ref}`]);
+  e.tmux('kill-session', '-t', `=${l.adapter_ref}`);
   // The sweep runs at most every 5 minutes.
   advance(e, 301_000);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM cleanup_findings WHERE client = 'globex'").length === 1, 15000);
+  await e.tickUntil("globex's cleanup finding", () => rows(e, "SELECT 1 FROM cleanup_findings WHERE client = 'globex'").length === 1);
   assert.match(e.cb('attention'), /\[cleanup\][^\n]*\n {3}[^\n]*temp files of hush\.1\.author's ended session/);
   assert.match(e.cb('attention', '--client', 'globex'), /temp files of hush\.1\.author's ended session/);
   for (const out of [e.cb('attention', '--client', 'acme'), e.cbRaw(agent, 'attention').out]) {

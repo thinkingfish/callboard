@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { atPrompt, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
@@ -112,18 +112,17 @@ test('--all with --client and --initiative across two clients; attention suggest
   assert.match(e.cb('close', '--all', '--client', 'beta', '--yes'), /nothing to close: no open task in client beta has converged or finished/);
 });
 
-const atPrompt = (s: string) => s.trimEnd().endsWith('\n❯') && !/esc to interrupt/.test(s);
 
-test('close --all lists sessions and worktrees, refuses without --yes when no terminal is attached, and asks on one', (t) => {
+test('close --all lists sessions and worktrees, refuses without --yes when no terminal is attached, and asks on one', async (t) => {
   const e = setup(t);
   // demo.1 has a launched author and an external reviewer that converges it.
   const task = basicInitiative(e, { profileDir: e.profile('acme', { author: [] }) });
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
   e.cb('start', task);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND state = 'idle'").length === 1, 30000);
+  await e.tickUntil('the author idle', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND state = 'idle'").length === 1);
   const { adapter_ref: ref, worktree } = rows<{ adapter_ref: string; worktree: string }>(e, "SELECT adapter_ref, worktree FROM participants WHERE id = 'demo.1.author'")[0]!;
-  waitForScreen(ref, atPrompt);
+  await waitForScreen(e, ref, 'the author at its prompt', atPrompt);
   e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
   addTask(e, 'demo', 'feat/two');
 
@@ -140,8 +139,8 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
   assert.match(e.cbRaw({}, 'close', '--all', '--force').out, /session ends with \/exit; killed with --force if it has not exited within 15s/);
 
   // A session typed into is not ready to exit: the preview says it would be refused, or killed under --force.
-  typeInto(ref, 'are you there?');
-  waitForScreen(ref, (s) => atPrompt(s) && /● ready/.test(s));
+  typeInto(e, ref, 'are you there?');
+  await waitForScreen(e, ref, 'the author to answer the typed prompt', (s) => atPrompt(s) && /● ready/.test(s));
   e.cb('tick');
   const held = e.cbRaw({}, 'close', '--all');
   assert.match(held.out, new RegExp(`demo\\.1\\.author \\([^)]*\\): not ready to exit \\(fake-author was typed into at .*callboard release demo\\.1\\.author\\); the close of demo\\.1 is refused unless it changes`));

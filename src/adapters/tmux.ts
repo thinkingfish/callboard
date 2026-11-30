@@ -5,7 +5,33 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { DeliveryResult, LaunchCommand, RuntimeAdapter, SessionInfo } from './types.ts';
 
-function tmux(args: string[], input?: string): string {
+/** The variable that names the tmux server Callboard uses; it overrides the tmux-server setting. */
+export const TMUX_SERVER_ENV = 'CALLBOARD_TMUX_SERVER';
+/** The setting (callboard config set tmux-server) naming the tmux server; empty for the user's default server. */
+export const TMUX_SERVER_SETTING = 'tmux_server';
+/** A tmux socket name, as tmux -L takes it: no path. */
+export const TMUX_SERVER_NAME = /^[A-Za-z0-9_.-]+$/;
+
+/**
+ * The tmux server Callboard runs sessions on: CALLBOARD_TMUX_SERVER when it
+ * is set, else the tmux-server setting, else the user's default server
+ * (''). Tests set the variable, so each test environment has a server of
+ * its own and nothing it does reaches the developer's sessions.
+ */
+export function tmuxServer(setting: string): string {
+  const env = process.env[TMUX_SERVER_ENV];
+  const name = env !== undefined ? env : setting;
+  if (name && !TMUX_SERVER_NAME.test(name)) throw new Error(`tmux server name "${name}" is not a socket name (letters, digits, '.', '_', '-')`);
+  return name;
+}
+
+/** The arguments that select a tmux server: -L <name>, or none for the default server. */
+export function serverArgs(server: string): string[] {
+  return server ? ['-L', server] : [];
+}
+
+function tmuxOn(server: string, args: string[], input?: string): string {
+  args = [...serverArgs(server), ...args];
   try {
     return execFileSync('tmux', args, {
       encoding: 'utf8',
@@ -14,7 +40,7 @@ function tmux(args: string[], input?: string): string {
     });
   } catch (e) {
     const err = e as { stderr?: string };
-    throw new Error(`tmux ${args[0]}: ${(err.stderr ?? '').trim() || (e as Error).message.split('\n')[0]}`);
+    throw new Error(`tmux ${args[serverArgs(server).length]}: ${(err.stderr ?? '').trim() || (e as Error).message.split('\n')[0]}`);
   }
 }
 
@@ -66,8 +92,39 @@ export function composerDraft(raw: string): string | null {
 /** The width Callboard starts a session's tmux window at; attaching a terminal may change it. */
 export const SESSION_COLS = 200;
 
+/**
+ * The adapter for the tmux server in force at each call, given a function
+ * that reads the setting now. The watcher and the console run for hours,
+ * and `config set tmux-server` may change the setting while no session
+ * runs; a process that kept the adapter it started with would look for new
+ * sessions on the old server. The adapter is rebuilt only when the server
+ * changes.
+ */
+export function adapterNow(setting: () => string): () => TmuxAdapter {
+  let current: TmuxAdapter | null = null;
+  return () => {
+    const server = tmuxServer(setting());
+    if (current?.server !== server) current = new TmuxAdapter(server);
+    return current;
+  };
+}
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
+  /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
+  readonly server: string;
+
+  constructor(server = '') {
+    this.server = server;
+  }
+
+  private tmux(args: string[], input?: string): string {
+    return tmuxOn(this.server, args, input);
+  }
+
+  private spawn(args: string[]): ReturnType<typeof spawnSync> {
+    return spawnSync('tmux', [...serverArgs(this.server), ...args], { encoding: 'utf8' });
+  }
 
   launch(ref: string, launchId: number, cmd: LaunchCommand): string {
     const argv = [
@@ -80,7 +137,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     // harness leaves its exit status and output, stamp the launch ID, then
     // start the harness.
     // If anything after creation fails, remove the half-made session.
-    const cleanup = () => spawnSync('tmux', ['kill-session', '-t', `=${ref}`]);
+    const cleanup = () => this.spawn(['kill-session', '-t', `=${ref}`]);
     try {
       this.create(ref, launchId, cmd, argv);
     } catch (e) {
@@ -93,19 +150,19 @@ export class TmuxAdapter implements RuntimeAdapter {
   }
 
   private create(ref: string, launchId: number, cmd: LaunchCommand, argv: string[]): void {
-    tmux([
+    this.tmux([
       'new-session', '-d', '-s', ref, '-x', String(SESSION_COLS), '-y', '50', '-c', cmd.cwd, 'sleep', '86400',
       // The session was just created under this exact name, so a bare target is safe here.
       ';', 'set-option', '-t', ref, 'remain-on-exit', 'on',
       ';', 'set-option', '-t', ref, '@callboard_launch', String(launchId),
     ]);
-    tmux(['respawn-pane', '-k', '-t', `=${ref}:`, '-c', cmd.cwd, '--', ...argv]);
+    this.tmux(['respawn-pane', '-k', '-t', `=${ref}:`, '-c', cmd.cwd, '--', ...argv]);
   }
 
   inspect(ref: string): SessionInfo | null {
     let line: string;
     try {
-      line = tmux([
+      line = this.tmux([
         'display-message', '-p', '-t', `=${ref}:`,
         '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}',
       ]).trim();
@@ -117,7 +174,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     try {
       // -e keeps colours, which tell a dim placeholder from typed text.
       // A dead pane's last output may already be in history; include it.
-      raw = tmux(['capture-pane', '-p', '-e', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`]);
+      raw = this.tmux(['capture-pane', '-p', '-e', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`]);
     } catch {
       raw = '';
     }
@@ -159,14 +216,14 @@ export class TmuxAdapter implements RuntimeAdapter {
   deliver(ref: string, text: string): DeliveryResult {
     const buf = `callboard-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
-      tmux(['load-buffer', '-b', buf, '-'], text);
+      this.tmux(['load-buffer', '-b', buf, '-'], text);
       // -p: bracketed paste, so newlines do not submit early.
-      tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
+      this.tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
       sleepMs(400);
-      tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
+      this.tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
       return { accepted: true, detail: 'pasted and submitted' };
     } catch (e) {
-      spawnSync('tmux', ['delete-buffer', '-b', buf]);
+      this.spawn(['delete-buffer', '-b', buf]);
       return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
     }
   }
@@ -174,7 +231,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   /** Types keys as keystrokes: no bracketed paste and no Enter, as a person picks a menu option. */
   press(ref: string, keys: string): DeliveryResult {
     try {
-      tmux(['send-keys', '-t', `=${ref}:`, '-l', keys]);
+      this.tmux(['send-keys', '-t', `=${ref}:`, '-l', keys]);
       return { accepted: true, detail: 'typed' };
     } catch (e) {
       return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
@@ -182,11 +239,11 @@ export class TmuxAdapter implements RuntimeAdapter {
   }
 
   attachCommand(ref: string): string {
-    return `tmux attach -t '=${ref}'`;
+    return `tmux ${this.server ? `-L ${this.server} ` : ''}attach -t '=${ref}'`;
   }
 
   kill(ref: string): void {
-    spawnSync('tmux', ['kill-session', '-t', `=${ref}`]);
+    this.spawn(['kill-session', '-t', `=${ref}`]);
   }
 
   /**
@@ -195,8 +252,8 @@ export class TmuxAdapter implements RuntimeAdapter {
    */
   sessions(): Map<string, { pid: number | null; path: string }> {
     const out = new Map<string, { pid: number | null; path: string }>();
-    const r = spawnSync('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}\t#{session_path}'], { encoding: 'utf8' });
-    for (const line of (r.stdout ?? '').split('\n')) {
+    const r = this.spawn(['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}\t#{session_path}']);
+    for (const line of String(r.stdout ?? '').split('\n')) {
       const [name, pid, path] = line.split('\t');
       if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });
     }

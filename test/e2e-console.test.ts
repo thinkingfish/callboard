@@ -10,7 +10,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, ROOT, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, agentDid, basicInitiative, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -26,24 +26,22 @@ function childEnv(e: Env): NodeJS.ProcessEnv {
 }
 
 /** Runs `callboard <args>` and waits for the console URL it prints. */
-function startConsole(e: Env, ...args: string[]): Promise<Console> {
+async function startConsole(e: Env, ...args: string[]): Promise<Console> {
   const proc = spawn(join(ROOT, 'bin', 'callboard'), args, { env: childEnv(e), stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(proc);
+  // Before the test's home goes, or a watcher's next pass recreates it.
+  e.stopFirst(() => proc.kill('SIGKILL'));
   let out = '';
-  return new Promise((ok, fail) => {
-    const timer = setTimeout(() => fail(new Error(`no console URL within 15s:\n${out}`)), 15_000);
-    const look = (d: Buffer) => {
-      out += d.toString();
-      const m = /http:\/\/127\.0\.0\.1:(\d+)\/\?token=([\w-]+)/.exec(out);
-      if (m) {
-        clearTimeout(timer);
-        ok({ port: Number(m[1]), token: m[2]!, proc });
-      }
-    };
-    proc.stdout!.on('data', look);
-    proc.stderr!.on('data', look);
-    proc.on('exit', (code) => fail(new Error(`console exited ${code}:\n${out}`)));
-  });
+  let exited: number | null | undefined;
+  const look = (d: Buffer) => (out += d.toString());
+  proc.stdout!.on('data', look);
+  proc.stderr!.on('data', look);
+  proc.on('exit', (code) => (exited = code));
+  const m = await waitFor('the console URL', () => {
+    if (exited !== undefined) throw new Error(`console exited ${exited}:\n${out}`);
+    return /http:\/\/127\.0\.0\.1:(\d+)\/\?token=([\w-]+)/.exec(out);
+  }, { env: e });
+  return { port: Number(m[1]), token: m[2]!, proc };
 }
 
 interface Res {
@@ -71,9 +69,8 @@ const action = (c: Console, cmd: string, args: string[]) =>
   http(c, 'POST', '/api/action', { body: { cmd, args }, headers: { Origin: `http://127.0.0.1:${c.port}` } }).then((r) => ({ status: r.status, ...(JSON.parse(r.body) as { ok: boolean; output?: string; error?: string }) }));
 
 /** A Server-Sent Events subscription: every board pushed, and a wait for one that matches. */
-function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => boolean, what: string, ms?: number) => Promise<Board>; close: () => void } {
+function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => boolean, what: string) => Promise<Board>; close: () => void } {
   const boards: Board[] = [];
-  const waiters: { pred: (b: Board) => boolean; ok: (b: Board) => void }[] = [];
   let buf = '';
   const req = request({ host: '127.0.0.1', port: c.port, path: `/events?token=${c.token}` }, (res) => {
     assert.equal(res.statusCode, 200);
@@ -90,20 +87,18 @@ function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => b
         if (name !== 'board' || !data) continue;
         const b = JSON.parse(data) as Board;
         boards.push(b);
-        for (const w of [...waiters]) if (w.pred(b)) { waiters.splice(waiters.indexOf(w), 1); w.ok(b); }
       }
     });
   });
   req.end();
   return {
     boards,
-    until: (pred, what, ms = 30_000) => {
-      const hit = boards.find(pred);
-      if (hit) return Promise.resolve(hit);
-      return new Promise((ok, fail) => {
-        const timer = setTimeout(() => fail(new Error(`no board with ${what} within ${ms}ms; last: ${JSON.stringify(boards.at(-1))?.slice(0, 2000)}`)), ms);
-        waiters.push({ pred, ok: (b) => { clearTimeout(timer); ok(b); } });
-      });
+    until: async (pred, what) => {
+      try {
+        return await waitFor(`a board with ${what}`, () => boards.find(pred));
+      } catch (err) {
+        throw new Error(`${(err as Error).message}; last board: ${JSON.stringify(boards.at(-1))?.slice(0, 2000)}`);
+      }
     },
     close: () => req.destroy(),
   };
@@ -117,16 +112,6 @@ interface Board {
 }
 
 const tick = (e: Env) => e.cb('tick');
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function tickUntil(e: Env, pred: () => boolean, ms = 30_000): Promise<void> {
-  const end = Date.now() + ms;
-  for (;;) {
-    tick(e);
-    if (pred()) return;
-    if (Date.now() > end) throw new Error(`condition not met within ${ms}ms\n${e.cb('status')}`);
-    await sleep(400);
-  }
-}
 
 test('every request needs the token and this host; a state change from a foreign origin is refused', async (t) => {
   const e = setup(t);
@@ -336,7 +321,7 @@ test('live: a question arrives after a tick, is answered from the console, and t
   assert.equal(first.counts.decisions, 0);
 
   // The author asks; the board shows the decision only once a tick has ingested it.
-  await tickUntil(e, () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
+  await e.tickUntil('the open question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
   const asked = await sse.until((b) => b.attention.some((i) => i.kind === 'decision'), 'the decision item');
   const item = asked.attention.find((i) => i.kind === 'decision')!;
   assert.equal(item.task, task);
@@ -352,7 +337,7 @@ test('live: a question arrives after a tick, is answered from the console, and t
 
   // The reviewer has nothing to do yet: it sits idle at its prompt.
   const reviewer = `${task}.reviewer`;
-  await tickUntil(e, () => rows(e, "SELECT 1 FROM participants WHERE id = ? AND status = 'running' AND state = 'idle'", reviewer).length > 0);
+  await e.tickUntil('the reviewer running and idle', () => rows(e, "SELECT 1 FROM participants WHERE id = ? AND status = 'running' AND state = 'idle'", reviewer).length > 0);
   const ref = rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM participants WHERE id = ?', reviewer)[0]!.adapter_ref;
   const ready = await sse.until((b) => !!b.tasks[0]?.sessions.find((s) => s.id === reviewer)?.canType, 'the reviewer open to typing');
   assert.equal(ready.tasks[0]!.sessions.find((s) => s.id === reviewer)!.typed, null);
@@ -365,13 +350,13 @@ test('live: a question arrives after a tick, is answered from the console, and t
   // Typing: the text goes in by bracketed paste, as if typed in tmux.
   const typed = await http(c, 'POST', '/api/type', { body: { participant: reviewer, text: 'What did the author change?' }, headers: { Origin: `http://127.0.0.1:${c.port}` } });
   assert.equal(typed.status, 200, typed.body);
-  waitForScreen(ref, (s) => /❯ What did the author change\?\n● ready/.test(s));
+  await waitForScreen(e, ref, 'the reviewer to answer the typed prompt', (s) => /❯ What did the author change\?\n● ready/.test(s));
   const mirror = JSON.parse((await http(c, 'GET', `/api/screen?participant=${reviewer}`)).body) as { ok: boolean; text: string };
   assert.equal(mirror.ok, true);
   assert.match(mirror.text, /What did the author change\?/);
 
   // The harness's prompt hook reported a prompt with no nonce: the next pass holds the session.
-  await tickUntil(e, () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', reviewer).length > 0);
+  await e.tickUntil('the typed prompt recorded', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', reviewer).length > 0);
   const prompts = rows<{ payload: string }>(e, "SELECT payload FROM hook_events WHERE participant_id = ? AND event = 'UserPromptSubmit' ORDER BY at, spool_name", reviewer)
     .map((r) => (JSON.parse(r.payload) as { nonces: string[] }).nonces);
   assert.equal(prompts.length, 2);
@@ -409,7 +394,7 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
   const sse = subscribe(c);
 
   // The author asks; the board carries the body Callboard copied, which the page renders.
-  await tickUntil(e, () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
+  await e.tickUntil('the open question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
   writeFileSync(file, 'the author edited the file after asking\n');
   const asked = await sse.until((b) => b.attention.some((i) => i.question?.kind === 'pr-body'), 'the PR-body question');
   const q = asked.attention.find((i) => i.question?.kind === 'pr-body')!.question!;
@@ -430,11 +415,38 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
 
   // The author receives "open it" and the path of your version, in its session, which the console mirrors.
   const ref = rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM participants WHERE id = ?', `${task}.author`)[0]!.adapter_ref;
-  await tickUntil(e, () => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer' AND status = 'sent'").some((h) => h.prompt.includes(`Answer: open it. Use the body at ${v2.path} exactly`)));
-  waitForScreen(ref, (s) => s.includes(`● Answer: open it. Use the body at ${v2.path} exactly`));
+  await e.tickUntil('the answer sent with the approved body', () => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer' AND status = 'sent'").some((h) => h.prompt.includes(`Answer: open it. Use the body at ${v2.path} exactly`)));
+  await waitForScreen(e, ref, 'the answer on the author\'s screen', (s) => s.includes(`● Answer: open it. Use the body at ${v2.path} exactly`));
   const mirror = JSON.parse((await http(c, 'GET', `/api/screen?participant=${task}.author`)).body) as { ok: boolean; text: string };
   assert.match(mirror.text, /v2-developer\.md exactly/);
   sse.close();
+});
+
+// Needs a server of the test's own to move to; on the shared default server there is none.
+const shared = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' && 'runs only on a tmux server of its own';
+
+test('a watcher and console started before the tmux-server setting changes follow it to the new server', { skip: shared }, async (t) => {
+  const e = setup(t);
+  // Without the variable, Callboard here takes its server from the setting
+  // alone, as it does outside tests. The setting names the test's own server
+  // only after the watcher has started.
+  delete e.env['CALLBOARD_TMUX_SERVER'];
+  const old = `${e.server}-old`;
+  e.stopFirst(() => killServer(old));
+  const prof = e.profile('acme');
+  basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'tmux-server', old);
+  const c = await startConsole(e, 'watch', '--interval', '1', '--console');
+  assert.match(e.cb('config', 'set', 'tmux-server', e.server), new RegExp(`tmux -L ${e.server}`));
+  e.cb('plan', 'demo.1', '--template', 'fakepair', '--role', 'author');
+  e.cb('start', 'demo.1');
+  assert.equal(e.sessions().length, 1, 'the session starts on the new server');
+  // The watcher's passes confirm it there, which they could not on the old server.
+  await waitFor('the watcher confirming the author running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND status = 'running'").length === 1, { env: e });
+  await waitFor('the author started', () => agentDid(prof, 'started'), { env: e });
+  const screen = await http(c, 'GET', '/api/screen?participant=demo.1.author');
+  assert.equal(screen.status, 200, screen.body);
+  assert.match((JSON.parse(screen.body) as { text: string }).text, /fake-agent/);
 });
 
 test('watch --console serves the console from the watcher, which holds the tick lock', async (t) => {
@@ -446,9 +458,7 @@ test('watch --console serves the console from the watcher, which holds the tick 
   // The watcher's passes go on while it serves: a signal is taken in. (A
   // queued task records no prediction, so that is no evidence.)
   e.cb('ask', '--task', 'demo.1', 'Is the watcher ticking?');
-  const end = Date.now() + 15_000;
-  while (!rows(e, 'SELECT 1 FROM questions').length && Date.now() < end) await sleep(200);
-  assert.ok(rows(e, 'SELECT 1 FROM questions').length > 0, 'the watcher ticked');
+  await waitFor('the watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
   assert.equal(readFileSync(join(e.home, 'tick.lock'), 'utf8'), String(c.proc.pid), 'the watcher holds the lock; its console takes none of its own');
   c.proc.kill();
 });

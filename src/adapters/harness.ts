@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
+import { TMUX_SERVER_ENV } from './tmux.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
 export const HARNESSES: HarnessName[] = ['claude', 'codex', 'fake'];
@@ -98,7 +99,12 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   // session never inherits one from the tmux server's environment.
   const clock = testClock();
   if (clock) env[TEST_CLOCK] = clock;
-  const unset = clock ? SCRUB : [...SCRUB, TEST_CLOCK];
+  // The tmux server named in Callboard's environment reaches the session's
+  // own callboard commands (a test's server); otherwise they read the
+  // setting from the home, so a stray variable is scrubbed too.
+  const server = process.env[TMUX_SERVER_ENV];
+  if (server !== undefined) env[TMUX_SERVER_ENV] = server;
+  const unset = [...SCRUB, ...(clock ? [] : [TEST_CLOCK]), ...(server !== undefined ? [] : [TMUX_SERVER_ENV])];
   const hook = (h: string) => [spec.callboardBin, 'hook', h, '--launch', String(spec.launchId)];
   const spool = join(spec.callboardHome, 'spool');
   const briefing = `${launchNonce(spec.launchId)}\n${spec.briefing}`;

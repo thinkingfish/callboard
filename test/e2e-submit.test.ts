@@ -12,7 +12,7 @@ interface S { revision: string; commit_sha: string; warning: string | null }
 const subs = (e: Env) => rows<S>(e, 'SELECT revision, commit_sha, warning FROM submissions ORDER BY id').map((r) => ({ ...r }));
 const rejected = (e: Env) => rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
 
-test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', (t) => {
+test('HEAD submitted from the author worktree is that worktree\'s commit; its base is refused', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     author: [{
@@ -29,7 +29,7 @@ test('HEAD submitted from the author worktree is that worktree\'s commit; its ba
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
-  e.tickUntil(() => subs(e).length > 0 && rejected(e).length > 0, 60000);
+  await e.tickUntil('a submission and a rejected signal', () => subs(e).length > 0 && rejected(e).length > 0);
 
   const base = e.git('rev-parse', 'main');
   const tip = e.git('rev-parse', 'feat/demo');

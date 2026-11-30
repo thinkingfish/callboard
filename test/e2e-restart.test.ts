@@ -19,13 +19,13 @@ function transcriptCount(profile: string, needle: string): number {
   return n;
 }
 
-test('interrupted after a prompt is sent: restart finds the evidence and never resends', (t) => {
+test('interrupted after a prompt is sent: restart finds the evidence and never resends', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
+  await e.tickUntil('the submission, with both sessions running', () => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
   e.cb('delivery', 'on', 'demo');
   // Tick until the crash fires right after the adapter accepts the first prompt.
   let crashed = false;
@@ -39,21 +39,22 @@ test('interrupted after a prompt is sent: restart finds the evidence and never r
   const h = rows<H>(e, 'SELECT * FROM handoffs')[0]!;
   assert.equal(h.status, 'sent');
   assert.match(e.cb('log', task), /H1 delivery confirmed after interruption \((received|read|acted on)/);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0, 60000);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   assert.equal(transcriptCount(prof, '[callboard handoff H1]'), 1, 'prompt delivered exactly once');
   // One history entry for the handoff's delivery.
   assert.equal(rows(e, "SELECT 1 FROM events WHERE detail LIKE 'H1 %' AND kind IN ('handoff-sent', 'handoff-reconciled')").length, 1);
 });
 
-test('no evidence after an interrupted send: shown as uncertain, not resent', (t) => {
+test('no evidence after an interrupted send: shown as uncertain, not resent', async (t) => {
   const e = setup(t);
-  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: [{ match: 'Review request', do: [{ sleep: 60000 }] }] });
+  // The reviewer stays busy with the review: the test never opens its gate.
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: [{ match: 'Review request', do: [{ gate: 'never' }] }] });
   // The reviewer stand-in reports nothing and keeps no transcript of prompts.
   writeFileSync(join(prof, 'reviewer.drop'), 'UserPromptSubmit,transcript');
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
+  await e.tickUntil('the submission, with both sessions running', () => rows(e, 'SELECT 1 FROM submissions').length > 0 && rows(e, "SELECT 1 FROM participants WHERE status = 'running'").length === 2);
   e.cb('delivery', 'on', 'demo');
   let crashed = false;
   for (let i = 0; i < 20 && !crashed; i++) crashed = e.cbRaw({ CALLBOARD_CRASH_AT: 'after-send' }, 'tick').status === 70;
@@ -71,14 +72,14 @@ test('no evidence after an interrupted send: shown as uncertain, not resent', (t
   assert.doesNotMatch(e.cb('attention'), /handoff-uncertain/);
 });
 
-test('signature mismatch and missing verdict are held for the developer', (t) => {
+test('signature mismatch and missing verdict are held for the developer', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [{ commit: { file: 'd.md', text: '1\n', message: 'd' } }, { submit: { inputs: [] } }] }], reviewer: [] });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
-  e.tickUntil(() => rows(e, "SELECT 1 FROM handoffs WHERE status = 'sent'").length > 0);
+  await e.tickUntil('a handoff sent', () => rows(e, "SELECT 1 FROM handoffs WHERE status = 'sent'").length > 0);
   // A round signed under the wrong name.
   e.git('review-note', '--as', 'fake-author', '--role', 'reviewer', '--branch', 'feat/demo', '--verdict', 'findings', '-m', 'impostor');
   e.cb('tick');
