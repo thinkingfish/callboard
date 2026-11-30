@@ -89,6 +89,17 @@ function machine(t: TestContext, dir: string) {
   return { set, env: { CALLBOARD_STAT: f.stat, CALLBOARD_DISKSTATS: f.diskstats, CALLBOARD_PRESSURE: f.pressure, CALLBOARD_MEMINFO: f.meminfo } };
 }
 
+/**
+ * The suite's environment without the runner's settings, which a developer
+ * may set for the run that runs this suite (CALLBOARD_TEST_SLOTS=2, say);
+ * a runner under test uses only the settings its test passes.
+ */
+function inherited(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO']) delete env[k];
+  return env;
+}
+
 interface Runner {
   child: ChildProcess;
   exited: Promise<number | null>;
@@ -107,7 +118,7 @@ function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEn
   const probe = join(dir, `probe-${name}`);
   mkdirSync(probe);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', fixture)], {
-    env: { ...process.env, CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', RUNNER_PROBE: probe, ...env },
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', RUNNER_PROBE: probe, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let err = '';
