@@ -178,7 +178,11 @@ developer set).
 
 ## Outcome
 
-Open: implemented on branch `pane-geometry` (`38d0328`), awaiting review. `npm run check` on `38d0328`: 117 unit and 75 end-to-end tests, all pass (measured 2026-11-29).
+Open: implemented on branch `pane-geometry`, rebased onto `main` at `ca98dc6` (#18), with the
+zoom-out fix in `bde08b3`; awaiting review. `npm run check` on `bde08b3`: 132 unit and 77
+end-to-end tests, all pass (measured 2026-11-29). One earlier full run on the same tree had
+one failure, `database is locked` in `e2e-converged.test.ts`'s notify test, which this change
+does not touch; that file passed twice alone and the next full run passed.
 
 ## Derived Documents
 
