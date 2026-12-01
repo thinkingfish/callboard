@@ -154,7 +154,7 @@ export function describeTemplate(t: Template): string {
     const name = roleLabel(t, r) === r ? r : `${roleLabel(t, r)} (${r})`;
     return `${name} ${s.harness}${extra.length ? ` (${extra.join(', ')})` : ''}`;
   }).join(', ');
-  const more = [t.docs && 'docs task: readers named, text-only check', t.charter && 'charter', t.skills && Object.keys(t.skills).length && 'skills'].filter(Boolean);
+  const more = [t.docs && 'docs task: readers named, behavior-change check', t.charter && 'charter', t.skills && Object.keys(t.skills).length && 'skills'].filter(Boolean);
   return more.length ? `${roles}; ${more.join(', ')}` : roles;
 }
 

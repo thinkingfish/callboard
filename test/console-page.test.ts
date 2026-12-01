@@ -66,7 +66,9 @@ class El extends Node {
     return out;
   }
   closest(): null { return null; }
-  focus(): void {}
+  /** The element focused last, as document.activeElement. */
+  static focused: El | null = null;
+  focus(): void { El.focused = this; }
   blur(): void {}
   setSelectionRange(): void {}
   // A stand-in for layout: a pane body's text wraps to more lines the more
@@ -585,8 +587,8 @@ const CHANGE = {
   ],
 };
 const answering = (change: unknown) => (url: string) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/diff') ? change : { ok: false }) });
-const views = (p: Page) => {
-  const ed = dialog(p).all().find((e) => e.className === 'editor')!;
+const views = (p: Page, label?: string) => {
+  const ed = dialog(p).all().find((e) => e.className === 'editor' && (!label || e.children[0]!.children[0]!.text === label))!;
   const pressed = ed.all().filter((e) => e.tagName === 'BUTTON' && e.attrs['aria-pressed'] === 'true').map((e) => e.text);
   const shown = ed.children.slice(1).filter((e) => !e.hidden).map((e) => e.tagName === 'TEXTAREA' ? 'edit' : e.className);
   return { pressed, shown };
@@ -599,7 +601,12 @@ test('in the approval dialog p, d, and e each show one view, i goes back, and th
   const [body] = areas(p);
   const at: number[][] = [];
   Object.assign(body!, { setSelectionRange: (a: number, b: number) => at.push([a, b]) });
+  // The body opens rendered, with the focus on it, so the dialog's keys work at once; i edits it.
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.equal(El.focused, dialog(p).all().find((e) => e.className === 'preview'));
+  keydown(p, 'i', El.focused);
   assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(El.focused, body);
   // No edits yet: e shows nothing, and its button is hidden.
   keydown(p, 'e', dialog(p).children[0]!);
   assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
@@ -646,7 +653,28 @@ test('in the approval dialog p, d, and e each show one view, i goes back, and th
   assert.equal(body!.value, DOC);
   assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
   assert.deepEqual(preview.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['What', 'Why'], 'the preview follows the undo');
-  assert.match(dialog(p).text, /p shows it rendered[\s\S]*d shows the code change it describes[\s\S]*e shows your edits/);
+  assert.match(dialog(p).text, /The body opens rendered, as GitHub shows it\. In the dialog: i edits it, p shows it rendered again[\s\S]*d shows the code change it describes[\s\S]*e shows your edits/);
+});
+
+/** The editor's note that its text is a draft kept from before, or null when it shows none. */
+const keptNote = (p: Page) => dialog(p).all().find((e) => e.tagName === 'SPAN' && e.text === 'unsaved edits, kept from when you last had this open' && !e.hidden) ?? null;
+const rendered = (p: Page, tag: string) => dialog(p).all().find((e) => e.className === 'preview')!.all().filter((e) => e.tagName === tag).map((e) => e.text);
+
+test('a body you edited and left unsent opens rendered again, edits included, with a note that they are unsaved', () => {
+  const p = withQuestions({ storage: memoryStore() });
+  p.run("key('a');");
+  assert.equal(keptNote(p), null, 'the stored body: nothing unsaved');
+  keydown(p, 'i', El.focused);
+  type(areas(p)[0]!, `${DOC}\n## Testing\n\nUnsaved line.\n`);
+  button(p, 'Cancel')!.fire('click');
+  p.run("key('a');");
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(rendered(p, 'H2'), ['What', 'Why', 'Testing'], 'your edits are rendered');
+  assert.ok(keptNote(p), 'the note says they are unsaved');
+  // Undone, nothing is unsaved any more.
+  button(p, 'undo my edits')!.fire('click');
+  assert.equal(keptNote(p), null);
+  assert.deepEqual(rendered(p, 'H2'), ['What', 'Why']);
 });
 
 test("the diff view names the commit and its base, lists the files with counts, and collapses lockfiles; a missing commit is said instead", async () => {
@@ -676,17 +704,46 @@ test("the diff view names the commit and its base, lists the files with counts, 
   assert.equal(said.all().filter((e) => e.tagName === 'DETAILS').length, 0);
 });
 
-test("a queued task's brief dialog shows your edits with e, as the approval dialog does", () => {
+test("a queued task's brief dialog opens the brief rendered, edits with i, and shows your edits with e, as the approval dialog does", () => {
   const p = loadPage();
-  p.run(`B = ${JSON.stringify({ ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: 'Write it.\n' }, BOARD.tasks[1]] })}; openBrief('demo.1');`);
+  p.run(`B = ${JSON.stringify({ ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: '# Brief\n\nWrite it.\n' }, BOARD.tasks[1]] })}; openBrief('demo.1');`);
   const [area] = areas(p);
-  type(area!, 'Write it well.\n');
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(rendered(p, 'H1'), ['Brief']);
+  assert.match(dialog(p).text, /The brief opens rendered\. In the dialog: i edits it, p shows it rendered again/);
+  keydown(p, 'i', El.focused);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  type(area!, '# Brief\n\nWrite it well.\n');
   keydown(p, 'Escape', area!);
   keydown(p, 'e', dialog(p).children[0]!);
   assert.deepEqual(views(p), { pressed: ['edits'], shown: ['diff'] });
   keydown(p, 'i', dialog(p).children[0]!);
   assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
-  assert.equal(area!.value, 'Write it well.\n');
+  assert.equal(area!.value, '# Brief\n\nWrite it well.\n');
+  // p from the text box's dialog: rendered as edited.
+  keydown(p, 'p', dialog(p).children[0]!);
+  assert.deepEqual(rendered(p, 'P'), ['Write it well.']);
+
+  // Closed unsaved, it opens again rendered, with your edits and the note; saved, the note goes.
+  button(p, 'Cancel')!.fire('click');
+  p.run("openBrief('demo.1');");
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(rendered(p, 'P'), ['Write it well.']);
+  assert.ok(keptNote(p));
+  button(p, 'undo my edits')!.fire('click');
+  assert.equal(keptNote(p), null);
+
+  // Emptied and closed unsaved: it opens rendered too, saying it is empty, with the note; i, where the focus is, edits it.
+  keydown(p, 'i', El.focused);
+  type(areas(p)[0]!, '  \n');
+  button(p, 'Cancel')!.fire('click');
+  p.run("openBrief('demo.1');");
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.equal(dialog(p).all().find((e) => e.className === 'preview')!.text, 'Empty: i or the edit button writes it.');
+  assert.ok(keptNote(p));
+  keydown(p, 'i', El.focused);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(areas(p)[0]!.value, '  \n');
 });
 
 test("after you answer, the pane becomes the asker's session; held, it stays until you leave attention or the task moves on", async () => {
@@ -1117,7 +1174,7 @@ test(':1 to :6 open the numbered views, Tab cycles through all six, and bare dig
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':7');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 ideas, 6 agents/);
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: :1 workstreams, :2 attention, :3 delegated, :4 repositories, :5 ideas, :6 agents/);
   // The shadow view is gone, and so is its command.
   p.run("runCommand(':shadow');");
   assert.equal(p.run('S.msg'), 'E492: Not a console command: shadow');
@@ -1125,8 +1182,14 @@ test(':1 to :6 open the numbered views, Tab cycles through all six, and bare dig
   const seen = [];
   for (let i = 0; i < 6; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
   assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'agents', 'streams']);
-  // The tabs are in the same order, and the help names each view by its number.
-  assert.deepEqual(p.byId('tabs').children.slice(0, 6).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 ideas', '6 agents']);
+  // The tabs are in the same order, each led by the command that opens it, set as a key; the help names each view the same way.
+  const tabs = p.byId('tabs').children.slice(0, 6);
+  assert.deepEqual(tabs.map((t) => t.text), [':1 workstreams', ':2 attention (3)', ':3 delegated', ':4 repositories', ':5 ideas', ':6 agents']);
+  assert.deepEqual(tabs.map((t) => [t.children[0]!.className, t.children[0]!.text]), [1, 2, 3, 4, 5, 6].map((n) => ['key', `:${n}`]));
+  // A click on a tab still opens its view.
+  tabs[3]!.fire('click');
+  assert.equal(p.run('S.mode'), 'repos');
+  p.run("runCommand(':1'); render();");
   assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → agents');
   assert.equal(p.byId('help-jump').textContent, ':1 to :6');
   // A bare digit focuses a pane, as before.
@@ -1272,9 +1335,9 @@ test('the delegated view lists each held item grouped by delegate, and its tab c
   assert.match(text, /drafting the PR body/);
   assert.match(text, /codex-lead has posted no status yet/);
   assert.match(text, /in 3 min, unless codex-lead posts a status \(soon\)/);
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '3 delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':3', text: 'delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
   p.run('B.counts.nearStale = 0;');
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { text: '3 delegated (3)', title: '' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':3', text: 'delegated (3)', title: '' });
 });
 
 test('a on a delegated item shows its notes and the command it would run; :take takes it back', () => {
@@ -1402,6 +1465,8 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   p.run("render(); S.focus = 0; key('n');");
   await settle(); await settle();
   assert.equal(p.run('DLG.kind'), 'new');
+  // No brief yet: nothing to render, so the brief is the text box to write it in.
+  assert.equal(p.run('DLG.fields.brief.view()'), 'edit');
   assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the one initiative that uses the repository is chosen');
   assert.match(p.byId('dialog').text, /Its sessions run as client acme, under: claude \/p\/claude, codex \/p\/codex/);
   assert.equal(p.run('DLG.fields.base.value'), 'main');
@@ -1629,7 +1694,7 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(panes[2]!.text, /measured by Callboard, not the provider's quota/);
   assert.match(panes[2]!.text, /Callboard: 74k tokens · demo\.1 74k/);
   assert.match(panes[3]!.text, /weekly32% used · resets in 3d/);
-  assert.equal(p.byId('tabs').children[5]!.textContent, '6 agents (2)');
+  assert.equal(p.byId('tabs').children[5]!.text, ':6 agents (2)');
 
   p.run("runCommand(':agents all'); render();");
   assert.match(p.panes()[0]!.text, /demo\.2 author/);
@@ -1840,7 +1905,7 @@ test('the ideas view: a table of the proposed and open ideas, proposed first and
   assert.match(text, /consolesoonI4Shows ideas in the consolein progress2 tasks: 1 merged, 1 runningwaits on demo\.22026-11-20—/);
   assert.match(text, /soonI3Keeps ideas in Callboardopenneeds you2026-11-10/);
   assert.match(text, /2 done or dropped ideas not shown: A shows them\./);
-  assert.equal(p.byId('tabs').children[4]!.textContent, '5 ideas (1 proposed)');
+  assert.equal(p.byId('tabs').children[4]!.text, ':5 ideas (1 proposed)');
   p.run("key('A');");
   assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3', 'I2', 'I1']);
   p.run("key('A');");
@@ -1925,6 +1990,19 @@ test('the ideas view\'s keys run callboard idea: accept, drop with a reason, don
   await settle(); await settle();
   p.run("key('e');");
   assert.equal(p.run('DLG.kind'), 'idea-edit');
+  // The brief opens rendered, with the focus on it, so i, pressed where the focus is, edits it; p renders it again, and t goes to the title.
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(rendered(p, 'H1'), ['Ideas tab']);
+  assert.match(dialog(p).text, /A written brief opens rendered, with the focus on it: i edits it, p shows it rendered again/);
+  assert.equal(El.focused, dialog(p).all().find((e) => e.className === 'preview'));
+  keydown(p, 'i', El.focused);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(El.focused, areas(p)[0]);
+  keydown(p, 'Escape', El.focused);
+  keydown(p, 'p', dialog(p).children[0]!);
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  keydown(p, 't', dialog(p).children[0]!);
+  assert.equal(El.focused, p.run('DLG.fields.title'));
   await p.run('DLG.save()');
   assert.equal(p.run('DLG.err.textContent'), 'Nothing changed.');
   p.run("DLG.fields.title.value = 'Shows your ideas in the console'; DLG.fields.kind.value = 'decision'; DLG.fields.what.value = 'which order'; DLG.fields.brief.set('# Ideas tab\\n\\nWith filters.');");
@@ -1974,6 +2052,14 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the idea\'s initiative');
   assert.equal(p.run('DLG.fields.title.value'), 'Shows ideas in the console');
   assert.equal(p.run('DLG.fields.brief.value()'), '# Ideas tab\n\n- a table\n- filters');
+  // The idea's brief opens rendered, with the focus on it; i there writes it, p renders it again.
+  assert.deepEqual(views(p, 'Brief'), { pressed: ['preview'], shown: ['preview'] });
+  assert.deepEqual(rendered(p, 'H1'), ['Ideas tab']);
+  assert.equal(El.focused, dialog(p).all().find((e) => e.className === 'preview'));
+  keydown(p, 'i', El.focused);
+  assert.deepEqual(views(p, 'Brief'), { pressed: ['edit'], shown: ['edit'] });
+  keydown(p, 'p', dialog(p).children[0]!);
+  assert.deepEqual(views(p, 'Brief'), { pressed: ['preview'], shown: ['preview'] });
   await p.run('DLG.submit()');
   assert.deepEqual(p.sent[0], { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=shows-ideas-in', '--base=main', '--template=pair', '--hold=yes', '--brief=# Ideas tab\n\n- a table\n- filters', '--idea=I4', '--title=Shows ideas in the console'] });
   p.run("closeDialog();");
@@ -2080,7 +2166,7 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   p.run(`Object.assign(B.ideas.find((x) => x.id === 'I4'), { blockerKind: 'decision', blocker: 'which order', blockerLabel: 'needs you',
     answers: [{ at: 't', when: '2026-11-29 10:00', question: 'which tab it goes after', answer: 'After repositories.\\nBefore agents.' }] });
     B.counts.needsYou = 2; IDEA = null; renderTabs();`);
-  assert.equal(p.byId('tabs').children[4]!.textContent, '5 ideas (1 proposed · 2 need you)');
+  assert.equal(p.byId('tabs').children[4]!.text, ':5 ideas (1 proposed · 2 need you)');
   p.run("S.ideas.pick = 'I4'; key('a');");
   assert.equal(p.run('DLG'), null, 'no dialog while the brief is being read');
   await settle(); await settle(); await settle();

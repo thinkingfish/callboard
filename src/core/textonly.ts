@@ -1,4 +1,4 @@
-// The text-only check's reading of files: which changed files are
+// The behavior-change check's reading of files: which changed files are
 // documentation, and, for a source file, what is left of it once its
 // comments are removed. A docs task may change comments in code but nothing
 // the code does, so two versions of a source file pass when what is left is

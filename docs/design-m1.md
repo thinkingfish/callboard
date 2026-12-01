@@ -1112,7 +1112,7 @@ sweep finds belong to no client, so they stay the developer's.
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
 `delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
-`text-only|skills accept|return`; `docs helped` and `docs readers`;
+`behavior-change accept|reject` and `skills accept|return`; `docs helped` and `docs readers`;
 `private-name dismiss`; `pr seen`; `delegate add|rm`; and another
 client's work, since every delegation
 names one client. Each is
@@ -1685,9 +1685,10 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 agents`),
-opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Six views, each tab led by the command that opens
+it, set as a key (`:1 workstreams`, `:2 attention`, `:3 delegated`,
+`:4 repositories`, `:5 ideas`, `:6 agents`), opened with `:1` to `:6`
+or a click on the tab, and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1881,7 +1882,8 @@ empty file, and one over 64 KiB.
 - *The dialog.* `a` on any question opens a dialog. For a PR body it
   holds the stored copy in an editor, and a separate comment box. The
   editor has four views, one at a time, each with a button pressed while
-  it shows: *edit* (`i`), the text box; *preview* (`p`), the text as
+  it shows, and opens on the preview, with the focus on it, so the
+  dialog's keys work at once: *edit* (`i`), the text box; *preview* (`p`), the text as
   edited, unsaved edits included, rendered with the pane's Markdown
   renderer; *diff* (`d`), the code change the body describes; and
   *edits* (`e`), the developer's edits against the copy, offered once
@@ -1971,9 +1973,15 @@ empty file, and one over 64 KiB.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
   multi-line text box with optional views besides it (its edits against
   an original, a Markdown preview, and views a dialog adds) and a small
-  API (`value`, `set`, `focus`, `changed`, `view`, `show`, `toggle`). A
+  API (`value`, `set`, `focus`, `focusView`, `changed`, `view`, `show`, `toggle`). A
   queued task's brief dialog shows its edits view with `e`, as the
-  approval dialog does. Starting tasks
+  approval dialog does. Every dialog that opens a draft document (the PR
+  body, a queued task's brief, an idea's brief in its edit form, and the
+  new-task form's brief when it starts from one) opens it rendered
+  (`opens: 'preview'`) and `i` edits it; with no text yet, it opens on
+  the text box. A draft kept from an earlier opening opens rendered too,
+  with its edits, and a note that they are unsaved (`kept`). Reply boxes
+  (an answer, a comment) open on the text box: they are for writing. Starting tasks
   from the console (callboard.21) and the change brief's PR pane
   (callboard.25) are to use it.
 
@@ -2561,7 +2569,7 @@ read is the final judgment.
   `comments`, `diagram`, `page`, `journal`, `pr-body`) with a default skill,
   and `when`: `always`, or the situation in words. Your `skills.<work>`
   preference replaces the default. `docs` makes the template's tasks docs
-  tasks: they name readers and get the text-only check. A template saved
+  tasks: they name readers and get the behavior-change check. A template saved
   without these fields behaves as before. `template set docs ...` changes
   harnesses and keeps the built-in charter, labels, and skills.
 - **Readers.** A docs task names each reader and goal in your words, for
@@ -2617,7 +2625,9 @@ read is the final judgment.
   `[skills]`, and it holds the editor's convergence while it is in the
   exchange under way. `status`, `docs show`, and the console's task view
   show each round's observed and declared skills.
-- **The text-only check** applies when the target is a code repository
+- **The behavior-change check** (called text-only before callboard.61)
+  catches a docs task changing what software does: code, configuration,
+  or build. It applies when the target is a code repository
   (it has a source file whose comment syntax Callboard knows, at the
   merge base or at the commit, so removing the last source file cannot
   switch the check off), on the diff from the task base's merge base to
@@ -2634,18 +2644,46 @@ read is the final judgment.
   removed decides instead, in a child process so the repository's code
   never runs inside Callboard; a change to a type alone passes that
   comparison, as the rule says. Anything else, including a new, deleted,
-  or renamed source file with code in it, raises `[text-only]` listing the
-  hunks that touch code, and the editor cannot converge past it.
-- **Your decisions.** `callboard verdict <task> text-only accept` and
+  or renamed source file with code in it, raises `[behavior-change]`
+  ("demo.1 changes behavior (code or configuration) in commit …, which a
+  docs task normally doesn't") listing each file and the hunks that touch
+  code, and the editor cannot converge past it.
+- **Your decisions.** `callboard verdict <task> behavior-change accept` and
   `verdict <task> skills accept` record that you accept what attention
-  lists; an acceptance carries over to a later commit only when its
-  changes are exactly the same (each changed source file's code with
-  comments removed, at the merge base and at the commit, and the blobs of
-  every other changed file, hashed; so a comment edit or moved docs keep
-  it, and a new comment opener that hides code does not). `... return [--note TEXT]` sends it back, and
-  is available once the editor has converged, because before that nobody
-  waits on it: the code changes go to the author to revert and submit
-  again, a missed skill to the role that missed it. The prediction for a
+  lists. An acceptance of behavior changes carries forward by file: the
+  check judges the whole branch at each new commit, and a later commit is
+  covered while every file it lists is one you accepted changes in on an
+  earlier commit of the task, however that file changed since (the
+  check's files are stored with it, `docs_checks.problems`). A failed
+  row stored before that is handled by whether you decided it. One you
+  decided keeps only the files its stored detail names, since that is
+  what you saw: it is never checked again or rewritten, because a fresh
+  check (with TypeScript installed or removed since, say) could list
+  files you never decided, and files past a cut-off in its detail are
+  left out, so a later change to one is listed rather than covered. A
+  file's line in that detail counts only when it can be told for
+  certain: exactly one split of it leaves a path and one of the check's
+  whole reasons, and git says the commit changes that path. A path can
+  hold ": " and a reason's words, and a path with a line break splits a
+  line in two, so a commit that changes such a path (as a file, or as
+  the source of a rename, which the rename's reason names), or one that
+  is gone, yields no files from its detail. One
+  nobody decided is checked again from its commit, which lists every
+  file; when that commit is gone its files are unknown, and only your own
+  decision covers it. A file outside that set
+  brings the item back, listing only the new files and how many accepted
+  ones it leaves out. Before callboard.61 an acceptance carried over only
+  to exactly the same changes, which asked the developer to accept again
+  at every revision; covering files gives up noticing a later change
+  inside an accepted file, such as code commented out by a new comment
+  opener. `behavior-change reject [--note TEXT]` (`skills return` for a
+  missed skill) sends it back, and is available once the editor has
+  converged, because before that nobody waits on it: the behavior changes
+  go to the author to revert and submit again, a missed skill to the
+  role that missed it. `text-only accept|return`, the old name, still
+  works and prints the new form. The rename moved the stored kind, the
+  attention keys already pushed or taken back, and docs-return handoff
+  triggers to `behavior-change` when the database opens. The prediction for a
   held convergence is `waiting-on-yao` with `docs-check`; a sent-back
   check is that role's turn, with a `docs-return` handoff.
 - **Tracked worktrees stay untouched.** At each submission Callboard

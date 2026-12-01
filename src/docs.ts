@@ -1,10 +1,10 @@
 // Docs tasks: the repositories a task tracks and each session's read-only
 // worktree of them, the readers it is written for, and the checks Callboard
 // runs on its work: the tracked worktrees stay untouched ([docs-scope]),
-// code changes only in comments ([text-only]), and each round used the
+// code changes only in comments, so nothing the software does changes
+// ([behavior-change]), and each round used the
 // skills its role always uses ([skills]). Results are cached in docs_checks.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type DB, logEvent, now } from './db.ts';
@@ -14,7 +14,7 @@ import { keepsJournal } from './followup.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
-import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, skeleton, syntaxFor } from './core/textonly.ts';
+import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, syntaxFor } from './core/textonly.ts';
 import { currentExchangeStart, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
 
@@ -189,43 +189,158 @@ export function docsPreview(db: DB, task: TaskRow, p: ParticipantRow): string[] 
 
 export interface CheckRow {
   task_id: string;
-  kind: 'text-only' | 'scope' | 'skills' | 'comments';
+  kind: 'behavior-change' | 'scope' | 'skills' | 'comments';
   subject: string;
   ok: number;
   detail: string;
   at: string;
-  /** A failed text-only check's changes in full, hashed: what an acceptance carries over by. */
-  identity?: string | null;
+  /** A failed behavior-change check's files, as JSON: what attention lists, and what an acceptance covers. */
+  problems?: string | null;
 }
+
+/** One file a failed behavior-change check lists: its path, and the lines attention shows for it. */
+interface Problem { path: string; text: string }
 
 const cached = (db: DB, taskId: string, kind: string, subject: string) =>
   one<CheckRow>(db, 'SELECT * FROM docs_checks WHERE task_id = ? AND kind = ? AND subject = ?', taskId, kind, subject);
 
-function store(db: DB, taskId: string, kind: string, subject: string, ok: boolean, detail: string, identity: string | null = null): CheckRow {
+function store(db: DB, taskId: string, kind: string, subject: string, ok: boolean, detail: string, problems: Problem[] | null = null): CheckRow {
   const prev = cached(db, taskId, kind, subject);
   const at = now();
-  run(db, 'INSERT OR REPLACE INTO docs_checks (task_id, kind, subject, ok, detail, at, identity) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, kind, subject, ok ? 1 : 0, detail, at, identity);
+  const json = problems ? JSON.stringify(problems) : null;
+  run(db, 'INSERT OR REPLACE INTO docs_checks (task_id, kind, subject, ok, detail, at, problems) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, kind, subject, ok ? 1 : 0, detail, at, json);
   if (kind !== 'comments' && (!prev || prev.ok !== (ok ? 1 : 0))) logEvent(db, `docs-${kind}`, `${subject}: ${ok ? 'passed' : `failed: ${detail.split('\n')[0]}`}`, { task: taskId });
-  return { task_id: taskId, kind: kind as CheckRow['kind'], subject, ok: ok ? 1 : 0, detail, at };
+  return { task_id: taskId, kind: kind as CheckRow['kind'], subject, ok: ok ? 1 : 0, detail, at, problems: json };
+}
+
+/** A failed behavior-change check stored before its files were (problems NULL): its detail may be cut off. */
+const unlisted = (row: CheckRow) => row.kind === 'behavior-change' && !row.ok && row.problems == null;
+
+/** Whether the developer decided this behavior-change check: its stored result is then the record of what they saw. */
+const decided = (db: DB, row: CheckRow) =>
+  !!one(db, "SELECT 1 FROM docs_decisions WHERE task_id = ? AND kind = 'behavior-change' AND subject = ?", row.task_id, row.subject);
+
+/** Every reason the check gives for a file, in full: what follows "<path>: " on a file's line of a stored detail. Unchanged since 16dd6a8. */
+const REASON = /^(?:changes code, not only comments|changes code: its transpiled output(?: \(compared by the comment lexer: transpiling failed\))? differs|not documentation, and not a source file whose comments Callboard can read|deleted, and it is not documentation|renamed from .+, which changes how code finds it|a new source file with code in it|a deleted source file that had code in it)$/;
+
+/**
+ * The files a decided check stored before files were names in its detail,
+ * where they can be told for certain. A file's line is "<path>: <reason>";
+ * a path may itself hold ": " and words of a reason, so a line counts only
+ * when exactly one split of it leaves a whole reason, and its path is one
+ * git says the commit changes. A path with a line break would split a line
+ * in two, so a commit that changes one, as a file or the source of a
+ * rename (which its reason names), yields none; so does a commit that is
+ * gone. A file that cannot be told stays open: you are asked again.
+ */
+function namedIn(db: DB, row: CheckRow): Problem[] {
+  const task = q.task(db, row.task_id);
+  if (!task || gitOr(task.repo, ['cat-file', '-e', `${row.subject}^{commit}`]) === null) return [];
+  const fork = forkPoint(task, row.subject);
+  let diff: Change[];
+  try {
+    diff = fork ? changes(task.repo, fork, row.subject) : [];
+  } catch {
+    return [];
+  }
+  // A rename's source is printed in its reason too, so its line breaks count as the destination's do.
+  if (diff.some((c) => c.path.includes('\n') || c.old.includes('\n'))) return [];
+  const changed = new Set(diff.map((c) => c.path));
+  const out: Problem[] = [];
+  for (const line of row.detail.split('\n')) {
+    if (/^\s/.test(line)) continue;
+    const paths: string[] = [];
+    for (let i = line.indexOf(': '); i > 0; i = line.indexOf(': ', i + 1)) if (REASON.test(line.slice(i + 2))) paths.push(line.slice(0, i));
+    if (paths.length === 1 && changed.has(paths[0]!)) out.push({ path: paths[0]!, text: line });
+  }
+  return out;
+}
+
+/**
+ * The files a failed behavior-change check lists, or null when they cannot
+ * be known.
+ *
+ * A row stored before files were, which you decided, keeps the files its
+ * stored detail names, and only those: that detail is what you saw, and
+ * checking the commit again now (with another classifier, say, once
+ * TypeScript is installed or removed) could list files you never decided.
+ * Files past a cut-off in that detail, or that cannot be told for certain
+ * (namedIn), are left out, so a later change to one is listed again
+ * rather than covered.
+ *
+ * A row stored before files were that nobody decided is checked again
+ * from its commit (checkTextOnly), which lists every file; when the commit
+ * is gone, its files are unknown.
+ */
+function problemsOf(db: DB, row: CheckRow): Problem[] | null {
+  let r = row;
+  if (unlisted(r)) {
+    if (decided(db, r)) return namedIn(db, r);
+    const task = q.task(db, r.task_id);
+    if (task) r = checkTextOnly(db, task, r.subject);
+  }
+  if (r.problems == null) return r.ok ? [] : null;
+  try {
+    return JSON.parse(r.problems) as Problem[];
+  } catch {
+    return null;
+  }
+}
+
+/** The files the developer accepted behavior changes in, on any commit of the task: later commits may change them. */
+function acceptedFiles(db: DB, taskId: string): { files: Set<string>; last: Decision | null } {
+  const rows = all<CheckRow & { note: string | null; decided_at: string }>(db, `SELECT c.*, d.note, d.at AS decided_at FROM docs_decisions d
+    JOIN docs_checks c ON c.task_id = d.task_id AND c.kind = d.kind AND c.subject = d.subject
+    WHERE d.task_id = ? AND d.kind = 'behavior-change' AND d.decision = 'accept' AND c.ok = 0 ORDER BY d.at`, taskId);
+  // An acceptance whose files cannot be known covers none: you are asked again.
+  const files = new Set(rows.flatMap((r) => (problemsOf(db, r) ?? []).map((p) => p.path)));
+  const l = rows.at(-1);
+  return { files, last: l ? { decision: 'accept', note: l.note, at: l.decided_at } : null };
+}
+
+/** The files of a failed behavior-change check that no acceptance on the task covers; null when its files cannot be known. */
+function uncovered(db: DB, row: CheckRow): { all: Problem[]; open: Problem[] } | null {
+  const all = problemsOf(db, row);
+  if (!all) return null;
+  const { files } = acceptedFiles(db, row.task_id);
+  return { all, open: all.filter((p) => !files.has(p.path)) };
+}
+
+/**
+ * What attention shows of a failed check: for a behavior-change check that
+ * an earlier acceptance partly covers, only the files it does not, and how
+ * many it leaves out.
+ */
+function openDetail(db: DB, row: CheckRow): string {
+  if (row.kind !== 'behavior-change' || row.ok) return row.detail;
+  const u = uncovered(db, row);
+  if (!u) return row.detail;
+  const { all, open } = u;
+  if (!open.length || open.length === all.length) return row.detail;
+  let detail = open.map((p) => p.text).join('\n');
+  if (detail.length > DETAIL_LIMIT) detail = `${detail.slice(0, DETAIL_LIMIT)}\n  …`;
+  const left = all.length - open.length;
+  return `${detail}\n(${left} more file${left === 1 ? '' : 's'} you accepted earlier left out)`;
 }
 
 type Decision = { decision: 'accept' | 'return'; note: string | null; at: string };
 
 /**
- * The developer's decision on a failed check. A text-only check the
- * developer did not decide inherits an earlier acceptance of exactly the
- * same changes (the check's identity, which covers every changed line and
- * file, unlike the shortened detail attention shows), so accepted hunks
- * stay accepted while the docs around them move.
+ * The developer's decision on a failed check. An acceptance of behavior
+ * changes carries forward: a behavior-change check the developer did not
+ * decide is accepted when every file it lists is one the developer accepted
+ * changes in on an earlier commit of the task, however those files changed
+ * since. A file not in that set brings the item back, listing only the new
+ * files (openDetail).
  */
 export function decisionOf(db: DB, taskId: string, kind: string, subject: string): Decision | null {
   const own = one<Decision>(db, 'SELECT decision, note, at FROM docs_decisions WHERE task_id = ? AND kind = ? AND subject = ?', taskId, kind, subject);
-  if (own || kind !== 'text-only') return own ?? null;
-  const mine = cached(db, taskId, 'text-only', subject);
-  if (!mine || mine.ok || !mine.identity) return null;
-  const d = one<Decision>(db, `SELECT d.decision, d.note, d.at FROM docs_decisions d JOIN docs_checks c ON c.task_id = d.task_id AND c.kind = d.kind AND c.subject = d.subject
-    WHERE d.task_id = ? AND d.kind = 'text-only' AND d.decision = 'accept' AND c.identity = ? ORDER BY d.at DESC LIMIT 1`, taskId, mine.identity);
-  return d ? { decision: 'accept', note: d.note, at: d.at } : null;
+  if (own || kind !== 'behavior-change') return own ?? null;
+  const mine = cached(db, taskId, 'behavior-change', subject);
+  if (!mine || mine.ok) return null;
+  // Files that cannot be known, or none listed (the check could not run): only your own decision covers it.
+  const u = uncovered(db, mine);
+  return u && u.all.length && !u.open.length ? acceptedFiles(db, taskId).last : null;
 }
 
 /**
@@ -314,25 +429,26 @@ export function forkPoint(task: TaskRow, commit: string): string | null {
 }
 
 /**
- * The text-only check of one commit, against the merge base with the
+ * The behavior-change check of one commit, against the merge base with the
  * task's base: documentation passes; a source file passes when only its
  * comments changed; anything else fails, with its hunks. Cached by commit.
  * A target with no source file Callboard can read is not a code repository,
  * and passes.
  */
 export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
-  const prior = cached(db, task.id, 'text-only', commit);
-  if (prior) return prior;
+  const prior = cached(db, task.id, 'behavior-change', commit);
+  // A failure stored before its files were is checked again, while its commit is still there, to list them all;
+  // one you decided stays as it is, the record of what you decided on (problemsOf).
+  if (prior && !(unlisted(prior) && !decided(db, prior) && gitOr(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) !== null)) return prior;
   const fork = forkPoint(task, commit);
-  if (!fork) return store(db, task.id, 'text-only', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`);
+  if (!fork) return store(db, task.id, 'behavior-change', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`, []);
   const files = changes(task.repo, fork, commit);
   // A code repository before or after: removing the last source file must not switch the check off.
   const hasSource = (rev: string) => git(task.repo, ['ls-tree', '-r', '--name-only', '-z', rev]).split('\0').some((f) => f && classify(f) === 'source');
   const codeRepo = hasSource(commit) || hasSource(fork);
   let comments = false;
-  // hunks: what attention shows, shortened; whole: every changed line or blob, for the identity.
-  const problems: { path: string; why: string; hunks: string; whole: string }[] = [];
-  const blobs = (c: Change) => `${c.status} ${c.old} ${gitOr(task.repo, ['rev-parse', '--verify', '--quiet', `${fork}:${c.old}`]) ?? 'none'} ${c.path} ${gitOr(task.repo, ['rev-parse', '--verify', '--quiet', `${commit}:${c.path}`]) ?? 'none'}`;
+  // hunks: what attention shows, shortened.
+  const problems: { path: string; why: string; hunks: string }[] = [];
   const scripts: { change: Change; before: string; after: string }[] = [];
   const root = repoRoot(task.repo);
   const ts = hasTypescript(root);
@@ -344,10 +460,6 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
     return {
       hunks: shown.slice(0, 6).map((h) => [`  ${h.header}`, ...hunkLines(h).map((l) => `  ${l}`)].join('\n')).join('\n') +
         (shown.length > 6 ? `\n  … ${shown.length - 6} more hunk(s)` : ''),
-      // The whole file's code at both ends, not the hunks shown: a comment
-      // opener elsewhere in the file can turn unchanged lines into comment.
-      // Comments and line numbers are left out, so moving docs keeps it equal.
-      whole: `${skeleton(before, s).join('\n')}\0${skeleton(after, s).join('\n')}`,
     };
   };
   for (const c of files) {
@@ -358,13 +470,13 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
     const s = syntaxFor(c.path);
     if (cls !== 'source' || !s) {
       if (c.status === 'D' && oldCls === 'docs') continue;
-      problems.push({ path: c.path, why: c.status === 'D' ? 'deleted, and it is not documentation' : 'not documentation, and not a source file whose comments Callboard can read', hunks: '', whole: blobs(c) });
+      problems.push({ path: c.path, why: c.status === 'D' ? 'deleted, and it is not documentation' : 'not documentation, and not a source file whose comments Callboard can read', hunks: '' });
       continue;
     }
     const before = c.status === 'A' ? '' : show(task.repo, fork, c.old);
     const after = c.status === 'D' ? '' : show(task.repo, commit, c.path);
     if (c.status === 'R' && c.old !== c.path) {
-      problems.push({ path: c.path, why: `renamed from ${c.old}, which changes how code finds it`, hunks: '', whole: blobs(c) });
+      problems.push({ path: c.path, why: `renamed from ${c.old}, which changes how code finds it`, hunks: '' });
       continue;
     }
     if (commentsChanged(before, after, s)) comments = true;
@@ -387,15 +499,15 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
     });
   }
   store(db, task.id, 'comments', commit, comments, comments ? 'comments changed' : 'no comment changed');
-  if (!codeRepo) return store(db, task.id, 'text-only', commit, true, `${task.repo} has no source file Callboard can read, so it is not a code repository and the check does not apply`);
-  if (!problems.length) return store(db, task.id, 'text-only', commit, true, `${files.length} file(s): documentation and comments only${ts ? ' (scripts compared by transpiling)' : ''}`);
-  let detail = problems.map((p) => `${p.path}: ${p.why}${p.hunks ? `\n${p.hunks}` : ''}`).join('\n');
+  if (!codeRepo) return store(db, task.id, 'behavior-change', commit, true, `${task.repo} has no source file Callboard can read, so it is not a code repository and the check does not apply`);
+  if (!problems.length) return store(db, task.id, 'behavior-change', commit, true, `${files.length} file(s): documentation and comments only${ts ? ' (scripts compared by transpiling)' : ''}`);
+  const listed = problems.map((p) => ({ path: p.path, text: `${p.path}: ${p.why}${p.hunks ? `\n${p.hunks}` : ''}` }));
+  let detail = listed.map((p) => p.text).join('\n');
   if (detail.length > DETAIL_LIMIT) detail = `${detail.slice(0, DETAIL_LIMIT)}\n  … (git -C ${task.repo} diff ${short(fork)} ${short(commit)})`;
-  const identity = createHash('sha256').update(problems.map((p) => `${p.path}\0${p.why}\0${p.whole}`).sort().join('\0\0')).digest('hex');
-  return store(db, task.id, 'text-only', commit, false, detail, identity);
+  return store(db, task.id, 'behavior-change', commit, false, detail, listed);
 }
 
-/** Whether code comments changed in the commit's diff: computed with the text-only check. */
+/** Whether code comments changed in the commit's diff: computed with the behavior-change check. */
 function commentsChangedAt(db: DB, task: TaskRow, commit: string): boolean {
   checkTextOnly(db, task, commit);
   return cached(db, task.id, 'comments', commit)?.ok === 1;
@@ -512,7 +624,7 @@ export function skillChecks(db: DB, task: TaskRow, rounds: Round[]): { unit: Uni
 
 /**
  * The failed checks that stand between the editor's converged round and the
- * task converging: the text-only check of the converged commit, and the
+ * task converging: the behavior-change check of the converged commit, and the
  * skills check of every round and submission in this exchange, less those
  * the developer accepted. A block the developer sent back names the role it
  * went back to.
@@ -524,9 +636,9 @@ export function docsBlocks(db: DB, task: TaskRow, rounds: Round[], submissions: 
   const blocks: DocsBlock[] = [];
   if (t.docs) {
     const c = checkTextOnly(db, task, last.commit);
-    const d = decisionOf(db, task.id, 'text-only', last.commit);
+    const d = decisionOf(db, task.id, 'behavior-change', last.commit);
     if (!c.ok && d?.decision !== 'accept') {
-      blocks.push({ kind: 'text-only', subject: last.commit, reason: `commit ${short(last.commit)} changes more than documentation and comments`, detail: c.detail, returnTo: d ? 'author' : null, note: d?.note ?? null });
+      blocks.push({ kind: 'behavior-change', subject: last.commit, reason: `commit ${short(last.commit)} changes behavior (code or configuration)`, detail: openDetail(db, c), returnTo: d ? 'author' : null, note: d?.note ?? null });
     }
   }
   const inExchange = currentUnits(rounds, submissions);
@@ -583,7 +695,7 @@ export function openChecks(db: DB, task: TaskRow, rounds: Round[]): CheckRow[] {
     if (last && last.role === 'reviewer' && last.verdict === 'converged') commits.add(last.commit);
     for (const c of commits) {
       const r = checkTextOnly(db, task, c);
-      if (!r.ok && decisionOf(db, task.id, 'text-only', c)?.decision !== 'accept') out.push(r);
+      if (!r.ok && decisionOf(db, task.id, 'behavior-change', c)?.decision !== 'accept') out.push({ ...r, detail: openDetail(db, r) });
     }
   }
   const subs = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(db, 'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
@@ -653,9 +765,11 @@ export function removeTracked(db: DB, task: TaskRow, p: ParticipantRow): string[
  * the ones holding a converged round, since before the editor converges
  * nobody waits on them. Returns what happened, in words.
  */
-export function decideDocs(db: DB, task: TaskRow, kind: 'text-only' | 'skills', decision: 'accept' | 'return', note: string | null,
+export function decideDocs(db: DB, task: TaskRow, kind: 'behavior-change' | 'skills', decision: 'accept' | 'return', note: string | null,
   snap: { rounds: Round[]; submissions: SubmissionRef[] }): string[] {
-  const what = kind === 'text-only' ? 'code changes' : 'missing skills';
+  const what = kind === 'behavior-change' ? 'behavior changes' : 'missing skills';
+  // The verb you type: a behavior change is rejected, a missing skill returned; both are stored as return.
+  const back = kind === 'behavior-change' ? 'reject' : 'return';
   let subjects: string[];
   if (decision === 'accept') {
     subjects = openChecks(db, task, snap.rounds).filter((c) => c.kind === kind).map((c) => c.subject);
@@ -665,7 +779,7 @@ export function decideDocs(db: DB, task: TaskRow, kind: 'text-only' | 'skills', 
     if (!subjects.length) {
       const listed = openChecks(db, task, snap.rounds).some((c) => c.kind === kind);
       throw new Error(listed
-        ? `the editor has not converged on ${task.id} yet, so there is nothing to send back: the [${kind}] item stays listed and the editor cannot converge past it. Accept it now with callboard verdict ${task.id} ${kind} accept, or send it back once the editor converges`
+        ? `the editor has not converged on ${task.id} yet, so there is nothing to send back: the [${kind}] item stays listed and the editor cannot converge past it. Accept it now with callboard verdict ${task.id} ${kind} accept, or ${back} it with callboard verdict ${task.id} ${kind} ${back} once the editor converges`
         : `${task.id} has no ${what} listed in attention; nothing to send back`);
     }
   }
@@ -674,7 +788,7 @@ export function decideDocs(db: DB, task: TaskRow, kind: 'text-only' | 'skills', 
     logEvent(db, 'docs-verdict', `developer ${decision === 'accept' ? 'accepted' : 'sent back'} ${kind} ${s}${note ? `: ${note}` : ''}`, { task: task.id });
   }
   const list = subjects.map((s) => (s.startsWith('round:') ? `round ${s.slice(6)}` : /^[0-9a-f]{40}/.test(s) ? `commit ${short(s)}` : s)).join(', ');
-  const to = kind === 'text-only' ? 'author' : 'role that wrote each';
+  const to = kind === 'behavior-change' ? 'author' : 'role that wrote each';
   return decision === 'accept'
     ? [`${task.id}: accepted the ${what} in ${list}; recorded with your decision, and they no longer hold the editor's convergence.`]
     : [`${task.id}: sent the ${what} in ${list} back to the ${to}. Callboard prompts it once its session is idle; the task converges after it answers and the editor converges again.`];

@@ -938,7 +938,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   }
   if (p.kind === 'docs-return') {
     const blocks = p.docs ?? [];
-    const kind = blocks.some((b) => b.kind === 'text-only') ? 'text-only' : 'skills';
+    const kind = blocks.some((b) => b.kind === 'behavior-change') ? 'behavior-change' : 'skills';
     const detail = blocks.map((b) => b.detail).join('\n');
     const note = blocks.map((b) => b.note).filter(Boolean).join('; ') || null;
     return `${P.handoffNonce(id)}\n${docsReturnText({ kind, detail, note }, target.role, { taskId: task.id, branch: task.branch }, target.agent_name)}`;
