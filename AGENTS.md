@@ -100,13 +100,18 @@ text. Change it here, not in a harness-specific copy.
   role, model, phase, turn, skill, token class, and the rest, and its
   export; `src/core/usage.ts` holds its pure rules (token classes, the
   price table, a task's phases, turns, the pivot).
-- `src/advisor.ts` is the advisor: one standing session per client, in a
-  task and initiative of its own (lifecycle `advisor`), that briefs the
-  developer on each converged pair task before the PR body is drafted. It
-  holds the briefings, the advisor's questions to authors, its memory and
-  the memory's log, the case it reads, and its relaunch for each briefing;
-  `src/core/advisor.ts` holds its prompt text, the briefing's sections, and
-  how memory reads.
+- `src/advisor.ts` is the advisor: a pool of up to `advisor.max-sessions`
+  sessions per client, each slot a participant in a task of its own in the
+  client's advisor initiative (lifecycle `advisor`), sharing the client's
+  one memory. It briefs the developer on each converged pair task before
+  the PR body is drafted, answers the developer's questions about what they
+  read in the console (`advisor consult`, items named `kind:id`), and checks
+  a PR body the developer edited before the approval goes. It holds the
+  briefings, the questions and checks and the session serving each, the
+  advisor's questions to authors, its memory and the memory's log, and the
+  case each session reads; `src/core/advisor.ts` holds its prompt text, the
+  briefing's sections, the items and the check's findings, and how memory
+  reads.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);

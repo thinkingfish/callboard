@@ -1,0 +1,176 @@
+---
+status: open
+opened: 2026-12-01
+updated: 2026-12-01
+---
+
+# The advisor beside everything the developer reads, as a pool of sessions
+
+## Goal
+
+The developer asked, on 2026-12-01, that once there is an advisor, "we
+should show the brief/report/whatever with the advisor available to answer
+questions". This is part 2 of 3 of idea I1 (Callboard task `callboard.54`):
+the advisor in the console, beside the briefing, a solo task's report, the
+PR-body approval dialog, an idea, and a task's brief; the briefing beside the
+PR body; the advisor's correctness check of a body the developer edited
+(design question 5); and a read-only view of its memory with the log of
+changes (question 8). Part 1 (`2026-11-30-advisor-core.md`) is merged.
+
+During the work the developer widened the scope (their answer to Q70, then
+relayed by the lead): one session per client cannot serve concurrent tasks,
+and "advisor is more like a continuously curated collection of memory, and
+multiple instances can read from / write to it". So the advisor becomes a
+pool of sessions per client sharing one memory, and a briefing stuck on an
+author must no longer hold up the client's queue, as one did on the morning
+of 2026-12-01. Lifecycle mode: single-PR.
+
+## Decision Criteria
+
+Written after the work started, from the brief and the developer's answers:
+
+1. One "ask the advisor" panel, beside each thing the developer reads: the
+   briefing, a solo task's report, the PR-body dialog, an idea (its answer
+   dialog and its pane), and a task's brief. The question reaches the
+   client's advisor as the developer's words, with the item's kind and ID;
+   the answer shows in the panel; the advisor asks the author when it cannot
+   settle something; questions and answers are kept with the item while it
+   exists.
+2. The briefing pane: rendered, with its sections and the count of
+   questions it took; follow-ups through the panel.
+3. The PR-body dialog shows the briefing beside the body.
+4. The check: when the developer approves an edited body, the advisor checks
+   each claim before the approval goes, and reports unsupported claims,
+   overstatements, and left-out judgment calls or behavior changes, with
+   evidence. Findings show in the dialog; the developer fixes the body or
+   approves anyway, which is recorded. With nothing found, the approval goes
+   at once (the developer's answer to Q70). It never rewrites for style.
+5. The memory view: read only, with each change and what prompted it.
+6. Up to `advisor.max-sessions` (default 3) advisor sessions per client at
+   once, one per briefing or conversation, each fresh with the memory and
+   its own case. One memory store per client: changes applied in order, each
+   logged with the briefing or conversation that prompted it, and sessions
+   never overwrite each other.
+7. A briefing waiting on a busy or held author does not block the others,
+   and one waiting too long is flagged to the developer.
+8. Tests for each, following the console's tests; `npm run check` passes.
+
+## Scope
+
+In: `src/advisor.ts` (the pool, questions, checks, memory conflicts),
+`src/core/advisor.ts` (items, findings, prompts), the schema, the engine's
+ingest and handoff sending, the CLI (`advisor consult|consults|item|check|
+reply|checked`, `ask --consult|--check`, `briefing read`, `answer --anyway`),
+attention's `[advisor-waiting]`, the board's briefing and advice, the console
+server's routes and the page, `advisor.max-sessions`, and the fake agent's
+substitutions. Out (part 3): depth from context and `briefing.depth`, docs
+tasks' own briefing sections, and the "for the docs" note at close.
+
+## Evidence
+
+- Part 1 drove one session per client through `driveAdvisor`, which
+  returned while the briefing in progress was unwritten, so every later
+  briefing of the client waited (`src/advisor.ts` before this change).
+- Typing into a session sets a typed hold (`noteTypedPrompt` in
+  `src/engine.ts`): Callboard then types nothing into it until
+  `callboard release`. Part 1's journal lists this for the advisor.
+
+## Design and Implementation
+
+**How the developer's question reaches the advisor.** The brief says it is
+"typed into the advisor's session as the developer". Typing would set a
+typed hold on the advisor, which stops every later delivery to it (authors'
+answers, checks, the next briefing) until the developer releases it, and it
+needs a live, idle session, which often does not exist. With a pool, the
+question goes to "a free advisor session for that item, or start one", which
+typing cannot do. So Callboard delivers it, as a handoff whose prompt quotes
+the developer's words and says they are the developer's
+(`consultPrompt`), and the advisor answers with `callboard advisor reply`,
+which the panel shows. The developer's Q70 answer did not settle this
+choice; the pool they then asked for decides it. Judgment call: the advisor
+reads the words as the developer's but they come tagged by Callboard, so its
+speaker rule names that case.
+
+**The pool.** Each slot is a participant in a task of its own
+(`advisor-<client>`, `advisor-<client>-2`, ...), all in the client's advisor
+initiative: participants are unique per task and role, and tasks per
+repository and branch, so slot k's branch is `advisor-k`. A row per slot in
+`advisor_sessions` says what its current session serves: a task (its case
+and checkout) or, for an idea, the item. Each pass (`driveAdvisor`) settles
+the briefings in progress, then takes each briefing due, question, and check
+oldest first and gives it to the live session serving its task (or idea),
+or to a free slot in a fresh session: a slot with no session first, then the
+idle one that started longest ago. One that cannot be placed waits, with
+its reason, and the loop goes on. One session per task at a time, so one
+checkout per task: a new briefing on a task whose session is busy waits for
+that session.
+
+**The memory, shared.** Notes stay one table per client. A change to a note
+(`--replaces` or `forget`) is refused when another session changed that
+note after this session started (`memoryConflict`): the refusal quotes what
+the note now says and tells the advisor to read again and decide again.
+The CLI checks it first, so the advisor hears at once, and ingest checks it
+again. Each change is logged with what its session served (`item`) and the
+briefing it wrote (`briefing_id`). Alternative considered: merging both
+changes; rejected, since two notes about the developer cannot be merged
+without judgment.
+
+**Flagging.** A briefing, question, or check waiting more than 30 minutes
+becomes an `[advisor-waiting]` attention item with what it waits on: the
+author's answer to A<n>, the developer's typed hold on the author with the
+release command, a busy pool, or a held handoff.
+
+**The check.** `callboard answer Q<n> --approve --body F` with an edited body,
+on work the advisor is on for, saves the body as the developer's version and
+records a check instead of answering. The advisor reads the body and the
+author's draft (`callboard advisor item pr-body:Q<n>`) and answers
+`advisor checked K<n> --file F` (a Markdown list, each item tagged
+`[unsupported]`, `[overstated]`, or `[left out]`, checked by
+`parseFindings`) or `--none`. With none, ingest answers the question with
+that same saved version (`answerWithDocument`, which no longer copies a
+version already saved). With findings, the question stays open; the
+developer approves a new body (the check is recorded `revised`, a new one
+starts) or approves `--anyway` (recorded `anyway`). Judgment call: a check
+that fails (no session, the session ended) does not send the approval by
+itself; the dialog says why, and Approve anyway goes on.
+
+**Items.** What the developer reads is named `kind:id`: `briefing:<task>`,
+`brief:<task>`, `report:R<n>`, `pr-body:Q<n>`, `idea:I<n>`
+(`parseItem`). `callboard advisor item` prints one for the advisor, only
+within its client, never echoing another client's identifier. Questions
+about a task's items are deleted at close, as the briefing is; an idea's
+stay with the idea.
+
+**The console.** `askPanel(key)` in `src/console.html` is the one panel:
+the questions and answers from the board (`advice.consults`), and Ask, which
+runs `advisor consult` with the text on stdin. The briefing dialog (b, or
+`:briefing`), the PR-body dialog (the briefing and the panel beside the
+body, the check's state and findings, Approve anyway), the report dialog,
+the idea answer dialog and the `b` dialog for an idea, and a task's brief
+(edited while queued, read once started, from `GET /api/brief`) each carry
+it. `:memory` reads `GET /api/memory`. Opening the briefing records the
+first read (`briefing read`). A dialog that shows two columns falls to one
+below 1000 pixels.
+
+## Outcome
+
+Open: implementation done, under review.
+
+## Derived Documents
+
+- `AGENTS.md` layout notes for `src/advisor.ts` and `src/core/advisor.ts`.
+
+## Deferred or Reopen Items
+
+- Part 3 of I1 (above).
+- The schema fixtures (`test/fixtures/schemas/generate.ts`) are regenerated
+  after this merges, as for every schema change.
+- A lowered `advisor.max-sessions` stops new sessions in the slots above it;
+  sessions already running there run until replaced or their task closes.
+- An advisor session that stops without answering a question is flagged
+  only by `[advisor-waiting]`, after 30 minutes: attention's `[stopped]`
+  covers active tasks, and the advisor's are not.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

@@ -374,6 +374,8 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
     reviewer: [],
   });
   const task = basicInitiative(e, { profileDir: prof });
+  // No advisor here: with one, an edited body goes to its check first (test/e2e-advisor-pool.test.ts).
+  e.cb('pref', 'set', 'advisor', 'off');
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
@@ -774,4 +776,55 @@ test('the repositories view shows your pull requests and those you review, in tw
   prs = await until('both sections empty', (p) => p.yours.status === 'ok' && !p.yours.prs.length && p.review.status === 'ok' && !p.review.prs.length);
   assert.match(prs.yours.note, /^no open PRs of yours \(from gh \d+s ago\)$/);
   assert.match(prs.review.note, /^no open PRs for you to review \(from gh \d+s ago\)$/);
+});
+
+test("the advisor beside what you read: your question about an item, the memory view, and a started task's brief, only within --client", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--repo', e.repo);
+  e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'hush-branch', '--title', 'Hush title', '--brief', 'Hush brief.');
+  e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
+  e.cb('idea', 'add', 'Hush idea', '--client', 'globex');
+  // What acme's advisor remembers, and one change, as its sessions leave them (written directly here).
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [client, text] of [['acme', 'Asks how a limit was chosen.'], ['globex', 'Hush note.']] as const) {
+    const n = db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at) VALUES (?, 'asks', 'retries', ?, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')").run(client, text);
+    db.prepare("INSERT INTO advisor_memory_log (client, note_id, action, after, prompted_by, at, item) VALUES (?, ?, 'add', ?, 'the developer said so', '2026-12-01T10:00:00.000Z', 'idea:I1')").run(client, Number(n.lastInsertRowid), `asks [retries] ${text}`);
+  }
+  db.close();
+
+  const c = await startConsole(e, 'console', '--client', 'acme');
+  const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[] } }>(c, '/api/memory');
+  assert.equal(mem.status, 200);
+  assert.deepEqual([mem.memory.client, mem.memory.notes.map((n) => n.text), mem.memory.log.map((l) => `${l.because} · ${l.during}`)],
+    ['acme', ['Asks how a limit was chosen.'], ['the developer said so · answering your questions about idea I1']]);
+  const theirs = await getJson<{ error: string }>(c, '/api/memory?client=globex');
+  assert.deepEqual([theirs.status, theirs.error], [404, 'no client globex for client acme']);
+
+  // A task's brief, to read once it has started; another client's is not there.
+  const brief = await getJson<{ brief: string }>(c, '/api/brief?task=demo.1');
+  assert.equal(brief.status, 200);
+  assert.ok(brief.brief.length > 0);
+  assert.equal((await getJson(c, '/api/brief?task=hush.1')).status, 404);
+
+  // A question about an idea goes through callboard advisor consult, with the text on stdin; the board carries it.
+  const asked = await action(c, 'advisor', ['consult', 'idea:I1', '--question=Would this need a new table?\nOr two?']);
+  assert.equal(asked.ok, true, asked.output);
+  assert.match(asked.output!, /^C1 asked about idea:I1\./);
+  assert.deepEqual(rows<{ item: string; question: string; status: string }>(e, 'SELECT item, question, status FROM advisor_consults').map((x) => ({ ...x })),
+    [{ item: 'idea:I1', question: 'Would this need a new table?\nOr two?', status: 'waiting' }]);
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { advice: { consults: Record<string, { question: string; status: string }[]> } };
+  assert.deepEqual(board.advice.consults['idea:I1']!.map((x) => x.status), ['waiting']);
+  // Another client's item is refused as one that does not exist; an item with nothing to read says why.
+  const hush = await action(c, 'advisor', ['consult', 'idea:I2', '--question=leak?']);
+  assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for client acme']);
+  assert.equal((await action(c, 'advisor', ['consult', 'brief:hush.1', '--question=leak?'])).status, 404);
+  assert.equal((await action(c, 'briefing', ['read', 'hush.1'])).status, 404);
+  const none = await action(c, 'advisor', ['consult', 'briefing:demo.1', '--question=Why?']);
+  assert.equal(none.ok, false);
+  assert.match(none.output!, /demo\.1 has no briefing to read/);
+  assert.equal((await action(c, 'advisor', ['consult', 'idea:I1'])).status, 400, 'a question is needed');
+  assert.equal((await action(c, 'advisor', ['restart', '--client', 'acme'])).status, 400, 'only consult runs from the console');
+  assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
 });

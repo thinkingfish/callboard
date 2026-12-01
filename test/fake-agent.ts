@@ -200,7 +200,12 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '')
     // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
     .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
-    .replaceAll('{draft}', /Write it to (\S+), outside the checkout/.exec(briefing)?.[1] ?? '');
+    .replaceAll('{draft}', /Write it to (\S+), outside the checkout/.exec(briefing)?.[1] ?? '')
+    // The developer's question to the advisor, the check of their PR body, and the files the advisor answers in.
+    .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '');
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {

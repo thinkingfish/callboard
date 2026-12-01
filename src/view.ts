@@ -25,7 +25,7 @@ import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { briefingLine, briefingOf } from './advisor.ts';
+import { briefingLine, briefingOf, overdueWork } from './advisor.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -689,6 +689,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     });
   }
   items.push(...resourceItems(c, client));
+  // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
+  for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
+    const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
+    items.push({
+      key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at,
+      text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
+    });
+  }
   // A session refused repeatedly (keyed lane:<participant>) belongs to its client; other rejected signals only to the full view.
   const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
     `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
@@ -703,7 +711,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));

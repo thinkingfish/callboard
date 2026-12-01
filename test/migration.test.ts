@@ -176,3 +176,25 @@ test('a database created by any earlier version upgrades to the current schema a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("advisor_questions from before the advisor answered the developer's questions loses its NOT NULLs, once, and keeps its rows", (t) => {
+  const path = join(tempDir(t), 'callboard.db');
+  openDb(path).close();
+  const old = new DatabaseSync(path);
+  // As part 1 of the advisor made it: every question for a briefing's section.
+  old.exec(`PRAGMA foreign_keys = OFF; DROP TABLE advisor_questions;
+    CREATE TABLE advisor_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, briefing_id INTEGER NOT NULL REFERENCES briefings(id), task_id TEXT NOT NULL REFERENCES tasks(id),
+      section TEXT NOT NULL, text TEXT NOT NULL, asked_by TEXT NOT NULL, asked_at TEXT NOT NULL, answer TEXT, answered_by TEXT, answered_at TEXT);
+    INSERT INTO advisor_questions (briefing_id, task_id, section, text, asked_by, asked_at, answer) VALUES (4, 'demo.1', 'judgment', 'Why three?', 'advisor-acme.advisor', 'x', 'Old client.');`);
+  old.close();
+  for (let i = 0; i < 2; i++) openDb(path).close();
+  const db = new DatabaseSync(path, { enableForeignKeyConstraints: false });
+  const cols = db.prepare('PRAGMA table_info(advisor_questions)').all() as { name: string; notnull: number }[];
+  assert.deepEqual(cols.filter((c) => ['briefing_id', 'section', 'consult_id', 'check_id'].includes(c.name)).map((c) => `${c.name}:${c.notnull}`),
+    ['briefing_id:0', 'section:0', 'consult_id:0', 'check_id:0']);
+  assert.deepEqual({ ...(db.prepare('SELECT id, briefing_id, section, text, answer FROM advisor_questions').get() as object) },
+    { id: 1, briefing_id: 4, section: 'judgment', text: 'Why three?', answer: 'Old client.' });
+  // A question for a consult needs neither.
+  db.prepare("INSERT INTO advisor_questions (task_id, text, asked_by, asked_at, consult_id) VALUES ('demo.1', 'Measured?', 'a', 'y', 3)").run();
+  db.close();
+});

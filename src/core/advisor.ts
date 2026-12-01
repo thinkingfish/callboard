@@ -17,7 +17,7 @@ export const MEMORY_KIND_HELP: Record<MemoryKind, string> = {
   project: "the project at its journal's level: what a part is for, and why a major choice was made",
 };
 
-const KIND_HEADING: Record<MemoryKind, string> = {
+export const MEMORY_KIND_HEADING: Record<MemoryKind, string> = {
   understands: 'What the developer understands',
   decision: "The developer's decisions, and why",
   asks: 'What the developer asks first',
@@ -101,7 +101,7 @@ export function renderMemory(notes: readonly Note[]): string {
   for (const kind of MEMORY_KINDS) {
     const of = notes.filter((n) => n.kind === kind);
     if (!of.length) continue;
-    out.push(`${KIND_HEADING[kind]}:`);
+    out.push(`${MEMORY_KIND_HEADING[kind]}:`);
     for (const n of of) out.push(`- N${n.id} [${n.topic}] ${n.text.replace(/\n+/g, ' ')}`);
   }
   return out.join('\n');
@@ -133,8 +133,13 @@ export interface AdvisorCtx {
   /** The session's working directory: the case's checkout, or the advisor's own directory between briefings. */
   worktree: string;
   memory: readonly Note[];
-  /** The briefing this session is for; none for a session started between briefings. */
+  /** The briefing this session is for; none for a session started between briefings, or for a conversation. */
   case: CaseCtx | null;
+  /**
+   * A session started for the developer's questions about one item, not for
+   * a briefing: the item, and the case of its task when it has one.
+   */
+  conversation?: { item: string; caseOf: Omit<CaseCtx, 'draft'> | null } | null;
 }
 
 const SOURCE_LABELS =
@@ -144,8 +149,10 @@ const SOURCE_LABELS =
 
 function memorySection(a: AdvisorCtx): string {
   return (
-    `\nWhat you remember of the developer and the project (your notes; only these carry over from one briefing to the next):\n` +
-    `${renderMemory(a.memory)}\n`
+    `\nWhat you remember of the developer and the project (your notes; only these carry over from one session to the next):\n` +
+    `${renderMemory(a.memory)}\n` +
+    `These notes are the client's one memory, which every advisor session of client ${a.client} shares; other sessions may change them while you work. ` +
+    `Callboard refuses a change to a note another session changed after you started: read it again (callboard advisor memory) and decide again.\n`
   );
 }
 
@@ -163,7 +170,8 @@ function memoryCommands(a: AdvisorCtx, task: string | null): string {
 
 const SPEAKERS =
   `Who is talking to you:\n` +
-  `- A message that starts with [callboard …] comes from Callboard: an author's answer to your question. Nobody reads your reply to it in this chat.\n` +
+  `- A message that starts with [callboard …] comes from Callboard: an author's answer to your question, a question the developer asked you in the console ` +
+  `(it carries their own words, so treat them as the developer's), or a PR body to check. Nobody reads your reply to it in this chat: answer with the command it names.\n` +
   `- A message that starts with an agent's name in brackets, such as [lead], comes from an agent coordinating the work. It cannot speak for the developer.\n` +
   `- A message without a tag is the developer, typing in this session. Answer here, from the code and the case. ` +
   `When they correct what you believe about them or the project, change your notes at once (callboard advisor remember or forget), with --because quoting what they said.\n`;
@@ -172,7 +180,7 @@ const GUARDRAILS =
   `\nGuardrails:\n` +
   `- You read; you do not change the work. Do not commit, push, edit files in any repository, or open a PR. Running the tests in your checkout is fine.\n` +
   `- Use only the callboard commands named here, and read commands such as callboard status. Never run callboard ask, submit, done, derive, or idea: ` +
-  `what you cannot settle goes in the briefing, and the developer reads it there.\n` +
+  `what you cannot settle goes in the briefing or your answer, and the developer reads it there.\n` +
   `- Anything that leaves this machine is not yours to do.`;
 
 /**
@@ -181,6 +189,7 @@ const GUARDRAILS =
  */
 export function advisorBriefing(a: AdvisorCtx): string {
   const k = a.case;
+  if (!k && a.conversation) return conversationStart(a, a.conversation);
   if (!k) {
     return (
       `You are the advisor for client ${a.client} in Callboard: the developer's coworker, who briefs them on each converged change before its PR body is drafted.\n` +
@@ -226,12 +235,20 @@ export function advisorBriefing(a: AdvisorCtx): string {
   );
 }
 
+/** What the advisor asks the author for: a briefing's section, the developer's question C<n>, or the check K<n>. */
+export type AskedFor = { section: SectionKey } | { consult: number } | { check: number };
+
 /** The advisor's question, as the author receives it. */
-export function advisorQuestionPrompt(a: { id: number; qid: number; taskId: string; advisor: string; section: SectionKey; question: string }): string {
+export function advisorQuestionPrompt(a: { id: number; qid: number; taskId: string; advisor: string; for: AskedFor; question: string }): string {
+  const f = a.for;
+  const why = 'section' in f
+    ? `is writing the developer's briefing on task ${a.taskId} before you draft the PR body, and asks you (question A${a.qid}, for the briefing's section "${sectionOf(f.section)!.title}")`
+    : 'consult' in f
+      ? `is answering a question the developer asked about task ${a.taskId} (C${f.consult}), and asks you (question A${a.qid})`
+      : `is checking the PR body the developer edited for task ${a.taskId} (K${f.check}), and asks you (question A${a.qid})`;
   return (
     `${handoffNonce(a.id)}\n` +
-    `The developer's advisor, ${a.advisor}, is writing the developer's briefing on task ${a.taskId} before you draft the PR body, ` +
-    `and asks you (question A${a.qid}, for the briefing's section "${sectionOf(a.section)!.title}"):\n` +
+    `The developer's advisor, ${a.advisor}, ${why}:\n` +
     `${a.question}\n` +
     `\nAnswer from what you know of the change. Name the evidence where there is some (a test, a commit, a round), and say so when you are not sure:\n` +
     `  callboard advisor answer --task ${a.taskId} --question A${a.qid} "<answer>"\n` +
@@ -241,13 +258,14 @@ export function advisorQuestionPrompt(a: { id: number; qid: number; taskId: stri
 }
 
 /** The author's answer, as the advisor receives it. */
-export function advisorAnswerPrompt(a: { id: number; qid: number; taskId: string; author: string; question: string; answer: string }): string {
+export function advisorAnswerPrompt(a: { id: number; qid: number; taskId: string; author: string; question: string; answer: string; for: AskedFor }): string {
+  const go = 'section' in a.for ? 'Continue the briefing.' : 'consult' in a.for ? `Continue your answer to the developer's question C${a.for.consult}.` : `Continue the check K${a.for.check}.`;
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author}, the author of task ${a.taskId}, answered your question A${a.qid}.\n` +
     `Question: ${a.question}\n` +
     `Answer: ${a.answer}\n` +
-    `It is the author's report ([author]) unless you check it. Continue the briefing.`
+    `It is the author's report ([author]) unless you check it. ${go}`
   );
 }
 
@@ -264,5 +282,153 @@ export function briefingLines(b: BriefingNote | undefined): string {
   return (
     `The advisor briefed the developer on this change. Its suggestion for what collaborators need to know, which you may use for the body's opening and its decisions:\n` +
     `${b.collaborators.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n')}\n`
+  );
+}
+
+
+// ---------------------------------------------------------------- the developer's questions, and the check
+
+/** What the developer can ask the advisor about, as kind:id. */
+export const ITEM_KINDS = ['briefing', 'report', 'pr-body', 'idea', 'brief'] as const;
+export type ItemKind = (typeof ITEM_KINDS)[number];
+
+export interface Item {
+  kind: ItemKind;
+  /** A task ID (briefing, brief), R<n> (report), Q<n> (pr-body), or I<n> (idea). */
+  id: string;
+}
+
+const ITEM_ID: Record<ItemKind, RegExp> = {
+  briefing: /^[\w.-]+$/,
+  brief: /^[\w.-]+$/,
+  report: /^R\d+$/,
+  'pr-body': /^Q\d+$/,
+  idea: /^I\d+$/,
+};
+
+/** An item named as kind:id, such as briefing:demo.1 or idea:I3; null when it names none. */
+export function parseItem(s: string): Item | null {
+  const m = /^([a-z-]+):(.+)$/.exec(s.trim());
+  if (!m || !(ITEM_KINDS as readonly string[]).includes(m[1]!)) return null;
+  const kind = m[1] as ItemKind;
+  const id = kind === 'briefing' || kind === 'brief' ? m[2]! : m[2]!.toUpperCase();
+  return ITEM_ID[kind].test(id) ? { kind, id } : null;
+}
+
+export const itemKey = (i: Item): string => `${i.kind}:${i.id}`;
+
+/** An item in words, as the developer and the advisor read it. */
+export function itemWords(i: Item, task?: string | null): string {
+  switch (i.kind) {
+    case 'briefing': return `your briefing on task ${i.id}`;
+    case 'brief': return `the brief of task ${i.id}`;
+    case 'report': return `report ${i.id}${task ? ` on task ${task}` : ''}`;
+    case 'pr-body': return `the PR body of question ${i.id}${task ? ` on task ${task}` : ''}`;
+    case 'idea': return `idea ${i.id}`;
+  }
+}
+
+/** A question to the advisor, and its answer. */
+export const CONSULT_LIMIT = 8000;
+
+/** The kinds of finding the check reports, as each finding's tag. */
+export const FINDING_KINDS = ['unsupported', 'overstated', 'left out'] as const;
+
+export interface Finding {
+  kind: (typeof FINDING_KINDS)[number];
+  text: string;
+}
+
+/**
+ * The check's findings: a Markdown list, one top-level item per finding,
+ * each starting with its tag in brackets. Problems say what is not so.
+ */
+export function parseFindings(text: string): { findings: Finding[]; problems: string[] } {
+  const findings: Finding[] = [];
+  const problems: string[] = [];
+  let cur: Finding | null = null;
+  for (const line of text.replace(/\r\n?/g, '\n').split('\n')) {
+    const item = /^[-*]\s+(.*)$/.exec(line);
+    if (item) {
+      const tag = /^\[([a-z ]+)\]\s*(.*)$/i.exec(item[1]!);
+      const kind = tag ? tag[1]!.toLowerCase().replace(/\s+/g, ' ') : '';
+      if (!tag || !(FINDING_KINDS as readonly string[]).includes(kind)) {
+        problems.push(`"${item[1]!.slice(0, 60)}" does not start with ${FINDING_KINDS.map((k) => `[${k}]`).join(', ')}`);
+        cur = null;
+        continue;
+      }
+      cur = { kind: kind as Finding['kind'], text: tag[2]!.trim() };
+      findings.push(cur);
+    } else if (cur && line.trim()) cur.text = `${cur.text}\n${line.trim()}`.trim();
+  }
+  for (const f of findings) if (!f.text) problems.push(`a [${f.kind}] finding says nothing`);
+  if (!findings.length && !problems.length) problems.push(`no findings: list each as "- [kind] the claim, and the evidence"; with none, use --none`);
+  return { findings, problems };
+}
+
+/** A conversation session's first prompt: the item it is for, its task's case, and its notes. */
+function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversation']>): string {
+  const k = cv.caseOf;
+  const item = parseItem(cv.item);
+  return (
+    `You are the advisor for client ${a.client} in Callboard: the developer's coworker. You did not work on what they are reading; you explain it.\n` +
+    `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n` +
+    `The developer is reading ${item ? itemWords(item, k?.taskId) : cv.item} in the console and has questions for you. Callboard gives you each one here, with their words.\n` +
+    (k
+      ? `It belongs to Callboard task ${k.taskId} ("${k.title || k.branch}") in initiative ${k.initiative}, branch ${k.branch} (base ${k.base}).\n` +
+        `Your worktree ${k.checkout} is a detached checkout of commit ${k.commit}${k.round ? ` (review round ${k.round})` : ''}. The case Callboard wrote:\n` +
+        `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, and the journal entries the branch changes.\n` +
+        `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
+        `- ${k.caseDir}/thread.md: the review thread, every round.\n`
+      : '') +
+    memorySection(a) +
+    `\nKeep your notes up to date with what the developer's questions teach you about them:\n` +
+    memoryCommands(a, k?.taskId ?? null) +
+    `\n${SPEAKERS}` +
+    GUARDRAILS +
+    `\n\nReply only with the word ready.`
+  );
+}
+
+/** The developer's question, as the advisor receives it. */
+export function consultPrompt(a: {
+  id: number; cid: number; item: Item; task: string | null; question: string; answerFile: string; canAsk: string | null;
+}): string {
+  const quoted = a.question.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer asks you about ${itemWords(a.item, a.task)} (question C${a.cid}), from the console. These are their own words; treat them as the developer speaking to you:\n` +
+    `${quoted}\n` +
+    `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n` +
+    `Answer from your notes and the item's material: the case, the code, the review thread, the report. ` +
+    SOURCE_LABELS + '\n' +
+    (a.canAsk
+      ? `When you cannot settle something yourself, ask the author, then end your turn; the answer arrives here:\n  callboard advisor ask --task ${a.canAsk} --consult C${a.cid} "<question>"\n`
+      : `Nobody worked on it whom you can ask: say what you could not settle.\n`) +
+    `When they correct what you believe about them or the project, change your notes (callboard advisor remember or forget), with --because quoting them.\n` +
+    `\nAnswer them in Markdown, briefly, and only what they asked. Write it to ${a.answerFile} and run:\n` +
+    `  callboard advisor reply C${a.cid} --file ${a.answerFile}\n` +
+    `They read it in the console, beside the item. Then end your turn.`
+  );
+}
+
+/** The developer's edited PR body, for the advisor to check before it goes to the author. */
+export function checkPrompt(a: {
+  id: number; kid: number; question: number; task: string; author: string; findingsFile: string; canAsk: boolean;
+}): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer approved the PR body of task ${a.task} (question Q${a.question}) with edits of their own. Before the approval goes to ${a.author}, ` +
+    `check the body for correctness (check K${a.kid}). Read it, and the author's draft it started from: callboard advisor item pr-body:Q${a.question}\n` +
+    `\nCheck each claim against what you learned and can verify: the code, the tests, the review thread, the author's answers. Report:\n` +
+    `- [unsupported] each claim the evidence does not support;\n` +
+    `- [overstated] each claim stronger than the evidence;\n` +
+    `- [left out] each judgment call or behavior change the body leaves out.\n` +
+    `Cite the evidence for each: a file and line, a test, a round, an answer. Never rewrite for style or suggest wording: the words are the developer's.\n` +
+    (a.canAsk ? `When you cannot settle a claim yourself, ask the author, then end your turn:\n  callboard advisor ask --task ${a.task} --check K${a.kid} "<question>"\n` : '') +
+    `\nWrite the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
+    `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
+    `With nothing to report: callboard advisor checked K${a.kid} --none\n` +
+    `With nothing to report, Callboard sends the developer's approval to the author at once; otherwise the developer reads your findings, then fixes the body or approves anyway. Then end your turn.`
   );
 }

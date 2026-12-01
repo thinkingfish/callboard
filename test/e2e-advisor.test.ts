@@ -105,12 +105,12 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
   assert.match(e.cb('advisor', 'memory', '--client', 'acme', '--log'), /What the developer asks first:\n- N1 \[retries\] Asks first how a retry limit was chosen\.\n\nChanges \(1\):\n.*N1 add \(demo\.1\): asks \[retries\] Asks first how a retry limit was chosen\.\n    because: the briefing on demo\.1/);
   assert.match(e.cbRaw({}, 'advisor', 'remember', '--kind', 'asks', '--topic', 'x', '--because', 'y', 'z').out, /only a client's advisor runs this/);
-  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /Advisor for client acme: fake-advisor on fake\n  session: L\d+ confirmed, idle .*started for the briefing on demo\.1[^\n]*\n  memory: 1 note, 1 change/);
+  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /Advisor for client acme: fake-advisor on fake, up to 3 sessions at once\n  fake-advisor: L\d+ confirmed, idle .*; started for the briefing on demo\.1; attach: [^\n]*\n  memory: 1 note, 1 change, shared by every session/);
 
   // Close: the briefing text goes (its record stays), the advisor's session in this task's checkout ends, and the checkout goes.
   const closed = e.cb('close', task, '--force');
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
-  assert.match(closed, /advisor-acme\.advisor: session ended; it was in demo\.1's checkout/);
+  assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
   assert.equal(after.text, null);
   assert.ok(after.deleted_at && after.read_at);
@@ -132,13 +132,14 @@ function firstPrompt(e: Env, prof: string, launchId: number): string {
   throw new Error(`no transcript for L${launchId}`);
 }
 
-test('one advisor serves every briefing of its client, each in a fresh session that carries its notes and not the last change', async (t) => {
+test('with a pool of one, one advisor serves every briefing of its client, each in a fresh session that carries its notes and not the last change', async (t) => {
   const e = setup(t);
   const prof = profiles(e);
   const one = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task', '--brief', 'Write the second draft.');
   const two = 'demo.2';
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
   e.cb('delivery', 'on', 'demo');
   for (const task of [one, two]) {
     e.cb('plan', task, '--template', 'fakepair');
@@ -213,7 +214,7 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   assert.match(String(rows<{ reason: string }>(e, "SELECT reason FROM rejected_signals WHERE spool_name NOT LIKE 'lane:%'")[0]?.reason), /advisor memory: other\.1 is not a task of client acme/);
   assert.match(e.cb('advisor', 'memory', '--client', 'acme'), /The project:\n- N1 \[lanes\] Each client is a lane of its own\.\n?$/);
   assert.match(e.cb('advisor', 'memory', '--client', 'beta'), /No notes yet/);
-  assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex\n  cannot start: client beta has no codex profile binding/);
+  assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex, up to 3 sessions at once\n  cannot start: client beta has no codex profile binding/);
 });
 
 test('a convergence with a PR open is briefed too, without holding the push, a journal-only change included', async (t) => {

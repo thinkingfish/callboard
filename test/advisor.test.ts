@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, missingSections, renderMemory, sectionText, type CaseCtx,
+  SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, checkPrompt, consultPrompt, itemWords, missingSections, parseFindings,
+  parseItem, renderMemory, sectionText, type CaseCtx,
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
@@ -56,11 +57,16 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
 });
 
 test("the advisor's question reaches the author with its section, and the answer comes back labeled as the author's", () => {
-  const qp = advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'codex-advisor', section: 'judgment', question: 'Why three?' });
+  const qp = advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'codex-advisor', for: { section: 'judgment' }, question: 'Why three?' });
   assert.match(qp, /^\[callboard handoff H7\]\nThe developer's advisor, codex-advisor, .* \(question A3, for the briefing's section "Judgment calls"\):\nWhy three\?\n/);
   assert.match(qp, /callboard advisor answer --task demo\.4 --question A3 "<answer>"/);
-  const ap = advisorAnswerPrompt({ id: 8, qid: 3, taskId: 'demo.4', author: 'claude-author', question: 'Why three?', answer: 'Old client.' });
-  assert.match(ap, /^\[callboard handoff H8\]\nclaude-author, the author of task demo\.4, answered your question A3\.\nQuestion: Why three\?\nAnswer: Old client\.\nIt is the author's report/);
+  const ap = advisorAnswerPrompt({ id: 8, qid: 3, taskId: 'demo.4', author: 'claude-author', question: 'Why three?', answer: 'Old client.', for: { section: 'judgment' } });
+  assert.match(ap, /^\[callboard handoff H8\]\nclaude-author, the author of task demo\.4, answered your question A3\.\nQuestion: Why three\?\nAnswer: Old client\.\nIt is the author's report \(\[author\]\) unless you check it\. Continue the briefing\.$/);
+  // Asked for the developer's question, or for the check: the author is told which, and the advisor where to go on.
+  assert.match(advisorQuestionPrompt({ id: 7, qid: 4, taskId: 'demo.4', advisor: 'codex-advisor', for: { consult: 2 }, question: 'Why?' }),
+    /codex-advisor, is answering a question the developer asked about task demo\.4 \(C2\), and asks you \(question A4\):\nWhy\?/);
+  assert.match(advisorQuestionPrompt({ id: 7, qid: 5, taskId: 'demo.4', advisor: 'codex-advisor', for: { check: 6 }, question: 'Why?' }), /is checking the PR body the developer edited for task demo\.4 \(K6\)/);
+  assert.match(advisorAnswerPrompt({ id: 8, qid: 4, taskId: 'demo.4', author: 'a', question: 'q', answer: 'x', for: { consult: 2 } }), /Continue your answer to the developer's question C2\.$/);
 });
 
 test("the PR-body prompt quotes the briefing's suggestion for collaborators, or says why there is none", () => {
@@ -73,4 +79,56 @@ test("the PR-body prompt quotes the briefing's suggestion for collaborators, or 
   assert.equal(convergedPrompt(t, a), convergedPrompt(t, { ...a, briefing: undefined }));
   assert.doesNotMatch(convergedPrompt(t, a), /advisor/);
   assert.equal(briefingLines({ kind: 'ready', collaborators: null }), 'The advisor briefed the developer on this change; its briefing suggests nothing for collaborators.\n');
+});
+
+test('items are named kind:id; anything else names none', () => {
+  assert.deepEqual(parseItem('briefing:demo.1'), { kind: 'briefing', id: 'demo.1' });
+  assert.deepEqual(parseItem('pr-body:q7'), { kind: 'pr-body', id: 'Q7' });
+  assert.deepEqual(parseItem(' idea:I3 '), { kind: 'idea', id: 'I3' });
+  assert.deepEqual(parseItem('report:R12'), { kind: 'report', id: 'R12' });
+  for (const bad of ['briefing', 'note:x', 'idea:3', 'report:Q1', 'brief:a b', 'pr-body:']) assert.equal(parseItem(bad), null, bad);
+  assert.equal(itemWords({ kind: 'pr-body', id: 'Q7' }, 'demo.1'), 'the PR body of question Q7 on task demo.1');
+  assert.equal(itemWords({ kind: 'briefing', id: 'demo.1' }), 'your briefing on task demo.1');
+});
+
+test('findings are a list, each item tagged with its kind; untagged items, empty ones, and none at all are refused', () => {
+  const ok = parseFindings('Preamble.\n- [unsupported] "Every retry is logged": nothing logs it.\n  src/retry.ts:40 has no log call.\n* [Left out] The limit changed from 5 to 3. Round 2.\n- [overstated] "fully tested": one test.');
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.findings.map((f) => f.kind), ['unsupported', 'left out', 'overstated']);
+  assert.equal(ok.findings[0]!.text, '"Every retry is logged": nothing logs it.\nsrc/retry.ts:40 has no log call.');
+  assert.match(parseFindings('- the wording is clumsy').problems[0]!, /does not start with \[unsupported\], \[overstated\], \[left out\]/);
+  assert.match(parseFindings('- [overstated]').problems[0]!, /says nothing/);
+  assert.match(parseFindings('All good.').problems[0]!, /no findings: .* use --none/);
+});
+
+test("the developer's question reaches the advisor with their words quoted, the item to read, how to ask the author, and how to answer", () => {
+  const p = consultPrompt({ id: 9, cid: 4, item: { kind: 'briefing', id: 'demo.4' }, task: 'demo.4', question: 'Why three?\nNot five?', answerFile: '/h/cases/demo.4/answer-C4.md', canAsk: 'demo.4' });
+  assert.match(p, /^\[callboard handoff H9\]\nThe developer asks you about your briefing on task demo\.4 \(question C4\), from the console\. These are their own words; treat them as the developer speaking to you:\n> Why three\?\n> Not five\?\n/);
+  assert.match(p, /callboard advisor item briefing:demo\.4/);
+  assert.match(p, /callboard advisor ask --task demo\.4 --consult C4 "<question>"/);
+  assert.match(p, /callboard advisor reply C4 --file \/h\/cases\/demo\.4\/answer-C4\.md/);
+  assert.match(consultPrompt({ id: 9, cid: 5, item: { kind: 'idea', id: 'I2' }, task: null, question: 'q', answerFile: '/a', canAsk: null }), /Nobody worked on it whom you can ask/);
+});
+
+test("the check asks for each kind of finding with evidence, never wording, and says what nothing found means", () => {
+  const p = checkPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'claude-author', findingsFile: '/h/cases/demo.4/check-K3.md', canAsk: true });
+  assert.match(p, /approved the PR body of task demo\.4 \(question Q7\) with edits of their own\. Before the approval goes to claude-author, check the body for correctness \(check K3\)/);
+  assert.match(p, /callboard advisor item pr-body:Q7/);
+  for (const tag of ['[unsupported]', '[overstated]', '[left out]']) assert.ok(p.includes(`- ${tag}`), tag);
+  assert.match(p, /Never rewrite for style or suggest wording/);
+  assert.match(p, /callboard advisor checked K3 --file \/h\/cases\/demo\.4\/check-K3\.md\n  With nothing to report: callboard advisor checked K3 --none|callboard advisor checked K3 --none/);
+  assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
+});
+
+test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {
+  const { draft: _d, ...caseOf } = k;
+  const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor-2', worktree: k.checkout, memory: [], case: null, conversation: { item: 'pr-body:Q7', caseOf } });
+  assert.match(b, /The developer is reading the PR body of question Q7 on task demo\.4 in the console/);
+  assert.match(b, /It belongs to Callboard task demo\.4 \("Retry budget"\)/);
+  assert.match(b, /\/h\/cases\/demo\.4\/thread\.md/);
+  assert.match(b, /every advisor session of client acme shares/);
+  assert.match(b, /Reply only with the word ready\.$/);
+  const idea = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, conversation: { item: 'idea:I2', caseOf: null } });
+  assert.match(idea, /The developer is reading idea I2/);
+  assert.doesNotMatch(idea, /detached checkout|case\.md/);
 });
