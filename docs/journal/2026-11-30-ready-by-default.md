@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -103,7 +103,32 @@ From the task brief, written before the work:
 
 ## Outcome
 
-Open: implementation and tests written; review pending.
+Shipped on branch `ready-by-default`, which merges it. The review
+converged at round 3 (codex-reviewer, commit `6da1e39`), after two
+findings in round 1, both fixed in `ceae7e1`: the console form added the
+task ready, so a delegate could start it while the developer read its plan
+(the form now adds it held), and a no-wait `[ready]` was never pushed, even
+after its delegate went stale (it now is). Against the criteria:
+
+1. Met. A task added without `--after` or `--hold` is `[ready]` at once
+   (`test/queue.test.ts`, `test/e2e-queued.test.ts`), and a delegate with
+   `ready` plans and starts it (`test/e2e-delegation.test.ts`).
+2. Met. `--hold`, `task hold`, and `task unhold` hold and release a task
+   before it starts, and are refused after; a held task is not `[ready]`,
+   shows as held in status and the console, and a delegate's `plan` and
+   `start` of it are refused, naming the hold (`test/queue.test.ts`,
+   `test/e2e-delegation.test.ts`, `test/e2e-console.test.ts`). Attention
+   lists no item for a held task; see "Held in attention" above.
+3. Met. `--after` behaves as before (`test/e2e-queued.test.ts`,
+   `test/e2e-lanes.test.ts`), with "ready" added to the stage once the
+   waits are done.
+4. Met. The plan step offers Start now, Queue, Hold, and Discard, and the
+   task is held until the developer chooses (`test/console-page.test.ts`,
+   `test/e2e-console.test.ts`).
+5. Met. Nothing in the change starts a task; `test/e2e-queued.test.ts`
+   checks that no session starts.
+6. Met. `npm run check` passed on `6da1e39` (the change merged with main
+   at `39501af`): 329 unit tests and 121 end-to-end tests.
 
 ## Deferred or Reopen Items
 
