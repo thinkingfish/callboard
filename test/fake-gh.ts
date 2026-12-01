@@ -5,6 +5,13 @@
 //                    headRefOid starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
 //                    _failingOn, if set, makes failing checks fail on that head only
+//   pr-list.json     the open pull requests gh pr list searches: gh's fields,
+//                    with _author (a login), _requested and _reviewedBy (logins);
+//                    the developer (@me) is dev. --author and --search
+//                    (author:, -author:, review-requested:, reviewed-by:)
+//                    narrow it; --limit and --json as gh's
+//   fail-list        two lines: gh pr list fails, the second line to stderr,
+//                    when the call's arguments contain the first
 //   fail             if present, its text goes to stderr and gh exits 1
 // Every call is appended to calls.log.
 import { execFileSync } from 'node:child_process';
@@ -44,7 +51,43 @@ if (a === 'repo' && b === 'view') {
     for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
   }
   process.stdout.write(`${JSON.stringify(pr)}\n`);
+} else if (a === 'pr' && b === 'list') {
+  prList();
 } else {
   process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
   process.exit(1);
+}
+
+function prList(): void {
+  const failList = join(dir, 'fail-list');
+  if (existsSync(failList)) {
+    const [match, message] = readFileSync(failList, 'utf8').split('\n');
+    if (args.join(' ').includes(match!)) {
+      process.stderr.write(`${message}\n`);
+      process.exit(1);
+    }
+  }
+  const opt = (name: string) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const me = (login: string) => (login === '@me' ? 'dev' : login);
+  type Pr = Record<string, unknown> & { _author: string; _requested?: string[]; _reviewedBy?: string[] };
+  const file = join(dir, 'pr-list.json');
+  let prs = (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []) as Pr[];
+  const author = opt('--author');
+  if (author) prs = prs.filter((p) => p._author === me(author));
+  for (const q of (opt('--search') ?? '').split(' ').filter(Boolean)) {
+    const m = /^(-?)(author|review-requested|reviewed-by):(.+)$/.exec(q);
+    if (!m) {
+      process.stderr.write(`fake gh: unsupported search: ${q}\n`);
+      process.exit(1);
+    }
+    const who = me(m[3]!);
+    const has = (p: Pr) => (m[2] === 'author' ? p._author === who : m[2] === 'review-requested' ? (p._requested ?? []).includes(who) : (p._reviewedBy ?? []).includes(who));
+    prs = prs.filter((p) => has(p) !== (m[1] === '-'));
+  }
+  const fields = (opt('--json') ?? '').split(',').filter(Boolean);
+  const out = prs.slice(0, Number(opt('--limit') ?? 30)).map((p) => Object.fromEntries(fields.map((f) => [f, p[f]])));
+  process.stdout.write(`${JSON.stringify(out)}\n`);
 }

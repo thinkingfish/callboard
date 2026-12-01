@@ -10,7 +10,7 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { buildBoard, ciState, consoleAct, githubRepo, parsePrs, shadowDetail, type PrSection } from '../src/board.ts';
+import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, shadowDetail, type RepoPrs } from '../src/board.ts';
 import { attention, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
@@ -77,7 +77,7 @@ writeFileSync(join(repo, 'scratch.txt'), 'mine\n');
 run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('one.1', 'one.1.author', 'Per request or per operation?', 'open', ?)", now());
 
 test('the repository view lists tasks from both initiatives, its worktrees and why each is there, and the primary checkout', () => {
-  const prs: PrSection = { status: 'ok', note: 'stub', prs: [] };
+  const prs: RepoPrs = { yours: { status: 'ok', note: 'stub', prs: [] }, review: { status: 'loading', note: 'stub', prs: [] } };
   const b = buildBoard(c, { prs: () => prs });
   assert.equal(b.repos.length, 1);
   const r = b.repos[0]!;
@@ -104,9 +104,10 @@ test('the repository view lists tasks from both initiatives, its worktrees and w
   assert.deepEqual(r.primary.paths, ['scratch.txt']);
   assert.match(r.primary.warning!, /primary checkout has 1 uncommitted or untracked path: .*agents must not touch it/);
   assert.equal(r.remote, null);
-  assert.equal(r.prs, prs, 'the PR section comes from the lookup the console passes');
-  // Without a lookup, the section says so instead of fetching.
-  assert.equal(buildBoard(c).repos[0]!.prs.status, 'unavailable');
+  assert.equal(r.prs, prs, 'the PR sections come from the lookup the console passes');
+  // Without a lookup, both sections say so instead of fetching.
+  const none = buildBoard(c).repos[0]!.prs;
+  assert.deepEqual([none.yours.status, none.review.status], ['unavailable', 'unavailable']);
   // Closed tasks are not open work: one.2 is only its left-over worktree.
   assert.ok(!b.tasks.some((t) => t.id === 'one.2'));
 });
@@ -197,6 +198,24 @@ test('pull requests: GitHub remotes only, with one CI state per pull request', (
     { number: 13, title: 'Other', headRefName: 'elsewhere', isDraft: true, url: 'https://github.com/o/r/pull/13', statusCheckRollup: [] },
   ]), [{ id: 'callboard.12', branch: 'console-web' }]);
   assert.deepEqual(prs.map((p) => [p.number, p.task, p.ci, p.draft]), [[12, 'callboard.12', 'passing', false], [13, null, 'none', true]]);
+});
+
+test('a section\'s searches merge: each pull request once, newest first, at most PR_LIMIT, and the searches that had more', () => {
+  const pr = (n: number) => ({ number: n, title: `#${n}`, headRefName: `b${n}`, isDraft: false, url: `https://github.com/o/r/pull/${n}`, statusCheckRollup: [] });
+  const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => pr(from + i));
+  // In both searches: once. Left out (your own): not at all.
+  const small = mergePrSearches('o/r', [{ query: 'a', rows: [pr(3), pr(7)] }, { query: 'b', rows: [pr(7), pr(5), pr(9)] }], new Set([9]));
+  assert.deepEqual(small.rows.map((r) => r.number), [7, 5, 3]);
+  assert.deepEqual(small.more, []);
+  // A search that answered PR_LIMIT + 1 was cut: its search on GitHub has the rest.
+  const cut = mergePrSearches('o/r', [{ query: 'review-requested:@me -author:@me', rows: range(1, PR_LIMIT + 1) }, { query: 'b', rows: [pr(500)] }]);
+  assert.equal(cut.rows.length, PR_LIMIT);
+  assert.equal(cut.rows[0]!.number, 500);
+  assert.deepEqual(cut.more, ['https://github.com/o/r/pulls?q=is%3Apr%20is%3Aopen%20review-requested%3A%40me%20-author%3A%40me']);
+  // Neither was cut, but together they are over the limit: both searches.
+  const over = mergePrSearches('o/r', [{ query: 'a', rows: range(1, 30) }, { query: 'b', rows: range(100, 30) }]);
+  assert.equal(over.rows.length, PR_LIMIT);
+  assert.deepEqual(over.more, [prSearchUrl('o/r', 'a'), prSearchUrl('o/r', 'b')]);
 });
 
 test('a no-go solo report shows as no-go, not finished: the task state, who moves, the thread row, and the attention item', () => {

@@ -228,6 +228,14 @@ export interface PrSection {
   status: 'ok' | 'loading' | 'unavailable' | 'error';
   note: string;
   prs: PrView[];
+  /** GitHub has more than the PR_LIMIT shown: the searches on GitHub that list them all. */
+  more?: string[];
+}
+
+/** A repository's open pull requests as the console shows them: the developer's own, and those they review. No others are fetched. */
+export interface RepoPrs {
+  yours: PrSection;
+  review: PrSection;
 }
 
 export interface RepoTask {
@@ -252,7 +260,7 @@ export interface RepoView {
   worktrees: WorktreeView[];
   sessions: RepoSession[];
   primary: PrimaryView;
-  prs: PrSection;
+  prs: RepoPrs;
   /** The branch a new task starts from unless the developer names another. */
   defaultBranch: string;
   /** No open task and no running session: the repositories view folds it. */
@@ -364,8 +372,8 @@ export interface Board {
 export interface BoardOpts {
   /** Only this client's initiatives, as --client narrows status and attention. */
   client?: string;
-  /** A repository's open pull requests, by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
-  prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => PrSection;
+  /** A repository's open pull requests (yours, and those you review), by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
+  prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => RepoPrs;
 }
 
 // ---------------------------------------------------------------- tasks
@@ -615,7 +623,11 @@ export function ciState(rollup: unknown): CiState {
 
 /** gh pr list --json output, matched to tasks by branch. */
 export function parsePrs(json: string, tasks: { id: string; branch: string }[]): PrView[] {
-  const rows = JSON.parse(json) as Record<string, unknown>[];
+  return prViews(JSON.parse(json) as Record<string, unknown>[], tasks);
+}
+
+/** Rows of gh pr list --json, matched to tasks by branch. */
+export function prViews(rows: Record<string, unknown>[], tasks: { id: string; branch: string }[]): PrView[] {
   return rows.map((r) => {
     const branch = String(r['headRefName'] ?? '');
     return {
@@ -722,7 +734,45 @@ function primaryView(root: string): PrimaryView {
   }
 }
 
-const NO_PRS: PrSection = { status: 'unavailable', note: 'pull requests are not fetched here', prs: [] };
+/** How many pull requests each section of a repository shows. */
+export const PR_LIMIT = 50;
+
+/**
+ * The searches behind each section, as gh pr list arguments and as the same
+ * search on GitHub. To review: a review is requested from you, or you have
+ * reviewed; your own are left out, since they are under Yours.
+ */
+export const PR_SEARCHES: Record<keyof RepoPrs, { args: string[]; query: string }[]> = {
+  yours: [{ args: ['--author', '@me'], query: 'author:@me' }],
+  review: [
+    { args: ['--search', 'review-requested:@me -author:@me'], query: 'review-requested:@me -author:@me' },
+    { args: ['--search', 'reviewed-by:@me -author:@me'], query: 'reviewed-by:@me -author:@me' },
+  ],
+};
+
+/** The open pull requests of owner/name that a search finds, on GitHub. */
+export function prSearchUrl(repo: string, query: string): string {
+  return `https://github.com/${repo}/pulls?q=${encodeURIComponent(`is:pr is:open ${query}`)}`;
+}
+
+/**
+ * One section's rows from its searches' answers, each asked for PR_LIMIT + 1
+ * rows so a cut shows: each pull request once, newest first, at most
+ * PR_LIMIT, and the searches that had more (every search, when only their
+ * union is over the limit).
+ */
+export function mergePrSearches(repo: string, found: { query: string; rows: Record<string, unknown>[] }[], leaveOut: Set<number> = new Set()): { rows: Record<string, unknown>[]; more: string[] } {
+  const byNumber = new Map<number, Record<string, unknown>>();
+  for (const f of found) for (const r of f.rows) if (!leaveOut.has(Number(r['number']))) byNumber.set(Number(r['number']), r);
+  const rows = [...byNumber.values()].sort((a, b) => Number(b['number']) - Number(a['number']));
+  const cut = found.filter((f) => f.rows.length > PR_LIMIT);
+  const more = cut.length ? cut : rows.length > PR_LIMIT ? found : [];
+  return { rows: rows.slice(0, PR_LIMIT), more: more.map((f) => prSearchUrl(repo, f.query)) };
+}
+
+/** One state for both sections: no GitHub remote, no gh, no repository. */
+export const bothPrs = (s: PrSection): RepoPrs => ({ yours: s, review: s });
+const NO_PRS = bothPrs({ status: 'unavailable', note: 'pull requests are not fetched here', prs: [] });
 
 function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: string | undefined, prs: BoardOpts['prs']): RepoView[] {
   const ids = inis.map((i) => i.id);
@@ -751,7 +801,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
         key, path, name, remote: null, initiatives, bridge: 0, worktrees: [], sessions: [],
         tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
         primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
-        prs: { status: 'unavailable', note: 'the repository is not there', prs: [] },
+        prs: bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }),
         defaultBranch: 'main', quiet: !mine.length,
       });
       continue;

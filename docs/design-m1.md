@@ -1703,10 +1703,15 @@ move focus between panes:
   is still there (close's own `worktreeVerdict`, judged now); the running
   sessions; the bridge version; a warning when the developer's primary
   checkout has uncommitted or untracked paths, which agents must not
-  touch; and the repository's open pull requests with one CI state each,
-  read with `gh pr list` when `gh` is installed and the remote is on
-  GitHub, and otherwise a line that says why there are none. The console
-  never writes to GitHub. `Enter` zooms to the repository's tasks, then to
+  touch; and the repository's open pull requests in two sections, with
+  one CI state each: *yours* (`gh pr list --author @me`) and *to review*
+  (the searches `review-requested:@me` and `reviewed-by:@me`, each with
+  `-author:@me`, merged so each pull request shows once). No others are
+  fetched: on a busy repository they would bury the developer's own.
+  Each section shows at most 50, says when GitHub has more and links the
+  search that lists them, and keeps its own cache, loading state, and
+  error. Without `gh` or a GitHub remote, one line says why there are
+  none. The console never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams. Quiet repositories fold; `n` starts a new
   task and `/` searches ("Adding tasks" above).
 - *Shadow*: one pane per task with predictions to judge, with its counts
