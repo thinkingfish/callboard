@@ -43,6 +43,8 @@ import {
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
+import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
+import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -66,7 +68,7 @@ Setup
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
   task add <initiative> [--repo PATH] [--branch B] [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
-           [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]...
+           [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
                                         a new task is queued until you plan and start it. --repo: the
                                         initiative's repository when left out. --branch: left out, a new
                                         branch named from the title's first words (or <initiative>-<n>),
@@ -77,7 +79,9 @@ Setup
                                         --track: a repository the task reads and never changes (another
                                         repository, or this one), pinned at REV or its default branch's tip
                                         when first planned; PATHS (comma-separated) are what the docs describe.
-                                        --reader: one reader and their goal; a docs task needs at least one
+                                        --reader: one reader and their goal; a docs task needs at least one.
+                                        --idea: the task is queued from that idea (see Ideas): its title and
+                                        brief are the defaults, and idea show lists the task
   task after <task> <other>             make a task wait for another
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
   task brief <task> --brief-file F | --brief TEXT
@@ -137,6 +141,38 @@ Signals (run by agents)
                                         no-go: it could not do the chore. The default is done
   derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
                                         hand work off to a new task in another repo or branch
+  idea propose --task T "<title>" [--note-file F] [--as NAME]
+                                        work you think should be done later, outside this task: the
+                                        developer's ideas list it as proposed, in your task's client; F is
+                                        its brief. Use it instead of a note in the PR body
+
+Ideas (work discussed but not yet scheduled, to choose the next work from; shown as I<n>)
+  idea add "<title>" [--client C] [--initiative I] [--brief-file F | --brief-path P]
+           [--blocker-kind K --blocker "<text>" [--blocker-ref ID]] [--first-discussed YYYY-MM-DD]
+           [--source "<text>"] [--parent I<n>]
+                                        the title says in one line what it does for you. --brief-file: the
+                                        brief as text (- reads stdin); --brief-path: a design document that is
+                                        the brief. --blocker-kind: none, decision (yours), task, idea, or
+                                        outside; --blocker-ref names the task or idea it waits on.
+                                        --first-discussed: today when left out. --client: left out, the
+                                        client of --initiative or --parent, or the only client there is
+  idea edit I<n> ["<new title>"] [the options of idea add]
+  idea label I<n> <label>... [--remove]  attach free-form labels (soon, console, testing), or take them off
+  idea split I<n> "<stage title>"...    an idea under I<n> for each stage of a staged design
+  idea queue I<n> [--initiative I] [task add options]
+                                        add a task from the idea (task add --idea): its title and brief
+                                        are the defaults; --initiative is needed when the idea names none.
+                                        Run it again for another task
+  idea done I<n>                        you mark it done: closed tasks never do
+  idea drop I<n> --reason "<why>"       dropped ideas are kept with the reason, so they are not proposed again
+  idea reopen I<n>                      a done or dropped idea is open again
+  idea accept I<n>                      a proposed idea (from an agent) becomes yours, open; drop refuses it
+  idea list [--client C] [--status S[,S...]] [--label L] [--all]
+                                        proposed ideas first, then newest first discussed, each with its
+                                        status ("in progress" while a task of it is open, with the tasks'
+                                        progress), blocker, and labels. Done and dropped ones only with
+                                        --all or --status
+  idea show I<n>                        an idea with its brief, its tasks, and its stages
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
@@ -211,7 +247,7 @@ Views
                                         windows with Callboard's share. --all adds ended sessions
   console [--port N] [--client C] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
-                                        repositories (where n starts a new task and / searches),
+                                        repositories (where n starts a new task and / searches), ideas,
                                         shadow predictions, and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
@@ -760,6 +796,8 @@ export const LANES: Record<string, LaneEntry> = {
   'private-name': DEV,
   // Reads a repository's docs/journal/, never Callboard's database, so it shows no client's data.
   journal: { lane: 'read', scope: 'none' },
+  // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
+  idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
 };
 
 /** The signals that name a task, which must be the session's own. */
@@ -860,6 +898,12 @@ function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): 
   return args;
 }
 
+/** idea show I<n>: only an idea of the agent's own client; another client's is refused as one that does not exist. */
+function ownIdeaScope(args: string[], who: Agent & { client: string }): string[] | { refuse: string } {
+  if (flagValues(args, 'client').some((c) => c !== who.client)) return { refuse: `you can read only your own client's ideas (client ${who.client}); leave out --client` };
+  return [...args, '--client', who.client];
+}
+
 /** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its client in detail and refuses another's --client. */
 function ownViewScope(args: string[]): string[] {
   return args;
@@ -913,7 +957,8 @@ export function laneGate(argv: string[]): string[] {
     }
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
-    if (TASK_SIGNALS.includes(argv[0]!) && flagValues(argv, 'task').some((t) => t !== caller.task)) {
+    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose');
+    if (taskSignal && flagValues(argv, 'task').some((t) => t !== caller.task)) {
       refuseAgent(caller, argv, 'signal', `${argv[0]}: a session sends signals only for its own task, ${caller.task}; run it again with --task ${caller.task}. Work on another task is the developer's to arrange: raise it with callboard ask --task ${caller.task} "<what you need>"`);
     }
     return argv;
@@ -1047,6 +1092,295 @@ function readBrief(file: string): string {
   }
 }
 
+/** The idea a new task is queued from: open, and of the initiative's client. */
+function ideaForTask(db: DB, ref: string, ini: string): IdeaRow {
+  const idea = attempt(() => ideaOf(db, ref));
+  const client = q.initiative(db, ini)!.client;
+  const id = ideaId(idea.id);
+  if (idea.client !== client) die(`${id} is client ${idea.client}'s and initiative ${ini} is client ${client}'s: queue it in an initiative of ${idea.client}`);
+  if (idea.status === 'proposed') die(`${id} is proposed: accept it first (callboard idea accept ${id}), then queue it`);
+  if (idea.status !== 'open') die(`${id} is ${idea.status}: callboard idea reopen ${id} first, then queue it`);
+  return idea;
+}
+
+/** An idea's brief as a task's: its text, or the text of the design document it names, read now. */
+function ideaBrief(idea: IdeaRow): string {
+  if (idea.brief) return idea.brief;
+  if (!idea.brief_path) return '';
+  try {
+    return readFileSync(idea.brief_path, 'utf8');
+  } catch (e) {
+    die(`cannot read ${ideaId(idea.id)}'s brief at ${idea.brief_path}: ${(e as Error).message}. Give the task its brief with --brief-file F, or fix the path: callboard idea edit ${ideaId(idea.id)} --brief-path P`);
+  }
+}
+
+/** Runs fn, and fails the command with its error's message. */
+function attempt<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    die((e as Error).message);
+  }
+}
+
+/** The options idea add and idea edit take. */
+const IDEA_FIELDS = {
+  client: { type: 'string' }, initiative: { type: 'string' }, 'brief-file': { type: 'string' }, 'brief-path': { type: 'string' },
+  'blocker-kind': { type: 'string' }, blocker: { type: 'string' }, 'blocker-ref': { type: 'string' }, 'first-discussed': { type: 'string' },
+  source: { type: 'string' }, parent: { type: 'string' },
+} as const;
+
+const IDEA_USAGE = 'usage: idea add|edit|label|done|drop|reopen|accept|list|show|split|queue|propose ... (see callboard help)';
+
+/** The fields idea add and idea edit were given, as stored. */
+function ideaFields(v: { [K in keyof typeof IDEA_FIELDS]?: string }): IdeaFields {
+  const f: IdeaFields = {};
+  if (v.initiative !== undefined) f.initiative = v.initiative || null;
+  if (v['brief-file'] !== undefined && v['brief-path'] !== undefined) die('pass --brief-file (the brief as text) or --brief-path (a design document that is the brief), not both');
+  if (v['brief-file'] !== undefined) f.brief = readBrief(v['brief-file']);
+  if (v['brief-path'] !== undefined) f.briefPath = v['brief-path'];
+  if (v['blocker-kind'] !== undefined) {
+    if (!isBlockerKind(v['blocker-kind'])) die(`--blocker-kind is one of ${BLOCKER_KINDS.join(', ')}, not ${v['blocker-kind']}`);
+    f.blockerKind = v['blocker-kind'];
+  }
+  if (v['blocker-ref'] !== undefined) f.blockerRef = v['blocker-ref'];
+  if (v.blocker !== undefined) f.blocker = v.blocker;
+  if (v['first-discussed'] !== undefined) f.firstDiscussed = v['first-discussed'];
+  if (v.source !== undefined) f.source = v.source;
+  if (v.parent !== undefined) {
+    const n = parseIdeaId(v.parent);
+    if (n === null) die(`--parent names an idea like I3, not ${v.parent}`);
+    f.parent = n;
+  }
+  return f;
+}
+
+/** The client a new idea belongs to: --client, or the client of its initiative or parent, or the only client there is. */
+function ideaClient(db: DB, v: { client?: string; initiative?: string; parent?: string }): string {
+  if (v.client) {
+    if (!q.client(db, v.client)) die(`no client ${v.client}; callboard client list shows them`);
+    return v.client;
+  }
+  if (v.initiative) {
+    const i = q.initiative(db, v.initiative);
+    if (!i) noInitiative(db, v.initiative);
+    return i.client;
+  }
+  const parent = parseIdeaId(v.parent);
+  if (parent !== null) return attempt(() => ideaOf(db, v.parent)).client;
+  const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+  if (clients.length === 1) return clients[0]!;
+  die(clients.length ? `name the client the idea is for: --client C (one of ${clients.join(', ')}), or --initiative I` : 'no client yet: add one with callboard client set <name> first');
+}
+
+/** callboard idea: the developer's ideas, and an agent's read of its own client's. */
+function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
+  const [sub, ...more] = rest;
+  switch (sub) {
+    case 'add': {
+      const a = args(more, IDEA_FIELDS);
+      const title = a.positionals.join(' ').trim();
+      if (!title) die('usage: idea add "<title>" [--client C] [--initiative I] [--brief-file F | --brief-path P] [--blocker-kind K --blocker "<text>" [--blocker-ref ID]] [--first-discussed YYYY-MM-DD] [--source "<text>"] [--parent I<n>]');
+      const client = ideaClient(db, a.values);
+      const n = attempt(() => addIdea(db, client, { ...ideaFields(a.values), title }));
+      say(`idea ${ideaId(n)} added for client ${client}: ${title}`);
+      return;
+    }
+    case 'edit': {
+      const a = args(more, IDEA_FIELDS);
+      const [ref, ...words] = a.positionals;
+      if (!ref) die('usage: idea edit I<n> ["<new title>"] [--initiative I] [--brief-file F | --brief-path P] [--blocker-kind K ...] [--first-discussed D] [--source S] [--parent I<n>]');
+      const idea = attempt(() => ideaOf(db, ref));
+      const f = ideaFields(a.values);
+      if (words.length) f.title = words.join(' ');
+      if (a.values.client !== undefined) f.client = a.values.client;
+      say(attempt(() => editIdea(db, idea.id, f)));
+      return;
+    }
+    case 'label': {
+      const a = args(more, { remove: { type: 'boolean' } });
+      const [ref, ...labels] = a.positionals;
+      if (!ref || !labels.length) die('usage: idea label I<n> <label>... [--remove]');
+      const idea = attempt(() => ideaOf(db, ref));
+      say(attempt(() => labelIdea(db, idea.id, labels, !!a.values.remove)));
+      return;
+    }
+    case 'done': case 'reopen': case 'accept': {
+      const [ref, ...extra] = more;
+      if (!ref || extra.length) die(`usage: idea ${sub} I<n>`);
+      const idea = attempt(() => ideaOf(db, ref));
+      say(attempt(() => (sub === 'done' ? markDone : sub === 'reopen' ? reopenIdea : acceptIdea)(db, idea.id)));
+      return;
+    }
+    case 'drop': {
+      const a = args(more, { reason: { type: 'string' } });
+      const [ref, ...extra] = a.positionals;
+      if (!ref || extra.length || a.values.reason === undefined) die('usage: idea drop I<n> --reason "<why>": the reason is kept, so the idea is not proposed again');
+      const idea = attempt(() => ideaOf(db, ref));
+      say(attempt(() => dropIdea(db, idea.id, a.values.reason!)));
+      return;
+    }
+    case 'list': {
+      const a = args(more, { client: { type: 'string' }, status: { type: 'string' }, all: { type: 'boolean' }, label: { type: 'string' } });
+      if (a.positionals.length) die('usage: idea list [--client C] [--status S[,S...]] [--label L] [--all]');
+      let status: IdeaStatus[] | undefined;
+      if (a.values.status !== undefined) {
+        const ss = a.values.status.split(',').map((x) => x.trim()).filter(Boolean);
+        const bad = ss.filter((x) => !isIdeaStatus(x));
+        if (bad.length || !ss.length) die(`--status is one or more of ${IDEA_STATUSES.join(', ')}, not ${bad.join(', ') || '(none)'}`);
+        status = ss as IdeaStatus[];
+      }
+      const f = { client: a.values.client, status, all: !!a.values.all && !status, label: a.values.label };
+      say(ideaListText(ideaViews(db, f), f));
+      return;
+    }
+    case 'show': {
+      const a = args(more, { client: { type: 'string' } });
+      const [ref, ...extra] = a.positionals;
+      if (!ref || extra.length) die('usage: idea show I<n>');
+      const idea = attempt(() => ideaOf(db, ref, a.values.client));
+      say(ideaShowText(ideaView(db, idea.id)!));
+      return;
+    }
+    case 'split': {
+      const [ref, ...titles] = more;
+      if (!ref || !titles.length) die('usage: idea split I<n> "<stage title>"...: each title becomes an idea under I<n>');
+      const idea = attempt(() => ideaOf(db, ref));
+      const made = attempt(() => splitIdea(db, idea.id, titles));
+      say(`${ideaId(idea.id)} split into ${made.map(ideaId).join(', ')}; callboard idea show ${ideaId(idea.id)} shows its stages`);
+      return;
+    }
+    case 'queue': {
+      const [ref, ...opts] = more;
+      if (!ref) die('usage: idea queue I<n> [--initiative I] [task add options]: adds a task from the idea, linked to it');
+      const idea = attempt(() => ideaOf(db, ref));
+      // --initiative names where the task goes; everything else is task add's.
+      const named = flagValues(opts, 'initiative');
+      if (named.length > 1) die('--initiative names one initiative');
+      const ini = named[0] ?? idea.initiative;
+      if (!ini) {
+        const inis = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", idea.client).map((r) => r.id);
+        die(`${ideaId(idea.id)} names no initiative, so name the one the task goes in: callboard idea queue ${ideaId(idea.id)} --initiative I${inis.length ? ` (client ${idea.client}'s: ${inis.join(', ')})` : ''}`);
+      }
+      if (opts.some((o) => o === '--idea' || o.startsWith('--idea='))) die(`idea queue links the task to ${ideaId(idea.id)} itself; leave out --idea`);
+      taskAdd(db, ini, [...withoutFlag(opts, 'initiative'), '--idea', ideaId(idea.id)], say);
+      return;
+    }
+    default:
+      die(IDEA_USAGE);
+  }
+}
+
+/** The arguments without any --name V or --name=V, up to a bare --. */
+function withoutFlag(tokens: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t === '--') {
+      out.push(...tokens.slice(i));
+      break;
+    }
+    if (t === `--${name}`) i++;
+    else if (!t.startsWith(`--${name}=`)) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * task add <initiative> [options], and idea queue, which adds a task from an
+ * idea: a new task, queued until the developer plans and starts it.
+ */
+function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void): void {
+  if (!q.initiative(db, ini)) noInitiative(db, ini);
+  const a = args(argv, {
+    repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
+    after: { type: 'string', multiple: true }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
+    idea: { type: 'string' },
+  });
+  // Queued from an idea: its title and brief are the defaults, and the task links to it.
+  const idea = a.values.idea === undefined ? null : ideaForTask(db, a.values.idea, ini);
+  // Left out, the repository is the initiative's own.
+  let repoArg = a.values.repo;
+  if (repoArg === undefined) {
+    const repos = initiativeRepos(db, ini);
+    if (!repos.length) die(`initiative ${ini} has no repository, so name one: callboard task add ${ini} --repo PATH. (callboard initiative add --repo records one with an initiative.)`);
+    if (repos.length > 1) die(`initiative ${ini} has ${repos.length} repositories (${repos.join(', ')}), so name the one this task works in with --repo PATH`);
+    repoArg = repos[0]!;
+  }
+  for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
+  if (a.values.brief !== undefined && a.values['brief-file'] !== undefined) die('pass --brief or --brief-file, not both');
+  let tpl: Template | null = null;
+  if (a.values.template !== undefined) {
+    try {
+      tpl = getTemplate(db, a.values.template);
+    } catch (e) {
+      die((e as Error).message);
+    }
+  }
+  // A tracked repository is read, never changed: each is pinned when the task is first planned.
+  const tracks = (a.values.track ?? []).map((spec) => {
+    let t: ReturnType<typeof parseTrack>;
+    try {
+      t = parseTrack(spec);
+    } catch (e) {
+      die((e as Error).message);
+    }
+    let root: string;
+    try {
+      root = repoRoot(resolve(expandHome(t.repo)));
+    } catch {
+      die(`--track ${spec}: ${t.repo} is not a git repository`);
+    }
+    return { ...t, repo: root };
+  });
+  const readers = (a.values.reader ?? []).map((r) => r.trim()).filter(Boolean);
+  let repo: string;
+  try {
+    repo = repoRoot(resolve(expandHome(repoArg)));
+  } catch {
+    die(`${repoArg} is not a git repository`);
+  }
+  const id = nextTaskId(db, ini);
+  const brief = a.values['brief-file'] ? readBrief(a.values['brief-file']) : (a.values.brief ?? (idea ? ideaBrief(idea) : ''));
+  const title = (a.values.title ?? idea?.title ?? '').replace(/\s+/g, ' ').trim();
+  // Left out, the branch is new: named from the title, or from the task's ID, and never one that exists here or on origin.
+  let branch = a.values.branch;
+  let named = '';
+  if (branch === undefined) {
+    try {
+      branch = freeBranch(db, repo, branchFor(title, id));
+    } catch (e) {
+      die((e as Error).message);
+    }
+    const wanted = branchFor(title, id);
+    named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+  } else {
+    // A named branch may be continued, but by one task at a time.
+    const holder = branchTask(db, repo, branch);
+    if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
+  }
+  tx(db, () => {
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template, idea) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, now(), a.values.template ?? null, idea?.id ?? null);
+    if (idea) logEvent(db, 'idea', `${id} queued from ${ideaId(idea.id)}`, { task: id });
+    run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
+    for (const x of a.values.after ?? []) addAfter(db, id, x);
+    addTracked(db, id, tracks);
+    setReaders(db, id, readers);
+  });
+  const v = bridgeVersion(repo);
+  // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
+  say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+  if (idea) say(`${id} is linked to idea ${ideaId(idea.id)}: callboard idea show ${ideaId(idea.id)} lists its tasks`);
+  if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
+  for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
+  if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
+  const after = afterOf(db, id);
+  say(after.length
+    ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
+    : `${id} is queued; start it when you choose: callboard plan ${id}, then callboard start ${id}`);
+}
+
 export function main(argv: string[], given: CliIo = {}): void {
   io = given;
   acting = null;
@@ -1166,6 +1500,25 @@ export function main(argv: string[], given: CliIo = {}): void {
     if (r.out) process.stdout.write(`${r.out}\n`);
     if (r.err) process.stderr.write(`${r.err}\n`);
     process.exitCode = r.code;
+    return;
+  }
+
+  if (cmd === 'idea' && rest[0] === 'propose') {
+    const a = args(rest.slice(1), { task: { type: 'string' }, 'note-file': { type: 'string' }, as: { type: 'string' } });
+    const title = a.positionals.join(' ').replace(/\s+/g, ' ').trim();
+    if (!a.values.task || !title) die('usage: idea propose --task T "<title>" [--note-file F]: work you think should be done later, outside this task');
+    if (title.length > 200) die(`the title is ${title.length} characters; say in one line of at most 200 what the idea does for the developer, and put the rest in --note-file`);
+    let note: string | null = null;
+    if (a.values['note-file'] !== undefined) {
+      try {
+        note = readFileSync(a.values['note-file'], 'utf8');
+      } catch (e) {
+        die(`cannot read the note: ${(e as Error).message}`);
+      }
+      if (Buffer.byteLength(note) > IDEA_NOTE_LIMIT) die(`the note is ${Buffer.byteLength(note)} bytes; the limit is ${IDEA_NOTE_LIMIT}. Shorten it.`);
+    }
+    writeSpool('idea', { task: a.values.task, title, note, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
+    process.stdout.write(`idea "${title}" proposed from ${a.values.task}; Callboard adds it to the developer's ideas on its next pass, for the developer to accept or drop. Keep working on ${a.values.task}, and leave this out of the PR body.\n`);
     return;
   }
 
@@ -1374,91 +1727,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|brief|title|discard <task> ... (see callboard help)');
-      if (!q.initiative(db, ini)) noInitiative(db, ini);
-      const a = args(rest.slice(2), {
-        repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
-        after: { type: 'string', multiple: true }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
-      });
-      // Left out, the repository is the initiative's own.
-      let repoArg = a.values.repo;
-      if (repoArg === undefined) {
-        const repos = initiativeRepos(db, ini);
-        if (!repos.length) die(`initiative ${ini} has no repository, so name one: callboard task add ${ini} --repo PATH. (callboard initiative add --repo records one with an initiative.)`);
-        if (repos.length > 1) die(`initiative ${ini} has ${repos.length} repositories (${repos.join(', ')}), so name the one this task works in with --repo PATH`);
-        repoArg = repos[0]!;
-      }
-      for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
-      if (a.values.brief !== undefined && a.values['brief-file'] !== undefined) die('pass --brief or --brief-file, not both');
-      let tpl: Template | null = null;
-      if (a.values.template !== undefined) {
-        try {
-          tpl = getTemplate(db, a.values.template);
-        } catch (e) {
-          die((e as Error).message);
-        }
-      }
-      // A tracked repository is read, never changed: each is pinned when the task is first planned.
-      const tracks = (a.values.track ?? []).map((spec) => {
-        let t: ReturnType<typeof parseTrack>;
-        try {
-          t = parseTrack(spec);
-        } catch (e) {
-          die((e as Error).message);
-        }
-        let root: string;
-        try {
-          root = repoRoot(resolve(expandHome(t.repo)));
-        } catch {
-          die(`--track ${spec}: ${t.repo} is not a git repository`);
-        }
-        return { ...t, repo: root };
-      });
-      const readers = (a.values.reader ?? []).map((r) => r.trim()).filter(Boolean);
-      let repo: string;
-      try {
-        repo = repoRoot(resolve(expandHome(repoArg)));
-      } catch {
-        die(`${repoArg} is not a git repository`);
-      }
-      const id = nextTaskId(db, ini);
-      const brief = a.values['brief-file'] ? readBrief(a.values['brief-file']) : (a.values.brief ?? '');
-      const title = (a.values.title ?? '').replace(/\s+/g, ' ').trim();
-      // Left out, the branch is new: named from the title, or from the task's ID, and never one that exists here or on origin.
-      let branch = a.values.branch;
-      let named = '';
-      if (branch === undefined) {
-        try {
-          branch = freeBranch(db, repo, branchFor(title, id));
-        } catch (e) {
-          die((e as Error).message);
-        }
-        const wanted = branchFor(title, id);
-        named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
-      } else {
-        // A named branch may be continued, but by one task at a time.
-        const holder = branchTask(db, repo, branch);
-        if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
-      }
-      tx(db, () => {
-        run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, now(), a.values.template ?? null);
-        run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
-        for (const x of a.values.after ?? []) addAfter(db, id, x);
-        addTracked(db, id, tracks);
-        setReaders(db, id, readers);
-      });
-      const v = bridgeVersion(repo);
-      // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
-      say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
-      if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
-      for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
-      if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
-      const after = afterOf(db, id);
-      say(after.length
-        ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
-        : `${id} is queued; start it when you choose: callboard plan ${id}, then callboard start ${id}`);
+      taskAdd(db, ini, rest.slice(2), say);
       return;
     }
+    case 'idea':
+      return ideaCommand(db, rest, say);
     case 'template': {
       const [sub, name] = rest;
       if (sub === 'list') {

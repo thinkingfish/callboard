@@ -40,6 +40,7 @@ export interface TaskRow {
   close_progress_at: string | null;
   close_finished_at: string | null;
   template: string | null;
+  idea: number | null;
 }
 
 export interface DerivationRow {

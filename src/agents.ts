@@ -1,5 +1,5 @@
 // What each agent session is using, and each profile's quota: the agents
-// view of the console (:6) and `callboard agents`.
+// view of the console (:agents) and `callboard agents`.
 //
 // Sources, and what is read from them. No prompt or response text is ever
 // kept: a line is parsed only for its counts, model, and effort.

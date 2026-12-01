@@ -36,6 +36,8 @@ import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync,
 import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
+import { ideaView } from './ideas.ts';
+import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
@@ -139,12 +141,14 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'prediction'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
+type Target = { kind: 'question' | 'prediction' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
   /** task add with no --repo: the initiative whose repository the CLI will use, which is checked like a named one. */
   defaultRepoOf?: string;
+  /** What else it names, which must be in the console's --client scope too: task add --idea's idea. */
+  also?: Target[];
 };
 
 /**
@@ -243,10 +247,11 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     const [sub, id, ...rest] = a;
     if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
     if (sub === 'add') {
-      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, and any number of --after=, --track=, --reader=';
-      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'after*', 'track*', 'reader*'], usage);
+      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, and any number of --after=, --track=, --reader=';
+      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'after*', 'track*', 'reader*'], usage);
       const argv = ['task', 'add', id];
       const repos: string[] = [];
+      const also: Target[] = [];
       let input: string | undefined;
       for (const f of flags) {
         if (f.name === 'brief') {
@@ -263,9 +268,11 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
           }
         }
         if (f.name === 'after' && !ID.test(f.value)) throw new HttpError(400, `--after names a task, not ${f.value}`);
+        // The idea is checked like the initiative, so another client's is refused as one that does not exist.
+        if (f.name === 'idea') also.push(ideaTarget(f.value));
         argv.push(`--${f.name}=${f.value}`);
       }
-      return { argv, target: { kind: 'initiative', id }, input, repos, ...(flags.some((f) => f.name === 'repo') ? {} : { defaultRepoOf: id }) };
+      return { argv, target: { kind: 'initiative', id }, input, repos, also, ...(flags.some((f) => f.name === 'repo') ? {} : { defaultRepoOf: id }) };
     }
     if (sub === 'brief') {
       const [brief] = rest;
@@ -279,6 +286,50 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     if (sub === 'discard' && !rest.length) return { argv: ['task', 'discard', id], target: { kind: 'task', id } };
     throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+  },
+  // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
+  idea: (a) => {
+    const [sub, ref, ...rest] = a;
+    const usage = 'usage: idea edit|label|done|drop|reopen|accept|split I<n> ...';
+    const target = ideaTarget(ref);
+    const id = `I${target.id}`;
+    if ((sub === 'done' || sub === 'reopen' || sub === 'accept') && !rest.length) return { argv: ['idea', sub, id], target };
+    if (sub === 'drop') {
+      const flags = namedFlags(rest, ['reason'], 'idea drop takes --reason=<why>');
+      const reason = flags[0]?.value.trim();
+      if (!reason) throw new HttpError(400, 'say why it is dropped: --reason=<why>');
+      return { argv: ['idea', 'drop', id, `--reason=${reason}`], target };
+    }
+    if (sub === 'label') {
+      const remove = rest.includes('--remove');
+      const labels = rest.filter((x) => x !== '--remove');
+      if (!labels.length || labels.some((l) => l.startsWith('-'))) throw new HttpError(400, 'usage: idea label I<n> <label>... [--remove]');
+      return { argv: ['idea', 'label', id, ...labels, ...(remove ? ['--remove'] : [])], target };
+    }
+    if (sub === 'split') {
+      const titles = rest.map((x) => x.trim()).filter(Boolean);
+      if (!titles.length) throw new HttpError(400, 'usage: idea split I<n> <stage title>...');
+      // idea split reads every word after the idea as a title, so a title that starts with a dash stays a title.
+      return { argv: ['idea', 'split', id, ...titles], target };
+    }
+    if (sub === 'edit') {
+      const flags = namedFlags(rest, ['title', 'brief', 'brief-path', 'blocker-kind', 'blocker', 'blocker-ref', 'first-discussed', 'source', 'initiative', 'parent'],
+        'idea edit takes --title=, --brief=, --brief-path=, --blocker-kind=, --blocker=, --blocker-ref=, --first-discussed=, --source=, --initiative=, and --parent=');
+      const argv = ['idea', 'edit', id];
+      let input: string | undefined;
+      let title: string | null = null;
+      for (const f of flags) {
+        if (f.name === 'title') title = f.value;
+        else if (f.name === 'brief') {
+          input = f.value;
+          argv.push('--brief-file', '-');
+        } else argv.push(`--${f.name}=${f.value}`);
+      }
+      // After --, so a title that starts with a dash is never read as a flag.
+      if (title !== null) argv.push('--', title);
+      return { argv, target, input };
+    }
+    throw new HttpError(400, usage);
   },
   plan: (a) => {
     const [task, ...rest] = a;
@@ -335,6 +386,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return { argv: ['close', task, ...flags], target: { kind: 'task', id: task } };
   },
 };
+
+/** The idea an action names, as I3. */
+function ideaTarget(s: string | undefined): { kind: 'idea'; id: number } {
+  const n = parseIdeaId(s);
+  if (n === null) throw new HttpError(400, `expected an idea like I3, got "${s ?? ''}"`);
+  return { kind: 'idea', id: n };
+}
 
 function qid(s: string | undefined): number {
   const m = /^Q?(\d+)$/i.exec(s ?? '');
@@ -506,7 +564,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (i.task !== '-') return clientOf({ kind: 'task', id: i.task });
       return i.key.startsWith('cleanup:') ? cleanupFinding(db, i.key.slice('cleanup:'.length))?.client ?? null : null;
     }
-    const row = t.kind === 'question'
+    const row = t.kind === 'idea'
+      ? one<{ client: string }>(db, 'SELECT client FROM ideas WHERE id = ?', t.id)
+      : t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
       : t.kind === 'prediction'
         ? one<{ client: string }>(db, 'SELECT i.client FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
@@ -523,7 +583,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
@@ -631,6 +691,13 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       sendJson(res, 200, { ok: true, shadow: detail });
       return;
     }
+    if (route === 'GET /api/idea') {
+      // The ideas view's focused idea: its brief (text, or a document's path), tasks, and stages.
+      const t = ideaTarget(u.searchParams.get('id') ?? '');
+      checkScope(t);
+      sendJson(res, 200, { ok: true, idea: ideaView(db, t.id) });
+      return;
+    }
     if (route === 'GET /api/repos') {
       // The search bar (/): repositories by name or path, each with its initiatives, their clients, and its open pull requests.
       const hits = searchRepos(db, u.searchParams.get('q') ?? '', found(u.searchParams.get('rescan') === '1'), o.client);
@@ -709,6 +776,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!argList) throw new HttpError(400, 'args must be a list of strings');
       const plan = action(argList);
       checkScope(plan.target);
+      for (const t of plan.also ?? []) checkScope(t);
       for (const r of plan.repos ?? []) checkRepo(r);
       // Left out, --repo is the initiative's one repository (task add): the same check. With none or several, the CLI refuses.
       if (plan.defaultRepoOf) {

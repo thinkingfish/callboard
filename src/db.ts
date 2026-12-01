@@ -63,7 +63,39 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_progress_at TEXT,
   close_finished_at TEXT,
   template      TEXT,               -- the template the task was last planned from
+  idea          INTEGER REFERENCES ideas(id), -- the idea it was queued from; an idea has any number of tasks
   UNIQUE (repo, branch)
+);
+
+-- The developer's ideas: work discussed but not yet scheduled, to choose the
+-- next work from (callboard idea). Shown as I<id>. An idea is never deleted:
+-- a dropped one keeps its reason, so it is not proposed again. Done is the
+-- developer's mark, never derived from the idea's tasks.
+CREATE TABLE IF NOT EXISTS ideas (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  client          TEXT NOT NULL REFERENCES clients(name),
+  initiative      TEXT REFERENCES initiatives(id),
+  title           TEXT NOT NULL,     -- one line: what it does for the developer
+  brief           TEXT,              -- the brief as text, or
+  brief_path      TEXT,              -- the path of a design document that is the brief
+  blocker_kind    TEXT NOT NULL DEFAULT 'none', -- none | decision | task | idea | outside
+  blocker_ref     TEXT,              -- the task or idea (I<n>) it waits on, for kind task or idea
+  blocker         TEXT,              -- what it waits for, in words
+  first_discussed TEXT NOT NULL,     -- YYYY-MM-DD
+  source          TEXT,              -- where it came from: a conversation, a journal entry, a PR, a review finding
+  status          TEXT NOT NULL,     -- proposed | open | done | dropped
+  drop_reason     TEXT,
+  proposed_by     TEXT,              -- the agent that proposed it; NULL when the developer added it
+  parent          INTEGER REFERENCES ideas(id), -- the idea this is a stage of
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+-- Free-form labels the developer attaches to ideas, any number per idea.
+CREATE TABLE IF NOT EXISTS idea_labels (
+  idea_id INTEGER NOT NULL REFERENCES ideas(id),
+  label   TEXT NOT NULL,
+  PRIMARY KEY (idea_id, label)
 );
 
 -- Where an initiative may start derived tasks without asking: a remote owner
@@ -625,6 +657,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
   for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
   backfillTemplates(db);
+  addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');

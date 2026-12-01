@@ -29,6 +29,7 @@ import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from
 import { defaultBranch, startedReason } from './tasks.ts';
 import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
 import { REASON_HELP, WRONG_REASONS, predictedText } from './core/shadow.ts';
+import { type IdeaView, ideaViews } from './ideas.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -346,7 +347,7 @@ export interface Board {
    * attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's.
    * shadow: predictions to judge made while delivery was off; shadowHidden: those made while it was on.
    */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; shadow: number; shadowHidden: number };
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; shadow: number; shadowHidden: number; proposed: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
@@ -356,6 +357,8 @@ export interface Board {
   clients: ClientView[];
   /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
   agents: AgentsView;
+  /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it). */
+  ideas: IdeaView[];
 }
 
 export interface BoardOpts {
@@ -858,6 +861,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const shadowEvery = shadowTasks(c, o.client, true);
   const shadowScoped = shadowTasks(c, o.client);
   const shadow = shadowScoped.filter((t) => t.toJudge > 0);
+  // Not in attention: ideas are a list to choose from, not something waiting on the developer.
+  const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null }));
   return {
     at: nowIso(),
     client: o.client ?? null,
@@ -888,6 +893,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       live: sessions.filter((s) => s.status === 'running').length,
       shadow: shadow.reduce((n, t) => n + t.toJudge, 0),
       shadowHidden: shadowScoped.reduce((n, t) => n + t.hidden, 0),
+      proposed: ideas.filter((i) => i.status === 'proposed').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
     templates: listTemplates(c.db).map((x) => ({
@@ -902,6 +908,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
           .filter(([, p]) => p).map(([harness, profile]) => ({ harness, profile: profile! })),
       })),
     agents: agentsView(c, { client: o.client, all: true }, procs),
+    ideas,
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };

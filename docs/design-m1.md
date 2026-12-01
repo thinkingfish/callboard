@@ -1166,7 +1166,7 @@ You judge a prediction by what happened next in its exchange, so you
 review one exchange at a time, in order. `callboard shadow review` groups
 its cards by task, oldest task first, under a heading that names the task
 and whether its workstream has delivery on; `--task T` (or the task as an
-argument) reviews one. The console's shadow view (`:5`, below) does the
+argument) reviews one. The console's shadow view (`:6`, below) does the
 same with keys.
 
 Each card shows the evidence and a suggested mark, both from one pure
@@ -1608,9 +1608,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 shadow`, `6 agents`),
-opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Seven views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 shadow`, `7 agents`),
+opened with `:1` to `:7` and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1675,9 +1675,9 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
-(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:shadow`, `:agents`
-(`:ag`; `:agents all`), `:sort` and `:filter` (in agents), `:e <workstream|task|repository>` with Tab completion, `:only`,
+Command mode (`:`): `:1` to `:7`, `:streams` (`:ws`), `:attention`
+(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:shadow`, `:agents`
+(`:ag`; `:agents all`), `:sort` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1928,7 +1928,7 @@ the same as one for a task that does not exist.
 
 ## Agents (callboard.22, requested by Yao on 2026-11-29)
 
-The console's agents view (`:6`, `:agents`) and `callboard agents
+The console's agents view (`:7`, `:agents`) and `callboard agents
 [--client C] [--all] [--task T] [--state S] [--profile P] [--sort
 task|state|profile|context|age]` show what each session Callboard launched
 is using, and each profile's quota. The data comes from `src/agents.ts`;
@@ -2541,3 +2541,48 @@ store no prompt text and no environment values.
   views; a tmux-pane fallback for the console is a later task, rendering
   the same view model (`src/board.ts`) as text.
 - A per-account filter beyond `status --client`.
+
+## Ideas (callboard.44, decided with Yao on 2026-11-30)
+
+Ideas are work discussed but not yet scheduled, kept in Callboard so the
+developer chooses the next work from one list instead of reconstructing
+it from conversations, design documents, journal entries, and PR bodies.
+`callboard idea` keeps them in the `ideas` table, each shown as `I<n>`,
+with a client (required), an optional initiative, a one-line title, a
+brief (text, or the path of a design document), a blocker (`none`,
+`decision`, `task`, `idea`, or `outside`, with the task or idea it waits
+on and what it waits for in words), the day it was first discussed, a
+source, and free-form labels (`idea_labels`, any number per idea, with no
+fixed meaning). A parent idea holds the stages of a staged design
+(`idea split`).
+
+Status is `proposed`, `open`, `done`, or `dropped`. Done and dropped are
+the developer's marks: closed tasks never make an idea done, because they
+do not prove it is finished. A dropped idea keeps its reason and is never
+deleted, so nobody proposes it again. Tasks point at their idea
+(`tasks.idea`); `idea queue` adds one with `task add --idea`, the idea's
+title and brief as its defaults, as many times as the idea needs. The
+shown status of an open idea is "in progress" while any of its tasks is
+open, or any of its stages is in progress, with the tasks' progress
+("3 tasks: 2 merged, 1 running") and a parent's stages'. The pure rules
+are in `src/core/ideas.ts`.
+
+Agents propose: `callboard idea propose --task <task> "<title>"
+[--note-file F]` is a signal, through the spool like `ask`, from the
+session's own task only; the idea lands as `proposed` in that task's
+client, with the agent in `proposed_by`. The briefings name it in one
+line, so work for later goes there and not into a PR body, a reviewer's
+finding, or a worker's report. An agent reads
+`idea list` and `idea show` for its own client only; every other `idea`
+command is the developer's.
+
+The console's ideas view (`:5`) is a table (labels, ID, title, status
+with progress, blocker, first discussed, source), proposed ideas first,
+then newest first discussed, filtered by status, blocker kind, and label;
+done and dropped ones show with `A`. The pane beside it shows the picked
+idea's brief (rendered as Markdown, or the document's path), its tasks,
+and its stages. Its keys queue a task (the new-task form, prefilled), edit,
+label, split, mark done, drop with a reason, accept a proposal, and
+reopen; each runs `callboard idea` or `task add --idea`. Ideas are not in
+attention: they are a list to choose from, not something waiting on the
+developer. The tab counts the proposed ones.
