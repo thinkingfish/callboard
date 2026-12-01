@@ -185,6 +185,11 @@ test('with --client, nothing about another client reaches the page', async (t) =
   const usage = JSON.parse((await http(all, 'GET', '/api/usage?by=client&by=model&since=all')).body) as { usage: { estimate: boolean; rows: { keys: string[] }[] } };
   assert.equal(usage.usage.estimate, true);
   assert.deepEqual(usage.usage.rows.map((r) => r.keys), [['acme'], ['acme', 'claude-opus-5-5'], ['globex'], ['globex', 'hush-model']], 'every client\'s usage without --client');
+  const pv = JSON.parse((await http(all, 'GET', '/api/usage?rows=client&cols=model&measure=calls&where=client%3Dacme&since=all')).body) as { usage: { colKeys: string[]; rows: { keys: string[]; cells: { calls: number }[] }[] } };
+  assert.deepEqual([pv.usage.colKeys, pv.usage.rows.map((r) => [r.keys, r.cells.map((c) => c.calls)])], [['claude-opus-5-5'], [[['acme'], [1]]]], 'a pivot, filtered');
+  assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=money')).status, 400);
+  assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=coverage')).status, 400, 'coverage needs a skill');
+  assert.equal((await http(all, 'GET', '/api/usage?rows=task&where=size%3D1')).status, 400);
   assert.equal((await http(all, 'GET', '/api/usage?by=size')).status, 400);
   assert.equal((await http(all, 'GET', '/api/usage?by=task&since=yesterday')).status, 400);
   const everything = (await http(all, 'GET', '/api/board')).body;

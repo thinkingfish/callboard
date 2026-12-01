@@ -1503,16 +1503,26 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.equal(p.sent.length, 0);
 });
 
-/** A usage report as /api/usage gives it: by phase, then role. */
+/** A usage group as /api/usage gives it. */
 const usageRow = (keys: string[], cost: number, share: number | null, o: Record<string, unknown> = {}) => ({
-  keys, calls: 2, tokens: 31252, byClass: {}, cost, costByClass: {}, unpriced: 0, share, classes: cost ? 'cache write 1h 42% · cache read 32% · output 26%' : '', ...o,
+  keys, calls: 2, tokens: 31252, byClass: {}, cost, costByClass: {}, unpriced: 0, turns: 0, hits: 0, coverage: null, value: cost, share,
+  classes: cost ? 'cache write 1h 42% · cache read 32% · output 26%' : '', cells: [], ...o,
 });
+/** A report as /api/usage gives it: by phase, then role. */
 const USAGE = {
-  estimate: true, by: ['phase', 'role'], per: null, since: '2026-11-23T12:00:00.000Z', until: null, client: null, pricesAsOf: '2026-11-30', readAt: '2026-11-30T10:05:00Z',
+  estimate: true, by: ['phase', 'role'], cols: null, colKeys: [], measure: 'cost', top: null, where: {}, skill: null, perSkill: false,
+  since: '2026-11-23T12:00:00.000Z', until: null, client: null, pricesAsOf: '2026-11-30', readAt: '2026-11-30T10:05:00Z',
   total: usageRow([], 0.15, 1, { calls: 6, unpriced: 30400 }),
   rows: [usageRow(['implementation'], 0.019, 0.13), usageRow(['implementation', 'author'], 0.019, 0.13),
     usageRow(['follow-up'], 0, null, { unpriced: 30400 }), usageRow(['follow-up', 'reviewer'], 0, null, { unpriced: 30400 })],
-  noPrice: ['gpt-6-astra-mini'], prices: [],
+  values: { role: ['author', 'reviewer'], phase: ['implementation', 'follow-up'] }, noPrice: ['gpt-6-astra-mini'], prices: [],
+};
+/** The same use by role, with token class across. */
+const cell = (calls: number, cost: number) => usageRow([], cost, null, { calls, tokens: calls * 1000 });
+const PIVOT = {
+  ...USAGE, by: ['role'], cols: 'class', colKeys: ['input', 'output'],
+  total: usageRow([], 0.15, 1, { calls: 6, cells: [cell(6, 0.05), cell(4, 0.1)] }),
+  rows: [usageRow(['author'], 0.1, 0.66, { cells: [cell(4, 0.03), cell(3, 0.07)] }), usageRow(['reviewer'], 0.05, 0.33, { cells: [cell(2, 0.02), cell(1, 0.03)] })],
 };
 
 test('the agents view\'s usage pane: estimated cost and share by what :usage chooses, read again when the choice changes', async () => {
@@ -1520,12 +1530,12 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/usage?') ? { ok: true, usage: USAGE } : { ok: false, error: 'no' }) }); } });
   p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
   p.run("runCommand(':agents'); render();");
-  assert.deepEqual(asked, ['/api/usage?by=task&since=7d'], 'by task over the last week at first');
+  assert.deepEqual(asked, ['/api/usage?rows=task&measure=cost&since=7d'], 'cost by task over the last week at first');
   assert.match(p.panes()[1]!.text, /Reading the usage…/);
   await settle();
   p.run('render();');
   const pane = p.panes()[1]!;
-  assert.match(pane.text, /usage and estimated costby task · last 7d/);
+  assert.match(pane.text, /usage and estimated costestimated cost by task · last 7d/);
   assert.match(pane.text, /total 100%~\$0\.15631k/, 'share, estimated cost, calls, tokens');
   assert.match(pane.text, /implementation 13%~\$0\.019231kcache write 1h 42% · cache read 32% · output 26%/);
   assert.match(pane.text, /reviewer —no price231k/, 'no price: no share and no cost, its tokens shown');
@@ -1535,17 +1545,102 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   assert.equal(asked.length, 1, 'not read again within 30 s for the same choice');
 
   p.run("runCommand(':usage by=phase,role since=30d per=week');");
-  assert.equal(asked[1], '/api/usage?by=phase&by=role&since=30d&per=week');
+  assert.equal(asked[1], '/api/usage?rows=week,phase,role&measure=cost&since=30d', 'by is rows; per puts the period first');
   assert.equal(p.run('S.focus'), 1, 'the usage pane in focus');
-  assert.match(String(p.run('S.msg')), /^usage by phase, then role per week · last 30d/);
-  p.run("runCommand(':usage by=phase,role,model');");
-  assert.match(String(p.run('S.msg')), /^E475: by is one or two of task, initiative/);
+  assert.match(String(p.run('S.msg')), /^usage estimated cost by week, then phase, then role · last 30d/);
+  p.run("runCommand(':usage rows=phase,size');");
+  assert.match(String(p.run('S.msg')), /^E475: rows is one or more of task, initiative/);
   p.run("runCommand(':usage since=yesterday');");
   assert.match(String(p.run('S.msg')), /^E475: since is 1d, 7d, 30d, all/);
+  p.run("runCommand(':usage rows=role cols=role');");
+  assert.match(String(p.run('S.msg')), /^E475: role is in the rows and the columns/);
+  p.run("runCommand(':usage measure=money');");
+  assert.match(String(p.run('S.msg')), /^E475: measure is cost, tokens, calls, coverage/);
   await settle();
   p.run("runCommand(':usage');");
-  assert.equal(asked.at(-1), '/api/usage?by=task&since=7d', ':usage alone goes back to by task over the last 7 days');
+  assert.equal(asked.at(-1), '/api/usage?rows=task&measure=cost&since=7d', ':usage alone goes back to cost by task over the last 7 days');
   assert.equal(p.sent.length, 0);
+});
+
+test('the usage pane as a pivot: a column across, Enter zooms in, the cursor drills into a cell, and Esc or - backs out one filter at a time', async () => {
+  const asked: string[] = [];
+  const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, usage: url.includes('cols=class') ? PIVOT : USAGE }) }); } });
+  p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
+  p.run("runCommand(':usage rows=role cols=class'); render();");
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d');
+  await settle();
+  p.run('render();');
+  assert.match(p.panes()[1]!.text, /inputoutputtotal/, 'the column values, then the total');
+  assert.match(p.panes()[1]!.text, /author~\$0\.03~\$0\.07~\$0\.1/);
+  assert.match(p.panes()[1]!.text, /Enter zooms in to drill down/);
+
+  keydown(p, 'Enter');
+  assert.deepEqual([p.run('S.level'), p.panes().map((e) => e.dataset['key'])], [1, ['agents:usage']], 'zoomed into the pane alone');
+  assert.match(p.panes()[0]!.text, /j k rows · h l columns · Enter drills into the cell · Esc or - backs out/);
+  const picked = () => p.panes()[0]!.all().filter((e) => e.tagName === 'TD' && /\bpick\b/.test(e.className)).map((e) => e.text);
+  assert.deepEqual(picked(), ['~$0.05'], 'the total row\'s first column');
+  keydown(p, 'j');
+  keydown(p, 'l');
+  keydown(p, 'l');
+  assert.deepEqual(picked(), ['~$0.1'], 'author, the total column, last');
+  keydown(p, 'l');
+  assert.match(String(p.run('S.msg')), /this is the total, the last column/);
+  keydown(p, 'h');
+  keydown(p, 'h');
+  keydown(p, 'h');
+  assert.deepEqual(picked(), ['~$0.03'], 'author, input: h stops at the first column');
+  keydown(p, 'Enter');
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d&where=role%3Dauthor&where=class%3Dinput', 'its row and column become filters');
+  await settle();
+  p.run('render();');
+  assert.match(p.panes()[0]!.text, /all › role=author, class=input {2}\(Esc or - backs out\)/);
+  assert.match(String(p.byId('crumbs').text), /agents › usage: estimated cost by role across class · last 7d · where role=author · class=input/);
+  // A filter typed on the command line is a step too, and completes from the slice's values.
+  assert.equal(p.run("complete('usage phase=fo')"), 'usage phase=follow-up ');
+  assert.equal(p.run("complete('usage rows=role,ph')"), 'usage rows=role,phase ');
+  assert.equal(p.run("complete('usage measure=cov')"), 'usage measure=coverage ');
+  p.run("runCommand(':usage phase=review 1');");
+  assert.match(asked.at(-1)!, /&where=phase%3Dreview%201$/, 'a word with no = continues the value');
+  assert.equal(p.run('S.level'), 1, 'still zoomed in');
+  keydown(p, '-');
+  await settle();
+  assert.match(asked.at(-1)!, /where=class%3Dinput$/, '- backs out the last filter');
+  keydown(p, 'Escape');
+  await settle();
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d', 'Esc backs out the drill');
+  assert.equal(p.run('S.level'), 1);
+  keydown(p, 'Escape');
+  assert.deepEqual([p.run('S.level'), p.run('S.focus')], [0, 1], 'with no filter left, Esc leaves the zoom, the usage pane in focus');
+  // The total row with the total column is the whole slice: nothing to drill into.
+  keydown(p, 'Enter');
+  keydown(p, 'l');
+  keydown(p, 'l');
+  keydown(p, 'Enter');
+  assert.match(String(p.run('S.msg')), /the total is the whole slice already/);
+  keydown(p, 'm');
+  await settle();
+  assert.match(asked.at(-1)!, /measure=tokens/, 'm changes the measure');
+  keydown(p, 'r');
+  assert.equal(p.run('S.cmd'), 'usage rows=role', 'r opens :usage to change the rows');
+  p.run("runCommand(':usage clear');");
+  assert.equal(p.run('S.use.steps.length'), 0);
+  assert.equal(p.sent.length, 0);
+});
+
+test('a drill never widens the slice: a cell under an "other" row, or in an "other" column, is several values and is not drilled into', () => {
+  const p = withBoard();
+  const R = { by: ['task', 'model'], cols: 'class', colKeys: ['input', 'other'] };
+  const line = (keys: string[]) => JSON.stringify({ row: { keys } });
+  const filters = (keys: string[], col: number) => p.run(`JSON.stringify(cellFilters(${JSON.stringify(R)}, ${line(keys)}, ${col}))`);
+  assert.equal(filters(['a.1', 'opus'], 0), '[["task",["a.1"]],["model",["opus"]],["class",["input"]]]');
+  assert.equal(filters(['a.1', 'opus'], 2), '[["task",["a.1"]],["model",["opus"]]]', 'the total column adds no column filter');
+  assert.equal(filters(['other', 'opus'], 0), 'null', 'under a folded task: model=opus alone would add the top task');
+  assert.equal(filters(['a.1', 'opus'], 1), 'null', 'an "other" column: the row alone would add every class');
+  assert.equal(filters([], 2), '[]', 'the total');
+  p.run(`USE = { key: useKey(), read: Date.now(), error: null, report: ${JSON.stringify({ ...PIVOT, by: ['task'], rows: [usageRow(['other'], 0.1, 0.6, { cells: [cell(1, 0.1), cell(1, 0)] })] })} };`);
+  p.run('usageDrill(1, 0);');
+  assert.match(String(p.run('S.msg')), /"other" is several values: :usage top=none shows them/);
+  assert.equal(p.run('S.use.steps.length'), 0);
 });
 
 test('a session pane says when an idle session waits on background work', () => {
@@ -1561,7 +1656,7 @@ test('a session pane says when an idle session waits on background work', () => 
 const ideaView = (n: number, o: Record<string, unknown> = {}) => ({
   id: `I${n}`, n, client: 'acme', initiative: 'ops', title: `Idea ${n}`, labels: [], status: 'open', shown: 'open', progress: '',
   blockerKind: 'none', blockerRef: null, blocker: null, blockerLabel: '', firstDiscussed: '2026-11-01', source: null, proposedBy: null,
-  dropReason: null, parent: null, children: [], tasks: [], brief: null, briefPath: null, hasBrief: false, updatedAt: 't0', ...o,
+  dropReason: null, parent: null, children: [], tasks: [], brief: null, briefPath: null, hasBrief: false, updatedAt: 't0', answers: [], ...o,
 });
 /** In the board's order: proposed first, then newest first discussed. */
 const IDEAS = [
@@ -1575,8 +1670,8 @@ const IDEAS = [
 ];
 
 /** A page on the ideas view; /api/idea answers with the brief, /api/branch as for the new-task form. */
-function withIdeas() {
-  const p = withRepos({ board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
+function withIdeas(o: { storage?: Store } = {}) {
+  const p = withRepos({ storage: o.storage, board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
   const briefs: Record<string, string> = { I4: '# Ideas tab\n\n- a table\n- filters', I5: 'Page it.' };
   // The page's realm has no URL: the query is read with URLSearchParams.
   p.run(`fetch = (url) => { asked.push(url); const [path, query] = url.split('?'); const u = new URLSearchParams(query || ''); const id = u.get('id');
@@ -1749,6 +1844,126 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   // A proposed idea is accepted first.
   p.run("closeDialog(); S.ideas.pick = 'I5'; key('q');");
   assert.equal(p.run('S.msg'), 'I5 is proposed: a accepts it first');
+});
+
+test('a opens the answer dialog only on an open idea that needs you: the question, the idea, and Answer, which runs idea answer', async () => {
+  const store = memoryStore();
+  const p = withIdeas({ storage: store });
+  await settle();
+  // A proposed idea is still accepted; an idea blocked on a task gets no dialog.
+  p.run("key('a');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['accept', 'I5'] });
+  p.run("S.ideas.pick = 'I4'; key('a');");
+  assert.equal(p.run('DLG'), null);
+  assert.match(String(p.run('S.msg')), /^I4: q queues a task from it/);
+  p.sent.length = 0;
+
+  p.run("S.ideas.pick = 'I3'; render();");
+  assert.match(p.panes()[1]!.text, /blockerneeds you: which table \(a answers it\)/);
+  assert.match(p.panes()[1]!.text, /keysa answer or drop · q queue a task/);
+  p.run("key('a');");
+  assert.equal(p.run('DLG.kind'), 'idea-answer');
+  const text = dialog(p).text;
+  assert.match(text, /^I3 · needs you: which tableKeeps ideas in Callboardfirst discussed 2026-11-10 · soonNo task from it yet\.briefThe brief is the document at \/w\/design\.md\./);
+  assert.equal(areas(p).length, 1);
+  assert.equal(areas(p)[0]!.dataset['edit'], '', "the page's keys leave the box alone");
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: nothing written yet`);
+  type(areas(p)[0]!, 'One table, with a labels table beside it.');
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, false);
+
+  // Esc leaves the box, then closes the dialog; the draft stays, here and in localStorage.
+  keydown(p, 'Escape', areas(p)[0]!);
+  assert.equal(dialog(p).hidden, false);
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.sent.length, 0, 'closing sends nothing');
+  assert.equal(JSON.parse(store.data.get('callboard.answer.I3') ?? 'null'), 'One table, with a labels table beside it.');
+  p.run("key('a');");
+  assert.equal(areas(p)[0]!.value, 'One table, with a labels table beside it.');
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+  p.run("key('a');");
+  // i and c go back to the box, as in the PR-body dialog.
+  assert.equal(p.run("DLG.keys({ key: 'c', preventDefault() {} })"), true);
+
+  button(p, 'Answer')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'idea', args: ['answer', 'I3', 'One table, with a labels table beside it.', '--question=which table'] }], 'with the question it shows');
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('DLG'), null);
+  assert.equal(store.data.has('callboard.answer.I3'), false, 'an answer sent leaves no draft');
+});
+
+test('Answer and queue answers, then opens the new-task form from the idea, linked to it', async () => {
+  const p = withIdeas();
+  p.run("S.ideas.pick = 'I3'; key('a');");
+  type(areas(p)[0]!, 'Yes: one table.');
+  button(p, 'Answer and queue')!.fire('click');
+  await settle(); await settle(); await settle();
+  assert.deepEqual(p.sent[0], { cmd: 'idea', args: ['answer', 'I3', 'Yes: one table.', '--question=which table'] });
+  assert.equal(p.run('DLG.kind'), 'new');
+  assert.match(dialog(p).text, /New task in lib from I3/);
+  assert.equal(p.run('DLG.fields.title.value'), 'Keeps ideas in Callboard');
+  await p.run('DLG.submit()');
+  assert.ok(p.sent[1]!.args.includes('--idea=I3'), JSON.stringify(p.sent[1]));
+});
+
+test('Drop needs a reason, which becomes the drop reason; a refusal keeps the dialog open with the error', async () => {
+  const p = withIdeas();
+  p.run("S.ideas.pick = 'I3'; key('a');");
+  await p.run("submitIdeaAnswer('drop')");
+  assert.equal(p.run('DLG.err.textContent'), 'Write why you drop I3 first: the reason is kept with it.');
+  await p.run("submitIdeaAnswer('answer')");
+  assert.equal(p.run('DLG.err.textContent'), 'Write your answer first.');
+  assert.equal(p.sent.length, 0);
+  type(areas(p)[0]!, 'Folded into I4.');
+  p.run("runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve({ ok: false, output: 'I3 is dropped already: x' }); };");
+  button(p, 'Drop')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I3', '--reason=Folded into I4.', '--question=which table'] });
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(p.run('DLG.err.textContent'), 'I3 is dropped already: x');
+  assert.equal(button(p, 'Drop')!.disabled, false, 'it can be tried again');
+  p.run('runAction = (cmd, args) => capture(cmd, args);');
+  button(p, 'Drop')!.fire('click');
+  await settle();
+  assert.equal(dialog(p).hidden, true);
+});
+
+test('the answer dialog waits for a written brief and renders it, with the tasks so far and your earlier answers; the pane lists them too, and the tab counts ideas that need you', async () => {
+  const p = withIdeas();
+  p.run(`Object.assign(B.ideas.find((x) => x.id === 'I4'), { blockerKind: 'decision', blocker: 'which order', blockerLabel: 'needs you',
+    answers: [{ at: 't', when: '2026-11-29 10:00', question: 'which tab it goes after', answer: 'After repositories.\\nBefore agents.' }] });
+    B.counts.needsYou = 2; IDEA = null; renderTabs();`);
+  assert.equal(p.byId('tabs').children[4]!.textContent, '5 ideas (1 proposed · 2 need you)');
+  p.run("S.ideas.pick = 'I4'; key('a');");
+  assert.equal(p.run('DLG'), null, 'no dialog while the brief is being read');
+  await settle(); await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'idea-answer');
+  const d = dialog(p);
+  assert.match(d.text, /^I4 · needs you: which order/);
+  assert.match(d.text, /tasks so far \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(d.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\.\nBefore agents\./);
+  assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
+  p.run('closeDialog(); render();');
+  assert.match(p.panes()[1]!.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\./);
+  // Its question changed somewhere else while the dialog is open: it says so, sends nothing, and keeps the draft.
+  p.run("key('a');");
+  type(areas(p)[0]!, 'By age.');
+  p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blocker: 'which tab it goes after' } : x)) });");
+  assert.match(String(p.run('DLG.err.textContent')), /^I4's question changed; it now reads: which tab it goes after\. Cancel closes this and keeps your draft/);
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: the dialog's question is stale`);
+  await p.run("submitIdeaAnswer('answer')");
+  await p.run("submitIdeaAnswer('drop')");
+  assert.equal(p.sent.length, 0, 'a stale answer or drop is never sent');
+  button(p, 'Cancel')!.fire('click');
+  p.run("key('a');");
+  assert.match(dialog(p).text, /^I4 · needs you: which tab it goes after/, 'a opens it again with the new question');
+  assert.equal(areas(p)[0]!.value, 'By age.');
+  // Answered somewhere else: the same.
+  p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blockerKind: 'none', blocker: null } : x)) });");
+  assert.match(String(p.run('DLG.err.textContent')), /^I4 needs you no longer: it was answered, edited, or dropped somewhere else/);
+  assert.equal(button(p, 'Answer')!.disabled, true);
 });
 
 test('a command that needs one more argument keeps the command line open, with the hint under it, where Tab completes', () => {

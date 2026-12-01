@@ -10,7 +10,8 @@
 // - Codex: the session's rollout under CODEX_HOME/sessions. Its token_count
 //   events carry the cumulative and the latest usage, the model's context
 //   window, and the account's rate limits; turn_context carries the model
-//   and the reasoning effort.
+//   and the reasoning effort. An McpToolCall of a skills server is a skill
+//   the session invoked (skill_uses); only the server and tool are read.
 // - Claude Code's quota: the status line. Claude Code hands the status line
 //   command the account's rate limits (five_hour, seven_day: used percent and
 //   reset time), the context window's size, and the effort level. Callboard
@@ -40,7 +41,8 @@ import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
 import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
-import { labelOf } from './docs.ts';
+import { labelOf, recordObservedSkill } from './docs.ts';
+import { codexSkillCall } from './core/docs.ts';
 import { fmt, viewOf } from './gate.ts';
 import { type Tokens, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
 
@@ -97,8 +99,8 @@ export interface Usage {
   v?: number;
 }
 
-/** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. */
-export const USAGE_VERSION = 2;
+/** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). */
+export const USAGE_VERSION = 3;
 
 export function newUsage(): Usage {
   return { model: null, effort: null, context: null, window: null, at: null, limits: {}, prevTotal: 0, counts: 0, v: USAGE_VERSION };
@@ -326,7 +328,8 @@ export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFi
 
 /** Launches read by the backfill in one pass: those older than a week, read once after an upgrade. */
 const BACKFILL_PER_PASS = 5;
-const BACKFILL_SETTING = 'usage_backfill_launch';
+/** Per version: after an upgrade that reads more, every older launch is read once again. */
+const BACKFILL_SETTING = `usage_backfill_launch_v${USAGE_VERSION}`;
 
 /**
  * The watcher's step: reads what was appended to each recent launch's files
@@ -398,7 +401,15 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
   const from = fresh ? 0 : row.offset;
   const calls: CallRecord[] = [];
   const onCall = (x: CallRecord) => calls.push(x);
-  const line = p.harness === 'codex' ? (s: string) => codexLine(u, s, onCall) : (s: string) => claudeLine(u, s, onCall, main);
+  // Codex's skills are MCP calls in the same rollout (Claude's reach Callboard through a hook).
+  const skills: { skill: string; source: string; at: string | null }[] = [];
+  const line = p.harness === 'codex'
+    ? (s: string) => {
+      codexLine(u, s, onCall);
+      const x = codexSkillCall(s);
+      if (x) skills.push(x);
+    }
+    : (s: string) => claudeLine(u, s, onCall, main);
   const offset = st.size > from ? readAppended(path, from, line) : from;
   tx(db, () => {
     const at = nowIso();
@@ -408,6 +419,7 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
       const t = x.tokens;
       run(db, UPSERT_CALL, key, l.id, path, x.main ? 1 : 0, x.at ?? at, x.model, t.input, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.output, t.reasoning);
     }
+    for (const x of skills) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? at);
     // Read until it names a type: the meta file may follow the transcript's first line.
     if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {
       const m = subagentMeta(path);

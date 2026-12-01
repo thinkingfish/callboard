@@ -141,6 +141,11 @@ table.ideas td.wrap { overflow-wrap: anywhere; min-width: 12ch; }
 table.ideas tr.idea { cursor: pointer; }
 table.ideas tr.idea:hover td, table.ideas tr.pick td { background: var(--sel); }
 table.ideas tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
+table.pivot td.pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
+table.pivot td.cur { box-shadow: inset 2px 0 0 var(--focus); }
+table.pivot td:not(:first-child) { cursor: pointer; }
+table.pivot td.tot { font-weight: bold; }
+.crumb { margin-bottom: 4px; }
 .label { border: 1px solid var(--line); padding: 0 4px; margin-right: 3px; font-size: 11px; white-space: nowrap; }
 .meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
 .meter > i { display: block; height: 100%; background: var(--go); }
@@ -187,6 +192,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
 .dialog .err { margin-top: 8px; }
 .dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
+/* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
+.dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
 
 @media (max-width: 700px) {
   .crumbs { margin-left: 0; width: 100%; }
@@ -241,6 +249,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
       <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task.</td></tr>
       <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
+      <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
       <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief); change its labels; split it into stages, each its own idea under it.</td></tr>
       <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
       <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
@@ -251,12 +260,13 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used and their estimated cost, grouped as :usage chooses. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
-      <tr><td>:usage [by=D[,D]] [since=1d|7d|30d|all] [per=day|week|none]</td><td>In agents, group the usage pane: by one or two of task, initiative, client, role, agent, profile, harness, model, template, phase, and subagent, over the last day, week, month, or everything recorded, and per day or week. It shows each group's share of the estimated cost, the cost, its calls and tokens, and each token class's share of the cost. Costs are estimates from list prices, not a bill; callboard config show lists the prices. :usage alone goes back to by task over the last 7 days.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, client, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
+      <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
@@ -307,8 +317,8 @@ const S = {
   cmdHint: null,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
   ag: { sort: 'task', all: false, f: {} },
-  /** The agents view's usage pane (:usage): one or two dimensions to group by, how far back, and per day or week. */
-  use: { by: ['task'], since: '7d', per: null },
+  /** The agents view's usage pane (:usage): rows, the column, the measure, how far back, top, the drills (filter steps), and the cursor. */
+  use: null,
   /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
   ideas: { pick: null, f: {}, all: false },
 };
@@ -1320,7 +1330,7 @@ function ideasTablePane() {
         ...rows.map(ideaTr)) : h('div', { class: 'dim' }, none),
       sep(),
       !S.ideas.all && !S.ideas.f.status && hidden ? h('div', { class: 'dim' }, `${plural(hidden, 'done or dropped idea')} not shown: A shows ${hidden === 1 ? 'it' : 'them'}.`) : '',
-      h('div', { class: 'dim' }, 'j k pick · q queue a task · e edit · L labels · s split · D done · x drop · a accept · R reopen · A all · :filter status=S blocker=K label=L'),
+      h('div', { class: 'dim' }, 'j k pick · a accept, or answer one that needs you · q queue a task · e edit · L labels · s split · D done · x drop · R reopen · A all · :filter status=S blocker=K label=L'),
     ],
     enter: () => { S.focus = 1; },
     act: () => ideaAct(pickedIdea()),
@@ -1329,7 +1339,7 @@ function ideasTablePane() {
 
 function ideaDetailPane(x) {
   const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
-  const keys = x.status === 'proposed' ? 'a accept · x drop' : x.status === 'open' ? 'q queue a task · e edit · L labels · s split · D done · x drop' : 'R reopen';
+  const keys = x.status === 'proposed' ? 'a accept · x drop' : x.status === 'open' ? `${needsYou(x) ? 'a answer or drop · ' : ''}q queue a task · e edit · L labels · s split · D done · x drop` : 'R reopen';
   return {
     key: 'ideas:detail', kind: 'thread', minCol: 70, title: `${x.id} · ${x.title}`, tone: ideaTone(x),
     tag: [x.client, x.initiative].filter(Boolean).join(' · '),
@@ -1337,12 +1347,13 @@ function ideaDetailPane(x) {
       row('status', [h('span', { class: ideaTone(x) }, x.shown === 'proposed' ? `proposed by ${x.proposedBy || 'an agent'}: a accepts it, x drops it` : x.shown),
         x.dropReason ? h('span', { class: 'dim' }, ` · dropped because: ${x.dropReason}`) : '']),
       x.progress ? row('progress', x.progress) : '',
-      x.blockerLabel ? row('blocker', `${x.blockerLabel}${x.blocker ? `: ${x.blocker}` : ''}`, x.blockerKind === 'decision' ? 'hold' : '') : '',
+      x.blockerLabel ? row('blocker', `${x.blockerLabel}${x.blocker ? `: ${x.blocker}` : ''}${needsYou(x) ? ' (a answers it)' : ''}`, x.blockerKind === 'decision' ? 'hold' : '') : '',
       x.labels.length ? row('labels', labelChips(x.labels)) : '',
       row('discussed', `${x.firstDiscussed}${x.source ? ` · ${x.source}` : ''}`, 'dim'),
       x.parent ? row('stage of', x.parent, 'dim') : '',
       x.children.length ? row('stages', x.children.map((c) => { const k = ideaById(c); return k ? `${c} ${k.shown}` : c; }).join(' · ')) : '',
-      x.tasks.length ? [heading(`tasks (${x.tasks.length})`), x.tasks.map((t) => row(t.id, [t.stage, t.title ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''], t.closed ? 'dim' : ''))] : '',
+      x.tasks.length ? [heading(`tasks (${x.tasks.length})`), ideaTaskRows(x)] : '',
+      ideaAnswers(x),
       row('keys', keys, 'dim'),
       heading('brief'),
       x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), h('div', { class: 'dim' }, 'q queues a task with its text as the brief, read when the task is added.'))
@@ -1354,16 +1365,30 @@ function ideaDetailPane(x) {
   };
 }
 
+/** An open idea that waits on a decision of yours: a opens the dialog that answers it. */
+const needsYou = (x) => x.status === 'open' && x.blockerKind === 'decision';
+const ideaTaskRows = (x) => x.tasks.map((t) => row(t.id, [t.stage, t.title ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''], t.closed ? 'dim' : ''));
+
+/** Your answers to an idea, oldest first, each under the question it answered; '' for none. */
+function ideaAnswers(x) {
+  const list = x.answers || [];
+  if (!list.length) return '';
+  return [heading(`your answers (${list.length})`), list.map((a) => [
+    row(a.when, `you were asked: ${a.question || 'no question was recorded'}`, 'dim'),
+    h('div', { class: 'answer' }, a.answer)])];
+}
+
 function ideasPanes() {
   if (!B || !B.ideas) return [];
   const x = pickedIdea();
   return x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : []);
 }
 
-/** a on an idea: accept a proposed one; otherwise say what the keys do. */
+/** a on an idea: accept a proposed one, or answer one that needs you; otherwise say what the keys do. */
 function ideaAct(x) {
   if (!x) return say('no idea picked', 'dim');
   if (x.status === 'proposed') return runAction('idea', ['accept', x.id]);
+  if (needsYou(x)) return answerIdea(x);
   return say(x.status === 'open' ? `${x.id}: q queues a task from it, e edits it, L labels it, s splits it into stages, D marks it done, x drops it` : `${x.id} is ${x.status}: R opens it again`, 'fx');
 }
 
@@ -1594,6 +1619,98 @@ function editIdeaDialog(x) {
   return d;
 }
 
+// ---------------------------------------------------------------- the idea answer dialog
+// a on an open idea that needs you opens this dialog, built like the PR-body
+// approval dialog: the question, the idea with its brief and tasks, and one
+// box. Answer runs callboard idea answer, which keeps the answer with the
+// question and clears it; Answer and queue then opens the new-task form from
+// the idea, as q does; Drop runs callboard idea drop with the box's text as
+// the reason. Cancel or Esc closes it and keeps the draft.
+
+/** Each idea's draft answer, as callboard.answer.I3 beside a question's callboard.answer.Q7. */
+const IDEA_ANSWER_KEY = 'callboard.answer.';
+
+/** a: opens the dialog once the idea's brief is read, as e does. */
+async function answerIdea(x) {
+  if (!x.hasBrief || x.briefPath || (IDEA && IDEA.id === x.id)) return openIdeaAnswer(x);
+  say(`reading ${x.id}'s brief…`, 'dim');
+  renderCmd();
+  await loadIdea();
+  // Opened only if you are still on the idea, and nothing else opened meanwhile; a failed read said why.
+  if (!(IDEA && IDEA.id === x.id) || DLG || S.mode !== 'ideas' || S.ideas.pick !== x.id) return;
+  return openIdeaAnswer(pickedIdea() || x);
+}
+
+function openIdeaAnswer(x) {
+  const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
+  const answer = Editor({ label: 'Your answer', rows: 6, draft: IDEA_ANSWER_KEY + x.id, onInput: () => sync(),
+    placeholder: `Your answer. Drop uses what you write here as the reason it is dropped.` });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const button = (label, cls, how) => h('button', { type: 'button', class: cls, onclick: () => submitIdeaAnswer(how) }, label);
+  const answerB = button('Answer', 'primary', 'answer');
+  const queueB = button('Answer and queue', '', 'queue');
+  const dropB = button('Drop', '', 'drop');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  // Stale: the idea was answered, edited, or dropped elsewhere since the dialog opened (applyBoard marks it).
+  const sync = () => { const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
+  const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
+    : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
+    : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer ${x.id}`, tabindex: '-1' },
+    h('h2', null, `${x.id} · needs you: ${x.blocker || 'a decision of yours'}`),
+    h('div', { class: 'v' }, x.title),
+    h('div', { class: 'detail' }, [x.source ? `from ${x.source}` : '', `first discussed ${x.firstDiscussed}`].filter(Boolean).join(' · '),
+      x.labels.length ? [' · ', labelChips(x.labels)] : ''),
+    x.tasks.length ? [heading(`tasks so far (${x.tasks.length})`), ideaTaskRows(x)] : h('div', { class: 'detail' }, 'No task from it yet.'),
+    ideaAnswers(x),
+    heading('brief'),
+    h('div', { class: 'brief' }, brief),
+    answer.el,
+    err,
+    h('div', { class: 'buttons' }, answerB, queueB, dropB, cancel),
+    h('div', { class: 'help-line' },
+      `Answer keeps your answer on ${x.id} with the question, which it clears, so ${x.id} needs you no longer (callboard idea answer). ` +
+      `Answer and queue then opens the new-task form from ${x.id}, as q does. Drop drops ${x.id} with what you wrote as the reason, kept so nobody proposes it again (callboard idea drop). ` +
+      'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer.'));
+  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, keys: (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); answer.focus(); return true; }
+    return false;
+  } });
+  sync();
+  answer.focus();
+}
+
+/** Answer, Answer and queue (how 'queue'), or Drop, with the box's text. */
+async function submitIdeaAnswer(how) {
+  const d = DLG;
+  if (!d || d.kind !== 'idea-answer' || d.busy || d.stale) return;
+  const text = d.answer.value().trim();
+  if (!text) {
+    d.err.textContent = how === 'drop' ? `Write why you drop ${d.x.id} first: the reason is kept with it.` : 'Write your answer first.';
+    return;
+  }
+  d.busy = true;
+  d.err.textContent = '';
+  d.sync();
+  const what = how === 'drop' ? 'callboard idea drop' : 'callboard idea answer';
+  // The question the dialog shows goes with it: once the idea asks another, Callboard refuses, and the draft stays.
+  const asked = `--question=${d.x.blocker || ''}`;
+  const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`, asked] : ['answer', d.x.id, text, asked]);
+  d.busy = false;
+  if (DLG !== d) return;
+  if (!r || !r.ok) {
+    d.err.textContent = r ? r.error || r.output || `${what} failed` : `${what} failed`;
+    d.sync();
+    return;
+  }
+  d.answer.dropDraft();
+  DLG = null;
+  $('dialog').hidden = true;
+  $('dialog').replaceChildren();
+  if (how === 'queue') return queueIdea(ideaById(d.x.id) || d.x);
+  render();
+}
+
 /** A key in the ideas view; false for one it leaves to the other views. */
 function ideasKey(k) {
   const rows = ideaRowsShown();
@@ -1723,18 +1840,36 @@ function profilePane(p) {
   };
 }
 
-// The usage pane reads /api/usage: what the sessions used and roughly cost,
-// grouped as :usage chose. It reads again when the choice changes, and at
-// most every 30 s while the agents view is open, as often as the watcher
-// reads the sessions' files.
-const USE_DIMS = ['task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent'];
+// The usage pane is a pivot of /api/usage: rows nested by one or more
+// dimensions, one dimension across, a slice of filters, and a measure, as
+// :usage and the pane's keys choose. Enter zooms into it; there j and k
+// move between rows, h and l between columns, Enter drills into the cell
+// (its values become filters), and Esc or - backs out the last drill. It
+// reads again when the choice changes, and at most every 30 s while the
+// agents view is open, as often as the watcher reads the sessions' files.
+const USE_DIMS = ['task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
+  'turn', 'prompt', 'round', 'skill', 'day', 'week', 'class'];
+const USE_MEASURES = ['cost', 'tokens', 'calls', 'coverage'];
 const USE_SINCE = ['1d', '7d', '30d', 'all'];
 const USE_EVERY_MS = 30_000;
+const USE_DEFAULT = () => ({ rows: ['task'], cols: null, measure: 'cost', since: '7d', top: null, steps: [], cur: { r: 0, c: 0 } });
+S.use = USE_DEFAULT();
 /** The latest report: the choice it was read for (as a key), when, and the report or why it could not be read. */
 let USE = null;
 let useBusy = false;
 
-const useKey = () => JSON.stringify(S.use);
+/** The filters in force: each drill's, a later one replacing an earlier one's values of the same dimension. */
+function useWhere() {
+  const w = {};
+  for (const step of S.use.steps) for (const [d, vs] of step) w[d] = vs;
+  return w;
+}
+const useKey = () => JSON.stringify([S.use.rows, S.use.cols, S.use.measure, S.use.since, S.use.top, useWhere()]);
+const useQuery = () => [
+  `rows=${S.use.rows.map(encodeURIComponent).join(',')}`, ...(S.use.cols ? [`cols=${S.use.cols}`] : []), `measure=${S.use.measure}`,
+  ...(S.use.top ? [`top=${S.use.top}`] : []), `since=${encodeURIComponent(S.use.since)}`,
+  ...Object.entries(useWhere()).map(([d, vs]) => `where=${encodeURIComponent(`${d}=${vs.join(',')}`)}`),
+].join('&');
 
 /** Reads the usage for the pane's choice. background: only when the choice changed or the last read is 30 s old. */
 function loadUsage(background) {
@@ -1742,8 +1877,7 @@ function loadUsage(background) {
   const key = useKey();
   if (background && USE && USE.key === key && Date.now() - USE.read < USE_EVERY_MS) return;
   useBusy = true;
-  const qs = [...S.use.by.map((d) => `by=${encodeURIComponent(d)}`), `since=${encodeURIComponent(S.use.since)}`, ...(S.use.per ? [`per=${S.use.per}`] : [])].join('&');
-  getJson(`/api/usage?${qs}`).then((j) => {
+  getJson(`/api/usage?${useQuery()}`).then((j) => {
     useBusy = false;
     USE = j.ok ? { key, read: Date.now(), error: null, report: j.usage } : { key, read: Date.now(), error: j.error, report: null };
     // The choice changed while this was read: read again for the new one.
@@ -1754,70 +1888,227 @@ function loadUsage(background) {
   });
 }
 
-const useChoiceText = () => `by ${S.use.by.join(', then ')}${S.use.per ? ` per ${S.use.per}` : ''} · ${S.use.since === 'all' ? 'everything recorded' : `last ${S.use.since}`}`;
+const USE_MEASURE_TEXT = { cost: 'estimated cost', tokens: 'tokens', calls: 'calls', coverage: 'skill coverage' };
+const useWhereText = (w) => Object.entries(w).map(([d, vs]) => `${d}=${vs.join(',')}`).join(' · ');
+const useChoiceText = () => `${USE_MEASURE_TEXT[S.use.measure]} by ${S.use.rows.join(', then ')}${S.use.cols ? ` across ${S.use.cols}` : ''}${S.use.top ? ` · top ${S.use.top}` : ''} · ${S.use.since === 'all' ? 'everything recorded' : `last ${S.use.since}`}`;
 const usd = (x) => (x === 0 ? '$0' : x < 0.0001 ? '<$0.0001' : x < 1 ? `$${x.toPrecision(2).replace(/0+$/, '').replace(/\.$/, '')}` : `$${x.toFixed(2)}`);
 const sharePct = (x) => (x === null || x === undefined ? '—' : x > 0 && x < 0.005 ? '<1%' : `${Math.round(x * 100)}%`);
 const useCost = (r) => (r.cost > 0 ? `~${usd(r.cost)}` : r.unpriced > 0 ? 'no price' : '$0');
+/** A cell's measure, as callboard usage prints it. */
+function useCell(c, m) {
+  if (m === 'coverage') return c.turns ? `${sharePct(c.coverage)} (${c.hits}/${c.turns})` : '—';
+  if (!c.calls) return '—';
+  return m === 'cost' ? useCost(c) : m === 'tokens' ? fmtTokens(c.tokens) : String(c.calls);
+}
+const useLabel = (d, v) => (d === 'week' && v !== 'other' ? `week of ${v}` : v);
+
+/** The report's lines, total first, as the pane draws them and the cursor moves over them. */
+const useLines = (R) => [{ row: R.total, name: 'total', depth: 0 }, ...R.rows.map((r) => ({ row: r, name: useLabel(R.by[r.keys.length - 1], r.keys[r.keys.length - 1]), depth: r.keys.length }))];
+
+/**
+ * The filters a cell adds: its row's values, and its column's unless it is
+ * the total. Null when the row or the column is "other", which is several
+ * values: dropping it would widen the slice to values the cell leaves out.
+ */
+function cellFilters(R, line, col) {
+  const out = line.row.keys.map((v, i) => [R.by[i], [v]]);
+  if (R.cols && col < R.colKeys.length) out.push([R.cols, [R.colKeys[col]]]);
+  return out.some(([, vs]) => vs[0] === 'other') ? null : out;
+}
+
+/** Drills into a cell: its values become filters, one step that Esc or - backs out. */
+function usageDrill(r, c) {
+  const R = USE && USE.key === useKey() ? USE.report : null;
+  if (!R) return say('the usage is still being read', 'dim');
+  const line = useLines(R)[r];
+  if (!line) return;
+  const step = cellFilters(R, line, c);
+  if (!step) return say('"other" is several values: :usage top=none shows them, to drill into one', 'dim');
+  if (!step.length) return say('the total is the whole slice already: drill into a row or a column', 'dim');
+  S.use.steps = [...S.use.steps, step];
+  S.use.cur = { r: 0, c: 0 };
+  S.mode = 'agents'; S.level = 1; S.focus = 0; S.only = false;
+  loadUsage(false);
+  return say(`usage where ${useWhereText(useWhere())}; Esc or - backs out`, 'dim');
+}
+
+/** Backs out the last drill (or filter); false when there is none. */
+function usageBack() {
+  if (!S.use.steps.length) return false;
+  S.use.steps = S.use.steps.slice(0, -1);
+  S.use.cur = { r: 0, c: 0 };
+  loadUsage(false);
+  say(S.use.steps.length ? `usage where ${useWhereText(useWhere())}` : 'usage over everything in range', 'dim');
+  return true;
+}
 
 function usagePane() {
   loadUsage(true);
   const R = USE && USE.key === useKey() ? USE.report : null;
-  const label = (r) => {
-    const k = r.keys[r.keys.length - 1];
-    return R.per === 'week' && r.keys.length === 1 ? `week of ${k}` : k;
+  const m = S.use.measure;
+  const zoomed = S.mode === 'agents' && S.level === 1;
+  const lines = R ? useLines(R) : [];
+  // The cursor's column: one of the columns, or the total (the last; the only one without a column dimension).
+  const ncol = R && R.cols ? R.colKeys.length : 0;
+  if (zoomed) {
+    S.use.cur.r = Math.max(0, Math.min(S.use.cur.r, lines.length - 1));
+    S.use.cur.c = Math.max(0, Math.min(S.use.cur.c, ncol));
+  }
+  const at = (i, j) => zoomed && S.use.cur.r === i && S.use.cur.c === j;
+  const td = (i, j, attrs, ...kids) => h('td', { ...attrs, class: `${attrs.class || ''}${at(i, j) ? ' pick' : ''}`.trim(),
+    onclick: (e) => { e.stopPropagation(); if (selecting()) return; usageDrill(i, j); render(); } }, ...kids);
+  const name = (l, i) => h('td', { class: `wrap${zoomed && S.use.cur.r === i ? ' cur' : ''}` }, h('span', { style: `padding-left:${2 * Math.max(0, l.depth - 1)}ch` }, l.name));
+  const flat = (l, i) => {
+    const r = l.row;
+    if (m === 'coverage') return h('tr', { class: 'use' }, name(l, i), td(i, 0, {}, sharePct(r.coverage)), h('td', null, `${r.hits} of ${r.turns}`));
+    return h('tr', { class: 'use' }, name(l, i),
+      h('td', null, meter(r.share === null ? null : r.share * 100, r.share === null ? 'nothing in this row has a price' : `${sharePct(r.share)} of the ${USE_MEASURE_TEXT[m]}`), ` ${sharePct(r.share)}`),
+      td(i, 0, { title: r.unpriced ? `${fmtTokens(r.unpriced)} tokens with no price are left out of this estimate` : 'an estimate from list prices, not a bill' }, useCost(r)),
+      h('td', null, String(r.calls)),
+      h('td', null, fmtTokens(r.tokens)),
+      h('td', { class: 'wrap dim' }, r.classes));
   };
-  const tr = (r, name, depth) => h('tr', null,
-    h('td', { class: 'wrap' }, h('span', { style: `padding-left:${2 * Math.max(0, depth - 1)}ch` }, name)),
-    h('td', null, meter(r.share === null ? null : r.share * 100, r.share === null ? 'nothing in this row has a price' : `${sharePct(r.share)} of the estimated cost`), ` ${sharePct(r.share)}`),
-    h('td', { title: r.unpriced ? `${fmtTokens(r.unpriced)} tokens with no price are left out of this estimate` : 'an estimate from list prices, not a bill' }, useCost(r)),
-    h('td', null, String(r.calls)),
-    h('td', null, fmtTokens(r.tokens)),
-    h('td', { class: 'wrap dim' }, r.classes));
+  const across = (l, i) => h('tr', { class: 'use' }, name(l, i),
+    ...l.row.cells.map((c, j) => td(i, j, {}, useCell(c, m))),
+    td(i, ncol, { class: 'tot' }, useCell(l.row, m)));
+  const heads = !R ? [] : R.cols ? ['', ...R.colKeys.map((k) => useLabel(R.cols, k)), 'total']
+    : m === 'coverage' ? ['', 'coverage', 'turns'] : ['', 'share', 'est. cost', 'calls', 'tokens', 'cost by token class'];
+  const where = useWhere();
+  const empty = R && (m === 'coverage' ? !R.total.turns : !R.total.calls);
   return {
-    key: 'agents:usage', kind: 'thread', minCol: 110, title: 'usage and estimated cost',
+    key: 'agents:usage', kind: 'thread', minCol: 110, title: m === 'coverage' ? 'skill coverage' : 'usage and estimated cost',
     tag: useChoiceText(),
     body: () => [
+      h('div', { class: 'crumb' }, ['all', ...S.use.steps.map((s) => s.map(([d, vs]) => `${d}=${vs.join(',')}`).join(', '))].join(' › '),
+        S.use.steps.length ? h('span', { class: 'dim' }, '  (Esc or - backs out)') : ''),
       !R ? h('div', { class: USE && USE.error ? 'bad' : 'dim' }, USE && USE.key === useKey() && USE.error ? `Cannot read the usage: ${USE.error}` : 'Reading the usage…')
-        : !R.total.calls ? h('div', { class: 'dim' }, R.readAt ? `No calls recorded ${S.use.since === 'all' ? 'yet' : `in the last ${S.use.since}`}.` : 'No calls recorded yet: they show once callboard watch has read the sessions\' transcripts and rollouts.')
-          : h('table', { class: 'agents' },
-            h('tr', null, ...['', 'share', 'est. cost', 'calls', 'tokens', 'cost by token class'].map((x) => h('th', null, x))),
-            tr(R.total, 'total', 0),
-            ...R.rows.map((r) => tr(r, label(r), r.keys.length))),
+        : empty ? h('div', { class: 'dim' }, m === 'coverage' ? 'No turns in this slice.' : R.readAt ? `No calls recorded ${Object.keys(where).length ? 'in this slice' : S.use.since === 'all' ? 'yet' : `in the last ${S.use.since}`}.` : 'No calls recorded yet: they show once callboard watch has read the sessions\' transcripts and rollouts.')
+          : h('table', { class: 'agents pivot' }, h('tr', null, ...heads.map((x) => h('th', null, x))), ...lines.map((l, i) => (R.cols ? across(l, i) : flat(l, i)))),
       sep(),
-      h('div', { class: 'hold' }, 'Costs are estimates from list prices per token class, not a bill. callboard config show lists the prices; callboard config set price changes one.'),
+      m === 'coverage'
+        ? h('div', { class: 'hold' }, 'Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out. callboard usage --list-missing <skill> lists where it was skipped.')
+        : h('div', { class: 'hold' }, 'Costs are estimates from list prices per token class, not a bill. callboard config show lists the prices; callboard config set price changes one.'),
+      R && R.perSkill ? h('div', { class: 'dim' }, 'A turn\'s calls count under each skill invoked in it, so the skills add up to more than the total.') : '',
       R && R.noPrice.length ? h('div', { class: 'dim' }, `No price for ${R.noPrice.join(', ')}: their tokens show, with no cost.`) : '',
-      h('div', { class: 'dim' }, `:usage by=D[,D] since=${USE_SINCE.join('|')} per=day|week|none · D: ${USE_DIMS.join(', ')}. Subagents count with their session.`),
+      h('div', { class: 'dim' }, zoomed
+        ? 'j k rows · h l columns · Enter drills into the cell · Esc or - backs out · m measure · r rows · c columns · f filter'
+        : `Enter zooms in to drill down · :usage rows=D[,D…] cols=D measure=${USE_MEASURES.join('|')} D=V[,V…] top=N since=${USE_SINCE.join('|')}`),
     ],
-    act: () => say(`:usage by=D[,D] since=${USE_SINCE.join('|')} per=day|week|none groups the usage; D is one of ${USE_DIMS.join(', ')}`, 'fx'),
+    enter: () => { S.level = 1; S.focus = 0; S.use.cur = { r: 0, c: 0 }; },
+    act: () => say(`:usage rows=D[,D…] cols=D|none measure=${USE_MEASURES.join('|')} D=V[,V…] (a filter) clear top=N|none since=…; D is one of ${USE_DIMS.join(', ')}`, 'fx'),
   };
 }
 
-/** :usage by=D[,D] since=7d per=day|week|none: how the usage pane groups; alone, back to by task over the last 7 days. */
-function usageChoose(args) {
-  const next = args.length ? { ...S.use } : { by: ['task'], since: '7d', per: null };
-  for (const a of args) {
-    const m = /^(by|since|per)=(.+)$/.exec(a);
-    if (!m) return say('E475: :usage takes by=D[,D] since=… per=…; alone, it goes back to by task over the last 7d', 'bad');
-    if (m[1] === 'by') {
-      const by = m[2].split(',');
-      if (by.length > 2 || by.some((d) => !USE_DIMS.includes(d)) || new Set(by).size !== by.length) return say(`E475: by is one or two of ${USE_DIMS.join(', ')}, as by=task or by=phase,role`, 'bad');
-      next.by = by;
-    } else if (m[1] === 'since') {
-      if (!USE_SINCE.includes(m[2]) && !/^\d+[hdw]$/.test(m[2])) return say(`E475: since is ${USE_SINCE.join(', ')}, or a number of hours, days, or weeks (12h, 2w)`, 'bad');
-      next.since = m[2];
-    } else {
-      if (!['day', 'week', 'none'].includes(m[2])) return say('E475: per is day, week, or none', 'bad');
-      next.per = m[2] === 'none' ? null : m[2];
+/** A key in the zoomed usage pane; false for one it leaves to the other keys. */
+function usageKey(k) {
+  const R = USE && USE.key === useKey() ? USE.report : null;
+  const cur = S.use.cur;
+  const n = R ? useLines(R).length : 0;
+  const ncol = R && R.cols ? R.colKeys.length : 0;
+  switch (k) {
+    case 'j': case 'ArrowDown': if (cur.r + 1 < n) cur.r++; else say('this is the last row', 'dim'); return true;
+    case 'k': case 'ArrowUp': if (cur.r > 0) cur.r--; else say('this is the first row', 'dim'); return true;
+    // Columns run left to right, then the total.
+    case 'h': case 'ArrowLeft':
+      if (!ncol) say('one column: :usage cols=D adds a dimension across', 'dim');
+      else if (cur.c > 0) cur.c--;
+      else say('this is the first column', 'dim');
+      return true;
+    case 'l': case 'ArrowRight':
+      if (!ncol) say('one column: :usage cols=D adds a dimension across', 'dim');
+      else if (cur.c < ncol) cur.c++;
+      else say('this is the total, the last column', 'dim');
+      return true;
+    case 'Enter': usageDrill(cur.r, cur.c); return true;
+    case 'm': {
+      S.use.measure = USE_MEASURES[(USE_MEASURES.indexOf(S.use.measure) + 1) % USE_MEASURES.length];
+      loadUsage(false);
+      say(`usage ${useChoiceText()}${S.use.measure === 'coverage' ? '; coverage needs skill in the rows or columns, or a skill= filter' : ''}`, 'dim');
+      return true;
     }
+    case 'r': startCmd(`usage rows=${S.use.rows.join(',')}`); return true;
+    case 'c': startCmd('usage cols='); return true;
+    case 'f': startCmd('usage '); return true;
+    default: return false;
   }
+}
+
+/**
+ * :usage rows=D[,D…] cols=D|none measure=M D=V[,V…] clear top=N|none
+ * since=7d: what the usage pane shows. by= is rows=; per=day|week puts the
+ * period first in the rows. A filter (D=V) is a step Esc or - backs out;
+ * clear drops them all. Alone, back to cost by task over the last 7 days.
+ */
+function usageChoose(args) {
+  const next = args.length ? { ...S.use, steps: [...S.use.steps] } : USE_DEFAULT();
+  const step = [];
+  const dims = (s) => s.split(',').filter(Boolean);
+  // A word with no = continues the value before it: phase=review 1, subagent=main session.
+  const words = [];
+  for (const a of args) {
+    if (a !== 'clear' && !a.includes('=') && words.length && /^[a-z]+=/.test(words[words.length - 1])) words[words.length - 1] += ` ${a}`;
+    else words.push(a);
+  }
+  for (const a of words) {
+    const m = /^([a-z]+)=(.*)$/.exec(a);
+    if (a === 'clear') { next.steps = []; continue; }
+    if (!m) return say('E475: :usage takes rows=D[,D…] cols=D measure=M D=V[,V…] clear top=N since=…; alone, it goes back to cost by task over the last 7d', 'bad');
+    const [, k, v] = m;
+    if (k === 'rows' || k === 'by') {
+      const rows = dims(v);
+      if (!rows.length || rows.some((d) => !USE_DIMS.includes(d)) || new Set(rows).size !== rows.length) return say(`E475: rows is one or more of ${USE_DIMS.join(', ')}, as rows=task or rows=phase,role`, 'bad');
+      next.rows = rows;
+    } else if (k === 'cols') {
+      if (v !== 'none' && v !== '' && !USE_DIMS.includes(v)) return say(`E475: cols is one of ${USE_DIMS.join(', ')}, or none`, 'bad');
+      next.cols = v === 'none' || v === '' ? null : v;
+    } else if (k === 'measure') {
+      if (!USE_MEASURES.includes(v)) return say(`E475: measure is ${USE_MEASURES.join(', ')}`, 'bad');
+      next.measure = v;
+    } else if (k === 'top') {
+      if (v !== 'none' && !/^[1-9]\d*$/.test(v)) return say('E475: top is a number of values, or none', 'bad');
+      next.top = v === 'none' ? null : Number(v);
+    } else if (k === 'since') {
+      if (!USE_SINCE.includes(v) && !/^\d+[hdw]$/.test(v)) return say(`E475: since is ${USE_SINCE.join(', ')}, or a number of hours, days, or weeks (12h, 2w)`, 'bad');
+      next.since = v;
+    } else if (k === 'per') {
+      if (!['day', 'week', 'none'].includes(v)) return say('E475: per is day, week, or none', 'bad');
+      next.rows = [...(v === 'none' ? [] : [v]), ...next.rows.filter((d) => d !== 'day' && d !== 'week')];
+      if (!next.rows.length) next.rows = ['task'];
+    } else if (USE_DIMS.includes(k)) {
+      if (!dims(v).length) return say(`E475: name a value to keep, as ${k}=<value>[,<value>…]`, 'bad');
+      step.push([k, dims(v)]);
+    } else return say(`E475: ${k} is not a :usage setting or a dimension: rows, cols, measure, top, since, or one of ${USE_DIMS.join(', ')}`, 'bad');
+  }
+  if (next.cols && next.rows.includes(next.cols)) return say(`E475: ${next.cols} is in the rows and the columns: name it once`, 'bad');
+  if (step.length) next.steps.push(step);
+  next.cur = { r: 0, c: 0 };
   S.use = next;
-  S.mode = 'agents'; S.level = 0; S.only = false; S.focus = 1;
+  if (S.mode !== 'agents' || S.level !== 1) { S.mode = 'agents'; S.level = 0; S.only = false; S.focus = 1; }
   loadUsage(false);
-  return say(`usage ${useChoiceText()}`, 'dim');
+  const w = useWhere();
+  return say(`usage ${useChoiceText()}${Object.keys(w).length ? ` · where ${useWhereText(w)}` : ''}`, 'dim');
+}
+
+/** What Tab completes after :usage: a setting, a dimension (one more after a comma), a measure, or a value the slice has. */
+function usageCompletions(parts) {
+  const last = parts[parts.length - 1];
+  const m = /^([a-z]+)=(.*)$/.exec(last);
+  if (!m) return ['rows=', 'cols=', 'measure=', 'top=', 'since=', 'clear', ...USE_DIMS.map((d) => `${d}=`)];
+  const [, k, v] = m;
+  const done = v.includes(',') ? v.slice(0, v.lastIndexOf(',') + 1) : '';
+  const named = done.split(',').filter(Boolean);
+  if (k === 'rows' || k === 'by') return USE_DIMS.filter((d) => !named.includes(d)).map((d) => `${k}=${done}${d}`);
+  if (k === 'cols') return [...USE_DIMS, 'none'].map((d) => `cols=${d}`);
+  if (k === 'measure') return USE_MEASURES.map((x) => `measure=${x}`);
+  if (k === 'top') return ['5', '10', 'none'].map((x) => `top=${x}`);
+  if (k === 'since') return USE_SINCE.map((x) => `since=${x}`);
+  const vals = USE && USE.report && USE.report.values ? USE.report.values[k] || [] : [];
+  return vals.filter((x) => !named.includes(x)).map((x) => `${k}=${done}${x}`);
 }
 
 function agentsPanes() {
   if (!B.agents) return [];
+  if (S.level === 1) return [usagePane()];
   const f = S.ag.f.profile;
   return [agentsSessionsPane(), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane)];
 }
@@ -2097,7 +2388,7 @@ function tabLabel(mode) {
   const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
-    : mode === 'ideas' && c.proposed ? ` (${c.proposed} proposed)` : '';
+    : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
 }
@@ -2116,6 +2407,7 @@ function renderTabs() {
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
+    S.mode === 'agents' && S.level === 1 ? [`agents › usage: ${useChoiceText()}${Object.keys(useWhere()).length ? ` · where ${useWhereText(useWhere())}` : ''}`] :
     S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; usage ${useChoiceText()}; profiles and their quotas`] :
     S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
@@ -3130,7 +3422,7 @@ function names(head, parts = [head, '']) {
   if (head === 'layout') return LAYOUT_RULES;
   if (head === 'sort') return AG_SORTS;
   if (head === 'agents' || head === 'ag') return ['all'];
-  if (head === 'usage') return [...USE_DIMS.map((d) => `by=${d}`), ...USE_SINCE.map((x) => `since=${x}`), 'per=day', 'per=week', 'per=none'];
+  if (head === 'usage') return usageCompletions(parts);
   if (head === 'filter' && S.mode === 'ideas') {
     return [...IDEA_STATUS_FILTERS.map((x) => `status=${x}`), ...IDEA_BLOCKERS.map((x) => `blocker=${x}`), ...new Set((B.ideas || []).flatMap((x) => x.labels).map((l) => `label=${l}`))];
   }
@@ -3387,8 +3679,10 @@ function zoomOut(quiet) {
     attentionOut();
     return true;
   }
+  // In the zoomed usage pane, each press backs out one drill, and then leaves the zoom.
+  if (S.mode === 'agents' && S.level === 1 && usageBack()) return true;
   if (S.level === 0) return false;
-  S.level -= 1; S.focus = 0; S.only = false; say('');
+  S.level -= 1; S.focus = S.mode === 'agents' ? 1 : 0; S.only = false; say('');
   return true;
 }
 
@@ -3406,6 +3700,11 @@ function key(k) {
   }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
   if (S.mode === 'ideas' && $('help').hidden && ideasKey(k)) {
+    render();
+    revealPick();
+    return;
+  }
+  if (S.mode === 'agents' && S.level === 1 && $('help').hidden && usageKey(k)) {
     render();
     revealPick();
     return;
@@ -3640,6 +3939,14 @@ function applyBoard(board) {
   if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+  // The idea in the answer dialog was answered, edited, or dropped somewhere else.
+  if (DLG && DLG.kind === 'idea-answer' && !DLG.busy) {
+    const now = ideaById(DLG.x.id);
+    const was = DLG.stale;
+    if (!now || !needsYou(now)) { DLG.stale = true; DLG.err.textContent = `${DLG.x.id} needs you no longer: it was answered, edited, or dropped somewhere else. Cancel closes this and keeps your draft.`; }
+    else if (now.blocker !== DLG.x.blocker) { DLG.stale = true; DLG.err.textContent = `${DLG.x.id}'s question changed; it now reads: ${now.blocker}. Cancel closes this and keeps your draft; a opens it again with the new question.`; }
+    if (DLG.stale !== was) DLG.sync();
+  }
   renderTabs();
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();

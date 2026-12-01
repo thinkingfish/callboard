@@ -36,8 +36,8 @@ import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
 import { ideaView } from './ideas.ts';
-import { usageReport } from './usage.ts';
-import { DIMENSIONS, PERIODS, type Dimension, type Period, parseWhen } from './core/usage.ts';
+import { type UsageQuery, queryError, usageReport } from './usage.ts';
+import { DIMENSIONS, MEASURES, type Dimension, type Measure, type Where, parseWhen, parseWhere } from './core/usage.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
@@ -297,15 +297,26 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
     const [sub, ref, ...rest] = a;
-    const usage = 'usage: idea edit|label|done|drop|reopen|accept|split I<n> ...';
+    const usage = 'usage: idea edit|label|done|drop|reopen|accept|answer|split I<n> ...';
     const target = ideaTarget(ref);
     const id = `I${target.id}`;
     if ((sub === 'done' || sub === 'reopen' || sub === 'accept') && !rest.length) return { argv: ['idea', sub, id], target };
     if (sub === 'drop') {
-      const flags = namedFlags(rest, ['reason'], 'idea drop takes --reason=<why>');
-      const reason = flags[0]?.value.trim();
+      // --question: the answer dialog's, so a drop meant for one question is refused once the idea asks another.
+      const flags = namedFlags(rest, ['reason', 'question'], 'idea drop takes --reason=<why> and --question=<text>');
+      const reason = flags.find((f) => f.name === 'reason')?.value.trim();
       if (!reason) throw new HttpError(400, 'say why it is dropped: --reason=<why>');
-      return { argv: ['idea', 'drop', id, `--reason=${reason}`], target };
+      const question = flags.find((f) => f.name === 'question');
+      return { argv: ['idea', 'drop', id, `--reason=${reason}`, ...(question ? ['--question', question.value] : [])], target };
+    }
+    if (sub === 'answer') {
+      // The answer dialog: the text, then --question=<the question it showed>, so an answer is never
+      // kept against another question. The text reaches the CLI on stdin, as a brief does.
+      const [answer, ...more] = rest;
+      const text = answer?.trim() ?? '';
+      if (!text || text.startsWith('--')) throw new HttpError(400, 'usage: idea answer I<n> <answer> [--question=<text>]: write the answer');
+      const question = namedFlags(more, ['question'], 'idea answer takes the answer and --question=<text>')[0];
+      return { argv: ['idea', 'answer', id, '--answer-file', '-', ...(question ? ['--question', question.value] : [])], target, input: text };
     }
     if (sub === 'label') {
       const remove = rest.includes('--remove');
@@ -695,23 +706,34 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/usage') {
-      // The agents view's usage pane: use and estimated cost by up to two dimensions, over a range, per day or week.
-      const by = u.searchParams.getAll('by');
-      if (!by.length || by.length > 2 || by.some((d) => !(DIMENSIONS as readonly string[]).includes(d)) || new Set(by).size !== by.length) {
-        throw new HttpError(400, `by: one or two of ${DIMENSIONS.join(', ')}`);
-      }
-      const per = u.searchParams.get('per');
-      if (per !== null && !(PERIODS as readonly string[]).includes(per)) throw new HttpError(400, `per: ${PERIODS.join(' or ')}`);
+      // The agents view's usage pane: a pivot of use, estimated cost, or skill coverage over a range.
+      // rows=D,D (by= the same), cols=D, where=D=V,V (repeated), measure=, top=, since=.
+      const list = (k: string) => u.searchParams.getAll(k).flatMap((v) => v.split(',')).filter(Boolean);
+      const rows = [...list('rows'), ...list('by')];
+      const bad = [...rows, ...list('cols')].find((d) => !(DIMENSIONS as readonly string[]).includes(d));
+      if (bad !== undefined) throw new HttpError(400, `rows and cols: dimensions, of ${DIMENSIONS.join(', ')}; not ${bad}`);
+      const cols = u.searchParams.get('cols');
+      const measure = u.searchParams.get('measure') ?? 'cost';
+      if (!(MEASURES as readonly string[]).includes(measure)) throw new HttpError(400, `measure: ${MEASURES.join(', ')}`);
+      const topText = u.searchParams.get('top');
+      const top = topText === null || topText === '' ? null : Number(topText);
       const since = u.searchParams.get('since');
       let from: number | null = null;
+      let where: Where = {};
       try {
         from = since && since !== 'all' ? parseWhen(since, nowMs()) : null;
+        where = parseWhere(u.searchParams.getAll('where'));
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }
       // A --client console reads only that client's sessions.
-      const report = usageReport(db, { by: by as Dimension[], per: per as Period | null, since: from, client: o.client ?? null });
-      sendJson(res, 200, { ok: true, usage: report });
+      const query: UsageQuery = {
+        rows: (rows.length ? rows : ['task']) as Dimension[], cols: cols && cols !== 'none' ? cols as Dimension : null, where, measure: measure as Measure,
+        top, since: from, client: o.client ?? null,
+      };
+      const err = queryError(query);
+      if (err) throw new HttpError(400, err);
+      sendJson(res, 200, { ok: true, usage: usageReport(db, query) });
       return;
     }
     if (route === 'GET /api/idea') {

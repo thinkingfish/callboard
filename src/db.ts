@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS idea_labels (
   PRIMARY KEY (idea_id, label)
 );
 
+-- The developer's answers to an idea that needed them (callboard idea
+-- answer), each with the blocker's text it answered, so the history reads
+-- as question and answer. Answering clears the blocker.
+CREATE TABLE IF NOT EXISTS idea_answers (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  idea_id  INTEGER NOT NULL REFERENCES ideas(id),
+  at       TEXT NOT NULL,
+  question TEXT,                   -- the blocker's text when it was answered
+  answer   TEXT NOT NULL
+);
+
 -- Where an initiative may start derived tasks without asking: a remote owner
 -- ("github.com/iopsystems") or one repo ("github.com/iopsystems/skills-mcp").
 CREATE TABLE IF NOT EXISTS scope (

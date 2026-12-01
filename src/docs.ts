@@ -13,7 +13,7 @@ import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Tem
 import { keepsJournal } from './followup.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
-import { ALWAYS, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
+import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
 import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, skeleton, syntaxFor } from './core/textonly.ts';
 import { currentExchangeStart, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
@@ -403,7 +403,7 @@ function commentsChangedAt(db: DB, task: TaskRow, commit: string): boolean {
 
 // ---------------------------------------------------------------- skills
 
-/** Records a skill a hook observed (a Claude PostToolUse). */
+/** Records a skill a session was observed to invoke: a Claude hook (PostToolUse), or a Codex rollout's MCP call. */
 export function recordObservedSkill(db: DB, participantId: string, launchId: number | null, skill: string, source: string, at: string): void {
   run(db, "INSERT OR IGNORE INTO skill_uses (participant_id, launch_id, skill, how, source, at) VALUES (?, ?, ?, 'observed', ?, ?)", participantId, launchId, skill, source, at);
 }
@@ -425,15 +425,8 @@ export function syncCodexSkills(db: DB, p: ParticipantRow): void {
       continue;
     }
     for (const line of text.split('\n')) {
-      if (!line.includes('"McpToolCall"')) continue;
-      try {
-        const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; server?: string; tool?: string; status?: string } } };
-        const it = o.payload?.item;
-        if (it?.type !== 'McpToolCall' || !it.tool || !/skill/i.test(it.server ?? '') || it.status === 'failed') continue;
-        recordObservedSkill(db, p.id, l.id, it.tool, `rollout:${it.id ?? `${o.timestamp}:${it.tool}`}`, o.timestamp ?? now());
-      } catch {
-        /* a partial last line */
-      }
+      const x = codexSkillCall(line);
+      if (x) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? now());
     }
   }
 }
