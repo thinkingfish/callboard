@@ -146,6 +146,60 @@ test('an agent proposes an idea in its own client, which the developer accepts o
   assert.deepEqual([idea(e, 3).status, idea(e, 3).drop_reason], ['dropped', 'not needed: the list is enough']);
 });
 
+test('idea answer keeps the answer with the question and clears it; with --queue it adds the task first; only an open idea that needs you takes one', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('idea', 'add', 'Starts the ideas tab', '--initiative', 'demo', '--blocker-kind', 'decision', '--blocker', 'your go to start it');
+  e.cb('idea', 'add', 'Pages the list', '--initiative', 'demo', '--blocker-kind', 'decision', '--blocker', 'how many per page');
+  e.cb('idea', 'add', 'A stage with no initiative', '--blocker-kind', 'decision', '--blocker', 'which initiative');
+  e.cb('idea', 'add', 'Waits on a task', '--blocker-kind', 'task', '--blocker-ref', task);
+  const answers = (n: number) => rows<{ question: string; answer: string }>(e, 'SELECT question, answer FROM idea_answers WHERE idea_id = ? ORDER BY id', n).map((r) => [r.question, r.answer]);
+
+  assert.match(e.cb('idea', 'answer', 'I1', 'Go,', 'after', '#41', 'merges.'), /^I1 answered: it needs you no longer\. callboard idea show I1 shows your answers/);
+  assert.deepEqual(answers(1), [['your go to start it', 'Go, after #41 merges.']]);
+  assert.deepEqual([idea(e, 1).blocker_kind, idea(e, 1).blocker], ['none', null]);
+  assert.match(e.cb('idea', 'show', 'I1'), /answers {9}[\d-]+ [\d:]+ · you were asked: your go to start it\n {16}→ Go, after #41 merges\./);
+  assert.match(e.cb('idea', 'list'), /I1 .* Starts the ideas tab(\n|$)/);
+  // Answered, it has no question left; nor has an idea blocked on a task.
+  assert.match(e.cbRaw({}, 'idea', 'answer', 'I1', 'again').out, /I1 waits on nothing, so it has no question for you/);
+  assert.match(e.cbRaw({}, 'idea', 'answer', 'I4', 'x').out, /I4 waits on demo\.1, so it has no question for you/);
+  assert.match(e.cbRaw({}, 'idea', 'answer', 'I2').out, /usage: idea answer I<n> "<text>" \| --answer-file F/);
+  assert.match(e.cbRaw({}, 'idea', 'answer', 'I2', '--reason', 'x').out, /--reason: idea answer takes --answer-file and --question, and --queue after the answer; an answer that starts with a dash goes after --/);
+
+  // --question: only while it still asks that; otherwise nothing changes, and with --queue no task is added.
+  const stale = e.cbRaw({}, 'idea', 'answer', 'I2', 'Fifty', '--question', 'how big a page', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  assert.equal(stale.status, 2);
+  assert.match(stale.out, /I2 no longer asks "how big a page": it asks "how many per page" now, so nothing was changed\. Read it again \(callboard idea show I2\)/);
+  assert.match(e.cbRaw({}, 'idea', 'drop', 'I2', '--reason', 'x', '--question', 'how big a page').out, /I2 no longer asks "how big a page"/);
+  assert.equal(idea(e, 2).status, 'open');
+  // An answer too long for Callboard is refused before the task is added.
+  const long = e.cbIn('x'.repeat(64 * 1024 + 1), {}, 'idea', 'answer', 'I2', '--answer-file', '-', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  assert.equal(long.status, 2);
+  assert.match(long.out, /the answer is 65537 bytes; keep it to 65536/);
+  assert.deepEqual([rows(e, 'SELECT 1 FROM tasks WHERE idea IS NOT NULL').length, answers(2), idea(e, 2).blocker_kind], [0, [], 'decision']);
+
+  // --queue: the task, linked, then the answer.
+  const out = e.cb('idea', 'answer', 'I2', 'Fifty', '--question', 'how many per page', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  assert.match(out, /task demo\.2 added[\s\S]*demo\.2 is linked to idea I2[\s\S]*I2 answered: it needs you no longer/);
+  assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT id, idea, title FROM tasks WHERE idea IS NOT NULL').map((r) => ({ ...r })), [{ id: 'demo.2', idea: 2, title: 'Pages the list' }]);
+  assert.deepEqual(answers(2), [['how many per page', 'Fifty']]);
+  // A task add that is refused leaves the idea as it was, so the same command can run again.
+  const refused = e.cbRaw({}, 'idea', 'answer', 'I3', 'demo', '--queue', '--branch', 'feat/stage');
+  assert.equal(refused.status, 2);
+  assert.match(refused.out, /I3 names no initiative, so name the one the task goes in: callboard idea answer I3 "<text>" --queue --initiative I \(client acme's: demo\)/);
+  assert.deepEqual([answers(3), idea(e, 3).blocker_kind], [[], 'decision']);
+  // From a file, or stdin; an answer that starts with a dash goes after --.
+  const r = e.cbIn('- keep it in demo\n- one task\n', {}, 'idea', 'answer', 'I3', '--answer-file', '-');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(answers(3), [['which initiative', '- keep it in demo\n- one task']]);
+  e.cb('idea', 'edit', 'I3', '--blocker-kind', 'decision', '--blocker', 'which repository');
+  e.cb('idea', 'answer', 'I3', '--', '-the app one');
+  assert.deepEqual(answers(3).at(-1), ['which repository', '-the app one']);
+  // The developer's command: an agent cannot answer for them.
+  e.cb('plan', task, '--template', 'fakepair');
+  assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task }, 'idea', 'answer', 'I4', 'x').out, /idea answer: this is the developer's action/);
+});
+
 // ---------------------------------------------------------------- the console
 
 interface Console { port: number; token: string }
@@ -185,7 +239,7 @@ test('the console shows only its client\'s ideas, reads one with its brief, and 
   const brief = join(e.dir, 'brief.md');
   writeFileSync(brief, '# Tab\n\nAn ideas tab.\n');
   e.cb('idea', 'add', 'Shows ideas in the console', '--initiative', 'demo', '--brief-file', brief);
-  e.cb('idea', 'add', 'Hush secret idea', '--client', 'globex');
+  e.cb('idea', 'add', 'Hush secret idea', '--client', 'globex', '--blocker-kind', 'decision', '--blocker', 'a secret question');
 
   const c = await startConsole(e, '--client', 'acme');
   const board = (await http(c, 'GET', '/api/board')).json as { ideas: { id: string; title: string; brief: string | null; hasBrief: boolean }[]; counts: { proposed: number } };
@@ -211,6 +265,29 @@ test('the console shows only its client\'s ideas, reads one with its brief, and 
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT title, brief, blocker_kind, blocker FROM ideas WHERE id = 1').map((x) => ({ ...x })),
     [{ title: '-Shows ideas, first', brief: '# Tab\n\nAn ideas tab, with filters.\n', blocker_kind: 'decision', blocker: 'which order' }]);
+  // Answer: the dialog's text reaches the CLI on stdin; the tab counts the ideas that need you, its client's only.
+  const needing = async () => ((await http(c, 'GET', '/api/board')).json as { counts: { needsYou: number } }).counts.needsYou;
+  assert.equal(await needing(), 1);
+  assert.equal((await act(c, 'idea', ['answer', 'I2', 'leak'])).status, 404, 'another client\'s idea cannot be answered here');
+  assert.equal((await act(c, 'idea', ['answer', 'I1'])).status, 400, 'an answer needs its text');
+  r = await act(c, 'idea', ['answer', 'I1', '-By status, then\nby age.']);
+  assert.equal(r.json['ok'], true, JSON.stringify(r.json));
+  assert.equal(r.json['command'], 'callboard idea answer I1 --answer-file -');
+  assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT idea_id, question, answer FROM idea_answers ORDER BY id').map((x) => ({ ...x })),
+    [{ idea_id: 1, question: 'which order', answer: '-By status, then\nby age.' }]);
+  assert.equal(await needing(), 0);
+  const answered = ((await http(c, 'GET', '/api/board')).json as { ideas: { id: string; blockerKind: string; answers: { question: string; answer: string }[] }[] }).ideas.find((i) => i.id === 'I1')!;
+  assert.deepEqual([answered.blockerKind, answered.answers.map((a) => [a.question, a.answer])], ['none', [['which order', '-By status, then\nby age.']]]);
+  // The dialog's question goes with its answer or drop: once the idea asks another, Callboard refuses it.
+  e.cb('idea', 'edit', 'I1', '--blocker-kind', 'decision', '--blocker', 'which colour');
+  for (const args of [['answer', 'I1', 'Blue.', '--question=which order'], ['drop', 'I1', '--reason=not needed', '--question=which order']]) {
+    r = await act(c, 'idea', args);
+    assert.equal(r.json['ok'], false, JSON.stringify(r.json));
+    assert.match(String(r.json['output']), /I1 no longer asks "which order": it asks "which colour" now, so nothing was changed/);
+  }
+  r = await act(c, 'idea', ['answer', 'I1', 'Blue.', '--question=which colour']);
+  assert.equal(r.json['ok'], true, JSON.stringify(r.json));
+  assert.equal(r.json['command'], 'callboard idea answer I1 --answer-file - --question "which colour"');
   r = await act(c, 'idea', ['split', 'I1', 'The table', 'The filters']);
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.equal(rows(e, 'SELECT 1 FROM ideas WHERE parent = 1').length, 2);

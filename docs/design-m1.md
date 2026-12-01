@@ -2673,7 +2673,25 @@ and its stages. Its keys queue a task (the new-task form, prefilled), edit,
 label, split, mark done, drop with a reason, accept a proposal, and
 reopen; each runs `callboard idea` or `task add --idea`. Ideas are not in
 attention: they are a list to choose from, not something waiting on the
-developer. The tab counts the proposed ones.
+developer. The tab counts the proposed ones and the open ones that need
+the developer.
+
+An open idea whose blocker is a decision of the developer's takes an
+answer (callboard.50): `callboard idea answer I<n> "<text>"` (or
+`--answer-file F`) keeps the answer in `idea_answers` with its time and
+the blocker's text it answered, so the history reads as question and
+answer, and clears the blocker. With `--queue [task add options]` it adds
+the task first, as `idea queue` does, so a refused task add leaves the
+idea as it was. A proposed idea is accepted first; a done or dropped one
+is reopened first; an idea blocked on a task, another idea, or something
+outside takes no answer. In the ideas view, `a` on such an idea opens a
+dialog built like the PR-body approval dialog: the question as its
+heading, the idea's title, source, first discussed day, labels, tasks so
+far, earlier answers, and brief (rendered, or the document's path), and
+one box, with Answer, Answer and queue (then the new-task form from the
+idea, as `q`), Drop (the box's text is the reason), and Cancel. The draft
+is kept per idea, as the PR-body dialog keeps its drafts. The idea's pane
+and `idea show` list its answers.
 
 The command line does the same for a named idea or the picked one:
 `:queue`, `:accept`, `:done`, `:drop` (`:drop I3 WHY` without the

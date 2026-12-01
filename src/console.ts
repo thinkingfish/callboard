@@ -297,15 +297,26 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
     const [sub, ref, ...rest] = a;
-    const usage = 'usage: idea edit|label|done|drop|reopen|accept|split I<n> ...';
+    const usage = 'usage: idea edit|label|done|drop|reopen|accept|answer|split I<n> ...';
     const target = ideaTarget(ref);
     const id = `I${target.id}`;
     if ((sub === 'done' || sub === 'reopen' || sub === 'accept') && !rest.length) return { argv: ['idea', sub, id], target };
     if (sub === 'drop') {
-      const flags = namedFlags(rest, ['reason'], 'idea drop takes --reason=<why>');
-      const reason = flags[0]?.value.trim();
+      // --question: the answer dialog's, so a drop meant for one question is refused once the idea asks another.
+      const flags = namedFlags(rest, ['reason', 'question'], 'idea drop takes --reason=<why> and --question=<text>');
+      const reason = flags.find((f) => f.name === 'reason')?.value.trim();
       if (!reason) throw new HttpError(400, 'say why it is dropped: --reason=<why>');
-      return { argv: ['idea', 'drop', id, `--reason=${reason}`], target };
+      const question = flags.find((f) => f.name === 'question');
+      return { argv: ['idea', 'drop', id, `--reason=${reason}`, ...(question ? ['--question', question.value] : [])], target };
+    }
+    if (sub === 'answer') {
+      // The answer dialog: the text, then --question=<the question it showed>, so an answer is never
+      // kept against another question. The text reaches the CLI on stdin, as a brief does.
+      const [answer, ...more] = rest;
+      const text = answer?.trim() ?? '';
+      if (!text || text.startsWith('--')) throw new HttpError(400, 'usage: idea answer I<n> <answer> [--question=<text>]: write the answer');
+      const question = namedFlags(more, ['question'], 'idea answer takes the answer and --question=<text>')[0];
+      return { argv: ['idea', 'answer', id, '--answer-file', '-', ...(question ? ['--question', question.value] : [])], target, input: text };
     }
     if (sub === 'label') {
       const remove = rest.includes('--remove');

@@ -81,9 +81,10 @@ text. Change it here, not in a harness-specific copy.
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
-  discussed but not yet scheduled, the tasks queued from each, and an
-  agent's proposals; `src/core/ideas.ts` holds the pure rules for showing
-  them (shown status, progress, blocker text, the list's order).
+  discussed but not yet scheduled, the tasks queued from each, the
+  developer's answers to those that need them, and an agent's proposals;
+  `src/core/ideas.ts` holds the pure rules for showing them (shown
+  status, progress, blocker text, the list's order).
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
