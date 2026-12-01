@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
+prs: [46]
 ---
 
 # Answer or drop an idea that needs the developer, in one dialog
