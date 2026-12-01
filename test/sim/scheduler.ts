@@ -228,6 +228,10 @@ export class World implements RuntimeHost, ActorHost {
   private n = 0;
   /** Where Callboard last read the spool: the start of the current pass or developer command. */
   private knownSeq = 0;
+  /** Where Callboard last read the spool: what it can know of the hooks is what reached the spool before this. */
+  known(): number {
+    return this.knownSeq;
+  }
   // The event being applied, and the pauses inside it.
   private current: Entry | null = null;
   private replayDuring: Map<number, Ev[]> | null = null;

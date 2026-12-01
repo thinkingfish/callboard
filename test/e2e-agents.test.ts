@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { advance, basicInitiative, rows, setup } from './helpers.ts';
+import { advance, agentDid, basicInitiative, rows, setup } from './helpers.ts';
 
 test('agents lists a session with its type, state, context, and memory; background work shows in agents, status, and idle turns; another client sees none of it', async (t) => {
   const e = setup(t);
@@ -24,7 +24,9 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('start', task);
   const author = `${task}.author`;
-  await e.tickUntil('the author idle after its reply', () => rows<{ state: string }>(e, 'SELECT state FROM participants WHERE id = ?', author)[0]?.state === 'idle');
+  // Its turn's end, not only idle: SessionStart alone reads as idle before the briefing's turn begins.
+  await e.tickUntil('the author idle after its reply', () => agentDid(prof, 'turn-end', { role: 'author' }) >= 1
+    && rows<{ state: string }>(e, 'SELECT state FROM participants WHERE id = ?', author)[0]?.state === 'idle');
   // The watcher reads a transcript at most every 30 s on its clock: the next read takes in the reply.
   advance(e, 31_000);
   e.cb('tick');
@@ -76,6 +78,9 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   // The work ends: plain idle again.
   writeFileSync(stop, '');
   await e.tickUntil('the background command to end', () => !/waiting on background work/.test(e.cb('status')));
-  assert.match(e.cb('attention'), /has been idle on its turn since \S+ with no new round or signal/);
+  // Its briefing asked for a submission and none came: listed as stopped without a signal, not as an idle turn.
+  const after = e.cb('attention');
+  assert.match(after, /\[stopped\] Initiative demo · demo\.1[\s\S]*stopped on its turn at \S+ after Callboard's briefing, with no submission/);
+  assert.doesNotMatch(after, /has been idle on its turn/);
   assert.ok(existsSync(stop));
 });

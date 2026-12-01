@@ -17,6 +17,7 @@ import { readSpool } from '../../src/spool.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Actor } from './harness.ts';
+import { unsignalledStop } from '../../src/speakers.ts';
 import type { World } from './scheduler.ts';
 
 /** One time Callboard typed into a session. */
@@ -47,13 +48,14 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
   'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice, and a delivery is never re-sent after it was confirmed',
   'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
+  'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -132,6 +134,33 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   }
   w.judged = w.deliveries.length;
   if (checkPrediction) out.push(...predictionHistory(w));
+  out.push(...stoppedItem(w));
+  return out;
+}
+
+/**
+ * The [stopped] item's exception for the developer, against the world's own
+ * record of who typed: no session is judged stopped without a signal when a
+ * prompt the developer typed came after Callboard's last handoff to it (or
+ * its briefing) and its hook reached the spool before Callboard last read it.
+ * The delay before attention lists it is left out: this is whether it would.
+ */
+function stoppedItem(w: World): Violation[] {
+  const out: Violation[] = [];
+  const noProcs = () => ({ pane: () => null, table: null });
+  for (const p of q.participantsOf(w.db, w.taskId)) {
+    const stop = unsignalledStop(w.ctx, p, noProcs);
+    if (!stop) continue;
+    w.count('stopped-judged');
+    const launch = q.latestLaunch(w.db, p.id);
+    if (!launch?.adapter_ref) continue;
+    const ref = launch.adapter_ref;
+    const lastPrompt = w.deliveries.filter((d) => d.ref === ref && d.accepted && d.handoff !== null).at(-1)?.seq ?? -1;
+    const t = w.typed.find((x) => x.ref === ref && x.launchId === launch.id && x.seq > lastPrompt && x.spooledSeq !== null && x.spooledSeq < w.known());
+    if (t) {
+      out.push({ inv: 'stopped-item', text: `${p.agent_name} is judged stopped without a signal after ${stop.last.spool} (at ${stop.last.at}), but the developer typed into ${ref} at event seq ${t.seq}, after Callboard's last prompt to it (seq ${lastPrompt}), and its hook reached the spool at seq ${t.spooledSeq}, before Callboard last read it (seq ${w.known()})` });
+    }
+  }
   return out;
 }
 

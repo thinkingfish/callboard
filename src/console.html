@@ -1075,7 +1075,7 @@ function attentionPane(i) {
     key: `att:${i.key}`, kind: 'item', title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i,
     // A PR body to read takes more room than a one-line item.
     minCol: doc ? 100 : undefined,
-    tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
+    tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' || i.kind === 'stopped' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => doc ? docBody() : [
       delegateRow(i),
       h('div', { class: 'v' }, i.text),

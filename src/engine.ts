@@ -143,16 +143,18 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   const event = String(d['event'] ?? '');
   const session = (d['session_id'] as string) ?? null;
   const nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
+  // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
+  const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
   const r = run(
     c.db,
     'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
     // internal: some prompt was the harness's own, such as Claude Code's
-    // <task-notification>; it never holds (see judgePrompts).
-    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal: d['internal'] === true }),
+    // <task-notification>; it never holds (see judgePrompts). typed: some
+    // prompt carried no tag, so the developer typed it; who spoke last
+    // (src/speakers.ts) reads it.
+    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal: d['internal'] === true, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
   );
-  // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
-  const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
   if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
@@ -663,6 +665,21 @@ const CLAUDE_STATE: Record<string, string> = {
   delivered: 'working',
 };
 
+/**
+ * The state one hook event puts a session in, or undefined when it says
+ * nothing about it. delivered (a handoff) and said (callboard say) are
+ * Callboard's own records of typing a prompt in.
+ */
+export function stateOfEvent(harness: string, event: string, payload: string): string | undefined {
+  if (event === 'delivered' || event === 'said') return 'working';
+  if (harness === 'codex') return event === 'agent-turn-complete' ? 'idle' : event === 'approval-requested' ? 'permission' : undefined;
+  if (event === 'Notification') {
+    const t = (JSON.parse(payload) as { notification_type?: string }).notification_type;
+    return t === 'permission_prompt' ? 'permission' : t === 'idle_prompt' ? 'idle' : undefined;
+  }
+  return CLAUDE_STATE[event];
+}
+
 export function eventState(db: DB, p: ParticipantRow): { state: string; at: string | null } {
   const launch = q.latestLaunch(db, p.id);
   if (!launch) return { state: 'unknown', at: null };
@@ -672,15 +689,7 @@ export function eventState(db: DB, p: ParticipantRow): { state: string; at: stri
   let state = 'unknown';
   let at: string | null = null;
   for (const r of rows) {
-    let s: string | undefined;
-    if (p.harness === 'codex') {
-      s = r.event === 'agent-turn-complete' ? 'idle' : r.event === 'approval-requested' ? 'permission' : r.event === 'delivered' ? 'working' : undefined;
-    } else if (r.event === 'Notification') {
-      const t = (JSON.parse(r.payload) as { notification_type?: string }).notification_type;
-      s = t === 'permission_prompt' ? 'permission' : t === 'idle_prompt' ? 'idle' : undefined;
-    } else {
-      s = CLAUDE_STATE[r.event];
-    }
+    const s = stateOfEvent(p.harness, r.event, r.payload);
     if (s) {
       state = s;
       at = r.at;
@@ -1132,13 +1141,14 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
  * handoff was typed, so whatever it sends after that answers a prompt. Each
  * is compared by the time its sender wrote it, not when a pass read it.
  */
-function signalSince(db: DB, target: ParticipantRow, since: string | null): string | null {
+export function signalSince(db: DB, target: ParticipantRow, since: string | null): string | null {
   if (!since) return null;
   const found = one<{ what: string }>(db, `
     SELECT 'submission S' || id AS what, created_at AS at FROM submissions WHERE by_participant = ?1 AND created_at >= ?2
     UNION ALL SELECT 'question Q' || id, created_at FROM questions WHERE raised_by = ?1 AND created_at >= ?2
     UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at >= ?2
     UNION ALL SELECT 'PR #' || number, recorded_at FROM prs WHERE recorded_by = ?1 AND recorded_at >= ?2
+    UNION ALL SELECT 'derivation D' || id, at FROM derivations WHERE by_participant = ?1 AND at >= ?2
     ORDER BY at LIMIT 1`, target.id, since);
   return found?.what ?? null;
 }

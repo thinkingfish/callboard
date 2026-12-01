@@ -282,6 +282,11 @@ export class TmuxAdapter implements RuntimeAdapter {
     return `tmux ${this.server ? `-L ${this.server} ` : ''}attach -t '=${ref}'`;
   }
 
+  /** Shell command that prints the session's screen and recent history, without attaching to it or typing anything. */
+  readCommand(ref: string): string {
+    return `tmux ${this.server ? `-L ${this.server} ` : ''}capture-pane -p -J -S -80 -t '=${ref}:'`;
+  }
+
   kill(ref: string): void {
     this.spawn(['kill-session', '-t', `=${ref}`]);
   }

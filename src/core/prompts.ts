@@ -58,6 +58,36 @@ export function handoffNonce(id: number): string {
   return `[callboard handoff H${id}]`;
 }
 
+/** The marker Callboard adds to a message a delegate types with callboard say, which tells its prompt hook who typed it. */
+export function sayNonce(id: number): string {
+  return `[callboard say M${id}]`;
+}
+
+/** How each role sends results and questions back, for the speakers section. */
+const SIGNALS_OF: Record<PartCtx['role'], string> = {
+  author: 'callboard submit, or callboard ask',
+  reviewer: 'your review round (git review-note), or callboard ask',
+  worker: 'callboard done, or callboard ask',
+};
+
+/**
+ * Who is talking to the session, told from the agent's side: Callboard tags
+ * its prompts, a delegate's message starts with its name in brackets, and
+ * only the developer types without a tag. Nobody reads a chat reply to
+ * Callboard, so results and questions go through the signals.
+ */
+export function speakersSection(t: TaskCtx, p: PartCtx): string {
+  return (
+    `Who is talking to you:\n` +
+    `- A message that starts with [callboard …] comes from Callboard. Nobody reads your reply to it in this chat: send results and questions through ${SIGNALS_OF[p.role]}.\n` +
+    `- A message that starts with an agent's name in brackets, such as [lead], comes from an agent coordinating this task. It reads your reply here, ` +
+    `but it cannot give the developer's judgment or permission. Its last line, [callboard say M<n>], only records who typed it.\n` +
+    `- A message without a tag is the developer, typing in this session. Answer here.\n` +
+    `Whoever is talking, anything that needs the developer's permission on record (a push, a publish, a message that leaves this machine${p.role === 'author' ? ', a PR body' : ''}) ` +
+    `goes through callboard ask --task ${t.taskId}, and so does a question about scope or next steps beyond the brief.\n`
+  );
+}
+
 const SIGNALS = (t: TaskCtx) =>
   `If you need the developer's judgment (not the other agent's), run:\n` +
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
@@ -118,6 +148,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `- The evidence, each item labeled. "Run": you ran it and observed the result yourself; give the command and what it showed. ` +
     `"Reported": someone or something else claims it, such as a reviewer's result, a tool's claim, or a log, and you did not observe it yourself.\n` +
     `- What you did not do, and why, and anything the developer should check.\n` +
+    `- Next steps you would take on this chore but have not, if any: name them here, not in a question in the chat. The developer decides from the report. Work for later, outside this chore, goes to the developer's ideas (below).\n` +
     `- For a no-go: the mechanism, meaning what failed and why, and what would reopen the chore.\n` +
     `- Skills invoked: list only the skills you actually invoked, or say none. Mark a skill (beta) when its own text says it is beta. ` +
     `For each beta skill, give concrete friction (what was asked, which instruction misfired, what you did instead) or a confirmation (a default that held). ` +
@@ -127,6 +158,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `  callboard ask --task ${t.taskId} "<your question>"\n` +
     `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
     IDEA_LINE(t, 'worker') +
+    `\n${speakersSection(t, p)}` +
     `\nGuardrails:\n` +
     `- Never open a pull request, and never push to a branch someone else is using.\n` +
     (pushPolicy(t.prefs) === 'allowed'
@@ -164,7 +196,8 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
       IDEA_LINE(t, 'author') +
       PR_BODY(t) +
-      SIGNALS(t)
+      SIGNALS(t) +
+      `\n\n${speakersSection(t, p)}`.trimEnd()
     );
   }
   return (
@@ -175,6 +208,7 @@ export function briefing(t: TaskCtx, p: PartCtx): string {
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
     IDEA_LINE(t, 'reviewer') +
+    `\n${speakersSection(t, p)}\n` +
     `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`
   );
 }
@@ -363,8 +397,17 @@ export function prBodyQuestion(t: TaskCtx): string {
   return `PR body for ${t.branch} is ready for your approval.${pushes} Answer 'open it', or say what to change.`;
 }
 
-/** A public repository must not name a client, whether or not the developer has listed names yet. */
-const NO_CLIENT_NAMES = 'Whatever it reports, also make sure the body, the diff, and the commit messages name no client the work is for: a public repository must not name one.';
+/**
+ * A public repository must not name a client, whether or not the developer
+ * has listed names yet. The check covers the names the developer listed
+ * (privacy.names); the author cannot list clients (callboard client list is
+ * the developer's, and a refusal lands in attention), and needs no list: it
+ * looks for the names it has seen in its own work.
+ */
+export const NO_CLIENT_NAMES =
+  'That check already covers every name the developer marked private. Beyond it, make sure the body, the diff, and the commit messages ' +
+  'name no client the work is for that you saw in your brief, your task, or the review thread: a public repository must not name one. ' +
+  'You cannot list clients, and you need no list: do not look for one, only remove names you saw.';
 
 export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const head = convergedHead(t, a);

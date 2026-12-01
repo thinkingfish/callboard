@@ -115,9 +115,9 @@ test('a turn whose inputs all carry Callboard nonces, or that has no input, does
   tick(c);
   assert.equal(hold(c).typed_at, null);
   assert.equal(sent.length, 1);
-  // The stored event keeps only its fields, nonces, and the internal flag, never the prompt.
+  // The stored event keeps only its fields, nonces, and the internal and typed flags, never the prompt.
   for (const r of all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'codex'")) {
-    assert.deepEqual(Object.keys(JSON.parse(r.payload)).sort(), ['internal', 'nonces', 'notification_type', 'transcript_path']);
+    assert.deepEqual(Object.keys(JSON.parse(r.payload)).sort(), ['internal', 'nonces', 'notification_type', 'transcript_path', 'typed']);
   }
 });
 

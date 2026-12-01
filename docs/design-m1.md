@@ -136,7 +136,8 @@ since a notification can quote a command line that contains one.
 
 The hook passes on only the nonces, whether some prompt was typed, and
 whether some prompt was harness-internal. The stored hook event keeps only
-its listed fields, with that last flag as `internal`. Callboard records a
+its listed fields, with those flags as `typed` (on a prompt event) and
+`internal`. Callboard records a
 hold on that participant: the time and the hook event it came from, never
 the prompt text. While the hold stands:
 
@@ -166,6 +167,64 @@ shadow mode only.
 Delivery is off for every initiative until you run
 `callboard delivery on <initiative>`. While off, Callboard only records
 predictions.
+
+### Who is talking to a session (callboard.41)
+
+The rule: only the developer types without a tag. Callboard's prompts
+start with `[callboard …]`; a delegate's message starts with its name in
+brackets (`[claude-lead]`); an untagged message is the developer's. Every
+briefing (author, reviewer, worker, and the docs template's roles, which
+use the same briefings) says so from the agent's side, in a "Who is
+talking to you" section (`speakersSection` in `src/core/prompts.ts`):
+nobody reads a chat reply to Callboard, so results and questions go
+through the role's signals; a delegate reads the reply but cannot give the
+developer's judgment or permission; an untagged message is the developer,
+answered in the chat. Whoever is talking, anything that needs the
+developer's permission on record (a push, a publish, a message that leaves
+the machine, and for the author a PR body), or a question about scope or next steps beyond
+the brief, goes through `callboard ask`. A worker names the next steps it
+would take on its chore in its report, not in a question in the chat;
+work for later goes to the developer's ideas (`callboard idea propose`). A briefing too long
+for the command line, which goes to `<home>/briefings/L<launch>.md`, is the
+same text, so the file carries the section, and the first prompt naming
+the file starts with the launch nonce, so it too reads as Callboard's
+(`test/e2e-long-briefs.test.ts`).
+
+**`callboard say <participant> --as <agent> "<text>"`** (or `--file F`)
+is how a delegate types into a session. It needs the `own-holds`
+delegation, and it runs under the tick lock, so no pass types into the
+session meanwhile. It refuses a session that is not idle at an empty input
+box, one the developer typed into and has not released, and text that
+starts with `[callboard`, holds a Callboard marker anywhere, or starts
+with another agent's tag. It types
+`[<agent>] <text>`, then a blank line and the marker
+`[callboard say M<n>]`, which the prompt hook reads as the delegate's, not
+as typing (`extractNonces`). It claims the hold as `callboard typing`
+does and records it at once, from a `said` record stamped when typing
+began (as a handoff's `delivered` record is), so the hold is the
+delegate's: its `[typed]` item moves to Delegated, and
+`release --as <agent>` ends it. It then waits (up to the receipt timeout,
+at most 30 s) for the session's prompt hook to report the marker; without
+that, it says whether the text was left in the input box. Each message is
+kept (`says`) and logged, so status's `Last` line shows who said what to
+whom. `callboard typing` stays, for a delegate that types by hand.
+
+**Stopped without a signal.** A launched session that goes idle after the
+last prompt it was given, when that prompt was Callboard's or a
+delegate's, and that has sent no signal (a submission, round, question,
+report, PR, or derivation) since the Callboard prompt that asked for one,
+may have asked something in its chat. After `stopped-after` minutes
+(default 2, `callboard config set stopped-after <minutes>`) attention lists
+it as `[stopped]`, with the command that prints its screen without
+attaching (`tmux capture-pane`) and the one to attach and answer. Asking
+for a signal: the author's and the worker's briefings, every handoff but
+`push` and `pr-merged` (which end with "stop"), and a relay; the
+reviewer's briefing asks only for "ready". Not listed while background
+work it waits on runs, nor when the developer typed into it last or holds
+it, since the developer is there. The item is the developer's: no
+delegation covers it. It clears when a signal arrives, a new prompt
+arrives, or the developer types. The 30-minute idle-turn item stays for
+the other cases (`src/speakers.ts`).
 
 ## Restarts and uncertainty
 
@@ -971,7 +1030,7 @@ Each kind names the items it covers and the actions it allows:
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
-| `own-holds` | `[typed]` for a hold the delegate caused | `typing <participant>` before it types, and `release <participant>` after |
+| `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
 
 A launch the developer started, or one from before Callboard recorded
@@ -1095,8 +1154,11 @@ question is open, the task is held on it, so its `[converged]` item
 steps aside until the answer; the delegation stays in force, and `status`
 still shows the delegate and its status.
 
-**Typed holds the delegate caused.** A delegate that types into a
-session (to ask the author to close its journal entry, say) runs
+**Typed holds the delegate caused.** A delegate types into a session
+(to ask the author to close its journal entry, say) with
+`callboard say <participant> --as <agent> "<text>"`, which tags the
+message and records the hold as the delegate's (see "Who is talking to a
+session"). A delegate that types by hand runs
 `callboard typing <participant> --as <agent>` first. A hold that begins
 at most 10 minutes after that is the delegate's (`holdCausedBy`): its
 `[typed]` item moves to Delegated, and `release --as <agent>` works for
@@ -1249,7 +1311,10 @@ how long the turn has been open, counted from your relay in shadow mode.
 A turn still waiting for your relay is listed as a relay, not as idle.
 An author working on a first revision
 is listed only if Callboard launched it and it is idle. Callboard never
-prompts an idle session again; the list is for you.
+prompts an idle session again; the list is for you. A session that
+stopped without a signal after Callboard's or a delegate's prompt is
+listed sooner, as `[stopped]`, and not here (see "Who is talking to a
+session").
 
 A launched session that finished its turn while a command it started still
 runs (for example `npm run check` waiting for a test slot) is idle, but not
@@ -1874,7 +1939,12 @@ empty file, and one over 64 KiB.
   means opening the PR with that copy's text exactly, and a comment
   means revising from it and asking again. Before pushing, the author
   runs `callboard private-check` on the copy, and makes sure the body,
-  the diff, and the commit messages name no client the work is for. The prompts say "client", not "customer": the
+  the diff, and the commit messages name no client the work is for. The
+  check covers every name the developer marked private (`privacy.names`);
+  beyond it, the author looks only for names it saw in its brief, task, or
+  thread. The prompt says it cannot list clients and needs no list:
+  `callboard client list` is the developer's, and an author that tried it
+  raised a `[signal-rejected]` item each time (callboard.41). The prompts say "client", not "customer": the
   lanes test checks that no prompt to one client's sessions contains the
   other client's name, and its other client is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
@@ -2568,8 +2638,10 @@ SQLite holds:
   commit (`private_checks`), whose names only the unscoped views show
 - the developer's delegations, each delegate's status lines
   (`delegate_notes`), its announcements that it is about to type into a
-  session (`typing_claims`), when each typed hold began, and the items
-  the developer took back (`take_backs`)
+  session (`typing_claims`), when each typed hold began, the items
+  the developer took back (`take_backs`), and each message a delegate
+  typed with callboard say (`says`), with its text and the evidence that
+  the session submitted it
 - each change to a round the developer acknowledged (`round_change_acks`)
 - for each launch's transcript or rollout, the offset the watcher read to
   and the latest reading (`session_usage`): model, effort, tokens in
@@ -2580,7 +2652,8 @@ SQLite holds:
   line received (rate limits, context window, effort). No text from either
 
 Hook events store only the event name, session ID, transcript path,
-notification type, and the Callboard nonces found in prompt text. For a
+notification type, the Callboard nonces found in prompt text, and whether
+some prompt was harness-internal or typed without a tag. For a
 skill tool, the hook passes on the skill's name, kept in `skill_uses`. They
 store no prompt text and no environment values.
 

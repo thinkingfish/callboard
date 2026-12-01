@@ -12,7 +12,7 @@ import { writeSpool } from './spool.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
@@ -38,6 +38,7 @@ import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
+import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
@@ -102,6 +103,8 @@ Setup
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set stopped-after <minutes>    list a session that stopped on its turn without a signal, after a
+                                        prompt from Callboard or a delegate, once it has sat that long (default 2)
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
   config set notify-command '<command>' run it once per new attention item, with a one-line summary
                                         as its last argument; '' turns it off
@@ -220,7 +223,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         are listed by callboard delegated, not as yours. Kinds:
                                         converged  ack and close a converged pair task, after its PR
                                         ready      plan and start a [ready] task (never --force)
-                                        own-holds  release a typed hold it caused (callboard typing first)
+                                        own-holds  type into a session with callboard say, and release
+                                                   the hold that causes
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
                                         Never delegated: delivery, client, pref set|unset, answer,
@@ -234,8 +238,14 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         of identity: every session runs as the same Unix user
   note <task> "<status>" --as <agent>   a delegate's status line, shown on its delegated items; an item
                                         with none for delegate-stale minutes (default 30) is yours again
-  typing <participant> --as <agent>     a delegate is about to type into a session; the hold it causes
-                                        is the delegate's to release (own-holds)
+  say <participant> --as <agent> "<text>" | --file F
+                                        a delegate types a message into an idle session: Callboard starts
+                                        it with [<agent>], marks it as the delegate's (not the developer's
+                                        typing), submits it, and checks that it arrived. Delivery to the
+                                        session is held until callboard release <participant> --as <agent>
+                                        (own-holds). The session answers in its chat
+  typing <participant> --as <agent>     a delegate is about to type into a session by hand; the hold it
+                                        causes is the delegate's to release (own-holds). Prefer say
 
 Preferences (the developer's settings; agents never set them)
   pref set [--client C | --initiative I | --repo PATH] <key> <value>
@@ -800,6 +810,7 @@ export const LANES: Record<string, LaneEntry> = {
   // The delegated items, as attention --delegated lists them; taking one back is the developer's.
   delegated: { subs: { take: DEV }, other: READ },
   note: DEV,
+  say: DEV,
   typing: DEV,
   tick: DEV,
   watch: DEV,
@@ -1028,7 +1039,7 @@ function withoutAs(argv: string[]): { rest: string[]; as: string[] } {
 }
 
 /** Commands only a delegate runs: the developer has nothing to name with them. */
-const DELEGATE_ONLY = ['note', 'typing'];
+const DELEGATE_ONLY = ['note', 'say', 'typing'];
 
 /** From the developer's shell: a developer action with --as runs only under a delegation that covers it. */
 function delegateGate(argv: string[]): string[] {
@@ -1899,6 +1910,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
         return;
       }
+      if (sub === 'set' && key === 'stopped-after' && value && Number(value) > 0) {
+        setSetting(db, STOPPED_SETTING, String(Number(value)));
+        say(`a session that stops on its turn without a signal is listed in attention after ${value} min`);
+        return;
+      }
       if (sub === 'set' && key === 'delegate-stale' && value && Number(value) > 0) {
         setSetting(db, STALE_SETTING, String(Number(value)));
         say(`a delegated item with no status update for more than ${value} min is listed as yours again`);
@@ -1960,7 +1976,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
-        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, delegate-stale ${staleAfterMinutes(db)} min`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s`);
@@ -1969,7 +1985,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -2737,6 +2753,43 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (text.length > 300) die('a status line is at most 300 characters');
       addNote(db, task, acting!.agent, text);
       say(`${task}: status from ${acting!.agent} recorded; attention shows it on the items delegated to ${acting!.agent}`);
+      return;
+    }
+    case 'say': {
+      // checkDelegated has confirmed the participant and the delegation.
+      const a = args(rest, { file: { type: 'string' } });
+      const p0 = q.participant(db, a.positionals[0]!)!;
+      const words = a.positionals.slice(1).join(' ');
+      if (a.values.file !== undefined && words) die('give the text or --file, not both');
+      let text = words;
+      if (a.values.file !== undefined) {
+        try {
+          text = readFileSync(a.values.file, 'utf8');
+        } catch (e) {
+          die(`cannot read ${a.values.file}: ${(e as Error).message}`);
+        }
+      }
+      if (!text.trim()) die(`usage: say <participant> --as ${acting!.agent} "<text>" | --file F`);
+      // Under the tick lock: no pass types into the session while say does.
+      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock`));
+      if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) holds the tick lock; try again`);
+      let r: ReturnType<typeof sayInto>;
+      try {
+        ingestSpool(c);
+        refreshParticipants(c);
+        r = sayInto(c, q.participant(db, p0.id)!, acting!.agent, text);
+      } finally {
+        lock.release();
+      }
+      if ('refuse' in r) die(`say: ${r.refuse}`);
+      logDelegated(db, acting!, `say M${r.id} to ${p0.agent_name}: "${excerpt(text, 60)}"`, p0.task_id, p0.id);
+      const got = awaitSay(c, p0, r.id, Math.min(receiptTimeout(db), 30) * 1000);
+      const release = `callboard release ${p0.id} --as ${acting!.agent}`;
+      if (!got.ok) {
+        die(`M${r.id} was typed into ${p0.agent_name}, but ${got.why}. Look: ${c.adapter.attachCommand(p0.adapter_ref!)}. Delivery to it is held until: ${release}`);
+      }
+      say(`M${r.id} said to ${p0.agent_name} (${got.receipt}). It answers in its chat: read it with ${c.adapter.readCommand(p0.adapter_ref!)}`);
+      say(`Delivery to ${p0.id} is held until you are done: ${release}`);
       return;
     }
     case 'typing': {
