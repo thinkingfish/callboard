@@ -11,7 +11,7 @@ updated: 2026-11-30
 A task with nothing to wait for is `[ready]` as soon as it is added, so a
 delegate holding the `ready` kind can plan and start it. A lead reported
 that tasks added without `--after` never appeared as `[ready]`: a lead with
-the `ready` delegation was refused ("hub.4 is not [ready]"), and the
+the `ready` delegation was refused ("<task> is not [ready]"), and the
 developer had to start such tasks by hand.
 
 The developer decided this on 2026-11-30: "since we developed ideas tab,
