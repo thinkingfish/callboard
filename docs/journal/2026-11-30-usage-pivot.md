@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
 ---
@@ -144,9 +144,14 @@ settings, dimensions, and the values in the current slice, which
 
 ## Outcome
 
-Open: implemented, under review. Verification: `npm run check` passes.
-The tests cover pivots with token class across, nested rows with
-subtotals, filters on several dimensions, each measure, `--top` folding
+Shipped on branch `usage-pivot`, which merges this entry. Review
+converged at round 3 (codex-reviewer, commit cfbd83a) after four findings
+in round 1, all fixed (below). Every decision criterion is met; listing
+the skipped turns stays in the CLI (Deferred). Verification: `npm run
+check` at 341b89f passed in full; at cfbd83a it passed except the
+e2e-say midnight match (below), which then passed alone, and the
+reviewer's targeted runs passed. The tests cover pivots with token
+class across, nested rows with subtotals, filters on several dimensions, each measure, `--top` folding
 (counted once in "other"), cost by skill counted under each skill and
 once in the total, turns built from launches, handoffs, rounds, and
 submissions, Codex's MCP skill calls (not the server's other tools, not a
@@ -201,4 +206,5 @@ skills), `docs/design.html` (the agents view), and `AGENTS.md` (Layout).
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — answering review round 1.
