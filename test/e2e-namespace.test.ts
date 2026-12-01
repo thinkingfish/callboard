@@ -186,20 +186,28 @@ test('a lane cannot plant what git runs outside it: hooks, config, commondir, a 
 
 test('the exchange runs to convergence with both sessions in the customer lane', { skip: noBwrap }, async (t) => {
   const { e, custProfile } = twoClients(t);
+  e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const shown = e.cb('plan', 'show', 'custwork.1');
   assert.match(shown, /lane command +\S*bwrap --unshare-pid/);
   assert.match(shown, /lane cannot +no credentials/);
+  // plan shows lanes.env by name only, and the harness's flags as the launch sets them.
+  assert.match(shown, /--setenv API_TOKEN '<from lanes\.env>'/);
+  assert.doesNotMatch(shown, /hunter2/);
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
 
   await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'custwork.1' AND next = 'converged'").length > 0);
   const launches = rows<{ adapter_ref: string; temp_dir: string | null }>(e, 'SELECT adapter_ref, temp_dir FROM launches ORDER BY id');
   assert.equal(launches.length, 2);
+  const flagsAfterDash = (argv: string[]) => argv.slice(argv.indexOf('--') + 1).filter((a) => a.startsWith('-') && a !== '--settings');
+  const previewed = flagsAfterDash(shown.split('\n').find((x) => /lane command/.test(x))!.split(' '));
   for (const l of launches) {
-    // The pane runs bwrap, which runs the harness.
+    // The pane runs bwrap, which runs the harness, with the flags plan showed.
     const pid = e.tmux('display-message', '-p', '-t', `=${l.adapter_ref}:`, '#{pane_pid}').trim();
-    assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--unshare-pid/);
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    assert.match(cmdline, /bwrap\0--unshare-pid/);
+    assert.deepEqual(flagsAfterDash(cmdline.split('\0')), previewed);
     assert.equal(l.temp_dir, null, 'a lane\'s /tmp goes with it');
   }
   // Every hook event and signal came through customer's own spool directory.
@@ -239,6 +247,22 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     /advisor fake under .* in client customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
+});
+
+test('plan shows a lane\'s harness flags as the launch sets them: Codex in full access and Claude Code with its sandbox off, approval prompts kept', { skip: noBwrap }, (t) => {
+  const { e } = twoClients(t);
+  for (const h of ['codex', 'claude']) {
+    const dir = join(e.dir, `${h}-profile`);
+    mkdirSync(dir);
+    e.cb('client', 'set', 'customer', `--${h}`, dir);
+  }
+  e.cb('template', 'set', 'mixed', '--author', 'codex', '--author-permission', 'workspace-write/on-request', '--reviewer', 'claude');
+  e.cb('plan', 'custwork.1', '--template', 'mixed');
+  const lines = e.cb('plan', 'show', 'custwork.1').split('\n').filter((x) => /^ +(command|lane command) /.test(x));
+  assert.equal(lines.length, 4, lines.join('\n'));
+  const [codexCmd, codexLane, claudeCmd, claudeLane] = lines;
+  for (const l of [codexCmd!, codexLane!]) assert.match(l, / -s danger-full-access -a on-request/);
+  for (const l of [claudeCmd!, claudeLane!]) assert.match(l, /<hook settings; sandbox off>/);
 });
 
 test('a signal in a lane\'s spool directory that names another client\'s task is rejected, whatever it claims', (t) => {

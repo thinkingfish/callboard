@@ -332,12 +332,19 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
       launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
       worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
       briefing: '<briefing>', briefingFile: null, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmpdir(),
+      // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
+      lane: laneOn(db, q.initiative(db, task.initiative_id)!.client),
     });
-    const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? "'<hook settings>'" : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
+    const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? `'${settingsShown(a)}'` : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
     lines.push(...lanePreview(db, task, cmd));
   }
   return lines;
+}
+
+/** Claude Code's flag settings as plan shows them: elided, except that its sandbox is off in a lane. */
+function settingsShown(json: string): string {
+  return (JSON.parse(json) as { sandbox?: { enabled?: boolean } }).sandbox?.enabled === false ? '<hook settings; sandbox off>' : '<hook settings>';
 }
 
 /** Why a launch cannot start for want of bubblewrap, and what the developer can do. */
@@ -355,7 +362,7 @@ function lanePreview(db: DB, task: TaskRow, cmd: LaunchCommand): string[] {
   const bw = bwrapStatus();
   if ('problem' in bw) return [`  lane             BLOCKED: ${laneBlocked(client, bw.problem)}`];
   const lane = laneFor(db, client, { repos: [repoRoot(task.repo)] });
-  const harness = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? '<hook settings>' : a.includes('[callboard launch') ? '<briefing>' : a));
+  const harness = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? settingsShown(a) : a.includes('[callboard launch') ? '<briefing>' : a));
   const lines = [
     `  lane             client ${client}'s bubblewrap lane; every path it binds: callboard lanes show ${client}`,
     `  lane command     ${shownCommand(lane, { ...cmd, argv: harness }, bw.path)}`,

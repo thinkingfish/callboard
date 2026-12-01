@@ -1080,7 +1080,9 @@ outside lanes. `status` shows one `Lane` line per client, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
 or `off: sessions run as you and can read all your files`. The `plan`
-preview prints the bwrap command line and what the lane cannot do.
+preview prints the bwrap command line, with the harness flags the launch
+sets in a lane and `lanes.env` values as `<from lanes.env>`, and what the
+lane cannot do.
 `callboard lanes run <client> [--cwd DIR] -- <command>` runs a command in
 the client's lane in the developer's terminal, to see what its sessions
 would see; the nothing-leaks test uses it. All three are the developer's

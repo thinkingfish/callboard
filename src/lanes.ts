@@ -489,9 +489,14 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaunchCom
   return { argv: laneArgv(bwrap, lane.binds, lane.home, env, cmd.cwd, cmd.argv), env: {}, unset: [], cwd: cmd.cwd };
 }
 
-/** The bwrap command as plan and lanes show print it: one line, quoted where a shell would need it. */
+/**
+ * The bwrap command as plan prints it: one line, quoted where a shell would
+ * need it. lanes.env values may be tokens, so they show as a placeholder,
+ * as in every view but the developer's own pref show --client.
+ */
 export function shownCommand(lane: Lane, cmd: LaunchCommand, bwrap: string): string {
   const env: Record<string, string> = { ...lane.env };
+  for (const k of lane.clientEnv) env[k] = '<from lanes.env>';
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const args = bwrapArgs(lane.binds, lane.home, env, cmd.cwd, cmd.argv);
   return [bwrap, ...args].map(shq).join(' ');
