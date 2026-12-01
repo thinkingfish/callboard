@@ -213,7 +213,17 @@ subagent's rollout says what it is (`session_meta.source.subagent`,
 Codex 0.172), so `isSubagentRollout` now keeps it out of startup
 confirmation and the scan for a missing hook, and ingest marks such a
 thread's turn end before confirmation (`subagent` in the payload) so that
-`ownThread` and the typed hold leave it out. How often live Codex forks
+`ownThread` and the typed hold leave it out. Round 13 found three gaps
+in that fix. A header the reader could not classify (its first line was
+cut at 1 MiB) counted as the session's, so a child could still be
+confirmed; `rolloutSource` now answers session, subagent, or unknown,
+reads the first line whole up to 16 MiB, and both startup paths wait on
+unknown, as for a rollout still being written. Codex writes
+`session_meta` first, so the simulator's Codex rollouts now do too. The
+pre-confirmation condition evaluated to NULL for the session's own
+nonce-bearing turn end, which dropped it; it is null-safe now. And both
+startup paths opened a found rollout before checking that it resolves
+inside the profile; they check first now. How often live Codex forks
 report the briefing was not measured.
 
 After Claude Code's `/clear`, a task started in the earlier transcript

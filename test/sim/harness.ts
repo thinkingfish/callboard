@@ -298,7 +298,10 @@ export class Actor {
     switch (s.a) {
       case 'start':
         mkdirSync(dirname(this.transcript), { recursive: true });
-        writeFileSync(this.transcript, '');
+        // Codex begins a rollout with its session_meta, which says whose thread it is (Codex 0.172).
+        writeFileSync(this.transcript, this.kind === 'codex'
+          ? `${JSON.stringify({ timestamp: new Date(this.host.clock.t).toISOString(), type: 'session_meta', payload: { id: this.sessionId, source: 'cli', thread_source: 'user' } })}\n`
+          : '');
         if (this.kind === 'claude') this.fire('SessionStart', { source: 'startup' });
         return;
       case 'submit-input':

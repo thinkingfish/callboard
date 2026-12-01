@@ -17,7 +17,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, isSubagentRollout, launchNonce, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, launchNonce, rolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -195,7 +195,7 @@ function subagentThread(c: Ctx, launch: LaunchRow, session: string): boolean {
   if (!p || p.harness !== 'codex') return false;
   const profile = resolve(p.profile);
   const rollout = findCodexRollout(profile, session);
-  return !!rollout && inside(rollout, profile) && isSubagentRollout(rollout);
+  return !!rollout && inside(rollout, profile) && rolloutSource(rollout) === 'subagent';
 }
 
 /**
@@ -596,9 +596,15 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
       for (const f of readdirSync(day)) {
         const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
         if (!m) continue;
-        const text = readFileSync(join(day, f), 'utf8');
-        // A subagent the session spawned may carry the nonce too: never the session.
-        if (text.includes(nonce) && !isSubagentRollout(join(day, f))) return { sessionId: m[1]!, how: `found rollout ${join(day, f)} carrying ${nonce}` };
+        const file = join(day, f);
+        // Only inside the profile, as the filesystem resolves it; a subagent the session spawned may carry the nonce
+        // too, and is never the session; a rollout that cannot yet say which it is holds the scan until it can.
+        if (!inside(file, profile)) continue;
+        const source = rolloutSource(file);
+        if (source === 'subagent') continue;
+        if (!readFileSync(file, 'utf8').includes(nonce)) continue;
+        if (source === 'unknown') return null;
+        return { sessionId: m[1]!, how: `found rollout ${file} carrying ${nonce}` };
       }
     }
     return null;
@@ -780,10 +786,11 @@ export function stateOfEvent(harness: string, event: string, payload: string): s
  */
 export function ownThread(launch: Pick<LaunchRow, 'id' | 'harness_session'>): { sql: string; args: (string | null)[] } {
   return {
-    sql: `NOT (event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
-      ELSE (json_extract(payload, '$.subagent') = 1 OR session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
+    // Null-safe throughout: a NULL here would drop the event from every reader.
+    sql: `NOT COALESCE(event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
+      ELSE (json_extract(payload, '$.subagent') IS 1 OR session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
         WHERE o.launch_id = hook_events.launch_id AND o.event = 'agent-turn-complete' AND o.session_id IS NOT NULL
-          AND json_extract(o.payload, '$.subagent') IS NOT 1 AND n.value = ?)) END)`,
+          AND json_extract(o.payload, '$.subagent') IS NOT 1 AND n.value = ?)) END, 0)`,
     args: [launch.harness_session, launch.harness_session, launchNonce(launch.id)],
   };
 }

@@ -6,11 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, eventState, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { deliverable, eventState, ingestSpool, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { TEST_CLOCK, nowMs } from '../src/clock.ts';
@@ -343,7 +343,7 @@ test('before a Codex launch is confirmed, a subagent\'s turn end holds as typing
     // Unconfirmed: the session's thread is not known yet; its rollout is under its profile.
     const profile = tempDir(t);
     mkdirSync(join(profile, 'sessions', '2026', '01', '01'), { recursive: true });
-    writeFileSync(join(profile, 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), '{}\n');
+    writeFileSync(join(profile, 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     run(w.db, "UPDATE launches SET status = 'started', harness_session = NULL, started_at = ? WHERE id = 1", new Date(nowMs()).toISOString());
     run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL, profile = ? WHERE id = 'demo.1.author'", profile);
     const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
@@ -383,7 +383,7 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     const profile = unconfirmed(w, 'started');
     const day = join(profile, 'sessions', '2026', '01', '01');
     mkdirSync(day, { recursive: true });
-    writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), '{}\n');
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
     const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })], { env: process.env });
     assert.equal(sub.status, 0);
@@ -391,12 +391,53 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     assert.equal(author(w.db).harness_session, null, 'not confirmed as the subagent');
     assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'not the session\'s turn end');
     assert.equal(typedHold(w.db, author(w.db)), null, 'its prompt is not the developer\'s typing');
-    // The session's own briefing turn ends: confirmed as the session's thread, and its turn ends count.
+    // The session's own briefing turn ends: its turn end counts before confirmation too (the advisor reads it), then it is confirmed.
+    minutes(w, 1);
+    turnEnds([BRIEFING]);
+    ingestSpool(w.c);
+    assert.equal(author(w.db).harness_session, null, 'ingested, not yet confirmed');
+    assert.equal(eventState(w.db, author(w.db)).state, 'idle', 'the session\'s own turn end, before confirmation');
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, 'thread-1');
+    assert.equal(eventState(w.db, author(w.db)).state, 'idle');
+  }
+  {
+    // The subagent's rollout cannot yet say what it is (its first line not written whole): confirmation waits for it.
+    const w = world(t);
+    const profile = unconfirmed(w, 'started');
+    const day = join(profile, 'sessions', '2026', '01', '01');
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'), readFileSync(SUB, 'utf8').split('\n')[0]!.slice(0, 80));
+    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING] })], { env: process.env });
+    assert.equal(sub.status, 0);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'not confirmed on a rollout that cannot say whose it is');
+    // Written whole: a subagent's; the session's own rollout and turn end confirm it.
+    copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     minutes(w, 1);
     turnEnds([BRIEFING]);
     tick(w.c);
     assert.equal(author(w.db).harness_session, 'thread-1');
-    assert.equal(eventState(w.db, author(w.db)).state, 'idle');
+  }
+  {
+    // A rollout reached through a link out of the profile is neither read nor confirmed, by the hook's path or by the scan.
+    const w = world(t);
+    const profile = unconfirmed(w, 'unconfirmed');
+    const elsewhere = tempDir(t);
+    const theirs = join(elsewhere, 'rollout.jsonl');
+    const parent = '00000000-0000-4000-8000-00000000000c';
+    writeFileSync(theirs, `${JSON.stringify({ type: 'session_meta', payload: { id: parent, source: 'cli' } })}\n${JSON.stringify({ type: 'response_item', payload: { content: BRIEFING } })}\n`);
+    const d = new Date(nowMs());
+    const day = join(profile, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    mkdirSync(day, { recursive: true });
+    symlinkSync(theirs, join(day, `rollout-a-${parent}.jsonl`));
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'the scan does not follow the link');
+    const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': parent, 'input-messages': [BRIEFING] })], { env: process.env });
+    assert.equal(r.status, 0);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'nor does confirmation by the hook');
   }
   {
     // No hook reached Callboard: the scan of the day's rollouts passes over the subagent's, though it carries the nonce.
