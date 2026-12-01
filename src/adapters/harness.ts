@@ -1,5 +1,6 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -305,20 +306,81 @@ export function isHarnessInternal(prompt: string): boolean {
   return true;
 }
 
+/** What Callboard keeps from one prompt: its nonces, and whether it was typed or the harness's own. */
+export interface Judgement {
+  nonces: string[];
+  typed: boolean;
+  internal: boolean;
+}
+
+/**
+ * One prompt judged: the nonces it carries unless it is harness-internal (a
+ * background command's summary can quote one), whether it is neither
+ * Callboard's nor the harness's own (typed), and whether it is
+ * harness-internal. No text is kept.
+ */
+function judgeOne(prompt: string): Judgement {
+  const internal = isHarnessInternal(prompt);
+  const nonces = internal ? [] : extractNonces(prompt);
+  return { nonces, typed: prompt.trim() !== '' && !internal && nonces.length === 0, internal };
+}
+
+/** Several prompts' judgements as one: every nonce, in order, and whether any was typed or internal. */
+export function combineJudgements(js: Judgement[]): Judgement {
+  return { nonces: js.flatMap((j) => j.nonces), typed: js.some((j) => j.typed), internal: js.some((j) => j.internal) };
+}
+
 /**
  * What Callboard keeps from a hook's prompts, judged one prompt at a time (a
- * Codex turn can carry several), without keeping any text: the nonces of
- * the prompts that are not harness-internal (a background command's summary
- * can quote one), whether some prompt is neither Callboard's nor the
- * harness's own (typed), and whether some prompt was harness-internal.
+ * Codex turn can carry several), without keeping any text.
  */
-export function judgePrompts(prompts: string[]): { nonces: string[]; typed: boolean; internal: boolean } {
-  const internal = prompts.map(isHarnessInternal);
-  return {
-    nonces: extractNonces(prompts.filter((_, i) => !internal[i]).join('\n')),
-    typed: prompts.some((m, i) => m.trim() !== '' && !internal[i] && extractNonces(m).length === 0),
-    internal: internal.some(Boolean),
-  };
+export function judgePrompts(prompts: string[]): Judgement {
+  return combineJudgements(prompts.map(judgeOne));
+}
+
+/**
+ * One of a Codex thread's input messages, judged, with a hash that stands
+ * for the thread's messages up to and including it.
+ */
+export interface ThreadMessage extends Judgement {
+  chain: string;
+}
+
+/**
+ * Codex's notify reports, at each turn's end, every user message of the
+ * thread so far, not only the turn's (observed with Codex 0.172: each
+ * turn's nonces repeat every earlier turn's; see
+ * docs/journal/2026-12-01-codex-typed-repeat.md). Each message is judged on
+ * its own, and carries a hash chained over the messages before it, so
+ * ingest can tell which messages it has judged already and whether the
+ * thread it judged is still the one reported. The chain is a hash, never
+ * the text: chain[i] = sha256(chain[i-1], message i), cut to 16 hex digits.
+ */
+export function judgeThread(messages: string[]): ThreadMessage[] {
+  let chain = '';
+  return messages.map((m) => {
+    chain = createHash('sha256').update(chain).update('\0').update(m).digest('hex').slice(0, 16);
+    return { ...judgeOne(m), chain };
+  });
+}
+
+/** How far into a Codex thread Callboard has judged: the messages judged, and the chain hash of the last. */
+export interface ThreadCursor {
+  judged: number;
+  head: string;
+}
+
+/**
+ * Where a thread's unjudged messages start. Past the cursor when the
+ * reported thread still begins with the messages already judged; from the
+ * start, once more, when it is shorter or its messages differ (a resumed or
+ * compacted thread), since missing a typed message would let a handoff land
+ * in the developer's conversation.
+ */
+export function unjudgedFrom(cursor: ThreadCursor | undefined, chain: string[]): { from: number; rejudged: boolean } {
+  if (!cursor || cursor.judged === 0) return { from: 0, rejudged: false };
+  if (chain.length >= cursor.judged && chain[cursor.judged - 1] === cursor.head) return { from: cursor.judged, rejudged: false };
+  return { from: 0, rejudged: true };
 }
 
 /**
