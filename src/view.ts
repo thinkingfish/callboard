@@ -13,7 +13,8 @@ import { describePrediction, receiptOverdue, receiptTimeout, reportSummary, task
 import { composerDraft } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
 import { closeInProgress, leftoverSessions } from './close.ts';
-import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
@@ -25,6 +26,7 @@ import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
+import { briefingLine, briefingOf } from './advisor.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -125,7 +127,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
   const procs = lazyProcs(() => c.adapter.sessions());
-  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? '' : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
+  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle != 'advisor'" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
@@ -174,6 +176,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
+      if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
       if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
@@ -232,6 +235,18 @@ function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: Handoff
   };
 }
 
+/**
+ * What a [hold-round-cap] item asks the developer to do: raise this task's
+ * cap, or the default where this task's value came from. A task with its
+ * own cap keeps it whatever the default becomes.
+ */
+export function roundCapAction(task: string, rc: RoundCap): string {
+  const own = `callboard cap ${task} <reviewer rounds>`;
+  const pref = maxRoundsCommand(rc);
+  if (rc.from === 'task') return `decide: raise this task's cap with ${own}, or leave the exchange stopped. The default, ${pref.command}, does not reach a task with its own cap`;
+  return `decide: raise this task's cap with ${own}, or the default for ${pref.reaches} with ${pref.command}, or leave the exchange stopped`;
+}
+
 export interface AttentionItem {
   /** Identity across passes: an item with the same key is the same item. */
   key: string;
@@ -243,6 +258,8 @@ export interface AttentionItem {
   brief?: string;
   action: string;
   at: string | null;
+  /** Not pushed when it appears: the developer's own action raised it (a [ready] task that waits for nothing). Pushed if a delegate holding it goes stale. */
+  noPush?: boolean;
   /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
   secret?: string;
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
@@ -271,7 +288,7 @@ export function relayedAt(c: Ctx, taskId: string, trigger: string | null): strin
 /**
  * In shadow mode, whether the developer still has to relay the current turn's
  * prompt. It is done once the developer acknowledges that turn's trigger
- * (callboard shadow relayed), or once the recipient has read the round that
+ * (callboard relay done), or once the recipient has read the round that
  * gave it the turn. The live turn is computed from the thread, so an
  * acknowledgement of an earlier turn never covers a newer one.
  */
@@ -386,11 +403,38 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const docs = isDocsTask(c.db, t);
   const readers = docs ? readersOf(c.db, t.id) : [];
   const ask = docs ? ` Read it as ${readers.length === 1 ? 'its reader' : 'each of its readers'} (${readers.join('; ')}): did it help?` : '';
+  // The advisor's briefing on this convergence, once one is due.
+  const b = briefingOf(c.db, t.id, round.n);
+  const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  const read = b?.status === 'written' && !b.read_at ? `read your briefing: callboard briefing show ${t.id}; then ` : '';
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen,
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}`,
-    action: docs ? `record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `callboard ack ${t.id}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}${briefed}`,
+    action: docs ? `${read}record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `${read}callboard ack ${t.id}`,
   };
+}
+
+/** Who acknowledged a report or a convergence, from how it was recorded. */
+export const ackVia = (via: string | null): string => (via === 'close' ? 'by callboard close' : via === 'ack' ? 'by callboard ack' : 'by you');
+
+/** Where a report stands: superseded, acknowledged (when, and by what), or not acknowledged yet. */
+export function reportState(r: ReportRow): string {
+  return r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}`
+    : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
+}
+
+/**
+ * Why an ack or close bound to report R<n> (--report, as the console's
+ * report dialog sends it) must not act: R<n> is not the task's report, a
+ * later report came, or the task reopened since. Null when R<n> is still
+ * the report the task ended with.
+ */
+export function staleReport(db: DB, task: string, n: number): string | null {
+  const latest = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', task);
+  if (!latest || !one(db, 'SELECT 1 FROM reports WHERE task_id = ? AND id = ?', task, n)) return `${task} has no report R${n}`;
+  if (latest.id !== n) return `report R${n} is not ${task}'s latest: R${latest.id} came after it; read R${latest.id} first (callboard report show ${task})`;
+  if (latest.superseded_at) return `report R${n} was superseded when ${task} reopened at ${clock(latest.superseded_at)}; its worker is working again`;
+  return null;
 }
 
 /**
@@ -412,7 +456,7 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
   return {
     key: `${kind}:${t.id}:R${report.id}`, kind, initiative: t.ini_name, task: t.id, at: report.at,
     text: `${head}: ${reportSummary(report.text)}`,
-    action: `read it: callboard report show ${t.id}; then callboard ack ${t.id}, or callboard close ${t.id}`,
+    action: `read it in the console, where a on this [${kind}] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ${t.id}, then callboard ack ${t.id} or callboard close ${t.id}`,
   };
 }
 
@@ -602,17 +646,18 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({
           key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
           text: `${p.target.agentName} (${labelOf(c.db, t, p.next)}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
-          action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id} ${p.trigger}`,
+          action: `callboard relay show ${t.id}, paste it into ${where}, then: callboard relay done ${t.id} ${p.trigger}`,
         });
       }
       items.push(...docsItems(c, t, snap.rounds, p));
       // A docs check that holds convergence is listed as its own [text-only] or [skills] item.
       if (p.next === 'waiting-on-yao' && p.why !== 'question' && p.why !== 'docs-check') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
-          p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
+          p.why === 'round-cap' && snap.cap ? roundCapAction(t.id, snap.cap) :
           p.why === 'missing-role' ? `fill the role: callboard plan ${t.id} --role <role> then callboard start ${t.id} --role <role>, or callboard assign ${t.id} --role <role> ... for a session started elsewhere` :
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
-        items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
+        const text = p.why === 'round-cap' && snap.cap ? `${p.reason}. The cap of ${snap.cap.cap} is ${roundCapSource(snap.cap)}.` : p.reason;
+        items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text, action });
       }
       const ready = readyItem(c.db, t, p, client);
       if (ready) items.push(ready);

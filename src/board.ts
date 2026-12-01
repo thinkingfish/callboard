@@ -11,9 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
-import { type HandoffRow, type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
@@ -27,8 +27,6 @@ import { type Procs, backgroundText, idleBackground, lazyProcs } from './backgro
 import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
-import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
-import { REASON_HELP, WRONG_REASONS, predictedText } from './core/shadow.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
@@ -99,8 +97,32 @@ export interface ThreadRow {
   text: string;
   tone: Tone;
   at: string | null;
-  /** A round's or report's text, shown on request. */
+  /** A round's text, shown on request. */
   body?: string;
+  /** A report, which the console opens in its report dialog. */
+  report?: ReportView;
+}
+
+/** A solo task's report as the console's report dialog shows it. */
+export interface ReportView {
+  id: number;
+  task: string;
+  /** The task's title, or its branch when it has none. */
+  title: string;
+  /** The worker's agent name. */
+  worker: string;
+  outcome: 'done' | 'no-go';
+  at: string;
+  /** When it was reported, as the CLI prints it. */
+  when: string;
+  /** Where it stands, as report show prints it: not acknowledged yet, acknowledged (when, by what), or superseded. */
+  state: string;
+  acked: boolean;
+  superseded: boolean;
+  /** The report's Markdown, cut at REPORT_LIMIT characters. */
+  text: string;
+  /** How many characters were cut; 0 when it is whole. */
+  cut: number;
 }
 
 export interface TaskView {
@@ -165,6 +187,8 @@ export interface AttentionView extends AttentionItem {
   idle: boolean;
   act: ConsoleAct;
   question: QuestionView | null;
+  /** For a [finished] or [no-go] item, the report it is news of. */
+  report: ReportView | null;
   /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
   delegatedLabel: string | null;
   /** For an item a delegate holds: the delegate's latest status notes on its task, newest first. */
@@ -228,6 +252,14 @@ export interface PrSection {
   status: 'ok' | 'loading' | 'unavailable' | 'error';
   note: string;
   prs: PrView[];
+  /** GitHub has more than the PR_LIMIT shown: the searches on GitHub that list them all. */
+  more?: string[];
+}
+
+/** A repository's open pull requests as the console shows them: the developer's own, and those they review. No others are fetched. */
+export interface RepoPrs {
+  yours: PrSection;
+  review: PrSection;
 }
 
 export interface RepoTask {
@@ -252,7 +284,7 @@ export interface RepoView {
   worktrees: WorktreeView[];
   sessions: RepoSession[];
   primary: PrimaryView;
-  prs: PrSection;
+  prs: RepoPrs;
   /** The branch a new task starts from unless the developer names another. */
   defaultBranch: string;
   /** No open task and no running session: the repositories view folds it. */
@@ -276,61 +308,6 @@ export interface ClientView {
   profiles: { harness: string; profile: string }[];
 }
 
-/** A task's shadow predictions, as the shadow view lists it: one pane per task with predictions to judge. */
-export interface ShadowTaskView {
-  task: string;
-  title: string;
-  initiative: string;
-  /** Whether its workstream has delivery on; a task in shadow mode is listed first. */
-  delivery: boolean;
-  closed: boolean;
-  /** Unmarked predictions whose next step has happened, so they can be judged. */
-  toJudge: number;
-  right: number;
-  wrong: number;
-  /** The current prediction, unmarked, which waits until its step happens. */
-  waiting: number;
-  /**
-   * Unmarked predictions made while delivery was on whose step has happened:
-   * left out of toJudge unless the view includes them. With delivery on, a
-   * wrong prediction shows up as a hold or a stalled turn, so judging it is
-   * optional.
-   */
-  hidden: number;
-}
-
-/** One prediction in a task's timeline, with the evidence for judging it. */
-export interface ShadowItemView {
-  id: number;
-  at: string;
-  rounds: number;
-  /** author, reviewer, worker, waiting-on-yao, converged, or finished. */
-  next: string;
-  /** The party with its role and profile, or the pause and its reason. */
-  predicted: string;
-  /** Whether its next step has happened; the current prediction waits. */
-  judgeable: boolean;
-  happened: { label: string; text: string; at: string; after: string } | null;
-  /** The handoff Callboard sent, or the prompt you relayed, after it. */
-  carried: string | null;
-  suggestion: { mark: 'right' | 'wrong'; reason: string | null; text: string } | null;
-  /** Why there is no suggestion. */
-  none: string | null;
-  mark: string | null;
-  markReason: string | null;
-  markNote: string | null;
-  markedAt: string | null;
-  /** Made while delivery was on. */
-  delivery: boolean;
-}
-
-export interface ShadowDetail {
-  task: ShadowTaskView;
-  items: ShadowItemView[];
-  /** The reasons a wrong mark can give, in the order the developer picks them by number. */
-  reasons: { name: string; help: string }[];
-}
-
 export interface Board {
   at: string;
   client: string | null;
@@ -339,15 +316,8 @@ export interface Board {
   tasks: TaskView[];
   attention: AttentionView[];
   repos: RepoView[];
-  /** Tasks with predictions to judge that were made while delivery was off: shadow mode first, then oldest task first. */
-  shadow: ShadowTaskView[];
-  /** The same with the predictions made while delivery was on, for the shadow view's toggle. */
-  shadowAll: ShadowTaskView[];
-  /**
-   * attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's.
-   * shadow: predictions to judge made while delivery was off; shadowHidden: those made while it was on.
-   */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; shadow: number; shadowHidden: number; proposed: number };
+  /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; proposed: number; needsYou: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
@@ -364,8 +334,8 @@ export interface Board {
 export interface BoardOpts {
   /** Only this client's initiatives, as --client narrows status and attention. */
   client?: string;
-  /** A repository's open pull requests, by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
-  prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => PrSection;
+  /** A repository's open pull requests (yours, and those you review), by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
+  prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => RepoPrs;
 }
 
 // ---------------------------------------------------------------- tasks
@@ -413,6 +383,26 @@ function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questio
 const BODY_LIMIT = 16 * 1024;
 const clip = (s: string) => (s.length > BODY_LIMIT ? `${s.slice(0, BODY_LIMIT)}\n[… ${s.length - BODY_LIMIT} more characters]` : s);
 
+/** How much of a report the board carries; report show prints all of it. */
+const REPORT_LIMIT = 64 * 1024;
+
+export function reportView(c: Ctx, t: TaskRow, r: ReportRow): ReportView {
+  const by = q.participant(c.db, r.by_participant);
+  return {
+    id: r.id, task: t.id, title: t.title || t.branch, worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
+    at: r.at, when: clock(r.at), state: reportState(r), acked: !!r.acked_at, superseded: !!r.superseded_at,
+    text: r.text.slice(0, REPORT_LIMIT), cut: Math.max(0, r.text.length - REPORT_LIMIT),
+  };
+}
+
+/** The report a [finished] or [no-go] item is news of: its key ends in R<id>. */
+function itemReport(c: Ctx, i: AttentionItem): ReportView | null {
+  const m = i.kind === 'finished' || i.kind === 'no-go' ? /:R(\d+)$/.exec(i.key) : null;
+  const r = m ? q.report(c.db, Number(m[1])) : undefined;
+  const t = r ? q.task(c.db, r.task_id) : undefined;
+  return r && t ? reportView(c, t, r) : null;
+}
+
 /** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
 function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
   const rows: ThreadRow[] = [];
@@ -439,12 +429,11 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
     rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at });
   }
-  for (const r of all<{ id: number; text: string; at: string; acked_at: string | null; superseded_at: string | null; outcome: string }>(c.db,
-    'SELECT id, text, at, acked_at, superseded_at, outcome FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
     const nogo = r.outcome === 'no-go';
     const tone: Tone = r.superseded_at ? 'dim' : nogo ? 'bad' : 'go';
-    rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, body: clip(r.text) });
+    rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, report: reportView(c, t, r) });
   }
   for (const n of notesOf(c.db, t.id)) rows.push({ label: 'note', text: `${n.agent}: ${n.text}`, tone: 'dim', at: n.at });
   for (const e of all<{ at: string; detail: string }>(c.db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'delegated' ORDER BY id", t.id)) {
@@ -569,7 +558,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs):
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
   const view = (i: AttentionItem, idle: boolean): AttentionView => ({
-    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), delegatedLabel: yoursLabel(i),
+    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), report: itemReport(c, i), delegatedLabel: yoursLabel(i),
     notes: isHeld(i) && i.task !== '-'
       ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
       : [],
@@ -615,7 +604,11 @@ export function ciState(rollup: unknown): CiState {
 
 /** gh pr list --json output, matched to tasks by branch. */
 export function parsePrs(json: string, tasks: { id: string; branch: string }[]): PrView[] {
-  const rows = JSON.parse(json) as Record<string, unknown>[];
+  return prViews(JSON.parse(json) as Record<string, unknown>[], tasks);
+}
+
+/** Rows of gh pr list --json, matched to tasks by branch. */
+export function prViews(rows: Record<string, unknown>[], tasks: { id: string; branch: string }[]): PrView[] {
   return rows.map((r) => {
     const branch = String(r['headRefName'] ?? '');
     return {
@@ -722,7 +715,45 @@ function primaryView(root: string): PrimaryView {
   }
 }
 
-const NO_PRS: PrSection = { status: 'unavailable', note: 'pull requests are not fetched here', prs: [] };
+/** How many pull requests each section of a repository shows. */
+export const PR_LIMIT = 50;
+
+/**
+ * The searches behind each section, as gh pr list arguments and as the same
+ * search on GitHub. To review: a review is requested from you, or you have
+ * reviewed; your own are left out, since they are under Yours.
+ */
+export const PR_SEARCHES: Record<keyof RepoPrs, { args: string[]; query: string }[]> = {
+  yours: [{ args: ['--author', '@me'], query: 'author:@me' }],
+  review: [
+    { args: ['--search', 'review-requested:@me -author:@me'], query: 'review-requested:@me -author:@me' },
+    { args: ['--search', 'reviewed-by:@me -author:@me'], query: 'reviewed-by:@me -author:@me' },
+  ],
+};
+
+/** The open pull requests of owner/name that a search finds, on GitHub. */
+export function prSearchUrl(repo: string, query: string): string {
+  return `https://github.com/${repo}/pulls?q=${encodeURIComponent(`is:pr is:open ${query}`)}`;
+}
+
+/**
+ * One section's rows from its searches' answers, each asked for PR_LIMIT + 1
+ * rows so a cut shows: each pull request once, newest first, at most
+ * PR_LIMIT, and the searches that list what is not shown: each one GitHub
+ * cut, and each one that found a pull request left out of the PR_LIMIT.
+ */
+export function mergePrSearches(repo: string, found: { query: string; rows: Record<string, unknown>[] }[], leaveOut: Set<number> = new Set()): { rows: Record<string, unknown>[]; more: string[] } {
+  const byNumber = new Map<number, Record<string, unknown>>();
+  for (const f of found) for (const r of f.rows) if (!leaveOut.has(Number(r['number']))) byNumber.set(Number(r['number']), r);
+  const rows = [...byNumber.values()].sort((a, b) => Number(b['number']) - Number(a['number']));
+  const dropped = new Set(rows.slice(PR_LIMIT).map((r) => Number(r['number'])));
+  const more = found.filter((f) => f.rows.length > PR_LIMIT || f.rows.some((r) => dropped.has(Number(r['number']))));
+  return { rows: rows.slice(0, PR_LIMIT), more: more.map((f) => prSearchUrl(repo, f.query)) };
+}
+
+/** One state for both sections: no GitHub remote, no gh, no repository. */
+export const bothPrs = (s: PrSection): RepoPrs => ({ yours: s, review: s });
+const NO_PRS = bothPrs({ status: 'unavailable', note: 'pull requests are not fetched here', prs: [] });
 
 function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: string | undefined, prs: BoardOpts['prs']): RepoView[] {
   const ids = inis.map((i) => i.id);
@@ -751,7 +782,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
         key, path, name, remote: null, initiatives, bridge: 0, worktrees: [], sessions: [],
         tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
         primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
-        prs: { status: 'unavailable', note: 'the repository is not there', prs: [] },
+        prs: bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }),
         defaultBranch: 'main', quiet: !mine.length,
       });
       continue;
@@ -781,67 +812,6 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
   return out;
 }
 
-// ---------------------------------------------------------------- shadow
-
-/** A prediction can be judged once a later one replaced it, or when it ended the exchange. */
-const JUDGEABLE = "(p.next IN ('converged', 'finished') OR EXISTS (SELECT 1 FROM predictions l WHERE l.task_id = p.task_id AND l.id > p.id))";
-
-interface ShadowCounts { task_id: string; title: string; branch: string; initiative_id: string; delivery: number; closed_at: string | null; to_judge: number; right: number; wrong: number; waiting: number; hidden: number }
-
-/**
- * A task's counts. Without every, only predictions made while delivery was off
- * count as to judge or waiting; the others are counted as hidden. Marks count
- * whenever the prediction was made.
- */
-function shadowSql(every: boolean): string {
-  const shown = every ? '1' : 'p.delivery IS NOT 1';
-  return `SELECT p.task_id, t.title, t.branch, t.initiative_id, i.delivery, t.closed_at,
-    SUM(p.mark IS NULL AND ${JUDGEABLE} AND ${shown}) AS to_judge, SUM(p.mark = 'right') AS right, SUM(p.mark = 'wrong') AS wrong,
-    SUM(p.mark IS NULL AND NOT ${JUDGEABLE} AND ${shown}) AS waiting,
-    SUM(p.mark IS NULL AND ${JUDGEABLE} AND NOT (${shown})) AS hidden
-  FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id`;
-}
-
-function shadowTask(r: ShadowCounts): ShadowTaskView {
-  return {
-    task: r.task_id, title: r.title || r.branch, initiative: r.initiative_id, delivery: r.delivery === 1, closed: !!r.closed_at,
-    toJudge: Number(r.to_judge), right: Number(r.right), wrong: Number(r.wrong), waiting: Number(r.waiting), hidden: Number(r.hidden),
-  };
-}
-
-/**
- * Every task with predictions in active workstreams (one client's, when asked), with its counts: shadow mode
- * first, then oldest task first. Only predictions made while delivery was off count as to judge, unless every.
- */
-export function shadowTasks(c: Ctx, client?: string, every = false): ShadowTaskView[] {
-  return all<ShadowCounts>(c.db, `${shadowSql(every)} WHERE i.lifecycle = 'active'${client ? ' AND i.client = ?' : ''}
-    GROUP BY p.task_id ORDER BY i.delivery, t.created_at, t.id`, ...(client ? [client] : []))
-    .map(shadowTask);
-}
-
-/**
- * One task's predictions in order, each with what happened next and a suggestion; null for a task with none.
- * Only those made while delivery was off, unless every; task.hidden counts the ones left out still to judge.
- */
-export function shadowDetail(c: Ctx, taskId: string, every = false): ShadowDetail | null {
-  const counts = one<ShadowCounts>(c.db, `${shadowSql(every)} WHERE p.task_id = ? GROUP BY p.task_id`, taskId);
-  if (!counts) return null;
-  const events = observedEvents(c.db, taskId);
-  const carried = carriedTurns(c.db, taskId);
-  const items = all<PredictionRow>(c.db, `SELECT * FROM predictions WHERE task_id = ?${every ? '' : ' AND delivery IS NOT 1'} ORDER BY id`, taskId).map((p): ShadowItemView => {
-    const ev = evidenceFor(c.db, p, events, carried);
-    return {
-      id: p.id, at: p.at, rounds: p.rounds, next: p.next, predicted: predictedText(p), judgeable: ev.judgeable,
-      happened: ev.next ? { label: ev.next.label, text: ev.next.text, at: ev.next.at, after: ev.after ?? '' } : null,
-      carried: ev.carried?.text ?? null,
-      suggestion: ev.suggestion, none: ev.none,
-      mark: p.mark, markReason: p.mark_reason, markNote: p.mark_note, markedAt: p.marked_at,
-      delivery: p.delivery === 1,
-    };
-  });
-  return { task: shadowTask(counts), items, reasons: WRONG_REASONS.map((r) => ({ name: r, help: REASON_HELP[r] })) };
-}
-
 // ---------------------------------------------------------------- board
 
 /** Everything the console shows, narrowed to one client when asked. */
@@ -857,10 +827,6 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
-  // Every task with predictions, split by the toggle: the default view lists tasks with any to judge from shadow mode.
-  const shadowEvery = shadowTasks(c, o.client, true);
-  const shadowScoped = shadowTasks(c, o.client);
-  const shadow = shadowScoped.filter((t) => t.toJudge > 0);
   // Not in attention: ideas are a list to choose from, not something waiting on the developer.
   const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null }));
   return {
@@ -881,8 +847,6 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     tasks,
     attention: items,
     repos,
-    shadow,
-    shadowAll: shadowEvery.filter((t) => t.toJudge > 0),
     counts: {
       decisions: items.filter((i) => i.kind === 'decision').length,
       attention: items.filter((i) => !i.idle && isYours(i)).length,
@@ -891,9 +855,9 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       idle: items.filter((i) => i.idle).length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
-      shadow: shadow.reduce((n, t) => n + t.toJudge, 0),
-      shadowHidden: shadowScoped.reduce((n, t) => n + t.hidden, 0),
       proposed: ideas.filter((i) => i.status === 'proposed').length,
+      // Open ideas that wait on a decision of the developer's: the ideas tab counts them.
+      needsYou: ideas.filter((i) => i.status === 'open' && i.blockerKind === 'decision').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
     templates: listTemplates(c.db).map((x) => ({

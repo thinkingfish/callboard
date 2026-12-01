@@ -4,7 +4,7 @@
 // Pure: no I/O.
 import { SKILL_WORK, valueOf, type Effective, type SkillWork } from './prefs.ts';
 
-export type Role = 'author' | 'reviewer' | 'worker';
+export type Role = 'author' | 'reviewer' | 'worker' | 'advisor';
 
 /**
  * One skill a role uses. when is 'always', or the situation in which the
@@ -120,12 +120,40 @@ export function parseDeclared(text: string): string[] | null {
  */
 export function skillOfTool(tool: string, input: unknown): string | null {
   const m = /^mcp__skills-mcp__(.+)$/.exec(tool);
-  if (m) return m[1]!;
+  if (m) return skillOfMcp('skills-mcp', m[1]!);
   if (tool === 'Skill' && input && typeof input === 'object') {
     const s = (input as Record<string, unknown>)['skill'] ?? (input as Record<string, unknown>)['command'];
     return typeof s === 'string' && s ? s.replace(/^\//, '') : null;
   }
   return null;
+}
+
+/**
+ * The skill an MCP tool call stands for: a tool of a skills server (one
+ * whose name says skill) named as a skill is (kebab-case, technical-prose).
+ * The server's other tools (skill_catalog, vault_search) are not skills.
+ */
+export function skillOfMcp(server: string, tool: string): string | null {
+  return /skill/i.test(server) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tool) ? tool : null;
+}
+
+/**
+ * A skill a Codex rollout line records: an item_completed event whose item
+ * is an McpToolCall (Codex 0.172) of a skills server that did not fail. Its
+ * source is the call's ID, so a line read twice counts once. Null for any
+ * other line.
+ */
+export function codexSkillCall(line: string): { skill: string; source: string; at: string | null } | null {
+  if (!line.includes('"McpToolCall"')) return null;
+  try {
+    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; server?: string; tool?: string; status?: string } } };
+    const it = o.payload?.item;
+    if (it?.type !== 'McpToolCall' || !it.tool || it.status === 'failed') return null;
+    const skill = skillOfMcp(it.server ?? '', it.tool);
+    return skill ? { skill, source: `rollout:${it.id ?? `${o.timestamp}:${it.tool}`}`, at: o.timestamp ?? null } : null;
+  } catch {
+    return null; // a partial last line
+  }
 }
 
 /** A skill name as it matches another: a plugin prefix (plugin:skill) is ignored. */

@@ -29,14 +29,15 @@ import { SESSION_COLS, TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.t
 import { layoutPanes } from './core/layout.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
-import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
-import { WRONG_REASONS } from './core/shadow.ts';
+import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews } from './board.ts';
 import { parseTrack } from './core/docs.ts';
 import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
 import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
 import { ideaView } from './ideas.ts';
+import { type UsageQuery, queryError, usageReport } from './usage.ts';
+import { DIMENSIONS, MEASURES, type Dimension, type Measure, type Where, parseWhen, parseWhere } from './core/usage.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
@@ -44,6 +45,7 @@ import { cleanupFinding } from './delegate.ts';
 import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
+import { parseMarkdown } from './core/markdown.ts';
 import { codeDiff } from './codediff.ts';
 import type { Round } from './core/thread.ts';
 
@@ -51,16 +53,21 @@ export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
 /** Where the page's script takes the shared pane geometry (src/core/layout.ts) and its views (src/core/views.ts). */
 const LAYOUT_MARK = '/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */';
+/** Where the page's script takes the Markdown parser (src/core/markdown.ts), which the terminal's report show uses too. */
+const MARKDOWN_MARK = '/* @markdown: the console puts parseMarkdown here */';
 
 /**
  * The page as served, before its script nonce: console.html with the pane
- * geometry function put in. The function is its own source, as Node runs it
- * with the types stripped, so the page and the tmux board share one rule.
+ * geometry function and the Markdown parser put in. Each function is its
+ * own source, as Node runs it with the types stripped, so the page and the
+ * tmux board share one layout rule, and the page and the terminal one
+ * Markdown reader.
  */
 export function pageSource(): string {
   const page = readFileSync(PAGE_PATH, 'utf8');
   if (!page.includes(LAYOUT_MARK)) throw new Error(`${PAGE_PATH} has lost its layout mark`);
-  return page.replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
+  if (!page.includes(MARKDOWN_MARK)) throw new Error(`${PAGE_PATH} has lost its markdown mark`);
+  return page.replace(MARKDOWN_MARK, () => parseMarkdown.toString()).replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
     `/** The views, numbered in this order on the tabs and by :1, :2, and so on (src/core/views.ts). */\nconst VIEWS = ${JSON.stringify(CONSOLE_VIEWS)};`);
 }
 
@@ -134,6 +141,8 @@ class HttpError extends Error {
 
 /** An argument the CLI command takes: a value that must match, and a description for the error. */
 const ID = /^[\w.-]+$/;
+/** --report=R<n>: an ack or close bound to the report the developer read. */
+const REPORT_FLAG = /^--report=R\d+$/;
 
 /**
  * The developer actions the console runs, each as the CLI command of the same
@@ -141,7 +150,7 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'prediction' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
+type Target = { kind: 'question' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -212,9 +221,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return { argv: ['cap', task, n!], target: { kind: 'task', id: task } };
   },
   ack: (a) => {
-    const [task] = a;
-    if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :ack <task>');
-    return { argv: ['ack', task], target: { kind: 'task', id: task } };
+    const [task, report] = a;
+    // The report dialog names the report it shows, so a later one is not acknowledged unread.
+    if (!task || !ID.test(task) || a.length > 2 || (report !== undefined && !REPORT_FLAG.test(report))) throw new HttpError(400, 'usage: :ack <task>');
+    return { argv: ['ack', task, ...(report ? [report] : [])], target: { kind: 'task', id: task } };
   },
   // Taking a delegated item back, by its task or, when the task has more than one, by the item's key.
   take: (a) => {
@@ -242,13 +252,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
   },
-  // The new-task form and a queued task's brief and title. A brief reaches the CLI on stdin.
+  // The new-task form, a queued task's brief and title, and holding a task back. A brief reaches the CLI on stdin.
   task: (a) => {
     const [sub, id, ...rest] = a;
-    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
     if (sub === 'add') {
-      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, and any number of --after=, --track=, --reader=';
-      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'after*', 'track*', 'reader*'], usage);
+      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
+      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
       const argv = ['task', 'add', id];
       const repos: string[] = [];
       const also: Target[] = [];
@@ -257,6 +267,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         if (f.name === 'brief') {
           input = f.value;
           argv.push('--brief-file', '-');
+          continue;
+        }
+        // The new-task form adds a task held while you read its plan.
+        if (f.name === 'hold') {
+          if (f.value !== 'yes') throw new HttpError(400, `--hold=yes, not --hold=${f.value}`);
+          argv.push('--hold');
           continue;
         }
         if (f.name === 'repo') repos.push(f.value);
@@ -284,21 +300,32 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       if (!title) throw new HttpError(400, 'usage: task title <task> <one-sentence tagline>');
       return { argv: ['task', 'title', id, title], target: { kind: 'task', id } };
     }
-    if (sub === 'discard' && !rest.length) return { argv: ['task', 'discard', id], target: { kind: 'task', id } };
-    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+    if ((sub === 'discard' || sub === 'hold' || sub === 'unhold') && !rest.length) return { argv: ['task', sub, id], target: { kind: 'task', id } };
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
   },
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
     const [sub, ref, ...rest] = a;
-    const usage = 'usage: idea edit|label|done|drop|reopen|accept|split I<n> ...';
+    const usage = 'usage: idea edit|label|done|drop|reopen|accept|answer|split I<n> ...';
     const target = ideaTarget(ref);
     const id = `I${target.id}`;
     if ((sub === 'done' || sub === 'reopen' || sub === 'accept') && !rest.length) return { argv: ['idea', sub, id], target };
     if (sub === 'drop') {
-      const flags = namedFlags(rest, ['reason'], 'idea drop takes --reason=<why>');
-      const reason = flags[0]?.value.trim();
+      // --question: the answer dialog's, so a drop meant for one question is refused once the idea asks another.
+      const flags = namedFlags(rest, ['reason', 'question'], 'idea drop takes --reason=<why> and --question=<text>');
+      const reason = flags.find((f) => f.name === 'reason')?.value.trim();
       if (!reason) throw new HttpError(400, 'say why it is dropped: --reason=<why>');
-      return { argv: ['idea', 'drop', id, `--reason=${reason}`], target };
+      const question = flags.find((f) => f.name === 'question');
+      return { argv: ['idea', 'drop', id, `--reason=${reason}`, ...(question ? ['--question', question.value] : [])], target };
+    }
+    if (sub === 'answer') {
+      // The answer dialog: the text, then --question=<the question it showed>, so an answer is never
+      // kept against another question. The text reaches the CLI on stdin, as a brief does.
+      const [answer, ...more] = rest;
+      const text = answer?.trim() ?? '';
+      if (!text || text.startsWith('--')) throw new HttpError(400, 'usage: idea answer I<n> <answer> [--question=<text>]: write the answer');
+      const question = namedFlags(more, ['question'], 'idea answer takes the answer and --question=<text>')[0];
+      return { argv: ['idea', 'answer', id, '--answer-file', '-', ...(question ? ['--question', question.value] : [])], target, input: text };
     }
     if (sub === 'label') {
       const remove = rest.includes('--remove');
@@ -354,35 +381,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       target: { kind: 'client', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
     };
   },
-  // A mark on a shadow prediction, as callboard shadow mark takes it, or taking one back.
-  shadow: (a) => {
-    const [sub, pid, verdict, ...flags] = a;
-    const m = /^P(\d+)$/.exec(pid ?? '');
-    const usage = 'usage: :shadow mark P<id> right | :shadow mark P<id> wrong --reason=<reason> [--note=<text>] | :shadow unmark P<id>';
-    if (!m) throw new HttpError(400, usage);
-    const target: Target = { kind: 'prediction', id: Number(m[1]) };
-    if (sub === 'unmark' && a.length === 2) return { argv: ['shadow', 'unmark', pid!], target };
-    if (sub !== 'mark' || (verdict !== 'right' && verdict !== 'wrong')) throw new HttpError(400, usage);
-    let reason: string | null = null;
-    let note: string | null = null;
-    for (const f of flags) {
-      if (f.startsWith('--reason=') && reason === null) reason = f.slice('--reason='.length);
-      else if (f.startsWith('--note=') && note === null) note = f.slice('--note='.length);
-      else throw new HttpError(400, usage);
-    }
-    const reasons: readonly string[] = WRONG_REASONS;
-    if (verdict === 'right' && reason !== null) throw new HttpError(400, 'a right mark takes no reason');
-    if (verdict === 'wrong' && (reason === null || !reasons.includes(reason))) throw new HttpError(400, `a wrong mark needs --reason=${reasons.join('|')}`);
-    if (reason === 'other' && !note?.trim()) throw new HttpError(400, 'a wrong mark for another reason needs a note that says what was wrong');
-    return {
-      argv: ['shadow', 'mark', pid!, verdict, ...(reason ? [`--reason=${reason}`] : []), ...(note?.trim() ? [`--note=${note.trim()}`] : [])],
-      target,
-    };
-  },
   close: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');
-    for (const f of flags) if (!/^--(force|abandon)$/.test(f) && !/^--reason=./s.test(f)) throw new HttpError(400, `close does not take ${f} here`);
+    for (const f of flags) if (!/^--(force|abandon)$/.test(f) && !/^--reason=./s.test(f) && !REPORT_FLAG.test(f)) throw new HttpError(400, `close does not take ${f} here`);
     return { argv: ['close', task, ...flags], target: { kind: 'task', id: task } };
   },
 };
@@ -469,45 +471,79 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   let port = 0;
 
   // ---------------------------------------------------------- pull requests
+  // Only yours and those you review, each section cached by itself: on a busy
+  // repository everyone else's would bury them, and the fetch would be spent on them.
   let ghMissing = false;
-  const prCache = new Map<string, { at: number; json: string | null; error: string | null; busy: boolean }>();
+  type Section = keyof RepoPrs;
+  interface PrEntry { at: number; rows: Record<string, unknown>[] | null; more: string[]; error: string | null; busy: boolean }
+  const prCache = new Map<string, PrEntry>();
+  const prKey = (remote: string, section: Section) => `${remote}\t${section}`;
   let dirty = true;
 
-  const fetchPrs = (remote: string) => {
-    const e = prCache.get(remote) ?? { at: 0, json: null, error: null, busy: false };
-    e.busy = true;
-    prCache.set(remote, e);
-    // Read only: the console never writes to GitHub.
-    execFile('gh', ['pr', 'list', '--repo', remote, '--state', 'open', '--limit', '50', '--json', 'number,title,headRefName,isDraft,url,statusCheckRollup'],
+  /** One search's open pull requests, PR_LIMIT + 1 of them so a cut shows. Read only: the console never writes to GitHub. */
+  const ghList = (remote: string, args: string[]): Promise<{ rows: Record<string, unknown>[] } | { error: string; missing: boolean }> => new Promise((done) => {
+    execFile('gh', ['pr', 'list', '--repo', remote, '--state', 'open', ...args, '--limit', String(PR_LIMIT + 1), '--json', 'number,title,headRefName,isDraft,url,statusCheckRollup'],
       { timeout: 30_000, maxBuffer: 4 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
       (err, stdout, stderr) => {
-        e.busy = false;
-        e.at = nowMs();
-        if (err && (err as { code?: unknown }).code === 'ENOENT') ghMissing = true;
-        else if (err) {
-          e.error = `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed';
-        } else {
-          e.json = stdout;
-          e.error = null;
+        if (err) {
+          const missing = (err as { code?: unknown }).code === 'ENOENT';
+          done({ error: `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed', missing });
+          return;
         }
-        dirty = true;
-        refresh();
+        try {
+          const rows = JSON.parse(stdout) as unknown;
+          done(Array.isArray(rows) ? { rows: rows as Record<string, unknown>[] } : { error: 'gh printed something other than a list', missing: false });
+        } catch {
+          done({ error: 'gh printed something other than JSON', missing: false });
+        }
       });
+  });
+
+  const fetchPrs = (remote: string, repo: string, section: Section) => {
+    const key = prKey(remote, section);
+    const e = prCache.get(key) ?? { at: 0, rows: null, more: [], error: null, busy: false };
+    e.busy = true;
+    prCache.set(key, e);
+    const searches = PR_SEARCHES[section];
+    void Promise.all(searches.map((x) => ghList(remote, x.args))).then((answers) => {
+      e.busy = false;
+      e.at = nowMs();
+      const failed = answers.find((a) => 'error' in a);
+      if (failed && 'error' in failed) {
+        if (failed.missing) ghMissing = true;
+        e.error = failed.error;
+      } else {
+        const merged = mergePrSearches(repo, answers.map((a, i) => ({ query: searches[i]!.query, rows: 'rows' in a ? a.rows : [] })));
+        e.rows = merged.rows;
+        e.more = merged.more;
+        e.error = null;
+      }
+      dirty = true;
+      refresh();
+    });
   };
 
-  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): PrSection => {
-    if (!remote) return { status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] };
-    if (!githubRepo(remote)) return { status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] };
-    if (ghMissing) return { status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] };
-    const e = prCache.get(remote);
-    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote);
-    if (!e || (e.json === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
+  const EMPTY: Record<Section, string> = { yours: 'no open PRs of yours', review: 'no open PRs for you to review' };
+
+  const prSection = (remote: string, repo: string, section: Section, tasks: { id: string; branch: string }[], leaveOut: Set<number>): PrSection => {
+    const e = prCache.get(prKey(remote, section));
+    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote, repo, section);
+    if (!e || (e.rows === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
     if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
-    try {
-      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
-    } catch {
-      return { status: 'error', note: 'gh printed something other than JSON', prs: [] };
-    }
+    const rows = e.rows!.filter((r) => !leaveOut.has(Number(r['number'])));
+    const ago = `from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`;
+    return { status: 'ok', note: rows.length ? ago : `${EMPTY[section]} (${ago})`, prs: prViews(rows, tasks), ...(e.more.length ? { more: e.more } : {}) };
+  };
+
+  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): RepoPrs => {
+    if (!remote) return bothPrs({ status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] });
+    const repo = githubRepo(remote);
+    if (!repo) return bothPrs({ status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] });
+    if (ghMissing) return bothPrs({ status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] });
+    const yours = prSection(remote, repo, 'yours', tasks, new Set());
+    // The searches leave your own out; this keeps one there even if GitHub did not.
+    const own = new Set(yours.status === 'ok' ? (prCache.get(prKey(remote, 'yours'))?.rows ?? []).map((r) => Number(r['number'])) : []);
+    return { yours, review: prSection(remote, repo, 'review', tasks, own) };
   };
 
   // ---------------------------------------------------------- the board, live
@@ -568,8 +604,6 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       ? one<{ client: string }>(db, 'SELECT client FROM ideas WHERE id = ?', t.id)
       : t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
-      : t.kind === 'prediction'
-        ? one<{ client: string }>(db, 'SELECT i.client FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
       : t.kind === 'task'
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
@@ -583,7 +617,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
@@ -680,15 +714,35 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       res.write(`event: board\ndata: ${current()}\n\n`);
       return;
     }
-    if (route === 'GET /api/shadow') {
-      // One task's predictions, each with what happened next and a suggestion: the shadow view's second level.
-      const id = u.searchParams.get('task') ?? '';
-      if (!ID.test(id)) throw new HttpError(400, 'name a task, e.g. callboard.3');
-      checkScope({ kind: 'task', id });
-      // all=1: include predictions made while delivery was on (the view's toggle).
-      const detail = shadowDetail(c, id, u.searchParams.get('all') === '1');
-      if (!detail) throw new HttpError(404, `${id} has no predictions`);
-      sendJson(res, 200, { ok: true, shadow: detail });
+    if (route === 'GET /api/usage') {
+      // The agents view's usage pane: a pivot of use, estimated cost, or skill coverage over a range.
+      // rows=D,D (by= the same), cols=D, where=D=V,V (repeated), measure=, top=, since=.
+      const list = (k: string) => u.searchParams.getAll(k).flatMap((v) => v.split(',')).filter(Boolean);
+      const rows = [...list('rows'), ...list('by')];
+      const bad = [...rows, ...list('cols')].find((d) => !(DIMENSIONS as readonly string[]).includes(d));
+      if (bad !== undefined) throw new HttpError(400, `rows and cols: dimensions, of ${DIMENSIONS.join(', ')}; not ${bad}`);
+      const cols = u.searchParams.get('cols');
+      const measure = u.searchParams.get('measure') ?? 'cost';
+      if (!(MEASURES as readonly string[]).includes(measure)) throw new HttpError(400, `measure: ${MEASURES.join(', ')}`);
+      const topText = u.searchParams.get('top');
+      const top = topText === null || topText === '' ? null : Number(topText);
+      const since = u.searchParams.get('since');
+      let from: number | null = null;
+      let where: Where = {};
+      try {
+        from = since && since !== 'all' ? parseWhen(since, nowMs()) : null;
+        where = parseWhere(u.searchParams.getAll('where'));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      // A --client console reads only that client's sessions.
+      const query: UsageQuery = {
+        rows: (rows.length ? rows : ['task']) as Dimension[], cols: cols && cols !== 'none' ? cols as Dimension : null, where, measure: measure as Measure,
+        top, since: from, client: o.client ?? null,
+      };
+      const err = queryError(query);
+      if (err) throw new HttpError(400, err);
+      sendJson(res, 200, { ok: true, usage: usageReport(db, query) });
       return;
     }
     if (route === 'GET /api/idea') {
@@ -710,7 +764,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
           bridge: there ? bridgeVersion(h.path) : 0,
           defaultBranch: there ? defaultBranch(h.path) : 'main',
           // Pull requests for the first few only, so a broad search does not ask gh about every repository.
-          prs: !there ? { status: 'unavailable', note: 'the repository is not there', prs: [] } : i < 10 ? prs(remote, tasks) : { status: 'unavailable', note: 'narrow the search to see its pull requests', prs: [] },
+          prs: !there ? bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }) : i < 10 ? prs(remote, tasks) : bothPrs({ status: 'unavailable', note: 'narrow the search to see its pull requests', prs: [] }),
         };
       });
       const roots = rootsFor(db, o.client);

@@ -1,10 +1,11 @@
 // Making and changing tasks before they start: the default repository and
-// branch of `task add`, a queued task's brief and title, and discarding a task
-// no session has worked on. The CLI runs these; the console's new-task form
+// branch of `task add`, a queued task's brief and title, holding a task back,
+// and discarding a task no session has worked on. The CLI runs these; the console's new-task form
 // runs the CLI, so both follow one rule.
 import { execFile, execFileSync } from 'node:child_process';
-import { type DB, logEvent, tx } from './db.ts';
+import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run } from './store.ts';
+import { isTaskHeld, names, waited } from './queue.ts';
 
 // Never wait for a password or a host key: a remote that asks is treated as unreachable.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
@@ -201,6 +202,21 @@ export function setBrief(db: DB, taskId: string, text: string): string {
     logEvent(db, 'brief', `brief changed (${t.brief.length} to ${text.length} characters); the previous text:\n${t.brief}`, { task: taskId });
   });
   return `${taskId}'s brief changed (${t.brief.length} to ${text.length} characters); the previous text is in callboard log ${taskId}`;
+}
+
+/** Holds a task back, or releases it, before any session of it starts. Returns what to tell the developer; throws on a refusal. */
+export function setHeld(db: DB, taskId: string, hold: boolean): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  if (t.closed_at) throw new Error(`${taskId} is closed (${t.outcome})`);
+  const started = startedReason(db, taskId);
+  if (started) throw new Error(`${taskId} cannot be ${hold ? 'held' : 'released'}: ${started}. A hold only keeps a task from starting`);
+  if (isTaskHeld(t) === hold) return hold ? `${taskId} is already held` : `${taskId} is not held`;
+  run(db, 'UPDATE tasks SET held_at = ? WHERE id = ?', hold ? now() : null, taskId);
+  logEvent(db, 'task-hold', hold ? `${taskId} held back by the developer` : `${taskId} released by the developer`, { task: taskId });
+  if (hold) return `${taskId} is held: it is not [ready], and a delegate does not start it, until you release it with callboard task unhold ${taskId}`;
+  const open = waited(db, taskId).filter((w) => !w.done);
+  return open.length ? `${taskId} is released; it still waits for ${names(open)} to close or merge, then it is [ready]` : `${taskId} is released and [ready]`;
 }
 
 /** Replaces a task's title, at any time: it is only shown. The event keeps both texts. */

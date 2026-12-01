@@ -216,6 +216,31 @@ test('the exchange runs to convergence with both sessions in the customer lane',
   assert.match(e.cb('status'), /Lane +off: sessions run as you/);
 });
 
+test('the advisor briefs from inside the client\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {
+  const { e, custProfile } = twoClients(t);
+  const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
+    "Questions the advisor couldn't settle", 'What collaborators need to know'];
+  writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
+    { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
+    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+    { cb: ['advisor', 'remember', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
+  ] }]));
+  e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  e.cb('delivery', 'on', 'custwork');
+  e.cb('start', 'custwork.1');
+
+  await e.tickUntil('the briefing written', () => rows<{ status: string }>(e, "SELECT status FROM briefings WHERE task_id = 'custwork.1'")[0]?.status === 'written');
+  await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
+  const [l] = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM launches WHERE participant_id = 'advisor-customer.advisor'");
+  const pid = e.tmux('display-message', '-p', '-t', `=${l!.adapter_ref}:`, '#{pane_pid}').trim();
+  assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--unshare-pid/);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-customer.advisor'")[0]!.detail,
+    /advisor fake under .* in client customer's lane/);
+  assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
+  assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
+});
+
 test('a signal in a lane\'s spool directory that names another client\'s task is rejected, whatever it claims', (t) => {
   const { e } = twoClients(t);
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');

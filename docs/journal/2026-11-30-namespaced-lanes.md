@@ -155,6 +155,14 @@ After review round 1:
   whose lane is off.
 - `readStatus` reads only the launch's own client's status directory.
 
+Merged with main at abc9272 (2026-12-01): the advisor, which main added,
+launches through the same path as every session, so a client's advisor
+runs in its lane, with its directory or checkout bound like a worktree
+and its case read-write (`LaneExtra.worktrees` and `writable`); a test
+in `test/e2e-namespace.test.ts` has it brief from inside the lane. Its
+read commands (`advisor status`, `memory`) say the views are not
+available there, as for any session in a lane.
+
 Choices the brief left open:
 
 - **`callboard lanes run`** was added beyond the brief's list. The

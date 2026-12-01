@@ -13,6 +13,7 @@ import { eventState, hasStarted, taskSnapshot } from '../../src/engine.ts';
 import { predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
 import { all, one, q, type HandoffRow } from '../../src/store.ts';
 import { spoolDir } from '../../src/paths.ts';
+import { roundCapFor } from '../../src/prefs.ts';
 import { readSpool } from '../../src/spool.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -198,7 +199,7 @@ function predictionHistory(w: World): Violation[] {
     all(w.db, 'SELECT id, status FROM questions WHERE task_id = ? ORDER BY id', task.id),
     all(w.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ? ORDER BY n', task.id),
     all(w.db, 'SELECT id, status, agent_name, profile FROM participants WHERE task_id = ? ORDER BY id', task.id),
-    w.submits.length, task.cap,
+    w.submits.length, roundCapFor(w.db, task).cap,
   ]);
   if (w.predictionChecked === key) return [];
   w.predictionChecked = key;
@@ -221,7 +222,7 @@ function predictionHistory(w: World): Violation[] {
     submission: truth.at(-1) ?? null,
     submissions: truth,
     openQuestions: q.openQuestions(w.db, task.id).map((x) => ({ id: x.id, text: x.text })),
-    cap: task.cap ?? undefined,
+    cap: roundCapFor(w.db, task).cap,
     started: hasStarted(w.db, snap.parts),
   });
   const got = predictionKey(snap.prediction);

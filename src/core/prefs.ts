@@ -28,17 +28,27 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
   'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
+  advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a client or an initiative: callboard pref set [--client <client> | --initiative <id>] advisor off' },
+  'advisor.harness': { layers: ['global', 'client'], why: "each client has one advisor, run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
+  'advisor.model': { layers: ['global', 'client'], why: 'each client has one advisor: callboard pref set [--client <client>] advisor.model <model>' },
   'lanes.enabled': { layers: ['client'], why: 'each client has its own lane: callboard pref set --client <client> lanes.enabled on' },
   'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one client goes in its lanes.paths: callboard pref set --client <client> lanes.paths <path>' },
   'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
   'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
 };
 
+export const ADVISOR_SWITCH = ['on', 'off'] as const;
+/** The harnesses an advisor may run on; the client's binding for it gives the profile. */
+export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
+
 /** Longest list of private names, and longest name. */
 const NAMES_LIMIT = 50;
 const NAME_LIMIT = 100;
 
 export const NOTES_LIMIT = 1000;
+
+/** review.max-rounds when no layer sets it: reviewer rounds without convergence before Callboard holds a task. */
+export const DEFAULT_MAX_ROUNDS = 10;
 const VALUE_LIMIT = 500;
 
 export interface PrefKey {
@@ -116,6 +126,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     },
   },
   {
+    key: 'review.max-rounds',
+    help: 'reviewer rounds without convergence after which Callboard holds a task and asks you; callboard cap <task> <n> overrides it for one task',
+    default: String(DEFAULT_MAX_ROUNDS),
+    check: (v) => {
+      const s = v.trim();
+      if (!/^[1-9]\d{0,3}$/.test(s)) throw new Error(`review.max-rounds is a whole number of reviewer rounds, at least 1, not "${v}"`);
+      return s;
+    },
+  },
+  {
     key: 'resources.min-available',
     help: 'a launch waits while available memory is below this, such as 4GiB or 512MiB',
     default: '4GiB',
@@ -153,6 +173,32 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: 'temp directories at least this large are listed for cleanup in attention',
     default: '500MiB',
     check: (v) => formatBytes(parseBytes('resources.cleanup-size', v)).replace(' ', ''),
+  },
+  {
+    key: 'advisor',
+    help: "on: the client's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
+    default: 'on',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_SWITCH as readonly string[]).includes(s)) throw new Error(`advisor is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'advisor.harness',
+    help: "the harness the client's advisor runs on, under the client's profile for it",
+    default: 'codex',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_HARNESSES as readonly string[]).includes(s)) throw new Error(`advisor.harness is ${ADVISOR_HARNESSES.join(', ')}, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'advisor.model',
+    help: "the model the client's advisor uses; unset, its profile's default",
+    default: null,
+    check: (v) => plainText('advisor.model', v, { multiline: false, limit: 100 }),
   },
   {
     key: 'repos.roots',
@@ -257,14 +303,20 @@ export function layerLabel(layer: Layer, scope: string): string {
  */
 export function resolvePrefs(rows: readonly PrefRow[]): Effective[] {
   return PREF_KEYS.map((k) => {
-    let best: PrefRow | undefined;
-    for (const r of rows) {
-      if (r.key !== k.key) continue;
-      if (!best || LAYERS.indexOf(r.layer) >= LAYERS.indexOf(best.layer)) best = r;
-    }
+    const best = winningRow(rows, k.key);
     if (best) return { key: k.key, value: best.value, from: layerLabel(best.layer, best.scope) };
     return { key: k.key, value: k.default, from: k.default === null ? null : 'default' };
   });
+}
+
+/** The row that sets a key on the most specific layer among those given, or none. */
+export function winningRow(rows: readonly PrefRow[], key: string): PrefRow | undefined {
+  let best: PrefRow | undefined;
+  for (const r of rows) {
+    if (r.key !== key) continue;
+    if (!best || LAYERS.indexOf(r.layer) >= LAYERS.indexOf(best.layer)) best = r;
+  }
+  return best;
 }
 
 export function valueOf(eff: readonly Effective[], key: string): string | null {

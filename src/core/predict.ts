@@ -1,8 +1,7 @@
 // Decides whose turn it is on one task from the thread, the role assignment,
 // and the explicit signals Callboard holds. Pure: no I/O.
 import type { Round } from './thread.ts';
-
-export const REVIEWER_ROUND_CAP = 5;
+import { DEFAULT_MAX_ROUNDS } from './prefs.ts';
 
 export interface Assigned {
   participantId: string;
@@ -61,6 +60,11 @@ export interface PredictInput {
   submissions?: SubmissionRef[];
   /** Open human questions on this task. */
   openQuestions: { id: number; text: string }[];
+  /**
+   * Reviewer rounds without convergence before the task is held: the task's
+   * own cap, else review.max-rounds, as the caller resolved them. Defaults
+   * to that preference's default.
+   */
   cap?: number;
   /**
    * Whether any session has started for this task: a launch was ever
@@ -171,7 +175,7 @@ function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: R
 }
 
 /** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
-function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]): number {
+export function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]): number {
   let n = 0;
   for (const r of rounds) {
     if (r.role !== 'reviewer') continue;
@@ -248,7 +252,7 @@ export function predict(input: PredictInput): Prediction {
     if (!author && !reviewer) return { next: 'queued', reason: 'no roles are planned and nothing has happened yet' };
     if (input.started === false) return { next: 'planned', reason: 'its roles are planned and no session has started' };
   }
-  const cap = input.cap ?? REVIEWER_ROUND_CAP;
+  const cap = input.cap ?? DEFAULT_MAX_ROUNDS;
   const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
   // The cap holds every reviewer turn until the developer raises it, whatever
   // the author does after the capped round.

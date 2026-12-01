@@ -332,7 +332,7 @@ export function agentEvents(profile: string): AgentEvent[] {
     return out;
   }
   for (const f of files) {
-    const [, role = '', session = ''] = /^(author|reviewer|worker|unknown)-(.*)\.log$/.exec(f) ?? [];
+    const [, role = '', session = ''] = /^(author|reviewer|worker|advisor|unknown)-(.*)\.log$/.exec(f) ?? [];
     let text = '';
     try {
       text = readFileSync(join(dir, f), 'utf8');
@@ -567,8 +567,24 @@ export interface FakeGh {
   pr: (n: number, state: PrState) => void;
   /** Make every gh call fail with this message, or work again with null. */
   fail: (msg: string | null) => void;
+  /** The open pull requests gh pr list searches from now on. */
+  list: (prs: ListedPr[]) => void;
+  /** Make the gh pr list calls whose arguments contain match fail with message, or work again with null. */
+  failList: (match: string | null, message?: string) => void;
   visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL') => void;
   calls: () => string[];
+}
+
+/** An open pull request as gh pr list finds it; the developer is dev. */
+export interface ListedPr {
+  number: number;
+  author: string;
+  branch?: string;
+  /** Logins a review is requested from. */
+  requested?: string[];
+  /** Logins that have reviewed it. */
+  reviewedBy?: string[];
+  draft?: boolean;
 }
 
 export interface PrState {
@@ -622,6 +638,17 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     fail(msg) {
       if (msg === null) rmSync(join(dir, 'fail'), { force: true });
       else writeFileSync(join(dir, 'fail'), `${msg}\n`);
+    },
+    list(prs) {
+      writeFileSync(join(dir, 'pr-list.json'), JSON.stringify(prs.map((p) => ({
+        number: p.number, title: `PR ${p.number} by ${p.author}`, headRefName: p.branch ?? `pr-${p.number}`, isDraft: p.draft ?? false,
+        url: `https://github.com/acme/demo/pull/${p.number}`, statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+        _author: p.author, _requested: p.requested ?? [], _reviewedBy: p.reviewedBy ?? [],
+      }))));
+    },
+    failList(match, message = 'gh failed') {
+      if (match === null) rmSync(join(dir, 'fail-list'), { force: true });
+      else writeFileSync(join(dir, 'fail-list'), `${match}\n${message}\n`);
     },
     visibility(v) {
       writeFileSync(join(dir, 'visibility'), v);

@@ -116,7 +116,7 @@ does not stop it from pasting into a conversation you are having with the
 agent: you ask something, the agent answers and goes idle, and every other
 check passes. Check 3 covers that. Every prompt Callboard sends carries a
 nonce, `[callboard launch L<n>]` or `[callboard handoff H<n>]`, and a
-prompt you relay from `callboard shadow prompt` carries
+prompt you relay from `callboard relay show` carries
 `[callboard shadow relay]`. When a session Callboard launched reports a
 prompt with none of them, someone typed into it. For Claude the prompt is
 `UserPromptSubmit`'s `prompt`. For Codex it is each of
@@ -419,21 +419,42 @@ showed "the author is working" with no session running.
   needs: a submission with no reviewer, an author round with no reviewer,
   or a started reviewer with no author. A round or submission on the
   thread counts as started, whatever the participants say.
-- **No turn to judge.** Queued and planned predictions are not recorded,
-  so the shadow review never asks about them.
+- **No turn to predict.** Queued and planned tasks get no recorded
+  prediction.
 - **Waiting for another task.** `callboard task add … --after <task>`
   (repeatable) and `callboard task after <task> <other>` make a task wait;
   `callboard task after <task> --clear [<other>]` stops it waiting for one
   task or all. A loop (each waiting for the other) is refused. Status
   shows "queued after callboard.16" or "planned after callboard.16, not
   started", with each done task's state in parentheses.
-- **`[ready]`.** When every task a queued or planned task waits for is
-  done, attention raises `[ready]`: the task can start now, with
-  `callboard start <task>`, or `callboard plan` first when it has no plan.
-  This is the one point where the developer is needed, so notify-command
-  pushes it. A task that waits for nothing raises none; it starts when the
-  developer chooses. Callboard never starts a task by itself; an
-  auto-start preference can come later.
+- **`[ready]`.** A queued or planned task that is not held and has
+  nothing left to wait for is `[ready]`: it waits for no task, or every
+  task it waits for is done. Attention raises `[ready]`: the task can
+  start now, with `callboard start <task>`, or `callboard plan` first
+  when it has no plan, by the developer or by a delegate with the
+  `ready` kind. Status and the console's stage say `ready`, as in
+  "queued, ready". Callboard never starts a task by itself; automatic
+  dispatch under a session cap is a separate idea. notify-command
+  pushes a `[ready]` that came from a wait ending, and not one for a
+  task that waits for nothing, since the developer's own `task add` or
+  `task unhold` raised it; that one is pushed only if a delegate holding
+  it goes stale and it comes back to the developer.
+
+  Until 2026-11-30 a task that waited for nothing raised no `[ready]`:
+  starting new work was the developer's decision, and only `--after` let
+  a delegate start a task. Since the ideas table (callboard.44), that
+  decision is made when an idea becomes a task, so a task is
+  shovel-ready work, and one with no waits waits for nothing
+  (callboard.51, decided by Yao on 2026-11-30).
+- **Held.** `callboard task add … --hold` adds a task held back, and
+  `callboard task hold <task>` and `task unhold <task>` set and clear
+  the hold before any session of it starts (`tasks.held_at`). A held
+  task is not `[ready]`; status and the console show it as held
+  ("queued, held"), with `callboard task unhold <task>` on its `Start`
+  line. A delegate's `plan` and `start` of a held task are refused,
+  naming the hold. Holding is the developer's alone: `task` is no
+  delegation's action. The developer may still start a held task, and
+  that start ends the hold.
 - **Done.** A task waited for is done when it is closed (any outcome), or
   when its work is merged into its base as the repository's refs show it:
   the branch tip (or, with the branch gone, the commit of its newest
@@ -480,7 +501,7 @@ changed only with SQL, and so could a title.
   may see (a session sees its own client's), or suggests `initiative
   add` when there are none. A missing task is named the same way
   (`no task nope.9`) by `start`, `cap`, `assign`, `verdict`, `pr seen`,
-  `private-name dismiss`, and `shadow prompt|relayed`, which had folded
+  `private-name dismiss`, and `relay show|done`, which had folded
   it into their usage line. `initiative list [--client C]` prints each
   active initiative's id, name, client, delivery, and open tasks; it is
   a read, scoped like `status`.
@@ -527,10 +548,17 @@ repository opens a dialog:
 
 The form refuses a missing initiative, client, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs
-`task add` (the brief on stdin) and `plan`, and shows the plan as `plan`
-prints it. Then *Start now* runs `start`, so a launch waits as `[waiting:
-memory]` while memory is short; *Queue* leaves the task planned, with its
-`--after`; *Discard* runs `task discard`. Esc at that step is Queue.
+`task add --hold` (the brief on stdin) and `plan`, and shows the plan as
+`plan` prints it. The task is added held so that no delegate with `ready`
+plans or starts it while the developer reads the plan. Then *Start now*
+runs `start`, so a launch waits as `[waiting: memory]` while memory is
+short, and the start ends the hold; *Queue* runs `task unhold`, leaving
+the task planned, with its `--after`, and `[ready]` once it has nothing
+left to wait for; *Hold* runs nothing more, so it stays held until the
+developer releases it (`:unhold`); *Discard* runs `task discard`. Esc at
+that step is Queue: the dialog closes at once, and a task the release
+fails for stays held, which the message line says. `:hold` and `:unhold` hold back or release any task
+that has not started.
 
 **Quiet repositories and search.** A repository with no open task and
 no running session folds into one `N quiet repositories` pane at the
@@ -654,6 +682,30 @@ no bridge, and no thread.
   too; a no-go needs no `--abandon`. `reopen` supersedes the report, so
   the worker works again until its next `done`. Reports recorded before
   outcomes existed are `done`.
+- **Reading it (requested by Yao on 2026-12-01).** In the console, `a`
+  on the `[finished]` or `[no-go]` item, a click on the report's row in
+  the task's timeline, or `a` on the timeline (its latest report) opens
+  a dialog: the task, the worker, the outcome, when it came, and whether
+  it is acknowledged; the report rendered as Markdown; and Acknowledge
+  (`callboard ack`), Close the task (`callboard close`), and Cancel. A
+  superseded report offers neither button, since both act on the task's
+  latest report; an acknowledged one offers Close only. The buttons run
+  `ack <task> --report R<n>` and `close <task> --report R<n>`, which
+  refuse unless R<n> is still the task's latest report and the task has
+  not reopened since, so a report that came while the dialog was open is
+  never acknowledged unread; a board refresh also disables the buttons
+  and says why. The board
+  carries at most 64 KiB of a report and says when it cut one. In a
+  terminal, `report show` renders the report with `terminalLines`
+  (`src/core/markdown.ts`): headings bold, bullets and numbers, block
+  quotes behind a bar, code and rules dim, links as their text and then
+  the URL, and paragraphs wrapped to the terminal's width, each source
+  line break kept as the console keeps it, and code spans with their
+  spaces as written. Output taller than the
+  terminal goes through `$PAGER`, else `less -R` (`LESS=R` when `LESS`
+  is unset). Piped, or with `--raw`, it prints the Markdown as written
+  between two rules, as before, so scripts and agents keep the source.
+  `NO_COLOR` turns the styles off.
 - **Guardrails.** The briefing tells the worker never to open a pull
   request or push to a branch someone else is using; to `ask` before
   anything that leaves the machine (a push, a publish, a message; a push
@@ -695,8 +747,10 @@ briefing carries the values in effect for its task.
   may not contain control characters or tabs, because briefings are typed
   into a terminal. The `resources.*` keys are the memory thresholds
   described under [Memory and cleanup](#memory-and-cleanup-decided-with-yao);
-  no briefing carries them `repos.roots` (global or per client) names the directories the
-  console's repository search looks under; no briefing carries it either.
+  no briefing carries them. `repos.roots` (global or per client) names
+  the directories the console's repository search looks under, and
+  `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
+  (default 10); no briefing carries either.
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
@@ -716,7 +770,7 @@ briefing carries the values in effect for its task.
   preferences existed counts as having received none. `pref show --for
   <task>` says which of the task's sessions already have the current
   values. `handoff show` prints the prompt with the appended section, as
-  sent. `shadow prompt` appends it the same way for a manual relay.
+  sent. `relay show` appends it the same way for a manual relay.
 - **Push policy is advice.** Callboard enforces `push.policy` only through
   the briefing. It does not block `git push` in a session, as for solo
   workers.
@@ -753,7 +807,7 @@ checks them:
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
-- **Reads** are `status`, `agents`, `attention`, `shadow list|report`,
+- **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
@@ -862,6 +916,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
 | each worktree's `.git` file, its git directory's `commondir` and `config.worktree` | read-only | the pointers git follows from a worktree |
 | `pr-bodies/` beside the worktrees | read-write | where an author writes its PR body |
+| for C's advisor: its directory (`$CALLBOARD_HOME/advisors/<C>`) or the checkout a briefing made, bound like a worktree, and the briefing's case (`$CALLBOARD_HOME/cases/<task>`) | read-write | the advisor launches like any session of C, so it runs in C's lane; its signals go through C's spool |
 | repositories C's docs tasks track | read-only | the tracked worktrees inside them |
 | C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
 | tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
@@ -1187,7 +1242,7 @@ Each kind names the items it covers and the actions it allows:
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
-| `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
+| `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
 
@@ -1354,11 +1409,21 @@ delegated action.
   verdict ignores yours, so `verdict` says which verdict the reviewer
   wrote, and when, and records nothing. Times are local, with the date
   when it is not today.
-- **Round cap.** After five reviewer rounds without convergence,
-  Callboard stops and asks. The hold stays in force if the author replies
-  or submits again; only `callboard cap <task> <n>` raises the limit for
-  that task. The count starts over after an accepted convergence, and
-  catch-up rounds count toward it.
+- **Round cap.** After `review.max-rounds` reviewer rounds without
+  convergence (10 by default), Callboard stops and asks. The preference
+  is set on any layer, like the others; `callboard cap <task> <n>` sets
+  one task's own cap, which overrides it on every layer.
+  `callboard cap <task>` with no number, and `status`, say which cap
+  applies and where it came from. The hold's attention item names the
+  cap in effect, `callboard cap` for this task, and the `pref set`
+  command for the layer the value came from. The hold stays in force if
+  the author replies or submits again, until the cap that applies is
+  raised. The count starts over after an accepted convergence, and
+  catch-up rounds count toward it. The default was five until 2026-12-01:
+  a docs task's editor, refining wording one finding at a time, reached
+  it while its findings were down to one sentence. Prediction stays
+  pure: `taskSnapshot` resolves the cap (`roundCapFor` in `src/prefs.ts`)
+  and passes it to `predict` as `cap`.
 - **Submissions after an author round.** A submission of a new commit
   replaces the pending review handoff with one for that commit. A
   submission of the same commit completes the held handoff in place.
@@ -1372,92 +1437,30 @@ delegated action.
 
 With delivery off, relaying each prompt is your job, so `callboard
 attention` lists every agent turn whose prompt is due as a `[relay]` item
-with the command to run. It clears when you run `callboard shadow relayed
-<task> <trigger>` after pasting, or by itself once the recipient reads
-the round that gave it the turn. The trigger (for example `round:6` or
-`submission:3`) is printed by `shadow prompt` and names the turn whose
-prompt you pasted. Callboard refuses it if the thread has moved to a newer
-turn, so an acknowledgement never covers a turn you have not seen. A first review has no such round, so it clears only
-on `shadow relayed`. With delivery on, Callboard's own handoffs replace
-these items.
+with the commands to run; in the console, `a` on the item shows them.
+`callboard relay show <task>` prints the prompt Callboard would send and
+the turn's trigger (for example `round:6` or `submission:3`). The item
+clears when you run `callboard relay done <task> <trigger>` after pasting,
+or by itself once the recipient reads the round that gave it the turn.
+Callboard refuses the trigger if the thread has moved to a newer turn, so
+an acknowledgement never covers a turn you have not seen. A first review
+has no such round, so it clears only on `relay done`. With delivery on,
+Callboard's own handoffs replace these items. `shadow prompt` and `shadow
+relayed`, the commands' names until 2026-11-30, still work and print the
+new name.
 
-## Judging predictions (requested by Yao on 2026-11-29)
+## Shadow review, removed on 2026-11-30
 
-You judge a prediction by what happened next in its exchange, so you
-review one exchange at a time, in order. `callboard shadow review` groups
-its cards by task, oldest task first, under a heading that names the task
-and whether its workstream has delivery on; `--task T` (or the task as an
-argument) reviews one. The console's shadow view (`:6`, below) does the
-same with keys.
-
-Each card shows the evidence and a suggested mark, both from one pure
-function, `judge` in `src/core/shadow.ts`:
-
-- **What happened next.** The first event in the exchange after the
-  prediction and no later than the prediction that replaced it: a round
-  (placed by its number, after the prediction's rounds), a submission, a
-  question, your answer to one, a worker's report, or your own action on
-  the task (a verdict, a cap, a docs decision, typing into a session, a
-  release, an ack, a close). Callboard's handoff, or your relay in shadow
-  mode, is shown beside it as what carried the turn; it is not the next
-  event, since it only passes the turn on.
-- **The suggestion.** Right when the predicted party acted next: the
-  predicted agent in its role, or you after a pause, or nothing (or only
-  you) after convergence. Wrong, `missed-pause`, when an agent was
-  predicted and the next event was an answer, verdict, cap, or docs
-  decision of yours. Wrong, `wrong-role`, when the other role acted, or an
-  agent acted while the prediction said the exchange waited on you.
-  Otherwise there is no suggestion, and the card says why: the role's
-  agent had another name, the next event was your typing or a close,
-  nothing happened before the next prediction, or a round followed
-  convergence.
-
-The suggestion is never saved by itself: `y`, `n`, or taking the
-suggestion is the judgment. A task's current prediction gets no card
-until its step happens. `callboard shadow unmark P<id>` takes a mark
-back, and `shadow mark ... --reason other` needs `--note`.
-`--marked` revisits predictions you have already marked.
-
-### Only predictions made while delivery was off (requested by Yao on 2026-11-30)
-
-You judge predictions so that you can trust an initiative's predictions
-before you turn its delivery on. Once delivery is on, Callboard acts on
-each prediction and you see the result: a wrong one shows up as a hold,
-a `[handoff-unconfirmed]` item, or a stalled turn. So the shadow review,
-`shadow list`, and the console's shadow view ask only about predictions
-made while delivery was off.
-
-- **Recorded with the prediction.** Each row in `predictions` stores
-  the initiative's delivery when it was made (`delivery`, 0 or 1),
-  taken from the same pass that decides whether to deliver. The view
-  scopes by that, not by the initiative's delivery now, so predictions
-  made in shadow mode stay to judge after delivery turns on, and
-  predictions made with delivery on stay hidden if it is turned off
-  again. A database from before this change fills the column in when
-  it opens, from the latest `delivery turned on|off for <initiative>`
-  event at or before each prediction. Every `delivery` command has
-  logged one since the first version, and an initiative starts with
-  delivery off, so a prediction with no earlier event was made with
-  delivery off.
-- **What is hidden is counted.** Each view counts the predictions it
-  leaves out that are still to judge (unmarked, with their step
-  happened), and says how to include them: "Not shown: 2 unjudged
-  predictions made while delivery was on. To judge them too: callboard
-  shadow review --all". The empty review and the console's empty view
-  say they cover only predictions made while delivery was off.
-- **Opting in.** `shadow list --all` and `shadow review --all` include
-  every prediction; `list --all` tags those made with delivery on. In
-  the console, `A` (or `:shadow all`) toggles the same, in the list of
-  tasks and in a task's predictions; `GET /api/shadow?task=T&all=1`
-  returns them all. The board carries both lists (`shadow`,
-  `shadowAll`) and `counts.shadowHidden`, so the toggle in the list of
-  tasks needs no extra request. `--marked` took over the old meaning of
-  `review --all`.
-- **Reports are unchanged.** `shadow report` counts every prediction
-  and lists every wrong one, whatever the delivery when it was made.
-- **Headings.** A task's heading in the review names the delivery now
-  and, when it differs, the delivery the cards were made under: "(made
-  while delivery was off; it is on now)".
+Until 2026-11-30 you could judge each recorded prediction right or wrong
+(`callboard shadow list|mark|unmark|review|report` and the console's
+shadow view), which is how M1 earned trust in the predictions before
+delivery was turned on. With delivery on for the developer's initiatives,
+the review had served its purpose and was removed (journal:
+`2026-11-30-drop-shadow-review`). Callboard still records every
+prediction, with the delivery it was made under, because the engine
+delivers from them; the marks already stored stay in the database, and
+nothing reads them. `shadow` followed by a removed subcommand says it was
+removed and names `relay show`.
 
 ## Idle turns
 
@@ -1504,8 +1507,8 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
   worker signalled `done` with a report you have not acknowledged:
   `[finished]` for the outcome `done`, `[no-go]` when the worker could
   not do the chore. It names the worker, how many questions it asked
-  you, and the report's first line; `callboard report show <task>`
-  prints the rest. Both sort with `[converged]`. "Finished" elsewhere in
+  you, and the report's first line. `a` in the console opens the report
+  dialog; `callboard report show <task>` prints it in a terminal. Both sort with `[converged]`. "Finished" elsewhere in
   this section covers both outcomes: the worker has stopped.
 - **`callboard ack <task>`** acknowledges the converged round or the
   finished report, not the task. A new `callboard submit` that reopens
@@ -1832,9 +1835,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Seven views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 shadow`, `7 agents`),
-opened with `:1` to `:7` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 agents`),
+opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1845,7 +1848,8 @@ move focus between panes:
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
   `Enter` again to a task's sessions (author and reviewer, or the worker)
   and its thread, side by side. A queued or planned task is listed
-  dimmed, with its stage ("queued after callboard.16"), and its task
+  dimmed, with its stage ("queued after callboard.16", "queued, ready",
+  or "queued, held"), and its task
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item of the developer's, idle turns
@@ -1862,28 +1866,17 @@ move focus between panes:
   is still there (close's own `worktreeVerdict`, judged now); the running
   sessions; the bridge version; a warning when the developer's primary
   checkout has uncommitted or untracked paths, which agents must not
-  touch; and the repository's open pull requests with one CI state each,
-  read with `gh pr list` when `gh` is installed and the remote is on
-  GitHub, and otherwise a line that says why there are none. The console
-  never writes to GitHub. `Enter` zooms to the repository's tasks, then to
+  touch; and the repository's open pull requests in two sections, with
+  one CI state each: *yours* (`gh pr list --author @me`) and *to review*
+  (the searches `review-requested:@me` and `reviewed-by:@me`, each with
+  `-author:@me`, merged so each pull request shows once). No others are
+  fetched: on a busy repository they would bury the developer's own.
+  Each section shows at most 50, says when GitHub has more and links the
+  search that lists them, and keeps its own cache, loading state, and
+  error. Without `gh` or a GitHub remote, one line says why there are
+  none. The console never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams. Quiet repositories fold; `n` starts a new
   task and `/` searches ("Adding tasks" above).
-- *Shadow*: one pane per task with predictions to judge, with its counts
-  (to judge, right, wrong) and its delivery mode; tasks whose workstream
-  has delivery off come first, since those are the ones to judge before
-  turning delivery on. Only predictions made while delivery was off are
-  listed; each pane and the empty view count the others, and `A`
-  includes them ("Only predictions made while delivery was off" above).
-  `Enter` lists the task's predictions in order, each
-  with what it predicted, what happened next and when, the handoff or
-  relay that carried the turn, and the suggestion ("Judging predictions"
-  above). The list comes from `GET /api/shadow?task=T`, scoped like every
-  other request. There, `y` marks right; `n` asks for the reason by number
-  and then a note (optional, except for `other`); `Enter` takes the
-  suggestion; `s` skips; `u` undoes the task's latest mark; `j`/`k` move.
-  After each mark, focus moves to the next prediction to judge. A mark
-  runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
-  console's action list, so agents cannot send one.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1896,12 +1889,17 @@ attention item and the report's row in its thread. `a` on either offers
 **Keys and commands.** Normal mode: `h`/`l`, left and right arrows, or
 `1`–`9` move focus to the previous, next, or numbered pane; `j`/`k` and
 the up and down arrows move to the pane below or above; `Enter` zooms in,
-`-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
+`-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:7`, `:streams` (`:ws`), `:attention`
-(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:shadow`, `:agents`
-(`:ag`; `:agents all`), `:sort` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
+Esc closes one layer per press, the top one first: a text box, then a
+dialog, then the search, the command line, or help, then a zoom level; at
+the top level it does nothing. In attention, which has one level, Esc
+leaves `o` or a conversation as `-` does, but where there is neither it
+stays quiet instead of saying so.
+Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
+(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
+(`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -1913,8 +1911,7 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`, the shadow
-view's marks (`shadow mark` and `shadow unmark`, sent by its keys),
+`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
 `:start <task>` and `:start <task> --role <role> --force` (to start a
 launch that waits for memory), `:title` and `:brief` (`task title`,
 `task brief`), and the new-task form's `initiative add`, `task add`,
@@ -1925,7 +1922,9 @@ matching command on the command line, for example `:answer Q3 ` for a
 decision or `:release <participant>` for a typed hold; Enter runs it.
 `:delivery` and `:close` ask for `y` first. Agents' signals (`submit`,
 `ask`, `done`, `derive`) are not actions. A question is the exception to
-`a`: it opens the answer dialog (below).
+`a`: it opens the answer dialog (below). A `[finished]` or `[no-go]` item
+is the other: it opens the report dialog (see *Reading it* under solo
+tasks).
 
 **Pane geometry (requested by Yao on 2026-11-29).** Columns side by side
 fail at both ends: a dozen attention items make slivers that wrap a
@@ -2019,8 +2018,11 @@ empty file, and one over 64 KiB.
   question's first line, the task, the stored copy's path as a small
   detail, and the body rendered as Markdown: headings, lists, task
   lists, code, tables, quotes, and links that open in a new tab. The
-  renderer is a small part of `src/console.html` with no dependency. It
-  builds every element itself and puts document text in text nodes; it
+  parser is `parseMarkdown` in `src/core/markdown.ts`, with no
+  dependency; the console puts its source into the page, as it does
+  `layoutPanes`, and `MD.render` in `src/console.html` draws its tree.
+  The terminal's `report show` reads Markdown with the same parser. The
+  renderer builds every element itself and puts document text in text nodes; it
   never parses the document as HTML. A link is one only when its target
   is http(s) or mailto; any other target is shown beside its label as
   text. Every search in it is bounded, so no input makes it rescan the
@@ -2157,7 +2159,7 @@ the same as one for a task that does not exist.
 
 ## Agents (callboard.22, requested by Yao on 2026-11-29)
 
-The console's agents view (`:7`, `:agents`) and `callboard agents
+The console's agents view (`:6`, `:agents`) and `callboard agents
 [--client C] [--all] [--task T] [--state S] [--profile P] [--sort
 task|state|profile|context|age]` show what each session Callboard launched
 is using, and each profile's quota. The data comes from `src/agents.ts`;
@@ -2191,8 +2193,9 @@ only counts, never prompt or response text:
   transcript a hook named (`transcript_path`), checked to be under the
   session's profile. The tokens in context are the latest assistant
   message's input, cache read, and cache creation tokens. A message written
-  once per content block counts once; a subagent's messages count toward
-  tokens used, not toward context.
+  once per content block counts once, as does one in both a session's and
+  its subagent's transcript; a subagent's messages count toward tokens
+  used, not toward context.
 - Codex: the rollout under `CODEX_HOME/sessions` for the session's thread.
   Its latest `token_count` gives the tokens in context
   (`last_token_usage`), the window (`model_context_window`), and the
@@ -2200,8 +2203,9 @@ only counts, never prompt or response text:
 
 The watcher reads them: each pass reads what was appended to each file
 since the offset it last reached, at most every 30 s per file, and keeps
-the counts in `session_usage` (tokens by five-minute bucket, kept for eight
-days, so a window's share can be added up). A long transcript is therefore
+the latest reading in `session_usage` and each response's tokens in
+`usage_calls` (see Usage and estimated cost), from which the tokens used
+and a window's share are added up. A long transcript is therefore
 read once, as it grows, and the console and the CLI read only the table.
 State comes from the hooks, as everywhere else, so it is live in the
 console; the counts are at most 30 s behind while the watcher runs.
@@ -2240,6 +2244,103 @@ sessions and iop's profiles only, and an agent running `callboard agents`
 sees its own client (the command is in the read lane). Reading is limited
 to the files of sessions Callboard launched under each profile, plus the
 end of a Codex profile's newest rollout for its rate-limit records.
+
+**Usage and estimated cost** (callboard.47, decided by Yao on 2026-11-30
+as idea I6; a pivot since callboard.52). `callboard usage` and the agents
+view's usage pane show what the sessions used, roughly cost, or how
+consistently they invoked each skill, as a pivot: rows nested by any
+number of dimensions with subtotals (`--rows`, or `--by`), one dimension
+across with a total column (`--cols`), filters on any dimension
+(`--where D=V[,V…]`, one dimension per flag), a measure (`--measure
+cost|tokens|calls|coverage`, cost by default), `--top N` per level with
+the rest folded into "other", and `--since`, `--until`, `--client`
+(lanes as every read), `--json`. The dimensions are task, initiative,
+client, role, agent, profile, harness, model, template, phase, subagent,
+turn, prompt, round, skill, day, week, and class (the token class: input,
+cache-read, cache-write-5m, cache-write-1h, output, reasoning). Rows sort
+by the measure, largest first; days, weeks, phases, rounds, and classes
+keep their own order. `callboard usage export --csv|--json` gives the
+rows under it, one per call and token class with every attribute and its
+estimated cost, or one per turn (`--turns`) with its skills; no text. On
+the console, `:usage rows=… cols=… measure=… D=V top=… since=…` chooses
+(Tab completes settings, dimensions, and the slice's values), Enter zooms
+into the pane, where j/k/h/l move a cursor over the cells, Enter drills
+into one (its row's and column's values become one filter step), and Esc
+or `-` backs out the last step; it reads `GET /api/usage`. The rules
+(classes, prices, phases, turns, the pivot) are in `src/core/usage.ts`,
+the queries in `src/usage.ts`.
+
+- *Calls.* While it reads a transcript or rollout, the watcher also keeps
+  each model response in `usage_calls`: its tokens by class, its model,
+  and when. Claude's classes are input, cache read, cache write (5-minute
+  and 1-hour, as `usage.cache_creation` splits them; with no split, 1-hour
+  for a session's own response and 5-minute for a subagent's) and output.
+  Codex's come from the cumulative `token_count` and the turn's model:
+  input, cached input, cache write, output, and reasoning (cached input
+  and cache writes are part of Codex's `input_tokens`, reasoning part of
+  its `output_tokens`, so each is taken out of the class holding it). A
+  response is keyed by its message ID (else its request ID), so one
+  written to several lines or files counts once, each count at the largest
+  value any line gave, and belongs to the file with its earliest line (a
+  session's own response wins a tie). A Codex call is keyed by its place
+  among the rollout's counts with new tokens, so a resumed thread whose
+  count starts again makes new calls, and a reread makes the same ones.
+  The agents view's tokens used and the quota panes' shares are added up
+  from the same calls, so every view counts a response once. A reading kept before calls were
+  kept is read again from the start, and launches older than a week are
+  read once, five a pass.
+- *Subagents.* Beside each Claude transcript `<dir>/<id>.jsonl`, the
+  watcher reads `<dir>/<id>/subagents/agent-*.jsonl` (Claude Code 2.1.332's
+  layout, checked on this machine), attributes its calls to the launch,
+  and keeps the type and description from `agent-*.meta.json`
+  (`usage_subagents`). Codex's own subagent rollouts (its auto-review)
+  write no token counts, so they cannot be counted.
+- *Cost.* A price per model and token class, in dollars per million
+  tokens: the published list prices for the models in use, dated, built in
+  (`DEFAULT_PRICES`), and the developer's own on top (`callboard config set
+  price <model> input=… cache-read=… …`, `config unset price`, listed by
+  `config show`). A model's entry also covers its IDs with a date or
+  version after it. A class or model with no price shows its tokens and
+  "no price", and is left out of the cost. Every cost is labeled an
+  estimate.
+- *Phases.* From the task's submissions and reviewer rounds:
+  implementation until the first submission; each submission starts the
+  next review round (the reviewer reviewing, the author answering its
+  findings) until the review converges (the first converged reviewer round
+  after the last with findings); after that, the follow-up (journal, PR
+  body, PR), which a later catch-up submission does not end.
+
+- *Turns.* A turn is one participant's work from the prompt that
+  started it (its launch, or a handoff: first-review, findings,
+  re-review, catch-up, answer, journal, pr-body, …) until the next one.
+  A handoff's turn starts when its delivery started (`sending_at`): a
+  delivery recovered after Callboard stopped is stamped sent only when it
+  is recovered, after the session may have worked on it.
+  It is labeled with its task, role, the phase when it started, the
+  prompt, and its round: the round it wrote, else the one its prompt
+  names. The first round, submission, or report in it says what ended it.
+  A turn runs to the next prompt rather than to its signal so that every
+  call and skill use falls in exactly one turn. Calls and skill uses fall
+  in the turn whose span holds their time; a turn with no call and no
+  skill did no work (a launch whose first prompt came right after it) and
+  is left out of coverage.
+- *Skills.* `skill_uses` holds each skill a session was observed to
+  invoke: Claude's through the PostToolUse hook (the Skill tool, or a
+  skills-mcp tool), Codex's from the MCP calls in its rollout
+  (`item_completed` with an `McpToolCall` of a skills server), read by
+  the watcher with the token counts. A skills server's tools named as a
+  skill is (kebab-case) count; its catalog and vault tools do not. The
+  record's source is the hook event or the call's ID, so nothing counts
+  twice. The skill dimension of a call is each skill invoked in its turn,
+  so a turn's calls count under each of its skills and the skills add up
+  to more than the total, as the output says. Coverage counts turns: of
+  the turns in a group, the share that invoked the skill (skill in the
+  rows or columns, or one `skill=` filter, which then does not drop the
+  turns that skipped it); a total over several skills counts a turn that
+  invoked any of them. `--list-missing <skill>` lists the turns in the
+  slice that did not invoke it, with task, role, phase, round, prompt,
+  when, and what ended it. Coverage has no model, subagent, or class,
+  which belong to calls.
 
 **Idle, but waiting on background work.** A session idle while a command
 it started still runs is shown as `idle · waiting on background work:
@@ -2318,7 +2419,7 @@ before any lookup, and a participant this home does not know (a session
 pointed at another Callboard home) sees no client's detail. A
 sweep finding is shown in a scoped view only when Callboard knows it is
 that client's (the temp files of one of its ended sessions). Scoping
-`status`, `attention`'s other items, `shadow`, and the other read
+`status`, `attention`'s other items, and the other read
 commands for agent sessions is a separate task.
 
 **The gate.** Every launch goes through `launchParticipant`: `start`,
@@ -2750,8 +2851,10 @@ SQLite holds:
   the session submitted it
 - each change to a round the developer acknowledged (`round_change_acks`)
 - for each launch's transcript or rollout, the offset the watcher read to
-  and the counts it found (`session_usage`): model, effort, tokens in
-  context, tokens used by five-minute bucket, and Codex's rate limits; and,
+  and the latest reading (`session_usage`): model, effort, tokens in
+  context, and Codex's rate limits; each
+  response's tokens by class, model, and time (`usage_calls`), and each
+  subagent transcript's type and description (`usage_subagents`); and,
   as files under `<home>/status/`, the figures each Claude session's status
   line received (rate limits, context window, effort). No text from either
 
@@ -2767,7 +2870,7 @@ store no prompt text and no environment values.
   view, as the letter scoped them out. A task's own PR is watched (see
   After convergence), but review threads are not yet rounds.
 - Enrolling sessions started elsewhere. `callboard assign` records an
-  external session for shadow predictions, but it never makes that
+  external session for predictions in shadow mode, but it never makes that
   session deliverable.
 - A terminal board. `status`, `attention`, and the web console are the
   views; a tmux-pane fallback for the console is a later task, rendering
@@ -2817,4 +2920,34 @@ and its stages. Its keys queue a task (the new-task form, prefilled), edit,
 label, split, mark done, drop with a reason, accept a proposal, and
 reopen; each runs `callboard idea` or `task add --idea`. Ideas are not in
 attention: they are a list to choose from, not something waiting on the
-developer. The tab counts the proposed ones.
+developer. The tab counts the proposed ones and the open ones that need
+the developer.
+
+An open idea whose blocker is a decision of the developer's takes an
+answer (callboard.50): `callboard idea answer I<n> "<text>"` (or
+`--answer-file F`) keeps the answer in `idea_answers` with its time and
+the blocker's text it answered, so the history reads as question and
+answer, and clears the blocker. With `--queue [task add options]` it adds
+the task first, as `idea queue` does, so a refused task add leaves the
+idea as it was. A proposed idea is accepted first; a done or dropped one
+is reopened first; an idea blocked on a task, another idea, or something
+outside takes no answer. In the ideas view, `a` on such an idea opens a
+dialog built like the PR-body approval dialog: the question as its
+heading, the idea's title, source, first discussed day, labels, tasks so
+far, earlier answers, and brief (rendered, or the document's path), and
+one box, with Answer, Answer and queue (then the new-task form from the
+idea, as `q`), Drop (the box's text is the reason), and Cancel. The draft
+is kept per idea, as the PR-body dialog keeps its drafts. The idea's pane
+and `idea show` list its answers.
+
+The command line does the same for a named idea or the picked one:
+`:queue`, `:accept`, `:done`, `:drop` (`:drop I3 WHY` without the
+dialog), `:reopen`, `:label` (`:label I3 WORD...` adds labels), `:split`,
+and `:e I3` to edit. Tab completes the ideas each command can act on,
+then a repository after `:queue I3` (those of its initiative) and the
+labels in use after `:label I3`. A command that stops because it needs
+one more argument, such as `:queue I3` when its initiative has several
+repositories (or `q` on that idea), opens the command line again with
+what was typed and a space, and the hint under it says what to name, so
+Tab completes there instead of switching views. The "Tab completes" hint
+shows only while the command line is open.

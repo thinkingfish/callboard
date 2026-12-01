@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_finished_at TEXT,
   template      TEXT,               -- the template the task was last planned from
   idea          INTEGER REFERENCES ideas(id), -- the idea it was queued from; an idea has any number of tasks
+  held_at       TEXT,               -- held back by the developer (task add --hold, task hold): not [ready] until released
   UNIQUE (repo, branch)
 );
 
@@ -98,6 +99,17 @@ CREATE TABLE IF NOT EXISTS idea_labels (
   PRIMARY KEY (idea_id, label)
 );
 
+-- The developer's answers to an idea that needed them (callboard idea
+-- answer), each with the blocker's text it answered, so the history reads
+-- as question and answer. Answering clears the blocker.
+CREATE TABLE IF NOT EXISTS idea_answers (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  idea_id  INTEGER NOT NULL REFERENCES ideas(id),
+  at       TEXT NOT NULL,
+  question TEXT,                   -- the blocker's text when it was answered
+  answer   TEXT NOT NULL
+);
+
 -- Where an initiative may start derived tasks without asking: a remote owner
 -- ("github.com/iopsystems") or one repo ("github.com/iopsystems/skills-mcp").
 CREATE TABLE IF NOT EXISTS scope (
@@ -128,8 +140,9 @@ CREATE TABLE IF NOT EXISTS derivations (
 );
 
 -- A task that waits its turn behind other tasks (task add --after, task
--- after). When every task it waits for has closed or merged, attention
--- raises [ready]. Callboard never starts it by itself.
+-- after). A task that has not started is [ready] once every task it waits
+-- for has closed or merged, or at once when it waits for none, unless the
+-- developer holds it. Callboard never starts it by itself.
 CREATE TABLE IF NOT EXISTS task_after (
   task_id TEXT NOT NULL REFERENCES tasks(id),
   after   TEXT NOT NULL REFERENCES tasks(id),
@@ -610,6 +623,79 @@ CREATE TABLE IF NOT EXISTS says (
   receipt        TEXT
 );
 
+-- The advisor (src/advisor.ts): one standing session per client that briefs
+-- the developer on each converged change before the PR body is drafted. Its
+-- participant lives in a task of its own, in an initiative of its own whose
+-- lifecycle is 'advisor', so every view of active work leaves it out.
+--
+-- A briefing for one convergence of a task. The text is the developer's and
+-- lives only while the task is open: close deletes it (text NULL,
+-- deleted_at), and keeps the row, so how often briefings were read and
+-- questioned stays on record.
+CREATE TABLE IF NOT EXISTS briefings (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  round       INTEGER NOT NULL,      -- the converged round it briefs
+  commit_sha  TEXT NOT NULL,
+  client      TEXT NOT NULL,
+  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off
+  reason      TEXT,                  -- failed, off, or why a queued one waits: in words
+  advisor     TEXT,                  -- the advisor's participant id
+  launch_id   INTEGER,               -- the session that wrote it
+  case_dir    TEXT,                  -- the case file Callboard wrote for it
+  checkout    TEXT,                  -- the detached worktree of the converged commit the advisor reads
+  text        TEXT,
+  created_at  TEXT NOT NULL,
+  started_at  TEXT,
+  written_at  TEXT,
+  done_at     TEXT,                  -- its session's turn ended after it was written: its memory updates are in
+  read_at     TEXT,                  -- the developer first read it (callboard briefing show)
+  deleted_at  TEXT,
+  UNIQUE (task_id, round)
+);
+
+-- The advisor's questions to a task's author while it prepares a briefing,
+-- each with the briefing section it served, and the author's answer.
+CREATE TABLE IF NOT EXISTS advisor_questions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  briefing_id INTEGER NOT NULL REFERENCES briefings(id),
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  section     TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  asked_by    TEXT NOT NULL,         -- the advisor's participant id
+  asked_at    TEXT NOT NULL,
+  answer      TEXT,
+  answered_by TEXT,                  -- the author's participant id, or developer
+  answered_at TEXT
+);
+
+-- The advisor's memory of the developer and the project, per client: never
+-- code, never a change's details. Only the advisor changes it; each change
+-- is in advisor_memory_log with what prompted it.
+CREATE TABLE IF NOT EXISTS advisor_notes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  kind        TEXT NOT NULL,         -- understands | decision | asks | depth | project
+  topic       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  removed_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS advisor_memory_log (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  note_id     INTEGER NOT NULL REFERENCES advisor_notes(id),
+  action      TEXT NOT NULL,         -- add | change | remove
+  before      TEXT,
+  after       TEXT,
+  prompted_by TEXT NOT NULL,         -- what prompted it, in the advisor's words
+  task_id     TEXT,                  -- the briefing's task, when a briefing prompted it
+  launch_id   INTEGER,
+  at          TEXT NOT NULL
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -636,9 +722,10 @@ CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
 
 -- What the watcher read from a launch's transcript (Claude, fake) or rollout
 -- (Codex), for the agents view: the offset it reached, so the next read
--- starts there, and the counts (src/agents.ts Usage, as JSON): the model,
--- the effort, tokens in context, tokens used by 5-minute bucket, and Codex's
--- rate limits. Never any prompt or response text.
+-- starts there, and the latest reading (src/agents.ts Usage, as JSON): the
+-- model, the effort, tokens in context, and Codex's rate limits. Never any
+-- prompt or response text. A subagent's transcript has a row of its own.
+-- The tokens used are kept per response, in usage_calls.
 CREATE TABLE IF NOT EXISTS session_usage (
   launch_id INTEGER NOT NULL REFERENCES launches(id),
   path      TEXT NOT NULL,
@@ -647,6 +734,42 @@ CREATE TABLE IF NOT EXISTS session_usage (
   state     TEXT NOT NULL,
   read_at   TEXT NOT NULL,
   PRIMARY KEY (launch_id, path)
+);
+
+-- Each model response a launch's sessions made, for callboard usage: its
+-- tokens by class (src/core/usage.ts), its model, and when. key is the
+-- response's own ID (Claude: the message ID, else the request ID; Codex: the
+-- rollout and which of its token counts it is), so a response written to several lines
+-- or files counts once: each count is the largest any line gave, and the
+-- response belongs to the file with its earliest line, a main session's on
+-- a tie. main is 0 for a subagent's response: a line of its own transcript,
+-- or a sidechain line in its session's. Never any text.
+CREATE TABLE IF NOT EXISTS usage_calls (
+  key            TEXT PRIMARY KEY,
+  launch_id      INTEGER NOT NULL REFERENCES launches(id),
+  path           TEXT NOT NULL,
+  main           INTEGER NOT NULL,
+  at             TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  input          INTEGER NOT NULL DEFAULT 0,
+  cache_read     INTEGER NOT NULL DEFAULT 0,
+  cache_write    INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h INTEGER NOT NULL DEFAULT 0,
+  output         INTEGER NOT NULL DEFAULT 0,
+  reasoning      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls (at);
+CREATE INDEX IF NOT EXISTS usage_calls_launch ON usage_calls (launch_id);
+
+-- A Claude Code subagent's transcript, read beside its session's: what
+-- agent-*.meta.json names it (its type, and the description its session
+-- gave it).
+CREATE TABLE IF NOT EXISTS usage_subagents (
+  path        TEXT PRIMARY KEY,
+  launch_id   INTEGER NOT NULL REFERENCES launches(id),
+  agent_type  TEXT,
+  description TEXT
 );
 
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
@@ -673,6 +796,7 @@ export function openDb(path: string): DB {
   for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
   backfillTemplates(db);
   addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
+  addColumn(db, 'tasks', 'held_at', 'TEXT');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');

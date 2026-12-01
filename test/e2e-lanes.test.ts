@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LANES, laneOf } from '../src/cli.ts';
@@ -99,8 +100,16 @@ test('a session of one client sees none of another client\'s identifiers in any 
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE task_id = 'custwork.1'").length, 1);
   assert.equal(rows(e, "SELECT 1 FROM derivations WHERE source_task = 'custwork.1'").length, 1);
   assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'custwork.1'").length > 0);
+  // Each client's author made one call (as the watcher keeps them; here written directly), with a model named for its client.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [n, task, model] of [[901, 'iopwork.1', 'claude-opus-5-5'], [902, 'custwork.1', 'CUST-MODEL']] as const) {
+    db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'r', '2026-11-30T10:00:00.000Z')").run(n, `${task}.author`);
+    db.prepare("INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, output) VALUES (?, ?, '/t.jsonl', 1, '2026-11-30T10:00:00.000Z', ?, 1000, 10)").run(`k${n}`, n, model);
+  }
+  db.close();
   // The developer's views show both clients, as before.
-  const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list') + e.cb('shadow', 'list');
+  assert.match(e.cb('usage', '--by', 'client', '--by', 'model'), /customer[\s\S]*CUST-MODEL/);
+  const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list');
   for (const id of [/custwork\.1/, /CUST-QUESTION/, /cust-derived/, /iopwork\.1/]) assert.match(dev, id);
   assert.match(e.cb('attention'), /Customer Initiative · custwork\.1[\s\S]*fake-author \(author on custwork\.1\) was refused 2 commands/);
   // An idea of each client: I1 is iop's, I2 customer's.
@@ -109,12 +118,15 @@ test('a session of one client sees none of another client\'s identifiers in any 
 
   const reads = [
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
-    ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
     ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
     ['agents'], ['agents', '--all'], ['agents', '--client', 'iop'],
+    ['usage'], ['usage', '--by', 'client', '--by', 'model'], ['usage', '--by', 'task', '--client', 'iop', '--json'],
+    ['usage', '--rows', 'client,task', '--cols', 'model', '--measure', 'tokens', '--json'], ['usage', '--rows', 'model', '--where', 'harness=fake,claude'],
+    ['usage', 'export', '--csv'], ['usage', 'export', '--json', '--turns'], ['usage', '--list-missing', 'pr-guide'],
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
+    ['advisor', 'status'], ['advisor', 'memory'], ['advisor', 'memory', '--log', '--client', 'iop'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -127,7 +139,8 @@ test('a session of one client sees none of another client\'s identifiers in any 
   // Its own work is there.
   assert.match(e.cbRaw(IOP, 'status').out, /iopwork\.1\s+Iop task/);
   assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
-  assert.match(e.cbRaw(IOP, 'shadow', 'list').out, /iopwork\.1/);
+  assert.match(e.cbRaw(IOP, 'usage').out, /client iop · by task[\s\S]*\n {2}iopwork\.1 +100% /);
+  assert.match(e.cbRaw(IOP, 'usage', 'export', '--csv').out, /\n[^\n]*,iopwork\.1,iopwork,iop,/, 'the export, its own client\'s calls');
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;
@@ -138,7 +151,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     assert.match(got.out, new RegExp(`no idea ${r[2]} for client iop; callboard idea list shows them`));
   }
   assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--client', 'customer').out, /you can read only your own client's ideas \(client iop\); leave out --client/);
-  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['advisor', 'status', '--client', 'customer'], ['advisor', 'memory', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -187,7 +200,7 @@ test('a task that waits for another client\'s task names it only in the develope
   for (const [what, out] of [['attention from an iop session', e.cbRaw(later, 'attention').out], ['attention --client iop', e.cb('attention', '--client', 'iop')], ['status from an iop session', e.cbRaw(later, 'status').out]] as const) {
     clean(out, what);
   }
-  assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), not started/);
+  assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), ready, not started/);
   assert.match(e.cbRaw(later, 'attention').out, /\[ready\][\s\S]*Task iopwork\.2 "Iop later" can start now: a task of another client done, iopwork\.1 closed as abandoned\./);
   assert.match(e.cb('attention'), /can start now: custwork\.1 closed as abandoned, iopwork\.1 closed as abandoned\./);
 });
@@ -251,13 +264,14 @@ const DEVELOPER: string[][] = [
   ['plan', 'show', 'iopwork.1'], ['start'], ['retry', 'nosuch'], ['launch', 'abandon', 'L999'], ['assign'], ['release', 'nosuch'],
   ['answer', 'Q999', 'yes'], ['answered', 'Q999'], ['verdict'], ['cap', 'iopwork.1', '9'], ['ack', 'iopwork.1'], ['close'],
   ['reopen', 'iopwork.1'], ['handoff', 'list'], ['signal', 'dismiss', '999'], ['console', '--port', 'none'], ['probe', 'nosuch'],
-  ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['shadow', 'mark', 'P999', 'right'], ['shadow', 'review', '--next'],
+  ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['relay', 'show', 'iopwork.1'], ['relay', 'done', 'iopwork.1', 'x'],
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
   ['idea', 'done', 'I999'], ['lanes', 'show', 'iop'],
+  ['advisor', 'restart', '--client', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

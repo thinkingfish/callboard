@@ -353,6 +353,10 @@ export interface LaneExtra {
   briefingFile?: string | null;
   /** Repositories to bind besides the client's recorded ones: the one being launched, resolved to its root. */
   repos?: string[];
+  /** Worktrees to bind besides the client's recorded ones: the advisor's directory or checkout. */
+  worktrees?: string[];
+  /** Other directories the session writes: the advisor's case. */
+  writable?: string[];
 }
 
 /** Everything client C's lane binds and sets, whether or not lanes.enabled is on. */
@@ -378,13 +382,14 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     const d = gitDirs(r);
     if (d) binds.push(...gitCommonBinds(d.common));
   }
-  for (const w of mine.worktrees) {
+  for (const w of new Set([...mine.worktrees, ...(extra.worktrees ?? []).map((w) => resolve(w))])) {
     add(w, 'rw', 'worktree');
     binds.push(...worktreeGitBinds(w, warnings));
     // An author writes its PR body beside its worktree, in pr-bodies/ (followup.ts's prBodyPath).
     const bodies = join(dirname(w), 'pr-bodies');
     if (repos.some((r) => within(bodies, r))) binds.push({ path: bodies, mode: 'rw', source: 'worktree', make: 'dir' });
   }
+  for (const d of extra.writable ?? []) add(resolve(d), 'rw', 'worktree');
   for (const t of mine.tracked) add(t, 'ro', 'tracked');
   const outside = defaultProfiles(home);
   for (const p of mine.profiles) {

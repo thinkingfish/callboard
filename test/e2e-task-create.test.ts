@@ -90,7 +90,7 @@ test('a missing initiative or task is named, with the active initiatives, rather
   assert.match(e.cbRaw({}, 'initiative', 'progress', 'hub.0', 'x').out, /^callboard: no initiative hub\.0\./);
   // The same for a missing task.
   for (const argv of [['start', 'nope.9'], ['cap', 'nope.9', '3'], ['verdict', 'nope.9', '1', 'converged'], ['pr', 'seen', 'nope.9'], ['private-name', 'dismiss', 'nope.9'],
-    ['shadow', 'prompt', 'nope.9'], ['shadow', 'relayed', 'nope.9', 'submission:1'], ['assign', 'nope.9', '--role', 'author', '--agent', 'a', '--harness', 'fake', '--profile', '/x']]) {
+    ['relay', 'show', 'nope.9'], ['relay', 'done', 'nope.9', 'submission:1'], ['assign', 'nope.9', '--role', 'author', '--agent', 'a', '--harness', 'fake', '--profile', '/x']]) {
     const r = e.cbRaw({}, ...argv);
     assert.equal(r.status, 2, argv.join(' '));
     assert.equal(r.out.trim(), 'callboard: no task nope.9', argv.join(' '));

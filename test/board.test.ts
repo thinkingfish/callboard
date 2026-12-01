@@ -10,8 +10,8 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { buildBoard, ciState, consoleAct, githubRepo, parsePrs, shadowDetail, type PrSection } from '../src/board.ts';
-import { attention, statusText, type AttentionItem } from '../src/view.ts';
+import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
+import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
@@ -77,7 +77,7 @@ writeFileSync(join(repo, 'scratch.txt'), 'mine\n');
 run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('one.1', 'one.1.author', 'Per request or per operation?', 'open', ?)", now());
 
 test('the repository view lists tasks from both initiatives, its worktrees and why each is there, and the primary checkout', () => {
-  const prs: PrSection = { status: 'ok', note: 'stub', prs: [] };
+  const prs: RepoPrs = { yours: { status: 'ok', note: 'stub', prs: [] }, review: { status: 'loading', note: 'stub', prs: [] } };
   const b = buildBoard(c, { prs: () => prs });
   assert.equal(b.repos.length, 1);
   const r = b.repos[0]!;
@@ -104,9 +104,10 @@ test('the repository view lists tasks from both initiatives, its worktrees and w
   assert.deepEqual(r.primary.paths, ['scratch.txt']);
   assert.match(r.primary.warning!, /primary checkout has 1 uncommitted or untracked path: .*agents must not touch it/);
   assert.equal(r.remote, null);
-  assert.equal(r.prs, prs, 'the PR section comes from the lookup the console passes');
-  // Without a lookup, the section says so instead of fetching.
-  assert.equal(buildBoard(c).repos[0]!.prs.status, 'unavailable');
+  assert.equal(r.prs, prs, 'the PR sections come from the lookup the console passes');
+  // Without a lookup, both sections say so instead of fetching.
+  const none = buildBoard(c).repos[0]!.prs;
+  assert.deepEqual([none.yours.status, none.review.status], ['unavailable', 'unavailable']);
   // Closed tasks are not open work: one.2 is only its left-over worktree.
   assert.ok(!b.tasks.some((t) => t.id === 'one.2'));
 });
@@ -199,6 +200,28 @@ test('pull requests: GitHub remotes only, with one CI state per pull request', (
   assert.deepEqual(prs.map((p) => [p.number, p.task, p.ci, p.draft]), [[12, 'callboard.12', 'passing', false], [13, null, 'none', true]]);
 });
 
+test('a section\'s searches merge: each pull request once, newest first, at most PR_LIMIT, and the searches that had more', () => {
+  const pr = (n: number) => ({ number: n, title: `#${n}`, headRefName: `b${n}`, isDraft: false, url: `https://github.com/o/r/pull/${n}`, statusCheckRollup: [] });
+  const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => pr(from + i));
+  // In both searches: once. Left out (your own): not at all.
+  const small = mergePrSearches('o/r', [{ query: 'a', rows: [pr(3), pr(7)] }, { query: 'b', rows: [pr(7), pr(5), pr(9)] }], new Set([9]));
+  assert.deepEqual(small.rows.map((r) => r.number), [7, 5, 3]);
+  assert.deepEqual(small.more, []);
+  // A search that answered PR_LIMIT + 1 was cut: its search on GitHub has the rest.
+  const cut = mergePrSearches('o/r', [{ query: 'review-requested:@me -author:@me', rows: range(1, PR_LIMIT + 1) }, { query: 'b', rows: [pr(500)] }]);
+  assert.equal(cut.rows.length, PR_LIMIT);
+  assert.equal(cut.rows[0]!.number, 500);
+  assert.deepEqual(cut.more, ['https://github.com/o/r/pulls?q=is%3Apr%20is%3Aopen%20review-requested%3A%40me%20-author%3A%40me']);
+  // One search was cut, and an older one only the other found falls out of the limit: both searches list what is not shown.
+  const older = mergePrSearches('o/r', [{ query: 'a', rows: range(100, PR_LIMIT + 1) }, { query: 'b', rows: [pr(1)] }]);
+  assert.deepEqual([older.rows[0]!.number, older.rows.at(-1)!.number], [150, 101]);
+  assert.deepEqual(older.more, [prSearchUrl('o/r', 'a'), prSearchUrl('o/r', 'b')]);
+  // Neither was cut, but together they are over the limit: the search whose rows were left out (#10 to #1 of a).
+  const over = mergePrSearches('o/r', [{ query: 'a', rows: range(1, 30) }, { query: 'b', rows: range(100, 30) }]);
+  assert.equal(over.rows.length, PR_LIMIT);
+  assert.deepEqual(over.more, [prSearchUrl('o/r', 'a')]);
+});
+
 test('a no-go solo report shows as no-go, not finished: the task state, who moves, the thread row, and the attention item', () => {
   // Last: it gives two.1 reports, which the tests above do not expect.
   const report = (outcome: string) => run(db, 'INSERT INTO reports (task_id, by_participant, text, at, outcome) VALUES (?, ?, ?, ?, ?)',
@@ -222,6 +245,22 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.equal(item.kind, 'no-go');
   assert.match(item.text, /is a no-go: fake-worker could not do the chore\. Report R2: Could not build: cargo fails\.$/);
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
+  // The console's report dialog: the item and the timeline row carry the report, whole, with where it stands.
+  assert.deepEqual({ ...item.report!, when: '', at: '' }, {
+    id: 2, task: 'two.1', title: two.title, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
+    state: 'not acknowledged yet', acked: false, superseded: false, text: 'Could not build: cargo fails.\nMechanism: E0433.', cut: 0,
+  });
+  assert.deepEqual(two.thread.map((r) => [r.report!.id, r.report!.superseded, r.report!.state.split(' at ')[0]]), [[1, true, 'superseded when the task reopened'], [2, false, 'not acknowledged yet']]);
+  assert.equal(two.thread[1]!.body, undefined, 'the dialog shows the report, not the row');
+  // An ack or close bound to a report (--report, as the dialog sends it) acts only on the task's latest, unless it reopened since.
+  assert.equal(staleReport(db, 'two.1', 2), null);
+  assert.equal(staleReport(db, 'two.1', 1), "report R1 is not two.1's latest: R2 came after it; read R2 first (callboard report show two.1)");
+  assert.equal(staleReport(db, 'two.1', 9), 'two.1 has no report R9');
+  assert.equal(staleReport(db, 'one.1', 2), 'one.1 has no report R2', "another task's report");
+  run(db, "UPDATE reports SET superseded_at = ? WHERE id = 2", now());
+  assert.match(staleReport(db, 'two.1', 2)!, /^report R2 was superseded when two\.1 reopened at \d\d:\d\d; its worker is working again$/);
+  run(db, 'UPDATE reports SET superseded_at = NULL WHERE id = 2');
+  assert.match(item.action, /^read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show two\.1/);
 });
 
 test('a workstream with no open task and nothing that needs you is quiet, with its closed tasks and last activity', () => {
@@ -240,35 +279,4 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   assert.deepEqual({ tasks: busy.tasks, quiet: busy.quiet }, { tasks: ['calm.2'], quiet: false });
   assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
-});
-
-test('the shadow view counts predictions made while delivery was off; those made while it was on are hidden until asked for', () => {
-  initiative('flip', 'acme');
-  initiative('live', 'acme');
-  task('flip.1', 'flip', 'flip-1', 'Turned delivery on midway');
-  task('live.1', 'live', 'live-1', 'Delivered throughout');
-  let n = 0;
-  const pred = (taskId: string, next: string, delivery: number, mark: string | null = null) =>
-    run(db, "INSERT INTO predictions (task_id, at, rounds, next, reason, key, delivery, mark) VALUES (?, ?, 0, ?, 'r', ?, ?, ?)", taskId, now(), next, `k${n++}`, delivery, mark);
-  // flip.1: two made in shadow mode (one marked), then delivery turned on: one judgeable, one current.
-  pred('flip.1', 'author', 0, 'right');
-  pred('flip.1', 'reviewer', 0);
-  pred('flip.1', 'author', 1);
-  pred('flip.1', 'reviewer', 1);
-  pred('live.1', 'author', 1);
-  pred('live.1', 'reviewer', 1);
-  run(db, "UPDATE initiatives SET delivery = 1 WHERE id IN ('flip', 'live')");
-  const b = buildBoard(c, { client: 'acme' });
-  const view = (ts: typeof b.shadow) => ts.filter((x) => x.task === 'flip.1' || x.task === 'live.1').map((x) => [x.task, x.toJudge, x.waiting, x.hidden, x.right]);
-  assert.deepEqual(view(b.shadow), [['flip.1', 1, 0, 1, 1]], 'only the one made before delivery turned on; live.1 has none to judge');
-  assert.deepEqual(view(b.shadowAll), [['flip.1', 2, 1, 0, 1], ['live.1', 1, 1, 0, 0]]);
-  assert.equal(b.counts.shadowHidden, 2, "live.1's is counted as hidden though live.1 is not listed");
-  const detail = shadowDetail(c, 'flip.1')!;
-  assert.deepEqual(detail.items.map((x) => [x.next, x.delivery]), [['author', false], ['reviewer', false]]);
-  assert.equal(detail.items[1]!.judgeable, true, 'a later prediction made while delivery was on replaced it');
-  assert.equal(detail.task.hidden, 1);
-  assert.deepEqual(shadowDetail(c, 'flip.1', true)!.items.map((x) => x.delivery), [false, false, true, true]);
-  assert.deepEqual(shadowDetail(c, 'live.1')!.items, []);
-  for (const id of ['flip.1', 'live.1']) run(db, "UPDATE tasks SET closed_at = ? WHERE id = ?", now(), id);
-  run(db, "UPDATE initiatives SET lifecycle = 'archived' WHERE id IN ('flip', 'live')");
 });

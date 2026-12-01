@@ -42,6 +42,13 @@ export interface LaunchSpec {
    * filesystem boundary; the approval prompts stay.
    */
   lane?: boolean;
+  /**
+   * Directories outside the worktree the session reads and writes without
+   * asking: the advisor's case, where it also drafts its briefing. Codex
+   * adds each with --add-dir; Claude Code gets Read and Edit rules for it
+   * (not --add-dir, which asks the developer to trust the directory).
+   */
+  writableDirs?: string[];
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -142,7 +149,11 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // A briefing file is outside the worktree, where Claude Code asks before
     // reading; this launch may read that one file, and nothing else, without asking.
     // (// starts an absolute path in a permission rule.)
-    const permissions = spec.briefingFile ? { permissions: { allow: [`Read(/${resolve(spec.briefingFile)})`] } } : {};
+    const allow = [
+      ...(spec.briefingFile ? [`Read(/${resolve(spec.briefingFile)})`] : []),
+      ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
+    ];
+    const permissions = allow.length ? { permissions: { allow } } : {};
     // In a lane, Claude Code's sandbox is off whatever the profile says: flag settings win over the profile's.
     const sandbox = spec.lane ? { sandbox: { enabled: false } } : {};
     const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox })];
@@ -161,6 +172,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `projects={${JSON.stringify(spec.repoRoot)}={trust_level="trusted"}}`,
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
+      ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.lane) argv.push(...codexInLane(spec.permissionMode));
@@ -273,7 +285,7 @@ export function findCodexRollout(codexHome: string, threadId: string): string | 
 /**
  * Prompt nonces found in a hook payload, without storing the prompt text.
  * `[callboard shadow relay]` marks a Callboard prompt the developer pasted
- * by hand (callboard shadow prompt), so a relay is not a typed prompt.
+ * by hand (callboard relay show), so a relay is not a typed prompt.
  * `[callboard say M<n>]` marks a message a delegate typed with callboard
  * say, which is the delegate's, not the developer's.
  */

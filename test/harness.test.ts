@@ -47,7 +47,7 @@ test('startup confirmation requires the transcript under the bound profile', () 
 
 test('nonces are extracted without keeping prompt text', () => {
   assert.deepEqual(extractNonces('x [callboard handoff H12] y [callboard launch L3]'), ['[callboard handoff H12]', '[callboard launch L3]']);
-  // A prompt relayed by hand from callboard shadow prompt is Callboard's, not typed.
+  // A prompt relayed by hand from callboard relay show is Callboard's, not typed.
   assert.deepEqual(extractNonces('[callboard shadow relay]\nReview request'), ['[callboard shadow relay]']);
   assert.deepEqual(extractNonces('what does the retry budget cover?'), []);
 });
@@ -144,4 +144,17 @@ test('a briefing in a file: both harnesses get the same first prompt naming it, 
   assert.ok(!JSON.parse(inline.argv[inline.argv.indexOf('--settings') + 1]!).permissions, 'no read permission without a file');
   const problem = adapter.commandProblem('cb1a2b-t-1-author-L12', inline);
   assert.match(problem ?? '', new RegExp(`^the launch command is \\d+ bytes, and tmux takes at most ${TMUX_COMMAND_MAX}; its longest parts: \\[callboard launch L12\\]\\nxxx.*… \\(20023 bytes\\)`));
+});
+
+test("an advisor's case directory: Codex may write it with --add-dir, and Claude may read and edit it without asking", () => {
+  const spec = {
+    launchId: 14, participantId: 'advisor-acme.advisor', taskId: 'advisor-acme', model: '', permissionMode: '', worktree: '/r/.callboard-worktrees/x-advisor', repoRoot: '/r',
+    sessionId: 's', briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t', writableDirs: ['/h/cases/demo.1'],
+  };
+  const codex = buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex' });
+  assert.deepEqual(codex.argv.slice(codex.argv.indexOf('--add-dir'), codex.argv.indexOf('--add-dir') + 4), ['--add-dir', '/h/spool', '--add-dir', '/h/cases/demo.1']);
+  const claude = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude' });
+  const settings = JSON.parse(claude.argv[claude.argv.indexOf('--settings') + 1]!) as { permissions?: { allow: string[] } };
+  assert.deepEqual(settings.permissions?.allow, ['Read(//h/cases/demo.1/**)', 'Edit(//h/cases/demo.1/**)']);
+  assert.ok(!claude.argv.includes('--add-dir'));
 });

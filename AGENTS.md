@@ -85,22 +85,40 @@ text. Change it here, not in a harness-specific copy.
   `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
   preferences.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
-  discussed but not yet scheduled, the tasks queued from each, and an
-  agent's proposals; `src/core/ideas.ts` holds the pure rules for showing
-  them (shown status, progress, blocker text, the list's order).
+  discussed but not yet scheduled, the tasks queued from each, the
+  developer's answers to those that need them, and an agent's proposals;
+  `src/core/ideas.ts` holds the pure rules for showing them (shown
+  status, progress, blocker text, the list's order).
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
   `[stopped]` item).
 - `src/agents.ts` holds the agents view's data: what the watcher reads
-  from sessions' transcripts and rollouts, the status line's quota
+  from sessions' transcripts (subagents' too) and rollouts, including each
+  response's tokens by class (`usage_calls`) and the skills a Codex
+  session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree.
+- `src/usage.ts` is `callboard usage` and the agents view's usage pane:
+  a pivot of use, estimated cost, and skill coverage over any of task,
+  role, model, phase, turn, skill, token class, and the rest, and its
+  export; `src/core/usage.ts` holds its pure rules (token classes, the
+  price table, a task's phases, turns, the pivot).
+- `src/advisor.ts` is the advisor: one standing session per client, in a
+  task and initiative of its own (lifecycle `advisor`), that briefs the
+  developer on each converged pair task before the PR body is drafted. It
+  holds the briefings, the advisor's questions to authors, its memory and
+  the memory's log, the case it reads, and its relaunch for each briefing;
+  `src/core/advisor.ts` holds its prompt text, the briefing's sections, and
+  how memory reads.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
-  ID) and the changes to a task before it starts (brief, title, discard);
+  ID) and the changes to a task before it starts (brief, title, hold,
+  discard);
   `src/reposearch.ts` is the console's repository search;
   `src/core/views.ts` is the console's view order, which text names
-  through `viewKey`.
+  through `viewKey`; `src/core/markdown.ts` reads the Markdown subset
+  for both the console page (which takes `parseMarkdown`'s source) and
+  the terminal (`report show`).
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.

@@ -2,6 +2,7 @@
 // harness's own records can prove whether it arrived.
 import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
+import { briefingLines, type BriefingNote } from './advisor.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -25,7 +26,7 @@ export interface TaskCtx {
 const docsPart = (t: TaskCtx, p: PartCtx) => (t.docs ? `\n${docsSection(t.docs, p.role)}\n` : '');
 
 export interface PartCtx {
-  role: 'author' | 'reviewer' | 'worker';
+  role: 'author' | 'reviewer' | 'worker' | 'advisor';
   agentName: string;
   worktree: string;
   context: string[];
@@ -70,6 +71,7 @@ const SIGNALS_OF: Record<PartCtx['role'], string> = {
   author: 'callboard submit, or callboard ask',
   reviewer: 'your review round (git review-note), or callboard ask',
   worker: 'callboard done, or callboard ask',
+  advisor: 'callboard briefing submit, or callboard advisor ask',
 };
 
 /**
@@ -405,6 +407,8 @@ export interface ConvergedArgs {
   publicity?: 'public' | 'possibly public';
   /** pr-body: the file to write the body to. */
   bodyFile?: string;
+  /** pr-body: what became of the advisor's briefing; left out when the advisor had no part. */
+  briefing?: BriefingNote;
 }
 
 const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
@@ -482,6 +486,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const why = a.journal === 'closed' ? ', and the journal entry is closed' : a.journal === 'no-entry' ? ', and this branch changes no journal entry' : '';
   return (
     `${head} No PR is open yet${why}.\n` +
+    briefingLines(a.briefing) +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +

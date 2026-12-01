@@ -67,6 +67,18 @@ export interface IdeaView {
   hasBrief: boolean;
   /** When it last changed: the console reads its brief again after a change. */
   updatedAt: string;
+  /** Your answers to it, oldest first, each with the question it answered. */
+  answers: IdeaAnswer[];
+}
+
+/** An answer to an idea that needed the developer. */
+export interface IdeaAnswer {
+  at: string;
+  /** at in local time: "2026-11-30 14:05". */
+  when: string;
+  /** The blocker's text when it was answered. */
+  question: string | null;
+  answer: string;
 }
 
 export interface IdeaFields {
@@ -87,6 +99,14 @@ export interface IdeaFields {
 export function today(): string {
   const d = new Date(nowMs());
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** A time in local time, as today() reads the day: "2026-11-30 14:05". */
+export function localTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (x: number) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function getIdea(db: DB, n: number): IdeaRow | undefined {
@@ -235,10 +255,13 @@ export function labelIdea(db: DB, n: number, labels: string[], remove = false): 
 }
 
 function setStatus(db: DB, row: IdeaRow, status: IdeaStatus, reason: string | null, what: string): void {
-  tx(db, () => {
-    run(db, 'UPDATE ideas SET status = ?, drop_reason = ?, updated_at = ? WHERE id = ?', status, reason, now(), row.id);
-    logEvent(db, 'idea', `${ideaId(row.id)} ${what} (was ${row.status}${row.drop_reason ? `, dropped because: ${row.drop_reason}` : ''})`);
-  });
+  tx(db, () => writeStatus(db, row, status, reason, what));
+}
+
+/** setStatus's write, inside a transaction the caller holds. */
+function writeStatus(db: DB, row: IdeaRow, status: IdeaStatus, reason: string | null, what: string): void {
+  run(db, 'UPDATE ideas SET status = ?, drop_reason = ?, updated_at = ? WHERE id = ?', status, reason, now(), row.id);
+  logEvent(db, 'idea', `${ideaId(row.id)} ${what} (was ${row.status}${row.drop_reason ? `, dropped because: ${row.drop_reason}` : ''})`);
 }
 
 /** The developer marks an idea done: closed tasks never do. */
@@ -252,15 +275,91 @@ export function markDone(db: DB, n: number): string {
   return `${ideaId(n)} is done${open.length ? `; its task${open.length === 1 ? '' : 's'} ${open.map((t) => t.id).join(', ')} ${open.length === 1 ? 'is' : 'are'} still open` : ''}`;
 }
 
-/** Drops an idea, with the reason: it is kept, so it is not proposed again. */
-export function dropIdea(db: DB, n: number, reason: string): string {
-  const row = getIdea(db, n);
-  if (!row) throw new Error(`no idea ${ideaId(n)}`);
+/**
+ * Drops an idea, with the reason: it is kept, so it is not proposed again.
+ * With question, only while the idea still asks it: the answer dialog
+ * passes the question it showed.
+ */
+export function dropIdea(db: DB, n: number, reason: string, question?: string): string {
   const why = reason.replace(/\s+/g, ' ').trim();
   if (!why) throw new Error('say why it is dropped: --reason "<text>". The reason is kept, so the idea is not proposed again');
-  if (row.status === 'dropped') throw new Error(`${ideaId(n)} is dropped already: ${row.drop_reason}`);
-  setStatus(db, row, 'dropped', why, `dropped: ${why}`);
+  // Read, checked, and written in one transaction, so a question changed by another process in between is never dropped unread.
+  tx(db, () => {
+    const row = getIdea(db, n);
+    if (!row) throw new Error(`no idea ${ideaId(n)}`);
+    const stale = staleQuestion(row, question);
+    if (stale) throw new Error(stale);
+    if (row.status === 'dropped') throw new Error(`${ideaId(n)} is dropped already: ${row.drop_reason}`);
+    writeStatus(db, row, 'dropped', why, `dropped: ${why}`);
+  });
   return `${ideaId(n)} dropped; it stays in callboard idea list --all with the reason`;
+}
+
+/** Why the idea takes no answer now, or null when it does: it must be open and need you. */
+export function unanswerable(row: IdeaRow): string | null {
+  const id = ideaId(row.id);
+  if (row.status === 'proposed') return `${id} is proposed: accept it first (callboard idea accept ${id}), then answer it`;
+  if (row.status !== 'open') return `${id} is ${row.status}: callboard idea reopen ${id} first, then answer it`;
+  if (row.blocker_kind !== 'decision') {
+    const what = row.blocker_kind === 'none' ? 'waits on nothing' : blockerText(row.blocker_kind, row.blocker_ref, row.blocker);
+    return `${id} ${what}, so it has no question for you. Only an idea that needs you takes an answer; to change what it waits for: callboard idea edit ${id} --blocker-kind K`;
+  }
+  return null;
+}
+
+/**
+ * Why an answer or a drop meant for question is stale, or null when the
+ * idea still asks it (or no question was given): its question changed, or
+ * it was answered, since whoever acts read it.
+ */
+export function staleQuestion(row: IdeaRow, question: string | undefined): string | null {
+  if (question === undefined || (row.blocker_kind === 'decision' && row.blocker === question)) return null;
+  const id = ideaId(row.id);
+  const now = row.blocker_kind === 'decision' ? `it asks "${row.blocker}" now` : 'it needs you no longer';
+  return `${id} no longer asks "${question}": ${now}, so nothing was changed. Read it again (callboard idea show ${id}), then act on what it asks now`;
+}
+
+/** The answer as kept: trimmed; an error names what is wrong with it. Checked before idea answer --queue adds the task. */
+export function checkedAnswer(n: number, text: string): string {
+  const answer = text.trim();
+  if (!answer) throw new Error(`write the answer: callboard idea answer ${ideaId(n)} "<text>"`);
+  const bytes = Buffer.byteLength(answer);
+  if (bytes > IDEA_NOTE_LIMIT) throw new Error(`the answer is ${bytes} bytes; keep it to ${IDEA_NOTE_LIMIT}, and put the rest in the brief (callboard idea edit ${ideaId(n)} --brief-file F)`);
+  return answer;
+}
+
+/**
+ * Answers an idea that needs you: the answer is kept with the question it
+ * answered (the blocker's text), and the blocker is cleared. With question,
+ * only while the idea still asks it: the answer dialog passes the question
+ * it showed, so an answer is never kept against another question.
+ */
+export function answerIdea(db: DB, n: number, text: string, question?: string): string {
+  const answer = checkedAnswer(n, text);
+  const at = now();
+  // Read, checked, and written in one transaction, so the answer is kept against the question it was checked against.
+  tx(db, () => {
+    const row = getIdea(db, n);
+    if (!row) throw new Error(`no idea ${ideaId(n)}`);
+    const stale = staleQuestion(row, question);
+    if (stale) throw new Error(stale);
+    const why = unanswerable(row);
+    if (why) throw new Error(why);
+    run(db, 'INSERT INTO idea_answers (idea_id, at, question, answer) VALUES (?, ?, ?, ?)', n, at, row.blocker, answer);
+    run(db, "UPDATE ideas SET blocker_kind = 'none', blocker_ref = NULL, blocker = NULL, updated_at = ? WHERE id = ?", at, n);
+    logEvent(db, 'idea', `${ideaId(n)} answered: it needed you for ${JSON.stringify(row.blocker)}; the blocker is cleared`);
+  });
+  return `${ideaId(n)} answered: it needs you no longer. callboard idea show ${ideaId(n)} shows your answers`;
+}
+
+/** Each idea's answers, oldest first. */
+function ideaAnswers(db: DB, ns: number[]): Map<number, IdeaAnswer[]> {
+  const out = new Map<number, IdeaAnswer[]>();
+  if (!ns.length) return out;
+  const rows = all<{ idea_id: number; at: string; question: string | null; answer: string }>(db,
+    `SELECT idea_id, at, question, answer FROM idea_answers WHERE idea_id IN (${ns.map(() => '?').join(',')}) ORDER BY at, id`, ...ns);
+  for (const r of rows) out.set(r.idea_id, [...(out.get(r.idea_id) ?? []), { at: r.at, when: localTime(r.at), question: r.question, answer: r.answer }]);
+  return out;
 }
 
 /** A done or dropped idea is open again. */
@@ -339,6 +438,7 @@ export function ideaView(db: DB, n: number): IdeaView | null {
 /** Views of the rows, each parent's from its children's; every child of a parent must be among the rows (one client's ideas are). */
 function viewsOf(db: DB, rows: IdeaRow[]): Map<number, IdeaView> {
   const tasks = ideaTasks(db, rows.map((r) => r.id));
+  const answers = ideaAnswers(db, rows.map((r) => r.id));
   const labels = new Map<number, string[]>();
   for (const r of all<{ idea_id: number; label: string }>(db, 'SELECT idea_id, label FROM idea_labels ORDER BY label')) {
     labels.set(r.idea_id, [...(labels.get(r.idea_id) ?? []), r.label]);
@@ -368,6 +468,7 @@ function viewsOf(db: DB, rows: IdeaRow[]): Map<number, IdeaView> {
       parent: r.parent === null ? null : ideaId(r.parent), children: children.map((k) => ideaId(k.id)),
       tasks: ts.map((t) => ({ id: t.id, title: t.title, stage: stageWord(t), closed: t.closed })),
       brief: r.brief, briefPath: r.brief_path, hasBrief: !!(r.brief || r.brief_path), updatedAt: r.updated_at,
+      answers: answers.get(r.id) ?? [],
     });
   }
   return out;
@@ -405,6 +506,10 @@ export function ideaShowText(v: IdeaView): string {
     line('initiative', v.initiative),
     line('labels', v.labels.join(', ')),
     line('blocker', blockerText(v.blockerKind, v.blockerRef, v.blocker)),
+    ...v.answers.flatMap((a, i) => [
+      `${(i ? '' : 'answers').padEnd(16)}${a.when} · you were asked: ${a.question ?? 'no question was recorded'}`,
+      ...a.answer.split('\n').map((l, j) => `${''.padEnd(16)}${j ? '  ' : '→ '}${l}`),
+    ]),
     line('first discussed', v.firstDiscussed),
     line('source', v.source),
     line('dropped because', v.dropReason),

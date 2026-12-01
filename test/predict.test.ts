@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { exchangeRounds, predict, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
+import { DEFAULT_MAX_ROUNDS } from '../src/core/prefs.ts';
 
 const author: Assigned = { participantId: 't.author', agentName: 'claude-author', profile: '/p/claude', harness: 'claude' };
 const reviewer: Assigned = { participantId: 't.reviewer', agentName: 'codex-reviewer', profile: '/p/codex', harness: 'codex' };
@@ -74,13 +75,22 @@ test('signature mismatch holds and names the problem', () => {
   assert.match(p.reason, /assigned as author/);
 });
 
-test('fifth reviewer round with findings hits the cap', () => {
+test('the reviewer round with findings that reaches the cap holds', () => {
   const rounds: Round[] = [];
   for (let i = 1; i <= 9; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
-  const p = predict({ ...base, rounds });
+  const p = predict({ ...base, rounds, cap: 5 });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'round-cap');
-  const four = predict({ ...base, rounds: rounds.slice(0, 7) });
+  assert.match(p.reason, /^5 reviewer rounds without convergence \(cap 5\)$/);
+  const four = predict({ ...base, rounds: rounds.slice(0, 7), cap: 5 });
   assert.equal(four.next, 'author');
+});
+
+test('without a cap from the caller, the cap is the default of review.max-rounds', () => {
+  const rounds: Round[] = [];
+  for (let i = 1; i <= 2 * DEFAULT_MAX_ROUNDS - 1; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
+  assert.equal(DEFAULT_MAX_ROUNDS, 10);
+  assert.ok(predict({ ...base, rounds }).next === 'waiting-on-yao');
+  assert.equal(predict({ ...base, rounds: rounds.slice(0, -2) }).next, 'author');
 });
 
 test('author round after convergence holds unless resubmitted', () => {
@@ -94,15 +104,15 @@ test('author round after convergence holds unless resubmitted', () => {
 test('the cap holds reviewer turns after the capped round, whatever the author does', () => {
   const rounds: Round[] = [];
   for (let i = 1; i <= 9; i++) rounds.push(round(i, i % 2 === 1 ? 'reviewer' : 'author', i % 2 === 1 ? { verdict: 'findings' } : {}));
-  const submitted = predict({ ...base, rounds, submission: { id: 7, revision: 'r', commit: 'r', roundsBefore: 9 } });
+  const submitted = predict({ ...base, rounds, submission: { id: 7, revision: 'r', commit: 'r', roundsBefore: 9 }, cap: 5 });
   assert.ok(submitted.next === 'waiting-on-yao' && submitted.why === 'round-cap', JSON.stringify(submitted));
-  const replied = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })] });
+  const replied = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })], cap: 5 });
   assert.ok(replied.next === 'waiting-on-yao' && replied.why === 'round-cap', JSON.stringify(replied));
   const raised = predict({ ...base, rounds: [...rounds, round(10, 'author', { repliesTo: 9 })], cap: 6 });
   assert.equal(raised.next, 'reviewer');
   // Convergence starts the count again.
   const after = [round(1, 'reviewer', { verdict: 'converged' }), ...rounds.map((r) => ({ ...r, n: r.n + 1, commit: `c${r.n + 1}` })).slice(0, 7)];
-  assert.equal(predict({ ...base, rounds: after }).next, 'author');
+  assert.equal(predict({ ...base, rounds: after, cap: 5 }).next, 'author');
 });
 
 test('a submission of a new commit after an author round gets its own trigger; the same commit stays with the round', () => {
@@ -145,12 +155,12 @@ test('catch-up rounds count toward the cap until a convergence is accepted', () 
   const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
   const rounds: Round[] = [];
   for (let i = 1; i <= 6; i++) rounds.push(round(i, 'reviewer', { verdict: 'converged', commit: `t${i}` }));
-  const p = predict({ ...base, rounds, submission: sub, submissions: [sub] });
+  const p = predict({ ...base, rounds, submission: sub, submissions: [sub], cap: 5 });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'round-cap', JSON.stringify(p));
-  assert.equal(predict({ ...base, rounds: rounds.slice(0, 4), submission: sub, submissions: [sub] }).next, 'reviewer');
+  assert.equal(predict({ ...base, rounds: rounds.slice(0, 4), submission: sub, submissions: [sub], cap: 5 }).next, 'reviewer');
   // An accepted convergence resets the count: a converged round at an unchanged tip.
   const settled = [...rounds.slice(0, 4), round(5, 'reviewer', { verdict: 'converged', commit: 't4' })];
-  assert.equal(predict({ ...base, rounds: settled, submission: sub, submissions: [sub] }).next, 'converged');
+  assert.equal(predict({ ...base, rounds: settled, submission: sub, submissions: [sub], cap: 5 }).next, 'converged');
 });
 
 test('an author round hands its commit to the reviewer before any later submission', () => {

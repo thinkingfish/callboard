@@ -188,8 +188,7 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
 | `fifth reviewer round without convergence stops and asks` | — | limits |
-| `shadow mode predicts without delivering, and predictions can be marked` (also: `--client` keeps another client's predictions out; `shadow review` marks from piped answers and `--next` prints one card) | shadow | rollout test |
-| `shadow list and review show predictions made while delivery was off, say how many others are hidden, and --all includes them` | shadow | rollout test |
+| `shadow mode predicts without delivering, and the review commands are gone` | shadow | rollout test |
 | `a question names its own task: an asker from another task is rejected` | — | limits |
 | `a submission after an author round reaches the reviewer with the submitted commit` | — | — |
 | `a turn with no new round for longer than idle-after is listed under idle turns` | — | — |

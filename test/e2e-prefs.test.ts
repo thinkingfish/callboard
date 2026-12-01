@@ -62,7 +62,7 @@ test('briefings carry the preferences; a later change rides each session\'s next
   assert.match(show, /A change reaches a session already running only through its next handoff prompt\./);
   assert.match(show, /fake-reviewer \(reviewer\) has older ones; its next handoff prompt carries these\./);
   // A manual relay in shadow mode carries it too.
-  assert.match(e.cb('shadow', 'prompt', task), /These replace any you received before:\nDeveloper preferences[\s\S]*NOTE-AFTER-START/);
+  assert.match(e.cb('relay', 'show', task), /These replace any you received before:\nDeveloper preferences[\s\S]*NOTE-AFTER-START/);
 
   e.cb('delivery', 'on', 'demo');
   await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);

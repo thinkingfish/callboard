@@ -5,17 +5,22 @@ import assert from 'node:assert/strict';
 import { PREF_KEYS, prefKey, renderPrefs, resolvePrefs, type PrefRow } from '../src/core/prefs.ts';
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb, now } from '../src/db.ts';
-import { prefsFor, prefsForTask, setPref, unsetPref } from '../src/prefs.ts';
+import { maxRoundsCommand, prefsFor, prefsForTask, roundCapFor, roundCapSource, setPref, shellWord, unsetPref } from '../src/prefs.ts';
+import { execFileSync } from 'node:child_process';
 import { prefsReceived } from '../src/engine.ts';
 import { all, q, run } from '../src/store.ts';
 
 test('the keys are one list; unknown keys and bad values are refused with the reason', () => {
   assert.deepEqual(PREF_KEYS.map((k) => k.key), [
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
-    'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names',
+    'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env',
+    'advisor', 'advisor.harness', 'advisor.model', 'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env',
   ]);
+  assert.equal(prefKey('advisor').default, 'on');
+  assert.equal(prefKey('advisor.harness').default, 'codex');
+  assert.throws(() => prefKey('advisor').check('sometimes'), /advisor is on or off/);
+  assert.throws(() => prefKey('advisor.harness').check('gemini'), /advisor\.harness is codex, claude, fake/);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);
   const check = (k: string, v: string) => prefKey(k).check(v);
@@ -43,6 +48,8 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.equal(check('resources.max-pressure', '35'), '35%');
   assert.equal(check('resources.max-pressure', '12.5%'), '12.5%');
   assert.throws(() => check('resources.max-pressure', '120%'), /at most 100/);
+  assert.equal(check('review.max-rounds', ' 12 '), '12');
+  for (const bad of ['0', '-1', '2.5', 'ten', '10000']) assert.throws(() => check('review.max-rounds', bad), /whole number of reviewer rounds, at least 1/);
 });
 
 test('the most specific layer wins; push.policy defaults to ask', () => {
@@ -61,6 +68,7 @@ test('the most specific layer wins; push.policy defaults to ask', () => {
   assert.deepEqual(get('pr.footer'), { key: 'pr.footer', value: null, from: null });
   assert.deepEqual(get('resources.min-available'), { key: 'resources.min-available', value: '4GiB', from: 'default' });
   assert.deepEqual(get('resources.max-sessions'), { key: 'resources.max-sessions', value: null, from: null });
+  assert.deepEqual(get('review.max-rounds'), { key: 'review.max-rounds', value: '10', from: 'default' });
 });
 
 function twoClients() {
@@ -186,4 +194,46 @@ test('receipt follows the launch a handoff was sent to, not when its send was co
   // A session with no launch from Callboard has received none.
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('acme-ini.1.author', 'acme-ini.1', 'author', 'fake', '/w', 'ext', 'external')");
   assert.equal(prefsReceived(db, q.participant(db, 'acme-ini.1.author')!), null);
+});
+
+test("a task's reviewer-round cap: its own, else review.max-rounds on the most specific layer, else 10; another client's never applies", () => {
+  const db = twoClients();
+  const acme = () => roundCapFor(db, q.task(db, 'acme-ini.1')!);
+  const other = () => roundCapFor(db, q.task(db, 'other-ini.1')!);
+  assert.deepEqual(acme(), { cap: 10, from: 'default' });
+  setPref(db, { layer: 'global', scope: '' }, 'review.max-rounds', '7');
+  assert.deepEqual(acme(), { cap: 7, from: 'pref', layer: 'global', scope: '' });
+  setPref(db, { layer: 'repo', scope: '/repos/acme' }, 'review.max-rounds', '9');
+  setPref(db, { layer: 'client', scope: 'acme' }, 'review.max-rounds', '8');
+  assert.deepEqual(acme(), { cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' });
+  assert.deepEqual(other(), { cap: 7, from: 'pref', layer: 'global', scope: '' });
+  run(db, "UPDATE tasks SET cap = 3 WHERE id = 'acme-ini.1'");
+  assert.deepEqual(acme(), { cap: 3, from: 'task' });
+
+  assert.equal(roundCapSource({ cap: 3, from: 'task' }), 'set for this task with callboard cap');
+  assert.equal(roundCapSource({ cap: 10, from: 'default' }), 'the default of review.max-rounds');
+  assert.equal(roundCapSource({ cap: 7, from: 'pref', layer: 'global', scope: '' }), 'review.max-rounds, set globally');
+  assert.equal(roundCapSource({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }), 'review.max-rounds on client acme');
+  // The command sets the preference on the layer the value came from.
+  assert.equal(maxRoundsCommand({ cap: 3, from: 'task' }).command, 'callboard pref set review.max-rounds <reviewer rounds>');
+  assert.deepEqual(maxRoundsCommand({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }),
+    { command: 'callboard pref set --client acme review.max-rounds <reviewer rounds>', reaches: "client acme's tasks" });
+  assert.deepEqual(maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' }),
+    { command: 'callboard pref set --repo /repos/acme review.max-rounds <reviewer rounds>', reaches: 'the tasks in /repos/acme' });
+});
+
+test('the suggested review.max-rounds command survives the shell for any repository path', () => {
+  for (const scope of ['/repos/acme', '/tmp/my repo', "/tmp/it's $HOME `x` *", '/tmp/a\\b"c']) {
+    const { command } = maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope });
+    // The developer replaces the placeholder and runs it; printf stands in for callboard.
+    const line = command.replace('<reviewer rounds>', '11').replace(/^callboard /, "printf '%s\\n' ");
+    const argv = execFileSync('sh', ['-c', line], { encoding: 'utf8' }).split('\n').slice(0, -1);
+    assert.deepEqual(argv, ['pref', 'set', '--repo', scope, 'review.max-rounds', '11'], command);
+  }
+  assert.equal(shellWord('/repos/acme'), '/repos/acme', 'a plain path stays as it is');
+});
+
+test('review.max-rounds is never part of a briefing', () => {
+  const eff = resolvePrefs([{ layer: 'global', scope: '', key: 'review.max-rounds', value: '4' }]);
+  assert.doesNotMatch(renderPrefs(eff, { journal: true }), /max-rounds|reviewer rounds/);
 });
