@@ -723,8 +723,10 @@ briefing carries the values in effect for its task.
   may not contain control characters or tabs, because briefings are typed
   into a terminal. The `resources.*` keys are the memory thresholds
   described under [Memory and cleanup](#memory-and-cleanup-decided-with-yao);
-  no briefing carries them `repos.roots` (global or per client) names the directories the
-  console's repository search looks under; no briefing carries it either.
+  no briefing carries them. `repos.roots` (global or per client) names
+  the directories the console's repository search looks under, and
+  `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
+  (default 10); no briefing carries either.
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
@@ -1223,11 +1225,21 @@ delegated action.
   verdict ignores yours, so `verdict` says which verdict the reviewer
   wrote, and when, and records nothing. Times are local, with the date
   when it is not today.
-- **Round cap.** After five reviewer rounds without convergence,
-  Callboard stops and asks. The hold stays in force if the author replies
-  or submits again; only `callboard cap <task> <n>` raises the limit for
-  that task. The count starts over after an accepted convergence, and
-  catch-up rounds count toward it.
+- **Round cap.** After `review.max-rounds` reviewer rounds without
+  convergence (10 by default), Callboard stops and asks. The preference
+  is set on any layer, like the others; `callboard cap <task> <n>` sets
+  one task's own cap, which overrides it on every layer.
+  `callboard cap <task>` with no number, and `status`, say which cap
+  applies and where it came from. The hold's attention item names the
+  cap in effect, `callboard cap` for this task, and the `pref set`
+  command for the layer the value came from. The hold stays in force if
+  the author replies or submits again, until the cap that applies is
+  raised. The count starts over after an accepted convergence, and
+  catch-up rounds count toward it. The default was five until 2026-12-01:
+  a docs task's editor, refining wording one finding at a time, reached
+  it while its findings were down to one sentence. Prediction stays
+  pure: `taskSnapshot` resolves the cap (`roundCapFor` in `src/prefs.ts`)
+  and passes it to `predict` as `cap`.
 - **Submissions after an author round.** A submission of a new commit
   replaces the pending review handoff with one for that commit. A
   submission of the same commit completes the held handoff in place.

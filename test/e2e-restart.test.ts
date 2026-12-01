@@ -98,19 +98,49 @@ test('signature mismatch and missing verdict are held for the developer', async 
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'findings'").length, 1, 'proceeds once the developer supplies the verdict');
 });
 
-test('fifth reviewer round without convergence stops and asks', (t) => {
+test('a task without its own cap stops after review.max-rounds reviewer rounds, 10 by default; callboard cap overrides it', (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('assign', task, '--role', 'author', '--agent', 'a1', '--harness', 'claude', '--profile', prof);
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'r1', '--harness', 'codex', '--profile', prof);
   e.git('checkout', '-qb', 'feat/demo');
-  for (let i = 0; i < 5; i++) {
+  const review = (i: number) => {
+    // Round 2i-1 is the reviewer's, round 2i the author's reply.
+    if (i > 1) e.git('review-note', '--as', 'a1', '--role', 'author', '--replies-to', String(2 * i - 3), '-m', 'reply');
     e.git('review-note', '--as', 'r1', '--role', 'reviewer', '--verdict', 'findings', '-m', `round ${i}`);
-    if (i < 4) e.git('review-note', '--as', 'a1', '--role', 'author', '--replies-to', String(2 * i + 1), '-m', 'reply');
-  }
-  e.cb('tick');
-  assert.match(e.cb('attention'), /\[hold-round-cap\][\s\S]*5 reviewer rounds without convergence \(cap 5\)/);
+  };
+  const held = () => { e.cb('tick'); return /\[hold-round-cap\]/.test(e.cb('attention')); };
+  for (let i = 1; i <= 9; i++) review(i);
+  assert.equal(held(), false, 'nine reviewer rounds are under the default');
+  review(10);
+  assert.equal(held(), true);
+  const att = e.cb('attention');
+  assert.match(att, /10 reviewer rounds without convergence \(cap 10\)\. The cap of 10 is the default of review\.max-rounds\./);
+  assert.match(att, /raise this task's cap with callboard cap demo\.1 <reviewer rounds>, or the default for every task with callboard pref set review\.max-rounds <reviewer rounds>/);
+  assert.match(e.cb('status'), /Cap {5}10 of 10 reviewer rounds without convergence; the cap is the default of review\.max-rounds/);
+  assert.match(e.cb('cap', task), /cap for demo\.1: 10 reviewer rounds, the default of review\.max-rounds/);
+
+  // The preference, on a more specific layer, releases the hold and then sets it again.
+  e.cb('pref', 'set', '--initiative', 'demo', 'review.max-rounds', '11');
+  assert.equal(held(), false, 'raised for the initiative');
+  e.cb('pref', 'set', 'review.max-rounds', '3');
+  assert.equal(held(), false, 'the initiative layer wins over global');
+  e.cb('pref', 'set', '--initiative', 'demo', 'review.max-rounds', '4');
+  assert.equal(held(), true);
+  assert.match(e.cb('attention'), /The cap of 4 is review\.max-rounds on initiative demo\.[\s\S]*the default for initiative demo's tasks with callboard pref set --initiative demo review\.max-rounds <reviewer rounds>/);
+
+  // The task's own cap overrides the preference on every layer.
+  assert.match(e.cb('cap', task, '12'), /cap for demo\.1: 12 reviewer rounds, set for this task \(it was 4, review\.max-rounds on initiative demo\)/);
+  assert.equal(held(), false);
+  e.cb('pref', 'set', '--initiative', 'demo', 'review.max-rounds', '2');
+  assert.equal(held(), false, 'the task keeps its own cap');
+  e.cb('cap', task, '10');
+  assert.equal(held(), true);
+  assert.match(e.cb('attention'), /The cap of 10 is set for this task with callboard cap\.[\s\S]*does not reach a task with its own cap/);
+  assert.match(e.cb('cap', task), /cap for demo\.1: 10 reviewer rounds, set for this task with callboard cap/);
+  assert.notEqual(e.cbRaw({}, 'cap', task, '0').status, 0);
+  assert.notEqual(e.cbRaw({}, 'pref', 'set', 'review.max-rounds', 'ten').status, 0);
 });
 
 test('shadow mode predicts without delivering, and the review commands are gone', (t) => {

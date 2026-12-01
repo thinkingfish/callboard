@@ -12,7 +12,8 @@ import { describePrediction, receiptOverdue, receiptTimeout, reportSummary, task
 import { composerDraft } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
 import { closeInProgress, leftoverSessions } from './close.ts';
-import { exchangeRounds, isNotStarted, isTurn, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
@@ -167,6 +168,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
+      if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
       if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
@@ -223,6 +225,18 @@ function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: Handoff
     text: `Callboard typed H${h.id} (${h.kind}) into ${to.agent_name}'s session ${ago(h.sending_at)}, and after ${receiptTimeout(c.db)}s nothing shows it arrived: no prompt hook carried its marker, and ${to.agent_name} has not answered.${sitting} If it arrives, this clears by itself.`,
     action: `look in ${where}: if the prompt sits in the input box, press Enter there; if it was received, callboard handoff resolve H${h.id} --delivered; if it was lost, callboard handoff resolve H${h.id} --resend`,
   };
+}
+
+/**
+ * What a [hold-round-cap] item asks the developer to do: raise this task's
+ * cap, or the default where this task's value came from. A task with its
+ * own cap keeps it whatever the default becomes.
+ */
+export function roundCapAction(task: string, rc: RoundCap): string {
+  const own = `callboard cap ${task} <reviewer rounds>`;
+  const pref = maxRoundsCommand(rc);
+  if (rc.from === 'task') return `decide: raise this task's cap with ${own}, or leave the exchange stopped. The default, ${pref.command}, does not reach a task with its own cap`;
+  return `decide: raise this task's cap with ${own}, or the default for ${pref.reaches} with ${pref.command}, or leave the exchange stopped`;
 }
 
 export interface AttentionItem {
@@ -604,10 +618,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       // A docs check that holds convergence is listed as its own [text-only] or [skills] item.
       if (p.next === 'waiting-on-yao' && p.why !== 'question' && p.why !== 'docs-check') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
-          p.why === 'round-cap' ? `decide: raise the limit with callboard cap ${t.id} <reviewer rounds>, or leave the exchange stopped` :
+          p.why === 'round-cap' && snap.cap ? roundCapAction(t.id, snap.cap) :
           p.why === 'missing-role' ? `fill the role: callboard plan ${t.id} --role <role> then callboard start ${t.id} --role <role>, or callboard assign ${t.id} --role <role> ... for a session started elsewhere` :
           `inspect the thread: git -C ${t.repo} review-feedback --as callboard-observer --branch ${t.branch} --all --peek`;
-        items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text: p.reason, action });
+        const text = p.why === 'round-cap' && snap.cap ? `${p.reason}. The cap of ${snap.cap.cap} is ${roundCapSource(snap.cap)}.` : p.reason;
+        items.push({ key: `hold-${p.why}:${t.id}:${p.round?.n ?? 0}`, kind: `hold-${p.why}`, initiative: t.ini_name, task: t.id, at: null, text, action });
       }
       const ready = readyItem(c.db, t, p, client);
       if (ready) items.push(ready);

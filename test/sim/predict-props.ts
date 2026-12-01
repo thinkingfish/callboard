@@ -3,6 +3,7 @@
 // check that returns null when it holds or a description of what broke.
 import { isTurn, predict, predictionKey, type HoldWhy, type Prediction, type PredictInput } from '../../src/core/predict.ts';
 import { parseFeedback, type Round } from '../../src/core/thread.ts';
+import { DEFAULT_MAX_ROUNDS } from '../../src/core/prefs.ts';
 import { apply, AUTHOR, CONFIGS, enumerate, feedbackText, predictInput, REVIEWER, seqName, type Config, type Ev, type Node, type SkipRule, type World } from './events.ts';
 
 /** Every value of next; the Record makes tsc fail when the union grows and this does not. */
@@ -218,7 +219,7 @@ export const PROPERTIES: readonly Property[] = [
       if (review.accepted.has(last.n)) {
         return p.next === 'converged' && p.round === last ? null : `round ${last.n} covers every commit handed to the reviewer, but the prediction is ${describe(p)}: ${p.reason}`;
       }
-      if (review.unconverged >= (input.cap ?? 5)) {
+      if (review.unconverged >= (input.cap ?? DEFAULT_MAX_ROUNDS)) {
         return p.next === 'waiting-on-yao' && p.why === 'round-cap' ? null : `a catch-up is due at the cap, but the prediction is ${describe(p)}`;
       }
       if (p.next === 'reviewer' && p.kind === 'catch-up' && p.round === last && p.reviewed && p.reviewed !== last.commit) return null;

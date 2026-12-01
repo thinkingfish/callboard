@@ -20,10 +20,10 @@ import {
 } from './launch.ts';
 import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
-import { PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
-import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { chainForTask, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -208,7 +208,9 @@ Decisions
                                         a docs task's [text-only] code changes or [skills] misses: accept them
                                         (recorded; they stop holding the editor's convergence), or, once the
                                         editor converges, send them back to be fixed
-  cap <task> <n>                        raise the reviewer-round cap for a task
+  cap <task> [<n>]                      the reviewer-round cap in effect for a task and where it comes from;
+                                        with n, set this task's own cap, which overrides review.max-rounds
+                                        (default ${DEFAULT_MAX_ROUNDS}; set with callboard pref set review.max-rounds <n>)
   ack <task>... | ack --all [--client C] [--initiative I]
                                         you have seen that the task converged or finished; clears its
                                         [converged], [finished], or [no-go] item, and a [round-changed] item
@@ -1875,7 +1877,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         } catch (e) {
           die((e as Error).message);
         }
-        say('New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
+        say(key === 'review.max-rounds'
+          ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
+          : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
         return;
       }
       if (a.positionals.length) die('usage: pref show [--client C | --initiative I | --repo PATH | --for <task>]');
@@ -2241,12 +2245,20 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'cap': {
-      const [task, n] = rest;
-      if (!task || !n || !(Number(n) > 0)) die('usage: cap <task> <n>');
-      if (!q.task(db, task)) die(`no task ${task}`);
+      const [task, n, ...extra] = rest;
+      if (!task || extra.length || (n !== undefined && !/^[1-9]\d{0,3}$/.test(n))) die('usage: cap <task> [<n>], where n is a whole number of reviewer rounds, at least 1');
+      const t = q.task(db, task);
+      if (!t) die(`no task ${task}`);
+      if (n === undefined) {
+        const rc = roundCapFor(db, t);
+        say(`cap for ${task}: ${rc.cap} reviewer rounds, ${roundCapSource(rc)}`);
+        say(`To change it for this task: callboard cap ${task} <reviewer rounds>. For the default: ${maxRoundsCommand(rc).command}${rc.from === 'task' ? ', which does not reach a task with its own cap' : ''}`);
+        return;
+      }
+      const was = roundCapFor(db, t);
       run(db, 'UPDATE tasks SET cap = ? WHERE id = ?', Number(n), task);
       logEvent(db, 'cap', `developer set the reviewer-round cap to ${n}`, { task });
-      say(`cap for ${task}: ${n} reviewer rounds`);
+      say(`cap for ${task}: ${n} reviewer rounds, set for this task (it was ${was.cap}, ${roundCapSource(was)}); review.max-rounds no longer changes it`);
       return;
     }
     case 'ack': {

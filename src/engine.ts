@@ -15,7 +15,7 @@ import { bridgeVersion, readPosition, readThread, threadSlug, type Round } from 
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
-import { prefsForTask } from './prefs.ts';
+import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
@@ -820,7 +820,8 @@ export function hasStarted(db: DB, parts: ParticipantRow[]): boolean {
     || !!one(db, 'SELECT 1 AS x FROM launch_waits WHERE participant_id = ?', p.id));
 }
 
-export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean } {
+/** cap: the reviewer-round cap in effect, and where it came from; null for a solo task, which has no review. */
+export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null } {
   const parts = q.participantsOf(c.db, task.id);
   const started = hasStarted(c.db, parts);
   const solo = parts.some((p) => p.role === 'worker');
@@ -832,7 +833,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
       rounds: [], author: null, reviewer: null, submission: null,
       openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })), started,
     });
-    return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo };
+    return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo, cap: null };
   }
   const bridge = bridgeVersion(task.repo);
   const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
@@ -847,6 +848,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
   const docs = tpl?.docs || tpl?.skills ? docsBlocks(c.db, task, rounds, submissions) : [];
+  const cap = roundCapFor(c.db, task);
   const prediction = predict({
     rounds,
     docs,
@@ -855,10 +857,10 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
     submissions,
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
-    cap: task.cap ?? undefined,
+    cap: cap.cap,
     started,
   });
-  return { rounds, prediction, bridge, parts, submissions, solo };
+  return { rounds, prediction, bridge, parts, submissions, solo, cap };
 }
 
 /** delivery: the initiative's delivery in this pass, stored with the prediction. */

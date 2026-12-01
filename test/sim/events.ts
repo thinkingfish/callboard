@@ -14,6 +14,7 @@
 // one entry in SKIP_RULES, and `allowed` names the rule that refuses an event.
 import type { Assigned, PredictInput, SubmissionRef } from '../../src/core/predict.ts';
 import type { Round, Verdict } from '../../src/core/thread.ts';
+import { DEFAULT_MAX_ROUNDS } from '../../src/core/prefs.ts';
 
 export type RoleName = 'author' | 'reviewer';
 
@@ -88,7 +89,7 @@ export interface Config {
   name: string;
   author: boolean;
   reviewer: boolean;
-  /** The task's cap; undefined is Callboard's default (REVIEWER_ROUND_CAP). */
+  /** The task's cap; undefined is the default of review.max-rounds (DEFAULT_MAX_ROUNDS). */
   cap?: number;
 }
 
@@ -168,7 +169,7 @@ function hasRole(w: World, role: RoleName): boolean {
 /** Null when the event can follow the world as it stands; otherwise the rule that skips it. */
 export function allowed(w: World, e: Ev): SkipRule | null {
   if (e.kind === 'start') return w.started ? 'start-once' : null;
-  if (e.kind === 'cap') return (w.cap ?? 5) + e.delta < 1 ? 'cap-positive' : null;
+  if (e.kind === 'cap') return (w.cap ?? DEFAULT_MAX_ROUNDS) + e.delta < 1 ? 'cap-positive' : null;
   if (!w.started) return 'not-started';
   switch (e.kind) {
     case 'commit':
@@ -241,7 +242,7 @@ export function apply(w: World, e: Ev): World {
     }
     case 'typed': return { ...w, typed: { ...w.typed, [e.role]: true } };
     case 'release': return { ...w, typed: { ...w.typed, [e.role]: false } };
-    case 'cap': return { ...w, cap: (w.cap ?? 5) + e.delta };
+    case 'cap': return { ...w, cap: (w.cap ?? DEFAULT_MAX_ROUNDS) + e.delta };
   }
 }
 
