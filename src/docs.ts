@@ -216,15 +216,39 @@ function store(db: DB, taskId: string, kind: string, subject: string, ok: boolea
 /** A failed behavior-change check stored before its files were (problems NULL): its detail may be cut off. */
 const unlisted = (row: CheckRow) => row.kind === 'behavior-change' && !row.ok && row.problems == null;
 
+/** Whether the developer decided this behavior-change check: its stored result is then the record of what they saw. */
+const decided = (db: DB, row: CheckRow) =>
+  !!one(db, "SELECT 1 FROM docs_decisions WHERE task_id = ? AND kind = 'behavior-change' AND subject = ?", row.task_id, row.subject);
+
+/** The ways the check says a file changes behavior: what a file's line in a stored detail starts with after its path. */
+const WHY = /^(\S.*?): (changes code|not documentation|deleted, and it is not documentation|renamed from |a new source file|a deleted source file)/;
+
 /**
  * The files a failed behavior-change check lists, or null when they cannot
- * be known. A row stored before files were is checked again from its
- * commit, since its detail may be cut off before the last files; when the
- * commit is gone, its files are unknown.
+ * be known.
+ *
+ * A row stored before files were, which you decided, keeps the files its
+ * stored detail names, and only those: that detail is what you saw, and
+ * checking the commit again now (with another classifier, say, once
+ * TypeScript is installed or removed) could list files you never decided.
+ * Files past a cut-off in that detail are left out, so a later change to
+ * one is listed again rather than covered.
+ *
+ * A row stored before files were that nobody decided is checked again
+ * from its commit (checkTextOnly), which lists every file; when the commit
+ * is gone, its files are unknown.
  */
 function problemsOf(db: DB, row: CheckRow): Problem[] | null {
   let r = row;
   if (unlisted(r)) {
+    if (decided(db, r)) {
+      const out: Problem[] = [];
+      for (const line of r.detail.split('\n')) {
+        const m = WHY.exec(line);
+        if (m) out.push({ path: m[1]!, text: line });
+      }
+      return out;
+    }
     const task = q.task(db, r.task_id);
     if (task) r = checkTextOnly(db, task, r.subject);
   }
@@ -386,8 +410,9 @@ export function forkPoint(task: TaskRow, commit: string): string | null {
  */
 export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
   const prior = cached(db, task.id, 'behavior-change', commit);
-  // A failure stored before its files were is checked again, while its commit is still there, to list them all.
-  if (prior && !(unlisted(prior) && gitOr(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) !== null)) return prior;
+  // A failure stored before its files were is checked again, while its commit is still there, to list them all;
+  // one you decided stays as it is, the record of what you decided on (problemsOf).
+  if (prior && !(unlisted(prior) && !decided(db, prior) && gitOr(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) !== null)) return prior;
   const fork = forkPoint(task, commit);
   if (!fork) return store(db, task.id, 'behavior-change', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`, []);
   const files = changes(task.repo, fork, commit);

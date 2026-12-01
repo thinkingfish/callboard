@@ -2646,8 +2646,16 @@ read is the final judgment.
   check judges the whole branch at each new commit, and a later commit is
   covered while every file it lists is one you accepted changes in on an
   earlier commit of the task, however that file changed since (the
-  check's files are stored with it, `docs_checks.problems`; a row stored
-  before that has them read from its detail). A file outside that set
+  check's files are stored with it, `docs_checks.problems`). A failed
+  row stored before that is handled by whether you decided it. One you
+  decided keeps only the files its stored detail names, since that is
+  what you saw: it is never checked again or rewritten, because a fresh
+  check (with TypeScript installed or removed since, say) could list
+  files you never decided, and files past a cut-off in its detail are
+  left out, so a later change to one is listed rather than covered. One
+  nobody decided is checked again from its commit, which lists every
+  file; when that commit is gone its files are unknown, and only your own
+  decision covers it. A file outside that set
   brings the item back, listing only the new files and how many accepted
   ones it leaves out. Before callboard.61 an acceptance carried over only
   to exactly the same changes, which asked the developer to accept again

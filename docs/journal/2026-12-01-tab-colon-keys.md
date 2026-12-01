@@ -101,11 +101,16 @@ The tabs and dialogs are all in `src/console.html`.
   accepted on any commit of the task. Otherwise attention and the
   docs-return prompt list only the files outside that set, and say how
   many accepted ones they leave out. A failed row stored before
-  `problems` existed is checked again from its commit, since its detail
-  may be cut off at 4,000 characters before the last files (round 1
-  found that reading the detail could hide a new file past the cut, or
-  drop an accepted one). When the commit is gone its files are unknown:
-  it covers nothing, and nothing covers it but your own decision. This
+  `problems` existed is handled by whether the developer decided it. An
+  undecided one is checked again from its commit, since its detail may
+  be cut off at 4,000 characters before the last files (round 1 found
+  that reading the detail could hide a new file past the cut); when the
+  commit is gone its files are unknown, and nothing covers it but the
+  developer's own decision. A decided one keeps only the files its
+  stored detail names and is never checked again or rewritten (round 3
+  found that a fresh check, under a classifier changed since, such as
+  TypeScript removed, could widen an acceptance to files the developer
+  never saw); files past its cut are left open. This
   replaces the
   exact-change carry-over (a hash of every changed line, `identity`, no
   longer written): that version also caught a later change inside an
@@ -132,10 +137,12 @@ form; `behavior-change return` refused. `test/docs.test.ts`: after an
 acceptance, a docs-only commit and a commit to accepted files are
 covered, a new code file brings the item back listing only it (with the
 count left out), and rejecting it sends only that file back; an
-a check stored before files were, with its detail cut off, is checked
-again from its commit, so an accepted file past the cut still counts
-and a new one past it is listed; one whose commit is gone needs your
-own decision.
+a check stored before files were and decided keeps only the files its
+cut-off detail named, and stays unrewritten; an undecided one is checked
+again, so a new file past its cut is listed; one whose commit is gone
+needs the developer's own decision; and an old acceptance whose check
+would now list more files (a classifier change) covers only what it
+listed then.
 `test/migration.test.ts`: `openDb` renames the stored checks, decisions,
 pushed keys, taken-back items, and handoff triggers, twice over.
 
