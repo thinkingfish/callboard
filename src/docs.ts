@@ -220,8 +220,38 @@ const unlisted = (row: CheckRow) => row.kind === 'behavior-change' && !row.ok &&
 const decided = (db: DB, row: CheckRow) =>
   !!one(db, "SELECT 1 FROM docs_decisions WHERE task_id = ? AND kind = 'behavior-change' AND subject = ?", row.task_id, row.subject);
 
-/** The ways the check says a file changes behavior: what a file's line in a stored detail starts with after its path. */
-const WHY = /^(\S.*?): (changes code|not documentation|deleted, and it is not documentation|renamed from |a new source file|a deleted source file)/;
+/** Every reason the check gives for a file, in full: what follows "<path>: " on a file's line of a stored detail. Unchanged since 16dd6a8. */
+const REASON = /^(?:changes code, not only comments|changes code: its transpiled output(?: \(compared by the comment lexer: transpiling failed\))? differs|not documentation, and not a source file whose comments Callboard can read|deleted, and it is not documentation|renamed from .+, which changes how code finds it|a new source file with code in it|a deleted source file that had code in it)$/;
+
+/**
+ * The files a decided check stored before files were names in its detail,
+ * where they can be told for certain. A file's line is "<path>: <reason>";
+ * a path may itself hold ": " and words of a reason, so a line counts only
+ * when exactly one split of it leaves a whole reason, and its path is one
+ * git says the commit changes. A path with a line break would split a line
+ * in two, so a commit that changes one yields none; so does a commit that
+ * is gone. A file that cannot be told stays open: you are asked again.
+ */
+function namedIn(db: DB, row: CheckRow): Problem[] {
+  const task = q.task(db, row.task_id);
+  if (!task || gitOr(task.repo, ['cat-file', '-e', `${row.subject}^{commit}`]) === null) return [];
+  const fork = forkPoint(task, row.subject);
+  let changed: Set<string>;
+  try {
+    changed = new Set(fork ? changes(task.repo, fork, row.subject).map((c) => c.path) : []);
+  } catch {
+    return [];
+  }
+  if ([...changed].some((p) => p.includes('\n'))) return [];
+  const out: Problem[] = [];
+  for (const line of row.detail.split('\n')) {
+    if (/^\s/.test(line)) continue;
+    const paths: string[] = [];
+    for (let i = line.indexOf(': '); i > 0; i = line.indexOf(': ', i + 1)) if (REASON.test(line.slice(i + 2))) paths.push(line.slice(0, i));
+    if (paths.length === 1 && changed.has(paths[0]!)) out.push({ path: paths[0]!, text: line });
+  }
+  return out;
+}
 
 /**
  * The files a failed behavior-change check lists, or null when they cannot
@@ -231,8 +261,9 @@ const WHY = /^(\S.*?): (changes code|not documentation|deleted, and it is not do
  * stored detail names, and only those: that detail is what you saw, and
  * checking the commit again now (with another classifier, say, once
  * TypeScript is installed or removed) could list files you never decided.
- * Files past a cut-off in that detail are left out, so a later change to
- * one is listed again rather than covered.
+ * Files past a cut-off in that detail, or that cannot be told for certain
+ * (namedIn), are left out, so a later change to one is listed again
+ * rather than covered.
  *
  * A row stored before files were that nobody decided is checked again
  * from its commit (checkTextOnly), which lists every file; when the commit
@@ -241,14 +272,7 @@ const WHY = /^(\S.*?): (changes code|not documentation|deleted, and it is not do
 function problemsOf(db: DB, row: CheckRow): Problem[] | null {
   let r = row;
   if (unlisted(r)) {
-    if (decided(db, r)) {
-      const out: Problem[] = [];
-      for (const line of r.detail.split('\n')) {
-        const m = WHY.exec(line);
-        if (m) out.push({ path: m[1]!, text: line });
-      }
-      return out;
-    }
+    if (decided(db, r)) return namedIn(db, r);
     const task = q.task(db, r.task_id);
     if (task) r = checkTextOnly(db, task, r.subject);
   }

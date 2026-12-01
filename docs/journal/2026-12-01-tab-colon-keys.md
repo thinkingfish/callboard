@@ -110,7 +110,12 @@ The tabs and dialogs are all in `src/console.html`.
   stored detail names and is never checked again or rewritten (round 3
   found that a fresh check, under a classifier changed since, such as
   TypeScript removed, could widen an acceptance to files the developer
-  never saw); files past its cut are left open. This
+  never saw); files past its cut are left open. A file's line in that
+  detail counts only when exactly one split leaves a path and a whole
+  reason and git confirms the commit changed that path; a commit that
+  changes a path with a line break, or one that is gone, yields none
+  (round 5 found that a file named `config.json: changes code
+  notes.txt.bak` was read as `config.json`). This
   replaces the
   exact-change carry-over (a hash of every changed line, `identity`, no
   longer written): that version also caught a later change inside an
@@ -142,7 +147,9 @@ cut-off detail named, and stays unrewritten; an undecided one is checked
 again, so a new file past its cut is listed; one whose commit is gone
 needs the developer's own decision; and an old acceptance whose check
 would now list more files (a classifier change) covers only what it
-listed then.
+listed then; an old acceptance of a file whose name holds ": " and a
+reason's words covers that file and never the shorter `config.json`; one
+of a commit that changes a path with a line break covers nothing.
 `test/migration.test.ts`: `openDb` renames the stored checks, decisions,
 pushed keys, taken-back items, and handoff triggers, twice over.
 

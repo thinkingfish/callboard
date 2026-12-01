@@ -311,6 +311,47 @@ test('an acceptance stored before files were covers only what it listed then, ev
   assert.match(item.detail, /^src\/app\.py: changes code, not only comments\n[^]*\(1 more file you accepted earlier left out\)$/);
 });
 
+test("an old acceptance of a file whose name holds ': ' and a reason's words covers that file, never the shorter name inside it", (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  w.commit({ 'config.json': '{}\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  const long = 'config.json: changes code notes.txt.bak';
+  const accepted = w.commit({ [long]: 'backup\n' });
+  // As an earlier version stored and you accepted it: the detail line, with no files.
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, ?, 'then')",
+    accepted, `${long}: not documentation, and not a source file whose comments Callboard can read`);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The backup changed again: covered, as the file you accepted.
+  const again = w.commit({ [long]: 'backup 2\n' });
+  assert.equal(checkTextOnly(w.db, task, again).ok, 0);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', again)?.decision, 'accept');
+  // The backup reverted and the real config.json changed: not covered, and listed.
+  w.git('rm', '-q', '--', long);
+  const real = w.commit({ 'config.json': '{"a": 1}\n' });
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', real), null);
+  const item = openChecks(w.db, task, [round(1, 'reviewer', 'converged', real)]).find((c) => c.kind === 'behavior-change')!;
+  assert.match(item.detail, /^config\.json: not documentation/);
+});
+
+test('an old acceptance of a commit that changes a file whose name holds a line break covers nothing', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-qB', 'docs/x');
+  // The name's second line reads as a line of its own in the stored detail, naming config.json.
+  const odd = 'notes\nconfig.json';
+  const accepted = w.commit({ [odd]: 'x\n', 'config.json': '{}\n' });
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, ?, 'then')",
+    accepted, `config.json: not documentation, and not a source file whose comments Callboard can read\n${odd}: not documentation, and not a source file whose comments Callboard can read`);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The odd file removed, so only config.json is left to judge.
+  w.git('rm', '-q', '--', odd);
+  const later = w.commit({ 'config.json': '{"a": 1}\n' });
+  assert.match(checkTextOnly(w.db, task, later).detail, /^config\.json: not documentation[^\n]*$/);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', later), null);
+});
+
 test('deleting the last source file does not switch the check off', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;

@@ -2652,7 +2652,13 @@ read is the final judgment.
   what you saw: it is never checked again or rewritten, because a fresh
   check (with TypeScript installed or removed since, say) could list
   files you never decided, and files past a cut-off in its detail are
-  left out, so a later change to one is listed rather than covered. One
+  left out, so a later change to one is listed rather than covered. A
+  file's line in that detail counts only when it can be told for
+  certain: exactly one split of it leaves a path and one of the check's
+  whole reasons, and git says the commit changes that path. A path can
+  hold ": " and a reason's words, and a path with a line break splits a
+  line in two, so a commit that changes such a path, or one that is
+  gone, yields no files from its detail. One
   nobody decided is checked again from its commit, which lists every
   file; when that commit is gone its files are unknown, and only your own
   decision covers it. A file outside that set
