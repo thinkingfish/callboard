@@ -51,9 +51,12 @@ takes the tick lock.
 - **Limit and cut.** Each search asks for `PR_LIMIT + 1` (51) rows, so a
   cut is known rather than guessed from a full page. `mergePrSearches`
   keeps each pull request once, newest first (by number), at most 50, and
-  names the searches that had more, or both when only their union is over
-  50. The page says "showing 50; more on GitHub" and links the search
-  (`prSearchUrl`: the repository's `pulls?q=is:pr is:open …`).
+  links each search that lists what is not shown: one GitHub cut at 51,
+  and one that found a pull request left out of the 50. (Round 1 of
+  review: linking only the cut search lost an older pull request that only
+  the other search found.) The page says "showing 50; more on GitHub"
+  and links those searches (`prSearchUrl`: the repository's
+  `pulls?q=is:pr is:open …`).
 - **Cache** (`src/console.ts`). One entry per repository and section,
   refreshed after the same `PR_TTL_MS` (60 s). A section's searches run in
   parallel; if any fails, the section shows that error and the other
@@ -85,7 +88,8 @@ takes the tick lock.
   `gh pr list` call carried `--author @me` or one of the two searches; and
   empty sections say so.
 - `test/board.test.ts`: `mergePrSearches` (once each, left-out numbers,
-  cut by one search, over the limit only together).
+  cut by one search, an older pull request only the other search found
+  falling out of the limit, over the limit only together).
 - `test/console-page.test.ts`: the pane's two sections, counts, cut link,
   error tone, empty and loading lines, and the one line without a GitHub
   remote.

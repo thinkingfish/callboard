@@ -758,15 +758,15 @@ export function prSearchUrl(repo: string, query: string): string {
 /**
  * One section's rows from its searches' answers, each asked for PR_LIMIT + 1
  * rows so a cut shows: each pull request once, newest first, at most
- * PR_LIMIT, and the searches that had more (every search, when only their
- * union is over the limit).
+ * PR_LIMIT, and the searches that list what is not shown: each one GitHub
+ * cut, and each one that found a pull request left out of the PR_LIMIT.
  */
 export function mergePrSearches(repo: string, found: { query: string; rows: Record<string, unknown>[] }[], leaveOut: Set<number> = new Set()): { rows: Record<string, unknown>[]; more: string[] } {
   const byNumber = new Map<number, Record<string, unknown>>();
   for (const f of found) for (const r of f.rows) if (!leaveOut.has(Number(r['number']))) byNumber.set(Number(r['number']), r);
   const rows = [...byNumber.values()].sort((a, b) => Number(b['number']) - Number(a['number']));
-  const cut = found.filter((f) => f.rows.length > PR_LIMIT);
-  const more = cut.length ? cut : rows.length > PR_LIMIT ? found : [];
+  const dropped = new Set(rows.slice(PR_LIMIT).map((r) => Number(r['number'])));
+  const more = found.filter((f) => f.rows.length > PR_LIMIT || f.rows.some((r) => dropped.has(Number(r['number']))));
   return { rows: rows.slice(0, PR_LIMIT), more: more.map((f) => prSearchUrl(repo, f.query)) };
 }
 

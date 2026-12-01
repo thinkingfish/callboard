@@ -212,10 +212,14 @@ test('a section\'s searches merge: each pull request once, newest first, at most
   assert.equal(cut.rows.length, PR_LIMIT);
   assert.equal(cut.rows[0]!.number, 500);
   assert.deepEqual(cut.more, ['https://github.com/o/r/pulls?q=is%3Apr%20is%3Aopen%20review-requested%3A%40me%20-author%3A%40me']);
-  // Neither was cut, but together they are over the limit: both searches.
+  // One search was cut, and an older one only the other found falls out of the limit: both searches list what is not shown.
+  const older = mergePrSearches('o/r', [{ query: 'a', rows: range(100, PR_LIMIT + 1) }, { query: 'b', rows: [pr(1)] }]);
+  assert.deepEqual([older.rows[0]!.number, older.rows.at(-1)!.number], [150, 101]);
+  assert.deepEqual(older.more, [prSearchUrl('o/r', 'a'), prSearchUrl('o/r', 'b')]);
+  // Neither was cut, but together they are over the limit: the search whose rows were left out (#10 to #1 of a).
   const over = mergePrSearches('o/r', [{ query: 'a', rows: range(1, 30) }, { query: 'b', rows: range(100, 30) }]);
   assert.equal(over.rows.length, PR_LIMIT);
-  assert.deepEqual(over.more, [prSearchUrl('o/r', 'a'), prSearchUrl('o/r', 'b')]);
+  assert.deepEqual(over.more, [prSearchUrl('o/r', 'a')]);
 });
 
 test('a no-go solo report shows as no-go, not finished: the task state, who moves, the thread row, and the attention item', () => {
