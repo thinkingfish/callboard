@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -145,9 +145,31 @@ environment; the fixture now unsets it except in the `NO_COLOR` case.
 
 ## Outcome
 
-Open: in review. `npm run check` passed on the first submitted
-revision (typecheck; 357 unit and 122 end-to-end tests; the run left
-nothing behind). Review round 1 found two problems and round 3 one in a test, all fixed above.
+Shipped on branch `readable-reports`, which merges this entry. Review
+converged at round 5 (codex-reviewer, commit 9bff9e0), after findings in
+rounds 1 and 3, all fixed.
+
+Against the criteria:
+
+1. The console dialog: met. `a` on a `[finished]` or `[no-go]` item, a
+   click on an `R<n>` row in the timeline, and `a` on the timeline open
+   it, with the header, the report rendered by `MD.render`, and
+   Acknowledge, Close the task, and Cancel, bound to the report shown
+   (`--report R<n>`). The item's action names the console first and the
+   CLI second. `test/console-page.test.ts`, `test/board.test.ts`,
+   `test/e2e-console.test.ts`.
+2. `report show` in a terminal: met. Rendered and wrapped to the
+   terminal's width, through `$PAGER` (else `less -R`) when taller than
+   it; the source as before when piped or with `--raw`.
+   `test/e2e-solo.test.ts` runs it in tmux panes, styled, paged, and with
+   `NO_COLOR`.
+3. One renderer in `src/core/`: met. `terminalLines` in
+   `src/core/markdown.ts`, on `parseMarkdown`, which the console page also
+   uses; no dependency. `test/markdown.test.ts`.
+4. Tests and `npm run check`: met. The full check passed at 3faa22c's
+   content (typecheck; 359 unit and 122 end-to-end tests; nothing left
+   behind); the round-3 fix changed one test, and `test/e2e-solo.test.ts`
+   passed 6 of 6 with and without `NO_COLOR`.
 
 ## Deferred or Reopen Items
 
@@ -158,5 +180,5 @@ nothing behind). Review round 1 found two problems and round 3 one in a test, al
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened and updated this entry.
+- `engineering-journal` — opened, updated, and closed this entry.
 - `review-exchange` — answered review rounds 1 and 3.
