@@ -98,7 +98,13 @@ test('each prompt names the next command, and the push approval follows the push
   const body = convergedPrompt(t, { ...base, stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/feat-x.md' });
   assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet\.\n/);
   assert.match(body, /callboard ask --task cb\.27 --kind pr-body --file \/w\/pr-bodies\/feat-x\.md "PR body for feat\/x is ready for your approval\. Approving it also approves pushing feat\/x/);
-  assert.match(body, /name no client the work is for/);
+  assert.match(body, /name no client the work is for that you saw in your brief, your task, or the review thread/);
+  // The check covers the listed names; the author is not sent looking for a list it cannot read (callboard client list is the developer's).
+  assert.match(body, /That check already covers every name the developer marked private\./);
+  assert.match(body, /You cannot list clients, and you need no list: do not look for one, only remove names you saw\./);
+  for (const prompt of [body, prBodyAnswerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'open it', body: '/h/b.md' })]) {
+    assert.doesNotMatch(prompt, /callboard client|client list|list of clients|which names count/);
+  }
   const allowed = { ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }, { layer: 'global', scope: '', key: 'skills.pr-body', value: 'my-pr' }]) };
   assert.doesNotMatch(prBodyQuestion(allowed), /approves pushing/);
   assert.match(convergedPrompt(allowed, { ...base, stage: 'pr-body', journal: 'closed' }), /with the my-pr skill/);

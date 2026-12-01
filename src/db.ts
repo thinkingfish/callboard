@@ -595,6 +595,21 @@ CREATE TABLE IF NOT EXISTS typing_claims (
   at             TEXT NOT NULL
 );
 
+-- A message a delegate typed into a session with callboard say. Its marker,
+-- [callboard say M<id>], tells the session's prompt hook that the delegate
+-- typed it, not the developer. received_at and receipt: the evidence that
+-- the session submitted it.
+CREATE TABLE IF NOT EXISTS says (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  launch_id      INTEGER NOT NULL,
+  agent          TEXT NOT NULL,
+  text           TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  received_at    TEXT,
+  receipt        TEXT
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -25,7 +25,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 export const KIND_HELP: Record<DelegationKind, string> = {
   converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
-  'own-holds': 'releasing a typed-prompt hold the delegate caused itself, announced first with callboard typing (callboard release). A hold you caused stays yours. Covers those [typed] items',
+  'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
 };
 
@@ -215,8 +215,8 @@ export function notesOf(db: DB, taskId: string): NoteRow[] {
 }
 
 /** A delegate is about to type into a session: the hold that typing causes is the delegate's. */
-export function claimTyping(db: DB, p: ParticipantRow, agent: string): void {
-  run(db, 'INSERT INTO typing_claims (participant_id, agent, at) VALUES (?, ?, ?)', p.id, agent, now());
+export function claimTyping(db: DB, p: ParticipantRow, agent: string, at = now()): void {
+  run(db, 'INSERT INTO typing_claims (participant_id, agent, at) VALUES (?, ?, ?)', p.id, agent, at);
   logEvent(db, 'typing-claim', `${agent} is about to type into ${p.agent_name} (${p.id}) under delegation (own-holds)`, { task: p.task_id, participant: p.id });
 }
 
@@ -473,7 +473,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
+const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -507,6 +507,7 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       const k = DELEGATION_KINDS.find((x) => mine(x, task))!;
       return { agent, kind: k, tasks: [task] };
     }
+    case 'say':
     case 'typing':
     case 'release': {
       const p = q.participant(db, rest[0] ?? '');
@@ -515,7 +516,7 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (cmd === 'release') {
         if (!typedHold(db, p)) return { refuse: `release: ${p.id} is not held; there is nothing to release` };
         const by = holdCausedBy(db, p);
-        if (by !== agent) return { refuse: `release: the hold on ${p.id} is not one ${agent} caused (announced with callboard typing ${p.id} --as ${agent} before typing), so it stays the developer's to release` };
+        if (by !== agent) return { refuse: `release: the hold on ${p.id} is not one ${agent} caused (with callboard say ${p.id} --as ${agent}, or announced with callboard typing before typing), so it stays the developer's to release` };
       }
       return { agent, kind: 'own-holds', tasks: [p.task_id], participant: p.id };
     }

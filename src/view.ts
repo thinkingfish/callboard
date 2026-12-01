@@ -22,6 +22,7 @@ import { type Background, type Procs, backgroundText, idleBackground, lazyProcs 
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
+import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 
 export function ago(iso: string | null): string {
@@ -114,7 +115,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const state = bg ? `${part.state} · ${backgroundText(bg)}` : part.state;
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
-  const typed = held ? ` · typed into at ${held.at} (${held.event}), held until: callboard release ${part.id}` : '';
+  const typed = held ? ` · ${holdWords(db, held, part)}, held until: callboard release ${part.id}` : '';
   const w = waitOf(db, part.id);
   const waiting = w ? ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}` : '';
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
@@ -463,8 +464,43 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   return items;
 }
 
+/**
+ * Whose typing holds a session, in words: "claude-lead's message M3 (callboard
+ * say) at <time>", or "typed into at <time> (<event>)".
+ */
+export function holdWords(db: DB, held: { at: string; event: string }, part: ParticipantRow): string {
+  if (held.event === 'said') {
+    const m = /^said-M(\d+)$/.exec(part.typed_hook ?? '');
+    const s = m ? one<{ agent: string }>(db, 'SELECT agent FROM says WHERE id = ?', Number(m[1])) : undefined;
+    if (s) return `${s.agent} said message M${m![1]} into it with callboard say at ${held.at}`;
+  }
+  return `typed into at ${held.at} (${held.event})`;
+}
+
+/**
+ * A launched session that stopped on its turn without a signal, after a
+ * prompt from Callboard or a delegate: it may have asked something in its
+ * chat, which nothing reads. Listed once it has sat stopped-after minutes.
+ * The developer's own item: no delegation covers it.
+ */
+export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: ParticipantRow, procs: () => Procs): AttentionItem | null {
+  const stop = unsignalledStop(c, part, procs);
+  if (!stop || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
+  const who = `${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, profile ${part.profile})`;
+  const last = describePrompt(c.db, stop.last.speaker);
+  const owed = describePrompt(c.db, stop.owed.speaker);
+  return {
+    key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at,
+    text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
+      `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`,
+    action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
+      `The item clears when it sends a signal or you type into it`,
+  };
+}
+
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const procs = lazyProcs(() => c.adapter.sessions());
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
@@ -528,10 +564,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
         items.push({
           key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
-          text: `${role} ${part.agent_name} (${part.id}) was typed into at ${held.at} (${held.event}), so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
+          text: `${role} ${part.agent_name} (${part.id}) was ${holdWords(c.db, held, part)}, so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
       }
+      const stopped = stoppedItem(c, t, part, procs);
+      if (stopped) items.push(stopped);
       if (part.status === 'running' && part.state === 'permission') {
         items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
@@ -619,7 +657,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // blockers. Oldest first within a kind.
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  // A stopped session may hold a question, so it comes right after the questions asked properly.
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
@@ -707,6 +746,8 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
       if (part.state !== 'idle' || !part.state_at) continue;
+      // Stopped without a signal after Callboard's or a delegate's prompt: listed sooner, as [stopped].
+      if (unsignalledStop(c, part, procs)) continue;
       const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
       if (nowMs() - Date.parse(quiet) < limitMs) continue;
       // Idle, but waiting on a command it started (a check waiting for a test slot): said so, not taken for stuck.

@@ -29,6 +29,7 @@ test('a 20 KB brief starts both roles: the author\'s first prompt names the file
   const text = readFileSync(file, 'utf8');
   assert.match(text, /^You are the author on Callboard task demo\.1 /, 'the file holds the briefing itself, with no nonce');
   assert.ok(text.includes('END OF BRIEF'), 'the whole brief is in the file');
+  assert.ok(text.includes('Who is talking to you:\n- A message that starts with [callboard …] comes from Callboard.'), 'a briefing read from a file still explains the tags');
   // The fake agent records the file its first prompt named before it reads it.
   await e.tickUntil('the author read its briefing file', () => agentDid(prof, 'briefing-file', { role: 'author', detail: file }));
   assert.match(e.cb('log', task), new RegExp(`L${author!.id} author fake .*requested by the developer; briefing \\(\\d+ bytes\\) in ${file.replaceAll('.', '\\.')}`));

@@ -1,0 +1,316 @@
+// Who talks to a session, and what an agent owes after it is talked to.
+//
+// Callboard tags every prompt it types ([callboard launch …], [callboard
+// handoff …], [callboard shadow relay]); a delegate types with callboard
+// say, which starts the message with [<agent>] and ends it with a
+// [callboard say M<n>] marker; the developer types without a tag. The prompt
+// hook keeps only the tags and whether some prompt had none (typed), so the
+// last speaker is read from hook events, never from prompt text.
+//
+// An agent that stops on its turn after Callboard or a delegate prompted it,
+// with no signal since, may have asked something in its chat, which nobody
+// reads: attention lists it within minutes ([stopped], stoppedItems).
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { nowMs, sleepSync } from './clock.ts';
+import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
+import { type Ctx, eventState, signalSince, stateOfEvent, typedHold } from './engine.ts';
+import { readSpool } from './spool.ts';
+import { composerDraft } from './adapters/tmux.ts';
+import { extractNonces } from './adapters/harness.ts';
+import { sayNonce } from './core/prompts.ts';
+import { claimTyping, holdCausedBy } from './delegate.ts';
+import { type Procs, idleBackground } from './background.ts';
+
+/** Who gave a session a prompt. */
+export type Speaker =
+  | { who: 'developer' }
+  | { who: 'callboard'; kind: 'launch' | 'handoff' | 'relay'; id: number | null }
+  | { who: 'delegate'; agent: string; say: number };
+
+export interface Prompt {
+  /** The hook event (or Callboard's own record of typing it) that reports the prompt. */
+  spool: string;
+  at: string;
+  speaker: Speaker;
+}
+
+/** The hook event that carries a prompt's tags: Claude's UserPromptSubmit (also the fake harness's), Codex's turn end. */
+function isPromptEvent(harness: string, event: string): boolean {
+  return harness === 'codex' ? event === 'agent-turn-complete' : event === 'UserPromptSubmit';
+}
+
+/** The Callboard speaker a nonce names, or null for a say marker. */
+function callboardOf(nonce: string): Speaker | null {
+  const m = /^\[callboard (?:launch L(\d+)|handoff H(\d+)|(shadow relay))\]$/.exec(nonce);
+  if (!m) return null;
+  if (m[1]) return { who: 'callboard', kind: 'launch', id: Number(m[1]) };
+  if (m[2]) return { who: 'callboard', kind: 'handoff', id: Number(m[2]) };
+  return { who: 'callboard', kind: 'relay', id: null };
+}
+
+function sayOf(db: DB, nonces: string[]): Speaker | null {
+  for (const n of nonces) {
+    const m = /^\[callboard say M(\d+)\]$/.exec(n);
+    if (!m) continue;
+    const row = one<{ agent: string }>(db, 'SELECT agent FROM says WHERE id = ?', Number(m[1]));
+    if (row) return { who: 'delegate', agent: row.agent, say: Number(m[1]) };
+  }
+  return null;
+}
+
+/**
+ * Who gave one hook event's prompt, or null when it carries none: a
+ * prompt the harness submitted by itself, or an event that is not a prompt.
+ * A Codex turn can carry several prompts; one typed without a tag makes it
+ * the developer's.
+ */
+function speakerOf(db: DB, harness: string, row: { event: string; payload: string }): Speaker | null {
+  const pl = JSON.parse(row.payload) as { nonces?: string[]; typed?: boolean; internal?: boolean };
+  const nonces = pl.nonces ?? [];
+  if (row.event === 'said') return sayOf(db, nonces);
+  if (row.event === 'delivered') return nonces.map(callboardOf).find((x) => x) ?? null;
+  if (!isPromptEvent(harness, row.event)) return null;
+  // An event from before the hook stored typed: no tag and not the harness's own.
+  const typed = pl.typed ?? (nonces.length === 0 && !pl.internal);
+  if (typed) return { who: 'developer' };
+  return sayOf(db, nonces) ?? nonces.map(callboardOf).filter((x) => x).at(-1) ?? null;
+}
+
+/** The prompts a participant's current session was given, newest first. */
+export function promptsOf(db: DB, p: ParticipantRow): Prompt[] {
+  const launch = q.latestLaunch(db, p.id);
+  if (!launch) return [];
+  const rows = all<{ spool_name: string; at: string; event: string; payload: string }>(db,
+    `SELECT spool_name, at, event, payload FROM hook_events WHERE launch_id = ? AND event IN ('UserPromptSubmit', 'agent-turn-complete', 'delivered', 'said')
+     ORDER BY at DESC, spool_name DESC`, launch.id);
+  const out: Prompt[] = [];
+  for (const r of rows) {
+    const speaker = speakerOf(db, p.harness, r);
+    if (speaker) out.push({ spool: r.spool_name, at: r.at, speaker });
+  }
+  return out;
+}
+
+/** Handoffs after which the author is told to stop: nothing more is owed. */
+const NOTHING_OWED = new Set(['push', 'pr-merged']);
+
+/**
+ * Whether a Callboard prompt asks for a signal back: the author's and the
+ * worker's briefings (the work, then submit or done), every handoff but the
+ * ones that end with "stop", and a relay. The reviewer's briefing asks only
+ * for "ready" in the chat.
+ */
+function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
+  if (s.who !== 'callboard') return false;
+  if (s.kind === 'launch') return p.role === 'author' || p.role === 'worker';
+  if (s.kind === 'relay') return true;
+  const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', s.id);
+  return !!h && !NOTHING_OWED.has(h.kind);
+}
+
+/**
+ * When a prompt reached the session, which a signal answering it comes
+ * after. A handoff's delivered record is stamped when typing began. Claude's
+ * prompt hook fires when the prompt is submitted. Codex reports a turn's
+ * prompts only when the turn ends, after the agent has usually signalled,
+ * so its prompt came after the turn before it ended, or after the launch.
+ */
+function promptStart(db: DB, p: ParticipantRow, launch: LaunchRow, prompt: Prompt): string {
+  const s = prompt.speaker;
+  if (s.who === 'callboard' && s.kind === 'handoff') {
+    const d = one<{ at: string }>(db, 'SELECT at FROM hook_events WHERE spool_name = ?', `delivered-H${s.id}`);
+    if (d && d.at < prompt.at) return d.at;
+  }
+  if (p.harness !== 'codex' || prompt.spool.startsWith('delivered-') || prompt.spool.startsWith('said-')) return prompt.at;
+  const before = one<{ at: string }>(db,
+    `SELECT at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND (at < ? OR (at = ? AND spool_name < ?))
+     ORDER BY at DESC, spool_name DESC LIMIT 1`,
+    launch.id, prompt.at, prompt.at, prompt.spool);
+  return before?.at ?? launch.started_at ?? launch.requested_at;
+}
+
+/** A signal the participant sent at or after since: a submission, question, report, PR, derivation, or review round. */
+function signalled(db: DB, p: ParticipantRow, since: string): string | null {
+  const s = signalSince(db, p, since);
+  if (s) return s;
+  const r = one<{ n: number }>(db, 'SELECT n FROM rounds WHERE task_id = ? AND agent = ? AND seen_at >= ? ORDER BY n LIMIT 1', p.task_id, p.agent_name, since);
+  return r ? `round ${r.n}` : null;
+}
+
+export interface Stop {
+  /** The last prompt the session was given: Callboard's or a delegate's. */
+  last: Prompt;
+  /** The Callboard prompt that asked for the signal not sent yet. */
+  owed: Prompt;
+  /** When the session went idle after the last prompt. */
+  at: string;
+}
+
+/**
+ * A launched session that stopped on its turn without a signal: idle after
+ * the last prompt, which Callboard or a delegate gave it, with no signal
+ * since the Callboard prompt that asked for one. Not while background work
+ * it waits on runs, and not when the developer typed into it last, or holds
+ * it: the developer is there.
+ */
+export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
+  if (p.status !== 'running' || !p.adapter_ref || p.state !== 'idle') return null;
+  const launch = q.latestLaunch(c.db, p.id);
+  if (!launch || launch.status !== 'confirmed') return null;
+  const prompts = promptsOf(c.db, p);
+  const last = prompts[0];
+  if (!last || last.speaker.who === 'developer') return null;
+  if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
+  const owed = prompts.find((x) => x.speaker.who === 'callboard');
+  if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
+  if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
+  const ev = eventState(c.db, p);
+  if (ev.state !== 'idle') return null;
+  // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
+  const after = all<{ event: string; at: string; payload: string }>(c.db,
+    'SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND at >= ? ORDER BY at, spool_name', launch.id, last.at);
+  const stop = after.find((r) => stateOfEvent(p.harness, r.event, r.payload) === 'idle');
+  if (!stop) return null;
+  if (idleBackground(procs, p)) return null;
+  return { last, owed, at: stop.at };
+}
+
+/** Minutes an unsignalled stop waits before attention lists it. */
+export const STOPPED_SETTING = 'stopped_after_min';
+export function stoppedAfterMinutes(db: DB): number {
+  return Number(getSetting(db, STOPPED_SETTING, '2'));
+}
+
+/** A prompt in words, for the developer: "its briefing", "handoff H12 (findings)", "claude-lead's message M3". */
+export function describePrompt(db: DB, s: Speaker): string {
+  if (s.who === 'developer') return 'your typing';
+  if (s.who === 'delegate') return `${s.agent}'s message M${s.say} (callboard say)`;
+  if (s.kind === 'launch') return "Callboard's briefing";
+  if (s.kind === 'relay') return "Callboard's prompt you relayed";
+  const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', s.id);
+  return `Callboard's prompt H${s.id}${h ? ` (${h.kind})` : ''}`;
+}
+
+// ---------------------------------------------------------------- callboard say
+
+/** Most text a delegate may say in one message. */
+export const SAY_LIMIT = 16 * 1024;
+
+/**
+ * Why a delegate's text cannot be said as it is, or null. The text must not
+ * pass for Callboard's (a [callboard …] start, or a Callboard marker
+ * anywhere, which the prompt hook would read as Callboard's), nor start
+ * with another agent's tag.
+ */
+export function sayRefusal(text: string, agent: string): string | null {
+  const t = text.trim();
+  if (!t) return 'there is no text to say';
+  if (Buffer.byteLength(t) > SAY_LIMIT) return `the text is larger than ${SAY_LIMIT / 1024} KiB`;
+  if (/^\[callboard/i.test(t)) return 'the text starts with [callboard, which marks a message from Callboard itself; Callboard starts it with your tag instead';
+  if (extractNonces(t).length) return `the text holds ${extractNonces(t)[0]}, a Callboard marker; leave it out`;
+  const tag = /^\[([^\]\n]{1,64})\]/.exec(t);
+  if (tag && tag[1] !== agent) return `the text starts with [${tag[1]}], another agent's tag; Callboard starts it with yours, [${agent}]`;
+  return null;
+}
+
+/** What the session receives: the delegate's tag, the text, and the marker line. */
+export function sayText(agent: string, text: string, id: number): string {
+  const body = text.trim().replace(new RegExp(`^\\[${agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*`), '');
+  return `[${agent}] ${body}\n\n${sayNonce(id)}`;
+}
+
+/**
+ * Types a delegate's message into a session, as callboard say. The caller
+ * holds the tick lock, so no pass types into the session meanwhile. The
+ * session must be idle at an empty input box, and not held by the
+ * developer's typing. The message holds delivery to the session, as typing
+ * does, and the hold is the delegate's to release.
+ */
+export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { id: number; at: string } | { refuse: string } {
+  const bad = sayRefusal(text, agent);
+  if (bad) return { refuse: bad };
+  const task = q.task(c.db, p.task_id);
+  if (!task || task.closed_at) return { refuse: `${p.task_id} is closed` };
+  if (p.status !== 'running' || !p.adapter_ref) return { refuse: `${p.agent_name} is ${p.status}, not a running session Callboard launched` };
+  const launch = q.latestLaunch(c.db, p.id);
+  if (!p.verified || !launch || launch.status !== 'confirmed' || launch.adapter_ref !== p.adapter_ref) return { refuse: `${p.agent_name} has no confirmed launch` };
+  const held = typedHold(c.db, p);
+  if (held && holdCausedBy(c.db, p) !== agent) {
+    return { refuse: `the developer typed into ${p.agent_name} at ${held.at} and has not released it, so it is theirs: Callboard will not type into it, and neither will say` };
+  }
+  const ev = eventState(c.db, p);
+  if (ev.state !== 'idle') return { refuse: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}; say it once the session is idle` };
+  const settled = c.adapter.settledIdle(p.adapter_ref);
+  if (!settled.info || settled.info.tag !== p.adapter_tag || settled.info.launchId !== launch.id) return { refuse: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
+  if (!settled.idle) return { refuse: `${p.agent_name}: ${settled.why}; say it once the session is idle with an empty input box` };
+
+  const at = now();
+  const id = run(c.db, 'INSERT INTO says (participant_id, launch_id, agent, text, at) VALUES (?, ?, ?, ?, ?)', p.id, launch.id, agent, text.trim(), at).lastId;
+  const res = c.adapter.deliver(p.adapter_ref, sayText(agent, text, id));
+  if (!res.accepted) {
+    run(c.db, 'DELETE FROM says WHERE id = ?', id);
+    return { refuse: `tmux did not take the text: ${res.detail}` };
+  }
+  const hook = `said-M${id}`;
+  tx(c.db, () => {
+    // Claimed only once tmux took the text, as of when typing began: a failed attempt claims nothing,
+    // so typing the developer does afterwards stays the developer's.
+    claimTyping(c.db, p, agent, at);
+    // Stamped when typing began, as a handoff's delivered record is: the session's prompt hook and Stop come after it.
+    run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'said', NULL, ?)",
+      hook, at, launch.id, p.id, JSON.stringify({ nonces: [sayNonce(id)] }));
+    // The hold a delegate's typing causes, which its claim makes the delegate's.
+    const since = held ? (p.hold_since ?? p.typed_at) : at;
+    run(c.db, "UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ?, state = 'working', state_at = ? WHERE id = ?", at, hook, since, at, p.id);
+    logEvent(c.db, 'said', `${agent} said to ${p.agent_name} (${p.id}) M${id}: "${excerpt(text)}"; delivery held until: callboard release ${p.id} --as ${agent}`, { task: p.task_id, participant: p.id });
+  });
+  return { id, at };
+}
+
+export function excerpt(text: string, n = 80): string {
+  const flat = text.trim().replace(/\s+/g, ' ');
+  return flat.length > n ? `${flat.slice(0, n - 1)}…` : flat;
+}
+
+/**
+ * Evidence that the session submitted message M<id>: its prompt hook
+ * reported the marker (in the spool, or already ingested). Records the
+ * receipt and returns it, or null.
+ */
+export function sayReceipt(db: DB, id: number): string | null {
+  const s = one<{ launch_id: number; received_at: string | null; receipt: string | null }>(db, 'SELECT launch_id, received_at, receipt FROM says WHERE id = ?', id);
+  if (!s) return null;
+  if (s.received_at) return s.receipt;
+  const nonce = sayNonce(id);
+  const has = (pl: { nonces?: unknown }) => Array.isArray(pl.nonces) && pl.nonces.includes(nonce);
+  let found: string | null = null;
+  for (const r of all<{ event: string; payload: string }>(db, "SELECT event, payload FROM hook_events WHERE launch_id = ? AND event != 'said'", s.launch_id)) {
+    if (has(JSON.parse(r.payload) as { nonces?: unknown })) found = `the harness reported a prompt carrying ${nonce} (${r.event})`;
+  }
+  if (!found) {
+    for (const e of readSpool()) {
+      if (e.data['kind'] === 'hook' && String(e.data['launch']) === String(s.launch_id) && has(e.data)) found = `the harness reported a prompt carrying ${nonce} (${String(e.data['event'])})`;
+    }
+  }
+  if (found) run(db, 'UPDATE says SET received_at = ?, receipt = ? WHERE id = ?', now(), found, id);
+  return found;
+}
+
+/**
+ * Waits up to waitMs for the session to report message M<id>. Without
+ * that, the screen tells whether the text was left in the input box.
+ */
+export function awaitSay(c: Ctx, p: ParticipantRow, id: number, waitMs: number): { ok: true; receipt: string } | { ok: false; why: string } {
+  const end = nowMs() + waitMs;
+  for (;;) {
+    const r = sayReceipt(c.db, id);
+    if (r) return { ok: true, receipt: r };
+    if (nowMs() >= end) break;
+    sleepSync(250);
+  }
+  const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
+  const draft = info ? composerDraft(info.rawScreen) : null;
+  return draft
+    ? { ok: false, why: `the text is still in ${p.agent_name}'s input box ("${excerpt(draft, 40)}"): it was not submitted` }
+    : { ok: false, why: `${p.agent_name} has not reported the message after ${Math.round(waitMs / 1000)}s` };
+}
