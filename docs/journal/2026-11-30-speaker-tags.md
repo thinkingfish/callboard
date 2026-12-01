@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -162,7 +162,38 @@ prompt, or the developer's typing); reading the agent's reply text.
 
 ## Outcome
 
-Open: the change is implemented and in review.
+Shipped on branch `speaker-tags`, which merges it. Agent review by
+codex-reviewer took three rounds. Round 1, on `70b2828`, had two findings:
+a Codex agent that signalled during its turn was listed as stopped, and a
+`say` that tmux did not take left a typing claim that gave the
+developer's next typing to the delegate. Both were fixed in `d7a9f9b`
+("When the owed prompt arrived" and "A failed say claims nothing" above).
+Round 3, on `d7a9f9b`, converged with no findings. The reviewer ran
+typecheck, `git diff --check`, and `test/speakers.test.ts` with
+`test/e2e-say.test.ts` (9 and 1 passed, with the leftover check). It did
+not rerun the full suite or the simulator; its review rests on the
+author's full run below.
+
+The criteria hold:
+
+1. Met. The author's, reviewer's, and worker's briefings, and the docs
+   template's roles built from them, carry "Who is talking to you"
+   (`test/speakers.test.ts`).
+2. Met. `say` arrives tagged with the `[callboard say M<n>]` marker, is
+   confirmed received, holds as the delegate's own hold, creates no
+   developer typed hold, refuses a forged `[callboard` text, and, since
+   round 1, claims nothing when tmux did not take the text
+   (`test/speakers.test.ts`, `test/e2e-say.test.ts`).
+3. Met. `[stopped]` appears after `stopped-after` when Callboard or a
+   delegate spoke last, not when the developer typed last, not while
+   background work runs, and clears on a signal, including one sent
+   during a Codex turn (`test/speakers.test.ts`, `test/e2e-say.test.ts`);
+   simulator invariant `stopped-item` held over 60 seeds and failed when
+   the developer exception was removed (Evidence).
+
+`npm run check` on `d7a9f9b` passed in full: typecheck clean; unit 285
+passed, end-to-end 113 passed; nothing left behind. The commit after it
+changes only this entry.
 
 ## Deferred or Reopen Items
 
@@ -172,4 +203,5 @@ Open: the change is implemented and in review.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry: opened, updated after review
+  round 1, and closed.
