@@ -5,7 +5,7 @@
 // from the database and the filesystem; src/core/lanes.ts turns them into
 // the bwrap command.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DB } from './db.ts';
@@ -164,16 +164,47 @@ function clientPaths(db: DB, client: string): ClientPaths {
   return { repos: [...repos], worktrees: [...worktrees], tracked: [...tracked], profiles };
 }
 
-/** What no lane of `client` may bind: Callboard's home, and every other client's repositories and profiles. */
+/** The path with every symlink resolved, as bwrap will follow them; the path itself when it does not exist. */
+export function realPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+/**
+ * What no lane of `client` may bind: Callboard's home, and every other
+ * client's repositories and profiles, each by its name and, when that is a
+ * link or lies under one, by where it really is.
+ */
 function forbiddenFor(db: DB, client: string | null): { path: string; what: string }[] {
-  const out = [{ path: resolve(callboardHome()), what: "Callboard's home, which holds the database" }];
+  const out: { path: string; what: string }[] = [];
+  const push = (path: string, what: string) => {
+    out.push({ path, what });
+    const real = realPath(path);
+    if (real !== path) out.push({ path: real, what });
+  };
+  push(resolve(callboardHome()), "Callboard's home, which holds the database");
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
     if (c.name === client) continue;
     const p = clientPaths(db, c.name);
-    for (const r of p.repos) out.push({ path: r, what: `client ${c.name}'s repository` });
-    for (const pr of p.profiles) out.push({ path: pr.path, what: `client ${c.name}'s ${pr.harness} profile` });
+    for (const r of p.repos) push(r, `client ${c.name}'s repository`);
+    for (const pr of p.profiles) push(pr.path, `client ${c.name}'s ${pr.harness} profile`);
   }
   return out;
+}
+
+/**
+ * Why a path named in lanes.shared or lanes.paths is refused, or null. It is
+ * judged where it really is: bwrap follows links when it binds, so a link to
+ * Callboard's home is Callboard's home.
+ */
+function pathRefusal(given: string, real: string, forbidden: { path: string; what: string }[]): string | null {
+  const home = homedir();
+  const opts = { home, forbidden };
+  const why = laneRefusal(given, opts) ?? laneRefusal(real, { ...opts, home: realPath(home) });
+  return why && real !== given ? `${given} is a link to ${real}; ${why}` : why;
 }
 
 /**
@@ -186,10 +217,34 @@ function forbiddenFor(db: DB, client: string | null): { path: string; what: stri
 export function lanePathsRefusal(db: DB, key: 'lanes.shared' | 'lanes.paths', value: string, client: string | null): string | null {
   const forbidden = forbiddenFor(db, key === 'lanes.shared' ? null : client);
   for (const p of parseLanePaths(value)) {
-    const why = laneRefusal(resolve(expandHome(p.path)), { home: homedir(), forbidden });
+    const given = resolve(expandHome(p.path));
+    const why = pathRefusal(given, realPath(given), forbidden);
     if (why) return `${key}: ${why}${key === 'lanes.shared' ? '; a path for one client goes in its lanes.paths' : ''}`;
   }
   return null;
+}
+
+/**
+ * How `repo` overlaps another client's repository ("R is client X's
+ * repository", "R lies inside ...", "R holds ..."), or null. A derive from
+ * a lane into one waits for the developer.
+ */
+export function otherClientsRepo(db: DB, client: string, repo: string): string | null {
+  const real = realPath(repo);
+  for (const f of forbiddenFor(db, client)) {
+    if (!f.what.endsWith('repository')) continue;
+    const at = `${f.what} (${f.path})`;
+    if (real === f.path || repo === f.path) return `${repo} is ${f.what}`;
+    if (within(real, f.path) || within(repo, f.path)) return `${repo} lies inside ${at}`;
+    if (within(f.path, real) || within(f.path, repo)) return `${repo} holds ${at}`;
+  }
+  return null;
+}
+
+/** True when `repo` is one of the client's repositories, the ones its lane binds. */
+export function isClientRepo(db: DB, client: string, repo: string): boolean {
+  const real = realPath(repo);
+  return clientPaths(db, client).repos.some((r) => r === repo || realPath(r) === real);
 }
 
 /** The Callboard checkout's files a lane needs to run callboard: never the whole checkout, whose .callboard-worktrees hold other tasks. */
@@ -197,6 +252,100 @@ function callboardBinds(fake: boolean): Bind[] {
   const root = resolve(callboardBin(), '..', '..');
   const files = ['bin', 'src', 'package.json', ...(fake ? [join('test', 'fake-agent.ts')] : [])];
   return files.map((f) => ({ path: join(root, f), mode: 'ro' as BindMode, source: 'callboard' as BindSource, optional: true }));
+}
+
+// ---------------------------------------------------------------- git metadata
+
+/**
+ * A checkout's git directory and the common directory it shares with its
+ * worktrees, read from .git and commondir as git reads them; null when it
+ * is not a checkout (yet).
+ */
+function gitDirs(checkout: string): { gitDir: string; common: string } | null {
+  const dotgit = join(checkout, '.git');
+  let gitDir: string;
+  try {
+    const st = lstatSync(dotgit);
+    if (st.isDirectory()) gitDir = dotgit;
+    else {
+      const m = /^gitdir: (.+)$/m.exec(readFileSync(dotgit, 'utf8'));
+      if (!m) return null;
+      gitDir = resolve(checkout, m[1]!.trim());
+    }
+  } catch {
+    return null;
+  }
+  let common = gitDir;
+  try {
+    common = resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim());
+  } catch {
+    /* a main checkout's git directory is its own common directory */
+  }
+  return { gitDir, common };
+}
+
+/** What git writes in the common directory when a worktree commits, fetches, or records a review; everything else there stays read-only. */
+const GIT_WRITES = ['objects', 'refs', 'logs', 'reftable', 'rr-cache', 'lfs', 'review-feedback'];
+
+/**
+ * A repository's common git directory in a lane: read-only, so no session
+ * can write a hook, its config (core.fsmonitor, a filter, an alias), or a
+ * commondir file that points git elsewhere, all of which git would run
+ * outside the lane, for Callboard or in the developer's shell. The
+ * directories git writes are read-write; the review bridge's script stays
+ * read-only, since the developer's git review-note runs it.
+ */
+function gitCommonBinds(common: string): Bind[] {
+  return [
+    { path: common, mode: 'ro', source: 'git', optional: true },
+    ...GIT_WRITES.map((d): Bind => ({ path: join(common, d), mode: 'rw', source: 'git', optional: true })),
+    { path: join(common, 'review-feedback', 'bin'), mode: 'ro', source: 'git', optional: true },
+  ];
+}
+
+/** True when the common directory's config turns on per-worktree config files. */
+function worktreeConfigOn(common: string): boolean {
+  try {
+    return /^\s*worktreeconfig\s*=\s*true\s*$/im.test(readFileSync(join(common, 'config'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A linked worktree's git metadata in a lane: its own git directory under
+ * the common directory's worktrees/ is read-write, so the session can
+ * commit, but the pointers git follows (the worktree's .git file and the
+ * git directory's commondir) and its config.worktree are read-only.
+ * A worktree that is a main checkout keeps its whole .git read-only.
+ */
+function worktreeGitBinds(worktree: string, warnings: string[]): Bind[] {
+  const d = gitDirs(worktree);
+  if (!d) return [];
+  const out = gitCommonBinds(d.common);
+  if (d.gitDir === d.common) {
+    warnings.push(`worktree ${worktree} is a repository's main checkout: its .git stays read-only in the lane, so its sessions cannot commit there`);
+    return out;
+  }
+  if (!within(d.gitDir, join(d.common, 'worktrees'))) {
+    warnings.push(`worktree ${worktree}'s git directory ${d.gitDir} is not under ${join(d.common, 'worktrees')}: it stays read-only in the lane, so its sessions cannot commit there`);
+    return out;
+  }
+  out.push({ path: d.gitDir, mode: 'rw', source: 'git', optional: true });
+  out.push({ path: join(d.gitDir, 'commondir'), mode: 'ro', source: 'git', optional: true });
+  out.push({ path: join(worktree, '.git'), mode: 'ro', source: 'git', optional: true });
+  const wc = join(d.gitDir, 'config.worktree');
+  if (existsSync(wc)) out.push({ path: wc, mode: 'ro', source: 'git', optional: true });
+  else if (worktreeConfigOn(d.common)) out.push({ path: wc, mode: 'ro', source: 'git', make: 'file' });
+  return out;
+}
+
+/** The profiles the developer's own sessions use outside any lane: each harness's default. */
+function defaultProfiles(home: string): { path: string; harness: string }[] {
+  return [
+    { path: join(home, '.claude'), harness: 'claude' },
+    { path: process.env['CODEX_HOME'] ? resolve(process.env['CODEX_HOME']) : join(home, '.codex'), harness: 'codex' },
+  ];
 }
 
 export interface LaneExtra {
@@ -221,35 +370,52 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   for (const name of ['node', 'git', ...harnesses]) for (const d of toolDirs(name)) add(d, 'ro', 'tool');
   binds.push(...callboardBinds(mine.profiles.some((p) => p.harness === 'fake')));
 
-  for (const r of new Set([...mine.repos, ...(extra.repos ?? []).map((r) => resolve(r))])) add(r, 'rw', 'repository');
-  for (const w of mine.worktrees) add(w, 'rw', 'worktree');
+  // A repository is read-only: its sessions write in their worktrees, and git writes where gitCommonBinds allows.
+  const warnings: string[] = [];
+  const repos = [...new Set([...mine.repos, ...(extra.repos ?? []).map((r) => resolve(r))])];
+  for (const r of repos) {
+    add(r, 'ro', 'repository');
+    const d = gitDirs(r);
+    if (d) binds.push(...gitCommonBinds(d.common));
+  }
+  for (const w of mine.worktrees) {
+    add(w, 'rw', 'worktree');
+    binds.push(...worktreeGitBinds(w, warnings));
+    // An author writes its PR body beside its worktree, in pr-bodies/ (followup.ts's prBodyPath).
+    const bodies = join(dirname(w), 'pr-bodies');
+    if (repos.some((r) => within(bodies, r))) binds.push({ path: bodies, mode: 'rw', source: 'worktree', make: 'dir' });
+  }
   for (const t of mine.tracked) add(t, 'ro', 'tracked');
+  const outside = defaultProfiles(home);
   for (const p of mine.profiles) {
     add(p.path, 'rw', 'profile');
     // Claude Code's default profile keeps its settings beside the directory, in ~/.claude.json.
     if (p.harness === 'claude' && p.path === join(home, '.claude')) add(join(home, '.claude.json'), 'rw', 'profile');
+    if (outside.some((o) => o.harness === p.harness && realPath(o.path) === realPath(p.path))) {
+      warnings.push(`profile ${p.path} is the default ${p.harness} profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it, other clients' included, `
+        + `and can write its settings, hooks, and MCP servers${p.harness === 'claude' ? ' (and ~/.claude.json)' : ' (config.toml, its notify command among them)'}, which your sessions outside the lane then run. Bind this client a profile of its own instead: callboard client set ${client} --${p.harness} <dir>`);
+    }
   }
 
   const skipped: Lane['skipped'] = [];
+  // A named path is judged and bound where it really is, so a link cannot change what the lane sees after the check;
+  // where the link itself would be hidden (under the lane's empty home, or nowhere bound), the lane gets the same link.
+  const addNamed = (given: string, mode: BindMode, source: BindSource, forbidden: { path: string; what: string }[]) => {
+    const real = realPath(given);
+    const why = pathRefusal(given, real, forbidden);
+    if (why) return skipped.push({ path: given, why });
+    add(real, mode, source);
+    if (real !== given && !isSystem(given)) binds.push({ path: given, link: real, mode, source });
+  };
   const shared = valueOf(eff, 'lanes.shared');
   if (shared) {
     const forbidden = forbiddenFor(db, null);
-    for (const p of parseLanePaths(shared)) {
-      const path = resolve(expandHome(p.path));
-      const why = laneRefusal(path, { home, forbidden });
-      if (why) skipped.push({ path, why });
-      else add(path, 'ro', 'shared');
-    }
+    for (const p of parseLanePaths(shared)) addNamed(resolve(expandHome(p.path)), 'ro', 'shared', forbidden);
   }
   const own = valueOf(eff, 'lanes.paths');
   if (own) {
     const forbidden = forbiddenFor(db, client);
-    for (const p of parseLanePaths(own)) {
-      const path = resolve(expandHome(p.path));
-      const why = laneRefusal(path, { home, forbidden });
-      if (why) skipped.push({ path, why });
-      else add(path, p.mode, 'client');
-    }
+    for (const p of parseLanePaths(own)) addNamed(resolve(expandHome(p.path)), p.mode, 'client', forbidden);
   }
 
   // The lane's own directories under Callboard's home, each bound where a session outside a lane would write.
@@ -283,11 +449,14 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   }
   if (clock) env['CALLBOARD_TEST_CLOCK'] = clock;
 
-  const warnings: string[] = [];
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const other = clientPaths(db, c.name);
     for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds client ${c.name}'s work: this lane sees its worktrees there`);
-    for (const p of mine.profiles) if (other.profiles.some((o) => o.path === p.path)) warnings.push(`profile ${p.path} is also client ${c.name}'s: this lane sees its transcripts and logins`);
+    for (const p of mine.profiles) {
+      if (!other.profiles.some((o) => o.path === p.path)) continue;
+      warnings.push(`profile ${p.path} is also client ${c.name}'s: this lane sees its transcripts and logins`
+        + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which client ${c.name}'s sessions, outside any lane, then run`}`);
+    }
     for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
   }
 
@@ -296,7 +465,10 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
 
 /** Makes the lane's own directories, which bwrap binds and so must exist. */
 function prepareLane(lane: Lane): void {
-  for (const b of lane.binds) if (b.source === 'spool' || b.source === 'status' || b.source === 'cache') mkdirSync(b.path, { recursive: true });
+  for (const b of lane.binds) {
+    if (b.source === 'spool' || b.source === 'status' || b.source === 'cache' || b.make === 'dir') mkdirSync(b.path, { recursive: true });
+    else if (b.make === 'file' && !existsSync(b.path)) writeFileSync(b.path, '', { flag: 'wx' });
+  }
 }
 
 /**
@@ -329,12 +501,12 @@ function shq(s: string): string {
 const SOURCE_WORDS: Record<BindSource, string> = {
   system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
   profile: 'profile', shared: 'shared', client: 'client path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
-  briefing: 'briefing', clock: 'test clock',
+  briefing: 'briefing', clock: 'test clock', git: 'git metadata',
 };
 
 /** The paths a lane binds that are its client's own or shared, as counted in status. */
 function counts(lane: Lane): { paths: number; shared: number } {
-  const binds = normalizeBinds(lane.binds.filter((b) => b.source !== 'system'));
+  const binds = normalizeBinds(lane.binds.filter((b) => b.source !== 'system' && b.source !== 'git' && b.link === undefined));
   return { paths: binds.filter((b) => b.source !== 'shared').length, shared: binds.filter((b) => b.source === 'shared').length };
 }
 
@@ -373,6 +545,7 @@ export function lanesShowText(db: DB, client?: string): string {
     }
     out.push(`    ${'/tmp'.padEnd(width)}  rw  private, empty at start`);
     out.push(`    ${lane.home.padEnd(width)}  rw  private, empty at start except for the binds above`);
+    out.push('  Read-only: each repository outside the client\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
     out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other clients\' repositories, worktrees, and profiles, and the tmux socket.');
     out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
       + `${lane.clientEnv.length ? `; from lanes.env: ${lane.clientEnv.join(', ')}` : ''}. Nothing else from your shell.`);

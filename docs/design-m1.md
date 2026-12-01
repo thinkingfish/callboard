@@ -857,9 +857,13 @@ worktree paths, and git metadata mean the same thing on both sides.
 | `/usr`, `/etc`, `/opt`, `/run/systemd/resolve`; `/bin`, `/sbin`, `/lib*` as the symlinks they are | read-only | the system, its tools, and DNS (`/etc/resolv.conf` points into `/run`) |
 | `/dev`, `/proc` | new (`--dev`, `--proc` with `--unshare-pid`) | `/proc/<pid>/environ`, `cwd`, and `root` of outside processes would reveal other sessions' environments and paths |
 | `/tmp` | a private tmpfs | hides other sessions' files and the tmux socket (`/tmp/tmux-<uid>/`) |
-| C's repositories (its active initiatives' repos and its open tasks' repos), with their `.callboard-worktrees/`, and any session worktree outside them | read-write | a worktree's `.git` file points into the main repository's `.git` |
+| C's repositories (its active initiatives' repos and its open tasks' repos), with their `.git` | read-only | sessions write in their worktrees; anything git or Callboard runs from `.git` stays as the developer left it (below) |
+| in each repository's common `.git`: `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, `review-feedback` (its `bin/` read-only) | read-write | what git writes when a worktree commits or fetches, and the review thread |
+| C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
+| each worktree's `.git` file, its git directory's `commondir` and `config.worktree` | read-only | the pointers git follows from a worktree |
+| `pr-bodies/` beside the worktrees | read-write | where an author writes its PR body |
 | repositories C's docs tasks track | read-only | the tracked worktrees inside them |
-| C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside |
+| C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
 | tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
 | the Callboard checkout's `bin/`, `src/`, and `package.json` (and `test/fake-agent.ts` for a fake profile) | read-only | `callboard` and its hooks; never the whole checkout, whose `.callboard-worktrees/` hold other tasks |
 | `lanes.shared` and C's `lanes.paths` | read-only (a `lanes.paths` entry ending in `:rw`, read-write) | see below |
@@ -871,10 +875,13 @@ worktree paths, and git metadata mean the same thing on both sides.
 
 `<C>` is the client's name when it is letters, digits, `.`, `_`, and `-`,
 not starting with `_` or `.`; any other name is `_` and its bytes in hex.
-Binds mount parents first. A read-only bind inside a read-write one is
-dropped, so the Callboard checkout stays writable in the client whose
-repository it is. A path that no longer exists is skipped (bwrap's `-try`
-forms), except the lane's own directories, which Callboard makes first.
+Binds mount parents first, so a read-only bind inside a read-write one
+(a worktree's `.git` file) stays read-only. A path that no longer exists
+is skipped (bwrap's `-try` forms), except the lane's own directories and
+`pr-bodies/`, which Callboard makes first. A `lanes.shared` or
+`lanes.paths` entry is bound where it really is, links resolved, and when
+the entry itself is a link that the lane would not otherwise see (under
+its empty home), the lane gets the same link.
 
 - **Environment.** Only `HOME`, `PATH`, `TERM`, `TMPDIR=/tmp`, `LANG`,
   `LC_ALL`, `LC_CTYPE`, `USER`, `LOGNAME`, `SHELL`, and `COLORTERM` from
@@ -897,6 +904,65 @@ forms), except the lane's own directories, which Callboard makes first.
 - **Temp files.** A lane's `/tmp` goes with it, so its launch records no
   `temp_dir` for close to remove.
 
+### What runs outside the lane
+
+A lane is a boundary only if nothing it writes runs outside it. Review
+round 1 found that it did: with the repositories read-write, a session
+could write `.git/hooks/post-checkout`, and Callboard's own
+`git worktree add` for the client's next task ran it as the developer,
+with no namespace. `.git/config` (`core.fsmonitor`, which a plain
+`git status` runs, filter drivers, `core.sshCommand`, aliases) works the
+same way, and so does a `commondir` file, which git honours even in a main
+repository's `.git` and which points git at a config of the lane's
+choosing. The developer's shell is exposed as much as Callboard: a prompt
+that shows git status runs `core.fsmonitor`.
+
+So a repository is read-only in its client's lane, `.git` included, and
+only what git writes is bound read-write (the table above). A worktree's
+`.git` file and its git directory's `commondir` are read-only, so a
+worktree cannot be pointed elsewhere either. A worktree Callboard makes
+after a session started is not in that session's lane at all: it lies
+in the read-only repository, so the running session cannot change it
+before Callboard runs git there. The Callboard checkout itself is one
+client's repository; its `src/` and `bin/`, which the developer's
+`callboard` and the watcher run, are read-only in that client's lane
+like the rest of the checkout. A session cannot run `git worktree add`
+or `git config`, nor commit in a main checkout, inside a lane; `git push
+-u` cannot record its upstream; `git gc` cannot pack refs. Callboard
+makes the worktrees, and pushes happen from the developer's shell.
+
+What remains:
+
+- **The code a session writes.** A session's worktree is read-write, and
+  whoever runs its tests or scripts runs what the lane wrote. That is
+  the review the exchange exists for. A session can also make a
+  repository of its own inside its worktree (`sub/.git` with a hostile
+  config); git run in that directory, by anyone, uses it. Callboard runs
+  git only at a worktree's top.
+- **Submodules.** A worktree's submodules keep their git directories
+  under its git directory, which is read-write, so their config is the
+  lane's. None of this build's clients' repositories has submodules.
+- **Profiles the developer also uses.** A profile is read-write so the
+  harness can log in and write its transcripts. When it is the default
+  (`~/.claude` with `~/.claude.json`, or `~/.codex`, which the
+  developer's own sessions and the lead use outside any lane), the lane
+  can read the transcripts and memory of every project in it, other
+  clients' included, and write settings, hooks, MCP servers, or Codex's
+  `notify` command, which the developer's next session outside a lane
+  runs. The same holds for a profile another client shares whose lane is
+  off. Who binds which profile is the developer's choice; `lanes show`
+  and `plan` warn about both, and a client in a lane should have
+  profiles of its own.
+- **Derived tasks.** `derive` may name any repository, and a started
+  derived task adds its repository to the initiative, which binds it into
+  the lane. A derive from a lane's spool directory into a repository that
+  is not already the client's waits for the developer, whatever the
+  scope and delivery say, and its reason names the other client when the
+  repository is, holds, or lies inside one of that client's.
+- **Status figures.** A session can write any name in its lane's status
+  directory, so Callboard reads a launch's figures only from that
+  launch's own client's directory.
+
 ### A shared layer
 
 Yao, 2026-11-29: "tools like skills-mcp are open sourced and perfectly
@@ -910,7 +976,9 @@ safe to share, can we make those globally visible?" Yes:
   is the developer's action, and no lane can reach the database. `pref
   set` refuses a shared path that is `$HOME` or holds it, that is or holds
   or lies under `$CALLBOARD_HOME`, or that is or holds or lies under any
-  client's repository or profile, and says which one. A lane checks again
+  client's repository or profile, and says which one. It judges a path
+  where it really is, links resolved, since bwrap follows links: a link
+  to Callboard's home is refused as Callboard's home. A lane checks again
   when it is built, since a client may add a repository under a shared
   path later; `lanes show` lists a path skipped that way and why.
 - **`lanes.paths`** and **`lanes.env`**, on a client's layer only, add the
@@ -952,7 +1020,8 @@ spool, status line, toolchain cache), marks a missing one, and names
 on, what the lane cannot do, which shared or client paths it skipped, and
 warns when a repository or profile is also another client's (that client's
 worktrees in the repository, or its transcripts in the profile, are then
-visible). `status` shows one `Lane` line per client, under its first
+visible), and when a profile is one the developer's own sessions use
+outside lanes. `status` shows one `Lane` line per client, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
 or `off: sessions run as you and can read all your files`. The `plan`
@@ -1027,10 +1096,12 @@ never from the request), and returns the text.
   plan's approval policy (or the profile's, when the plan names none);
   Claude Code gets `{"sandbox":{"enabled":false}}` in its flag settings,
   which win over the profile's. The lane is then the only filesystem
-  boundary. Its binds keep writes inside C's repositories, worktrees,
-  profiles, spool, caches, and `/tmp`; a write anywhere else lands in the
-  lane's own tmpfs and is gone when it ends. That is at least as tight as
-  workspace-write. Two other ways were left for later: a local AppArmor
+  boundary. Its binds keep writes inside C's worktrees, the parts of
+  `.git` git writes, its profiles, spool, caches, and `/tmp`; a write
+  anywhere else lands in the lane's own tmpfs and is gone when it ends.
+  Unlike workspace-write, it also keeps `.git`'s hooks and config
+  read-only (see "What runs outside the lane"). Two other ways were left
+  for later: a local AppArmor
   profile that lets bwrap's children make user namespaces (keeps the
   harness sandboxes, loosens a system-wide protection, needs root), and
   one Unix user per client.
@@ -1047,21 +1118,33 @@ why, where it does not:
    environment), and the tmux socket; `TMUX`, a marker variable from the
    launching shell, and `IOP_VAULT_PATH` are unset, while iop's lane gets
    its `lanes.env`. A write to the lane's home stays there; a write to
-   iop's repository fails; Customer's own repository is writable; `ask`
-   reaches Customer's spool directory and ingest takes it; `status`
+   iop's repository, or to Customer's own outside its worktrees, fails;
+   `ask` reaches Customer's spool directory and ingest takes it; `status`
    prints the message above.
-2. **git and the bridge work.** `worktree add` and `remove`, a commit
-   with the repository's identity, and `git review-note` writing
-   `.git/review-feedback`.
-3. **The exchange still works.** The fake harness, author and reviewer
+2. **git and the bridge work.** In a worktree Callboard made, a commit
+   with the repository's identity, `git review-note` writing
+   `.git/review-feedback`, and a PR body in `pr-bodies/`.
+3. **Nothing planted runs outside.** From the lane, writing a
+   `post-checkout` hook, `core.fsmonitor`, a `commondir` file, the bridge
+   script, a new worktree, a worktree's `.git` file or `commondir`, or
+   `.git/config` fails; Callboard's `git worktree add` afterwards runs no
+   hook of the lane's. This is the reviewer's probe, which read a file in
+   Callboard's home before the fix.
+4. **The exchange still works.** The fake harness, author and reviewer
    both in Customer's lane, runs to convergence; the panes run bwrap;
    every hook event came through Customer's spool directory; nothing is
    rejected; the briefing carries the lane section.
-4. **The client comes from the directory.** A signal in Customer's spool
+5. **The client comes from the directory.** A signal in Customer's spool
    directory naming iop's task or participant is rejected, and so is one
-   in a directory of no client. This and the next two need no bwrap.
-5. **The shared layer's refusals**, and `lanes.env` kept out of the log.
-6. **No bubblewrap.** The launch is blocked with the message above, and
+   in a directory of no client. This and the next four need no bwrap.
+6. **A derive from the lane** into iop's repository, or into one of no
+   client, waits for the developer, with the lane's reason.
+7. **Status figures** a lane wrote for another client's launch are not
+   read.
+8. **The shared layer's refusals**, a link to Callboard's home or to
+   iop's profile refused where it leads, the default-profile warning, and
+   `lanes.env` kept out of the log.
+9. **No bubblewrap.** The launch is blocked with the message above, and
    a client whose lane is off still starts.
 
 `test/namespace.test.ts` checks the pure parts: mount order, the

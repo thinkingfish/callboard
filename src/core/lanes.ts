@@ -12,7 +12,7 @@ export type BindMode = 'ro' | 'rw';
 /** Why a path is in the lane, as callboard lanes show names it. */
 export type BindSource =
   | 'system' | 'tool' | 'callboard' | 'repository' | 'worktree' | 'tracked' | 'profile'
-  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock';
+  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock' | 'git';
 
 export interface Bind {
   /** The path outside. */
@@ -25,6 +25,8 @@ export interface Bind {
   link?: string;
   /** Bind it only if it exists (bwrap's -try forms); the lane's own directories must exist. */
   optional?: boolean;
+  /** Create it, empty, before the lane starts, so it can be bound. */
+  make?: 'dir' | 'file';
 }
 
 /** The variable that marks a process as running in a lane, naming its client. */
@@ -53,6 +55,10 @@ export function bwrapArgs(binds: readonly Bind[], home: string, env: Record<stri
   }
   out.push('--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', home);
   for (const b of normalizeBinds(binds.filter((x) => x.source !== 'system'))) {
+    if (b.link !== undefined) {
+      out.push('--symlink', b.link, b.at ?? b.path);
+      continue;
+    }
     const flag = b.mode === 'rw' ? '--bind' : '--ro-bind';
     out.push(b.optional ? `${flag}-try` : flag, b.path, b.at ?? b.path);
   }
@@ -78,9 +84,9 @@ export function within(b: string, a: string): boolean {
 /**
  * The binds in mount order: parents before children, so a more specific
  * bind wins. A path named twice is bound once, read-write if either asks
- * for it. A read-only bind inside a read-write one is dropped: the lane
- * already sees it, and binding it again would make part of a repository
- * read-only (the Callboard checkout inside the client that develops it).
+ * for it. A read-only bind inside a read-write one stays: that is how a
+ * worktree's .git file and git's pointers in its git directory stay
+ * read-only inside a worktree the lane writes.
  */
 export function normalizeBinds(binds: readonly Bind[]): Bind[] {
   const by = new Map<string, Bind>();
@@ -90,11 +96,7 @@ export function normalizeBinds(binds: readonly Bind[]): Bind[] {
     if (!prev) by.set(at, { ...b, at });
     else if (b.mode === 'rw' && prev.mode === 'ro') by.set(at, { ...b, at, optional: prev.optional && b.optional });
   }
-  const all = [...by.values()];
-  const rw = all.filter((b) => b.mode === 'rw');
-  return all
-    .filter((b) => b.mode === 'rw' || !rw.some((r) => r.at !== b.at && within(b.at!, r.at!) && within(b.path, r.path)))
-    .sort((a, b) => (a.at! < b.at! ? -1 : a.at! > b.at! ? 1 : 0));
+  return [...by.values()].sort((a, b) => (a.at! < b.at! ? -1 : a.at! > b.at! ? 1 : 0));
 }
 
 /**

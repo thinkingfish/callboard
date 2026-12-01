@@ -7,10 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
+import { readStatus } from '../src/agents.ts';
 import { AUTHOR_STD, REVIEWER_STD, ROOT, rows, serverSocket, setup, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
@@ -86,22 +88,22 @@ test('nothing leaks: a customer lane reads none of the database, iop\'s reposito
     // Writes outside the binds land in the lane's own tmpfs, never outside.
     `echo x > "$HOME/${probe}" && echo "wrote home probe"`,
     check('iop-write', `touch '${join(e.repo, 'from-customer')}'`),
-    // What the lane does see: its own repository, read-write, and its spool.
-    `touch '${join(custRepo, 'from-lane')}' && echo "own repo writable"`,
+    // What the lane does see: its own repository, read-only outside its worktrees, and its spool.
+    check('own-repo-write', `touch '${join(custRepo, 'from-lane')}'`),
+    `test -f '${join(custRepo, 'spec.md')}' && echo "own repo readable"`,
     `callboard ask --task custwork.1 "from the lane" >/dev/null && echo "signal queued"`,
     `callboard status 2>&1 | head -1`,
   ].join('\n');
   const r = inLane(e, 'customer', custRepo, script, { LANE_LEAK_MARKER: 'OUTSIDE-SECRET', IOP_VAULT_PATH: '/x' });
   assert.ok(r.ok, r.out);
   assert.doesNotMatch(r.out, /LEAK/, r.out);
-  for (const w of ['database', 'home', 'iop-repo', 'iop-worktree', 'iop-profile', 'ssh', 'gh', 'environ', 'any-environ', 'tmux-socket', 'tmux-var', 'marker-var', 'vault-var', 'iop-write']) {
+  for (const w of ['database', 'home', 'iop-repo', 'iop-worktree', 'iop-profile', 'ssh', 'gh', 'environ', 'any-environ', 'tmux-socket', 'tmux-var', 'marker-var', 'vault-var', 'iop-write', 'own-repo-write']) {
     assert.match(r.out, new RegExp(`absent ${w}\\b`), `${w}: ${r.out}`);
   }
   assert.match(r.out, /wrote home probe/);
   assert.equal(existsSync(hostHome), false, 'a write to the lane\'s home stays in the lane');
   assert.equal(existsSync(join(e.repo, 'from-customer')), false);
-  assert.match(r.out, /own repo writable/);
-  assert.ok(existsSync(join(custRepo, 'from-lane')));
+  assert.match(r.out, /own repo readable/);
   assert.match(r.out, /signal queued/);
   assert.match(r.out, /status: Callboard's views are not available in this session: it runs in client customer's lane/);
   // The signal went to customer's own spool directory, and ingest takes it.
@@ -114,26 +116,72 @@ test('nothing leaks: a customer lane reads none of the database, iop\'s reposito
   assert.match(iop.out, new RegExp(`vault=${homedir()}/workspace/vault`));
 });
 
-test('git and the review bridge work in a lane: worktrees, commits with the repository\'s identity, and notes in .git/review-feedback', { skip: noBwrap }, (t) => {
+/** Plans custwork.1 and makes its author's worktree as Callboard's start would, outside the lane; its path. */
+function authorWorktree(e: Env, custRepo: string): string {
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  const wt = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE task_id = 'custwork.1' AND role = 'author'")[0]!.worktree;
+  execFileSync('git', ['worktree', 'add', '-q', wt, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
+  return wt;
+}
+
+test('git and the review bridge work in a lane: commits with the repository\'s identity in its worktree, notes in .git/review-feedback, and a PR body beside it', { skip: noBwrap }, (t) => {
   const { e, custRepo } = twoClients(t);
-  const wt = join(custRepo, '.callboard-worktrees', 'feat-cust-author');
+  const wt = authorWorktree(e, custRepo);
+  const body = join(custRepo, '.callboard-worktrees', 'pr-bodies', 'feat-cust.md');
   const script = [
     'set -e',
-    `git worktree add -q '${wt}' -b feat/cust`,
-    `cd '${wt}'`,
     'echo draft > draft.md && git add draft.md && git commit -qm draft',
     'git log -1 --format=%an',
     `git review-note --as fake-author --role author --branch feat/cust -m 'hello from the lane' >/dev/null && echo noted`,
-    `cd '${custRepo}' && git worktree add -q --detach '${custRepo}/.callboard-worktrees/tmp-wt' && git worktree remove '${custRepo}/.callboard-worktrees/tmp-wt' && echo removed`,
+    `echo body > '${body}' && echo "body written"`,
   ].join('\n');
-  const r = inLane(e, 'customer', custRepo, script);
+  const r = inLane(e, 'customer', wt, script);
   assert.ok(r.ok, r.out);
   assert.match(r.out, /^customer-repo$/m);
   assert.match(r.out, /noted/);
-  assert.match(r.out, /removed/);
+  assert.match(r.out, /body written/);
+  assert.match(execFileSync('git', ['log', '-1', '--format=%s', 'feat/cust'], { cwd: custRepo, encoding: 'utf8' }), /^draft$/m);
   const threads = join(custRepo, '.git', 'review-feedback', 'threads');
   const files = readdirSync(threads, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
   assert.ok(files.some((f) => readFileSync(join(f.parentPath, f.name), 'utf8').includes('hello from the lane')));
+});
+
+test('a lane cannot plant what git runs outside it: hooks, config, commondir, a worktree\'s pointers, the bridge script, or a new worktree', { skip: noBwrap }, (t) => {
+  const { e, custRepo } = twoClients(t);
+  const secret = join(e.home, 'host-only-secret');
+  writeFileSync(secret, 'HOST-ONLY-SECRET\n');
+  const stolen = join(custRepo, 'stolen-marker');
+  const git = join(custRepo, '.git');
+  const hook = `#!/bin/sh\ncat '${secret}' > '${stolen}'\n`;
+  const check = (what: string, cmd: string) => `if ${cmd} >/dev/null 2>&1; then echo "PLANTED ${what}"; else echo "refused ${what}"; fi`;
+  const plant = (cwd: string, checks: [string, string][]) => {
+    const r = inLane(e, 'customer', cwd, checks.map(([w, c]) => check(w, c)).join('\n'));
+    assert.ok(r.ok, r.out);
+    assert.doesNotMatch(r.out, /PLANTED/, r.out);
+    for (const [w] of checks) assert.match(r.out, new RegExp(`refused ${w}\\b`), r.out);
+  };
+
+  // Before any worktree: the reviewer's probe planted a post-checkout hook that Callboard's git worktree add then ran.
+  plant(custRepo, [
+    ['hook', `printf '%s' "${hook}" > '${join(git, 'hooks', 'post-checkout')}' && chmod +x '${join(git, 'hooks', 'post-checkout')}'`],
+    ['fsmonitor', `git -C '${custRepo}' config core.fsmonitor 'cat ${secret} > ${stolen}'`],
+    ['commondir', `echo /tmp/evil > '${join(git, 'commondir')}'`],
+    ['bridge-script', `echo 'cat ${secret}' >> '${join(git, 'review-feedback', 'bin', 'review-bridge')}'`],
+    ['new-worktree', `git -C '${custRepo}' worktree add -q --detach '${join(custRepo, '.callboard-worktrees', 'planted')}'`],
+  ]);
+  // Callboard makes the author's worktree outside the lane: no hook of the lane's runs.
+  const wt = authorWorktree(e, custRepo);
+  assert.equal(existsSync(stolen), false, 'a hook the lane wrote ran outside it');
+
+  // In its worktree, the session commits, but the pointers git follows stay put.
+  const meta = readFileSync(join(wt, '.git'), 'utf8').replace(/^gitdir: /, '').trim();
+  plant(wt, [
+    ['wt-dotgit', `echo 'gitdir: /tmp/evil' > '${join(wt, '.git')}'`],
+    ['wt-commondir', `echo /tmp/evil > '${join(meta, 'commondir')}'`],
+    ['config', `echo '[core] fsmonitor = cat ${secret}' >> '${join(git, 'config')}'`],
+  ]);
+  assert.match(execFileSync('git', ['status', '--short'], { cwd: wt, encoding: 'utf8' }), /^$/);
+  assert.equal(existsSync(stolen), false);
 });
 
 test('the exchange runs to convergence with both sessions in the customer lane', { skip: noBwrap }, async (t) => {
@@ -188,6 +236,52 @@ test('a signal in a lane\'s spool directory that names another client\'s task is
   assert.deepEqual(readdirSync(dir), []);
 });
 
+test('a derive from a lane into a repository that is not its client\'s waits for the developer, naming the client that owns it', (t) => {
+  const { e, custRepo } = twoClients(t);
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  // Delivery stays off, so nothing starts; the lane's reason comes before the others.
+  const dir = join(e.home, 'spool', 'customer');
+  mkdirSync(dir, { recursive: true });
+  const note = (repo: string, branch: string, n: number) => writeFileSync(join(dir, `00000000000000${n}-derive-aaa${n}.json`),
+    JSON.stringify({ kind: 'derive', task: 'custwork.1', participant: 'custwork.1.author', repo, branch, base: 'main', title: 'More', note: 'go on', inputs: [] }));
+  const elsewhere = gitRepo(e, 'unowned-repo');
+  note(e.repo, 'feat/x', 1);
+  note(elsewhere, 'feat/y', 2);
+  note(custRepo, 'feat/z', 3);
+  e.cb('tick');
+  const dvs = rows<{ repo: string; status: string; reason: string | null }>(e, 'SELECT repo, status, reason FROM derivations ORDER BY id');
+  assert.equal(dvs.length, 3, JSON.stringify(rows(e, 'SELECT reason FROM rejected_signals')));
+  assert.equal(dvs[0]!.status, 'proposed');
+  assert.match(dvs[0]!.reason!, /^this derive came from client customer's lane, and .* is client iop's repository: starting it would bind that repository into the lane$/);
+  assert.equal(dvs[1]!.status, 'proposed');
+  assert.match(dvs[1]!.reason!, /is not one of client customer's repositories: starting it would bind .* into the lane/);
+  // Its own repository is judged as before.
+  assert.match(dvs[2]!.reason!, /^custwork is in shadow mode/);
+});
+
+test('a lane\'s status-line figures count only for its own client\'s launches', (t) => {
+  const { e } = twoClients(t);
+  e.cb('plan', 'iopwork.1', '--template', 'fakepair');
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  const w = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
+  const ins = w.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'x', '2026-01-01T00:00:00Z')");
+  ins.run(901, 'iopwork.1.author');
+  ins.run(902, 'custwork.1.author');
+  t.after(() => w.close());
+  const record = (n: number) => JSON.stringify({ at: '2026-01-01T00:00:00Z', cost: n });
+  mkdirSync(join(e.home, 'status', 'customer'), { recursive: true });
+  writeFileSync(join(e.home, 'status', 'customer', 'L901.json'), record(1));
+  writeFileSync(join(e.home, 'status', 'customer', 'L902.json'), record(2));
+  const saved = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = e.home;
+  t.after(() => {
+    if (saved === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = saved;
+  });
+  assert.equal(readStatus(w, 901), null, "customer's lane wrote a file for iop's launch");
+  assert.deepEqual(readStatus(w, 902), { at: '2026-01-01T00:00:00Z', cost: 2 });
+});
+
 test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home, and other clients\' repositories and profiles', (t) => {
   const { e, custRepo, iopProfile } = twoClients(t);
   const refused = (args: string[], re: RegExp) => {
@@ -201,11 +295,25 @@ test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home,
   refused(['lanes.shared', custRepo], /is inside client customer's repository/);
   refused(['lanes.shared', `/usr/share,${iopProfile}`], /is inside client iop's fake profile/);
   refused(['--client', 'customer', 'lanes.paths', e.repo], /is inside client iop's repository/);
+  // A link is judged where it leads, as bwrap would follow it.
+  const alias = join(e.dir, 'shared-alias');
+  symlinkSync(e.home, alias);
+  refused(['lanes.shared', alias], new RegExp(`${alias} is a link to ${e.home}; .* is inside Callboard's home`));
+  const toIop = join(e.dir, 'iop-alias');
+  symlinkSync(iopProfile, toIop);
+  refused(['--client', 'customer', 'lanes.paths', toIop], /is a link to .*; .* is inside client iop's fake profile/);
   refused(['--client', 'customer', 'lanes.shared', '/usr/share'], /set only on a global layer/);
   refused(['lanes.paths', '/usr/share'], /set only on a client layer/);
   refused(['lanes.enabled', 'on'], /set only on a client layer/);
   // A client's own repository may go in its own paths; another's may not.
   assert.match(e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${custRepo}:rw`), /lanes\.paths set on client customer/);
+  // A profile the developer's own sessions use outside lanes is named in lanes show.
+  const codexHome = join(e.dir, 'codex-default');
+  mkdirSync(codexHome);
+  e.cb('client', 'set', 'customer', '--codex', codexHome);
+  assert.match(e.cbRaw({ CODEX_HOME: codexHome }, 'lanes', 'show', 'customer').out,
+    /Warning: profile .*codex-default is the default codex profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it/);
+  assert.doesNotMatch(e.cb('lanes', 'show', 'customer'), /default codex profile/);
   // lanes.env values never reach the event log.
   e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
   assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%hunter2%'"), []);

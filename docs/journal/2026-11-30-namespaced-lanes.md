@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Namespaced lanes: each client's sessions run in a bubblewrap namespace
@@ -82,6 +82,21 @@ on for any real client, which is the developer's.
   `EBUSY`). These need the first real client turned on, with the
   developer watching.
 
+- **Review round 1 broke the boundary through `.git`** (2026-12-01).
+  With the client's repositories read-write, a probe from the reviewer
+  wrote `.git/hooks/post-checkout` from inside the lane; Callboard's own
+  `git worktree add` at the next `start` ran it outside the lane, and it
+  read a file in Callboard's home. A second probe set `lanes.shared` to a
+  link to Callboard's home, which the refusal judged by its name and
+  bwrap followed. Both are regressions in `test/e2e-namespace.test.ts`
+  now. Checked while fixing it: git honours a `commondir` file even in a
+  main repository's `.git` (`core.fsmonitor` in the config it points to
+  ran on `git status`), so making only `config` and `hooks` read-only
+  would not have closed it; and bwrap cannot bind onto a path that is a
+  symlink ("Unable to mount source on destination"), so a linked shared
+  path is bound where it leads, with the same link added under the
+  lane's home.
+
 ## Design and Implementation
 
 `docs/design-m1.md`, "Namespaced lanes (callboard.48)", is the full
@@ -120,6 +135,26 @@ description. In short:
 - `src/core/prompts.ts`: a briefing in a lane ends with "Your lane".
 - `src/view.ts`: one `Lane` line per client in `status`.
 
+After review round 1:
+
+- A repository is read-only in its client's lane, `.git` included; git's
+  `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, and
+  `review-feedback` (its `bin/` read-only) are read-write, as are the
+  client's worktrees and their git directories, while each worktree's
+  `.git` file, `commondir`, and `config.worktree` stay read-only.
+  `normalizeBinds` no longer drops a read-only bind inside a read-write
+  one. The Callboard checkout's `src/` is then read-only in the client
+  that develops it, which the reviewer named as a residue.
+- `lanes.shared` and `lanes.paths` are judged and bound where they
+  really are (`realPath`).
+- A derive from a lane's spool directory into a repository not already
+  the client's waits for the developer, naming the other client when
+  there is one (`proposeDerivation`'s `from.lane`).
+- `lanes show` and `plan` warn when a profile is a harness default, which
+  the developer's own sessions use outside lanes, or another client's
+  whose lane is off.
+- `readStatus` reads only the launch's own client's status directory.
+
 Choices the brief left open:
 
 - **`callboard lanes run`** was added beyond the brief's list. The
@@ -153,6 +188,12 @@ machine. Lanes are on for no real client.
   hand checks listed under Evidence as not yet done.
 - **Pushing from a lane** needs a per-client credential in `lanes.paths`;
   until then the developer pushes from their shell.
+- **Submodules and nested repositories.** A worktree's submodule git
+  directories lie under its read-write git directory, and a session can
+  make a `sub/.git` of its own in its worktree; git run there, outside
+  the lane, uses the lane's config. Reopen when a laned client's
+  repository has submodules, or when Callboard runs git below a
+  worktree's top.
 - **The harness sandboxes inside a lane** (the proposal's options 2 and
   3), should the lane alone prove too coarse.
 

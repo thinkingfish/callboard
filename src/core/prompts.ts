@@ -182,6 +182,7 @@ export function laneSection(client: string, taskId: string): string {
   return (
     `Your lane:\n` +
     `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
     `- callboard submit, ask, done, derive, pr, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
     `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
   );

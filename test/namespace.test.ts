@@ -31,13 +31,16 @@ test('binds mount parents first; a path named twice is bound once, read-write if
   assert.deepEqual(n.map((b) => [b.at, b.mode]), [['/w', 'ro'], ['/w/repo', 'rw'], ['/w/repo-other', 'ro'], ['/w/repo/sub', 'rw']]);
 });
 
-test('a read-only bind inside a read-write one is dropped, so the Callboard checkout stays writable in the client that develops it', () => {
+test('a read-only bind inside a read-write one stays, mounted after it: a worktree\'s .git file stays read-only in a worktree the lane writes', () => {
   const n = normalizeBinds([
-    { path: '/w/callboard', mode: 'rw', source: 'repository' },
-    { path: '/w/callboard/src', mode: 'ro', source: 'callboard' },
-    { path: '/w/callboard-x/src', mode: 'ro', source: 'callboard' },
+    { path: '/w/repo/.callboard-worktrees/a/.git', mode: 'ro', source: 'git' },
+    { path: '/w/repo/.callboard-worktrees/a', mode: 'rw', source: 'worktree' },
+    { path: '/w/repo', mode: 'ro', source: 'repository' },
   ]);
-  assert.deepEqual(n.map((b) => b.at), ['/w/callboard', '/w/callboard-x/src']);
+  assert.deepEqual(n.map((b) => [b.at, b.mode]), [['/w/repo', 'ro'], ['/w/repo/.callboard-worktrees/a', 'rw'], ['/w/repo/.callboard-worktrees/a/.git', 'ro']]);
+  const args = bwrapArgs([{ path: '/real/tools', mode: 'ro', source: 'shared' }, { path: '/home/u/tools', link: '/real/tools', mode: 'ro', source: 'shared' }], '/home/u', {}, '/', ['x']).join(' ');
+  assert.match(args, /--ro-bind \/real\/tools \/real\/tools /);
+  assert.match(args, /--symlink \/real\/tools \/home\/u\/tools /);
 });
 
 test('the bwrap command: system first, then a new /dev and /proc, private /tmp and home, then the binds, the variables, and the command', () => {

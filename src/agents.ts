@@ -38,6 +38,7 @@ import { type Background, type Procs, backgroundText, duration, idleBackground, 
 import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
 import { labelOf } from './docs.ts';
+import { laneDirName } from './core/lanes.ts';
 import { fmt, viewOf } from './gate.ts';
 
 // ---------------------------------------------------------------- reading a session's usage
@@ -441,17 +442,15 @@ export function statuslineCommand(launch: string | null, stdin: string): string 
 /**
  * A launch's status-line figures. A session in a lane writes them in its
  * client's directory under status/, which is bound where status/ is inside
- * the lane, so each lane's directory is read too.
+ * the lane, so that directory is read too: only the launch's own client's,
+ * since a session in one lane can write any name in its own directory.
  */
-export function readStatus(launchId: number): StatusRecord | null {
-  const dir = statusDir();
-  let lanes: string[] = [];
-  try {
-    lanes = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(dir, d.name, `L${launchId}.json`));
-  } catch {
-    /* no status yet */
-  }
-  for (const path of [statusPath(launchId), ...lanes]) {
+export function readStatus(db: DB, launchId: number): StatusRecord | null {
+  const client = one<{ client: string }>(db,
+    `SELECT i.client FROM launches l JOIN participants p ON p.id = l.participant_id JOIN tasks t ON t.id = p.task_id
+     JOIN initiatives i ON i.id = t.initiative_id WHERE l.id = ?`, launchId)?.client;
+  const paths = [statusPath(launchId), ...(client === undefined ? [] : [join(statusDir(), laneDirName(client), `L${launchId}.json`)])];
+  for (const path of paths) {
     try {
       return JSON.parse(readFileSync(path, 'utf8')) as StatusRecord;
     } catch {
@@ -590,7 +589,7 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
     const task = q.task(c.db, p.task_id) as TaskRow;
     const launch = q.latestLaunch(c.db, p.id);
     const usage = launch ? launchUsage(c.db, launch.id) : null;
-    const status = launch && (p.harness === 'claude' || p.harness === 'fake') ? readStatus(launch.id) : null;
+    const status = launch && (p.harness === 'claude' || p.harness === 'fake') ? readStatus(c.db, launch.id) : null;
     const bg = idleBackground(procs, p);
     const st = stateOf(c.db, p, bg);
     const done = st.state === 'exited' || st.state === 'failed';
@@ -765,7 +764,7 @@ export function profileViews(c: Ctx, client?: string | null, rows?: AgentRow[]):
       report = ws.length ? { at: ws.map((x) => x.at).sort().at(-1)!, windows: ws.flatMap((x) => x.windows) } : null;
       source = report ? 'reported by Codex in its session logs' : 'Codex has not reported its limits in a session log on this profile yet';
     } else {
-      const records = mine.map((l) => readStatus(l.id)).filter((r): r is StatusRecord => !!r?.limits).sort((a, b) => a.at.localeCompare(b.at));
+      const records = mine.map((l) => readStatus(c.db, l.id)).filter((r): r is StatusRecord => !!r?.limits).sort((a, b) => a.at.localeCompare(b.at));
       report = records.at(-1)?.limits ?? null;
       source = report
         ? 'reported by Claude Code to the status line of a session Callboard launched'

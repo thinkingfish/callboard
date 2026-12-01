@@ -70,7 +70,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
-      else if (kind === 'derive') ingestDerive(c, data);
+      else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'pr') ingestPr(c, data);
       else if (kind === 'idea') ingestIdea(c, data);
@@ -415,11 +415,12 @@ function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { comm
   return { commit, warning: null };
 }
 
-function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
+/** A derive; `lane` is the client whose lane sent it, if one did. */
+function ingestDerive(c: Ctx, d: Record<string, unknown>, lane?: string): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`derive names unknown task "${d['task']}"`);
   refuseClosed(task, 'derive');
-  const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d);
+  const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d, { lane });
   c.out(`D${dv.id} ${dv.status}${dv.reason ? `: ${dv.reason}` : ` as ${dv.task_id}`}`);
 }
 
