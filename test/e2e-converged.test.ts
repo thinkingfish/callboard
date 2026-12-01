@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, basicInitiative, rows, setup, sleep, waitFor, type Env } from './helpers.ts';
+import { AUTHOR_STD, REVIEWER_STD, advance, basicInitiative, rows, setup, sleep, waitFor, type Env } from './helpers.ts';
 
 
 /** A notify command that appends kind, last argument, and CALLBOARD_NOTIFY_TEXT to a log. */
@@ -26,16 +26,16 @@ function notifier(e: Env): { cmd: string; lines: () => { kind: string; arg: stri
 test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  // A backlog: two rejected signals. The queued task itself lists nothing.
+  // A backlog: two rejected signals, and the queued task, [ready] since it waits for nothing.
   e.cb('submit', '--task', 'nosuch.1', '--revision', 'HEAD');
   e.cb('submit', '--task', 'nosuch.2', '--revision', 'HEAD');
   e.cb('tick');
   const backlog = e.cb('attention');
   assert.equal(backlog.match(/\[signal-rejected\]/g)?.length, 2);
-  assert.doesNotMatch(backlog, /demo\.1/);
+  assert.match(backlog, /\[ready\] Initiative demo · demo\.1/);
 
   const n = notifier(e);
-  assert.match(e.cb('config', 'set', 'notify-command', n.cmd), /2 item\(s\) listed now were recorded as already notified/);
+  assert.match(e.cb('config', 'set', 'notify-command', n.cmd), /2 item\(s\) listed now were recorded as already notified/, "the [ready] of a task that waits for nothing is never pushed, so it is not recorded");
   assert.match(e.cb('config', 'show'), new RegExp(`notify-command ${n.cmd}, notify-timeout 30s`));
   e.cb('tick');
   sleep(1500);
@@ -56,6 +56,18 @@ test('notify-command pushes each new item once across restarts, never the backlo
   assert.equal(n.lines().length, 1);
   assert.equal(rows(e, "SELECT 1 FROM notified WHERE how = 'pushed'").length, 1);
   assert.match(e.cb('log', task), /notify\s+pushed decision:Q1/);
+
+  // A task added with nothing to wait for is [ready] at once, by the developer's own doing: listed, never pushed.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/quiet', '--title', 'Quiet');
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/after', '--title', 'After', '--after', 'demo.2');
+  e.cb('tick');
+  assert.match(e.cb('attention'), /\[ready\] Initiative demo · demo\.2/);
+  // Readiness that comes from a wait ending is news: pushed.
+  e.cb('close', 'demo.2', '--abandon', '--reason', 'not needed');
+  e.cb('tick');
+  await waitFor('the ready push', () => n.lines().length === 2, { env: e });
+  assert.match(n.lines()[1]!.text, /^\[ready\] demo\.3: Task demo\.3 "After" can start now: demo\.2 closed as abandoned/);
+  assert.equal(rows(e, "SELECT 1 FROM notified WHERE key = 'ready:demo.2'").length, 0);
 
   // A failing command is logged as an event; the pass goes on.
   e.cb('config', 'set', 'notify-command', "echo boom >&2; exit 3; :");
@@ -79,6 +91,28 @@ test('notify-command pushes each new item once across restarts, never the backlo
   e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM notified WHERE key = 'decision:Q4'").length, 0);
   assert.match(e.cb('config', 'show'), /notify-command \(off\)/);
+});
+
+test('a [ready] that waits for nothing is not pushed while a delegate holds it, and is pushed once the delegate goes stale', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');
+  const n = notifier(e);
+  e.cb('config', 'set', 'notify-command', n.cmd);
+  e.cb('tick');
+  assert.match(e.cb('delegated'), /\[ready\] Initiative demo · demo\.1/);
+  sleep(1500);
+  assert.deepEqual(n.lines(), [], 'delegated: nothing to push');
+
+  // No status from the delegate for longer than delegate-stale: the item is yours again, and that is news.
+  advance(e, 31 * 60_000);
+  assert.match(e.cb('attention'), /\[ready\] Initiative demo · demo\.1 · .* · delegated to claude-lead, no update for 31 min/);
+  e.cb('tick');
+  await waitFor('the stale push', () => n.lines().length === 1, { env: e });
+  assert.match(n.lines()[0]!.text, /^\[ready\] demo\.1: Task demo\.1 "Task of demo" can start now: nothing to wait for/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  sleep(1500);
+  assert.equal(n.lines().length, 1, 'pushed once');
 });
 
 test('a converged task shows [converged] until acked, and again after it reopens and converges', async (t) => {

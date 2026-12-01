@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_finished_at TEXT,
   template      TEXT,               -- the template the task was last planned from
   idea          INTEGER REFERENCES ideas(id), -- the idea it was queued from; an idea has any number of tasks
+  held_at       TEXT,               -- held back by the developer (task add --hold, task hold): not [ready] until released
   UNIQUE (repo, branch)
 );
 
@@ -128,8 +129,9 @@ CREATE TABLE IF NOT EXISTS derivations (
 );
 
 -- A task that waits its turn behind other tasks (task add --after, task
--- after). When every task it waits for has closed or merged, attention
--- raises [ready]. Callboard never starts it by itself.
+-- after). A task that has not started is [ready] once every task it waits
+-- for has closed or merged, or at once when it waits for none, unless the
+-- developer holds it. Callboard never starts it by itself.
 CREATE TABLE IF NOT EXISTS task_after (
   task_id TEXT NOT NULL REFERENCES tasks(id),
   after   TEXT NOT NULL REFERENCES tasks(id),
@@ -710,6 +712,7 @@ export function openDb(path: string): DB {
   for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
   backfillTemplates(db);
   addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
+  addColumn(db, 'tasks', 'held_at', 'TEXT');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
