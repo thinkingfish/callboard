@@ -689,7 +689,7 @@ test("a queued task's brief dialog shows your edits with e, as the approval dial
   assert.equal(area!.value, 'Write it well.\n');
 });
 
-test("after you answer, the pane becomes the asker's session until you leave attention or the task moves on", async () => {
+test("after you answer, the pane becomes the asker's session; held, it stays until you leave attention or the task moves on", async () => {
   const p = withQuestions();
   p.run("key('a');");
   button(p, 'Approve')!.fire('click');
@@ -703,18 +703,17 @@ test("after you answer, the pane becomes the asker's session until you leave att
   assert.equal(p.run('focusedSession()'), 'demo.1.author');
   assert.equal(p.run('focusedTask()'), 'demo.1');
 
-  // The board without the question: the session keeps the question's place.
+  // The board without the question, the session typed into: the session keeps the
+  // question's place, and says how to hand it back here.
   const answered = { ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]] };
-  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'review converged at round 2' }, BOARD.tasks[1]] })});`);
+  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'review converged at round 2', sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: { at: '2026-11-29T10:00:00Z', event: 'UserPromptSubmit' } }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]] })});`);
   pane = p.panes()[1]!;
   assert.equal(pane.dataset['key'], 'convo:Q7');
   assert.equal(p.panes()[2]!.dataset['key'], 'att:decision:Q8');
-  // A typed-into session says how to hand it back here.
-  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'review converged at round 2', sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: { at: '2026-11-29T10:00:00Z', event: 'UserPromptSubmit' } }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]] })});`);
-  assert.ok(p.panes()[1]!.all().some((e) => e.tagName === 'BUTTON' && e.text === 'release'));
+  assert.ok(pane.all().some((e) => e.tagName === 'BUTTON' && e.text === 'release'));
 
-  // The task moves to another stage: the pane goes.
-  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'agent review: 3 round(s), 2 by the reviewer' }, BOARD.tasks[1]] })});`);
+  // The task moves to another stage: the pane goes, held or not.
+  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'agent review: 3 round(s), 2 by the reviewer', sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: { at: '2026-11-29T10:00:00Z', event: 'UserPromptSubmit' } }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]] })});`);
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'att:decision:Q8']);
 
   // Zoomed to that pane alone, its screen is still read.
@@ -947,11 +946,14 @@ test('after you answer, - returns from the conversation to the list, first turni
   assert.match(String(p.run('S.msg')), /^nothing to zoom out of/);
 
   // Once the board has the answer, the item that follows takes the conversation's place, and focus.
+  // A draft in the session's box keeps the conversation open until then.
   const q = withQuestions();
   q.run("key('a');");
   button(q, 'Approve')!.fire('click');
   await settle();
+  q.run("drafts['demo.1.author'] = 'one more thing';");
   q.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]] })});`);
+  assert.equal(q.panes()[1]!.dataset['key'], 'convo:Q7');
   q.run("key('Backspace');");
   assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3', 'att:decision:Q8']);
   assert.equal(q.run('S.focus'), 1);
@@ -965,6 +967,136 @@ test('after you answer, - returns from the conversation to the list, first turni
   q.run("key('-');");
   assert.deepEqual(q.panes().map((e) => e.dataset['key']), ['att:converged:demo.2:3']);
   assert.equal(q.run('S.focus'), 0);
+});
+
+/** QBOARD once Q7 is answered, with the author's session typed into (held) or not. */
+const answeredBoard = (held: boolean, attention = [QBOARD.attention[0], QBOARD.attention[2]]) => ({
+  ...QBOARD, attention,
+  tasks: [{ ...BOARD.tasks[0], sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: held ? { at: '2026-12-01T10:00:00Z', event: 'UserPromptSubmit' } : null }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]],
+});
+async function answerQ7(o: Parameters<typeof loadPage>[0] = {}): Promise<Page> {
+  const p = withQuestions(o);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(p.panes()[1]!.dataset['key'], 'convo:Q7');
+  return p;
+}
+const paneKeys = (p: Page) => p.panes().map((e) => e.dataset['key']);
+
+test('a conversation closes by itself once its question is answered and the session released, and focus goes to the next item', async () => {
+  const p = await answerQ7();
+  // Answered, and held: it stays, through any number of boards.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  // Released: the next board closes it, focus goes to the item that followed it, and the status line says so.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(p.run('S.focus'), 1);
+  assert.equal(p.run('S.msg'), 'Q7 answered and released: back to attention');
+
+  // Released while the question is still open: it waits for the answer to reach the board.
+  const q = await answerQ7();
+  q.run(`applyBoard(${JSON.stringify(answeredBoard(true, QBOARD.attention))});`);
+  q.run(`applyBoard(${JSON.stringify(answeredBoard(false, QBOARD.attention))});`);
+  assert.deepEqual(paneKeys(q), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  q.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(q), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(q.run('S.msg'), 'Q7 answered and released: back to attention');
+
+  // Never typed into: it closes as soon as the board has the answer. Last in the list, focus goes to the top.
+  const r = await answerQ7();
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(false, [QBOARD.attention[0]]))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3']);
+  assert.equal(r.run('S.focus'), 0);
+  assert.equal(r.run('S.msg'), 'Q7 answered: back to attention');
+});
+
+test('a conversation stays while you are typing in it, while it holds a draft, and after you send until the hold shows', async () => {
+  // Focus in its box.
+  const p = await answerQ7();
+  p.run("document.activeElement = { dataset: { say: 'demo.1.author' } };");
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  p.run('document.activeElement = null;');
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'att:decision:Q8']);
+
+  // A draft in its box, focused or not.
+  const q = await answerQ7();
+  q.run("drafts['demo.1.author'] = 'and the retries?';");
+  q.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(q), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  q.run("drafts['demo.1.author'] = '';");
+  q.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(q), ['att:converged:demo.2:3', 'att:decision:Q8']);
+
+  // A message sent: the hold it makes reaches the board later, and the pane waits for it, then for the release.
+  const r = await answerQ7({ fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, detail: 'sent' }) }) });
+  r.run("sendTyped(task('demo.1').sessions[0], { value: 'and the retries?' }, 'the release button');");
+  await settle();
+  await settle();
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(r.run('S.msg'), 'Q7 answered and released: back to attention');
+});
+
+test('each message sent keeps the conversation until its own hold shows, after an earlier hold and release too', async () => {
+  const p = await answerQ7({ fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, detail: 'sent' }) }) });
+  // Typed into, then released with a follow-up drafted: the draft keeps it.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  p.run("drafts['demo.1.author'] = 'and the retries?';");
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  // The draft sent: a board before the new hold keeps it, though a hold was seen before.
+  p.run("sendTyped(task('demo.1').sessions[0], { value: drafts['demo.1.author'] }, 'the release button');");
+  await settle();
+  await settle();
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'att:decision:Q8']);
+});
+
+test('focus stays on the pane you were on when the same board closes a conversation and drops another item', async () => {
+  const q9 = prItem(9, 'plain');
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [...QBOARD.attention, q9] })}; runCommand(':attention'); S.focus = 1; render();`);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  p.run('S.focus = 2; render();');
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8', 'att:decision:Q9']);
+  // One board drops the converged item, has Q7's answer, and no hold: focus stays on Q8.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false, [QBOARD.attention[2], q9]))});`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q8', 'att:decision:Q9']);
+  assert.equal(p.run('S.focus'), 0);
+  assert.equal(p.run('S.msg'), 'Q7 answered: back to attention');
+
+  // Focused on the conversation, with the item after it dropped too: focus goes to the first pane still shown after it.
+  const r = loadPage();
+  r.run(`B = ${JSON.stringify({ ...QBOARD, attention: [...QBOARD.attention, q9] })}; runCommand(':attention'); S.focus = 1; render();`);
+  r.run("key('a');");
+  button(r, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(r.run('S.focus'), 1);
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(false, [QBOARD.attention[0], q9]))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3', 'att:decision:Q9']);
+  assert.equal(r.run('S.focus'), 1);
+});
+
+test('a conversation that closes by itself leaves focus on the pane you are on', async () => {
+  const p = await answerQ7();
+  p.run("S.focus = 2; render();");
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'att:decision:Q8']);
+  assert.equal(p.run('S.focus'), 1, 'still on Q8');
 });
 
 // ---------------------------------------------------------------- numbered views, and Esc
@@ -1105,15 +1237,28 @@ function withDelegated(): Page {
   return p;
 }
 
-test('attention keeps one line for delegated items, which opens the delegated view', () => {
+test('attention shows delegated items in a banner below its panes, not a pane, which opens the delegated view', () => {
   const p = withDelegated();
   p.run("runCommand(':attention'); render();");
-  const titles = String(p.run('panesNow().map((x) => x.title).join("|")'));
-  assert.equal(titles, '[converged] demo.2|2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :3', 'your item, then the one line');
-  p.run("S.focus = 1; key('Enter');");
+  assert.equal(String(p.run('panesNow().map((x) => x.key).join("|")')), 'att:converged:demo.2:3', 'your item only: the banner is no pane');
+  const bar = p.byId('delegated-bar');
+  assert.equal(bar.hidden, false);
+  const btn = bar.children[0]!;
+  assert.equal(btn.text, '⚠ 2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :3');
+  assert.equal(btn.className, 'hold');
+  // j and k stay on your items.
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 0);
+  // With none coming back soon, no ⚠.
+  p.run("B.attention.forEach((i) => { if (i.delegated) i.delegated.near = false; }); B.delegatedSummary = '2 delegated to codex-lead, 1 to lead'; render();");
+  assert.equal(p.byId('delegated-bar').children[0]!.text, '2 delegated to codex-lead, 1 to lead: see :3');
+  // A click opens the delegated view, where the banner is gone.
+  p.byId('delegated-bar').children[0]!.fire('click');
   assert.equal(p.run('S.mode'), 'delegated');
-  p.run("runCommand(':attention'); S.focus = 1; key('a');");
-  assert.equal(p.run('S.mode'), 'delegated', 'a opens it too');
+  assert.equal(p.byId('delegated-bar').hidden, true);
+  // Nothing delegated: no banner in attention either.
+  p.run("runCommand(':attention'); B.delegatedSummary = null; render();");
+  assert.equal(p.byId('delegated-bar').hidden, true);
 });
 
 test('the delegated view lists each held item grouped by delegate, and its tab counts them with a sign when one comes back soon', () => {

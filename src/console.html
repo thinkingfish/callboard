@@ -52,7 +52,10 @@ body {
 .probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
 .banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
 .banner b { color: var(--fg); font-weight: 600; }
-.app.lost .panes, .app.lost .tabline, .app.lost .keys { opacity: 0.45; filter: grayscale(0.7); }
+.delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.delegated-bar button.hold { color: var(--hold); }
+.delegated-bar button:hover { border-color: var(--focus); }
+.app.lost .panes, .app.lost .tabline, .app.lost .keys, .app.lost .delegated-bar { opacity: 0.45; filter: grayscale(0.7); }
 .pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .pane.focus .pane-title { background: var(--sel); }
 .pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
@@ -210,6 +213,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <span class="crumbs" id="crumbs"></span>
   </div>
   <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
+  <div class="delegated-bar" id="delegated-bar" hidden></div>
   <div class="status" id="status"></div>
   <div class="cmd" id="cmd" aria-live="polite"></div>
   <div class="keys" aria-label="Keys">
@@ -233,13 +237,13 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
-      <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
+      <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
@@ -260,7 +264,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
       <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
@@ -794,21 +798,16 @@ function foldPane(quiet) {
   };
 }
 
-// Attention lists the developer's items, then one line for the items
-// delegates hold, which the delegated view lists. A delegated item that has
-// gone quiet, or that you took back, is the developer's and is listed here.
+// Attention lists the developer's items as panes, and the items delegates
+// hold in one banner below them, which opens the delegated view. A delegated
+// item that has gone quiet, or that you took back, is the developer's and is
+// listed here.
 const yours = (i) => !i.delegated || i.delegated.stale;
 /** The items delegates hold, grouped by delegate, oldest first within each. */
 function heldItems() {
   if (!B) return [];
   return B.attention.filter((i) => !i.idle && !yours(i))
     .sort((a, b) => a.delegated.agent.localeCompare(b.delegated.agent) || (a.at || '').localeCompare(b.at || ''));
-}
-function attEntries() {
-  if (!B) return [];
-  const out = B.attention.filter(yours).map((i) => ({ item: i }));
-  if (B.delegatedSummary) out.push({ summary: B.delegatedSummary });
-  return out;
 }
 
 function openDelegated() {
@@ -821,14 +820,22 @@ function delegateRow(i) {
   return row('delegate', [i.delegatedLabel, h('div', { class: d.note ? '' : 'dim' }, d.note ? `${d.agent}: ${d.note}` : `${d.agent} has posted no status yet`)], d.stale ? 'hold' : 'dim');
 }
 
-/** The one line attention keeps for delegated items; Enter or a opens the delegated view. */
-function summaryPane(text) {
-  return {
-    key: 'att:delegated', kind: 'item', title: `${text}: see ${viewKey('delegated')}`, tag: 'not counted as yours',
-    body: () => [h('div', { class: 'dim' }, `⏎ or a opens the delegated view (${viewKey('delegated')}). An item comes back here if its delegate posts no status in time, or when you take it back.`)],
-    enter: openDelegated,
-    act: openDelegated,
-  };
+/**
+ * The banner below attention's panes for the items delegates hold: their
+ * count by delegate, with ⚠ when one comes back to you soon. It is not a
+ * pane: focus and j and k skip it. A click, :3, or Tab opens the delegated view.
+ */
+function renderDelegatedBar() {
+  const el = $('delegated-bar');
+  const text = S.mode === 'attention' && B && B.delegatedSummary;
+  el.hidden = !text;
+  if (!text) { el.replaceChildren(); return; }
+  const near = heldItems().some((i) => i.delegated.near);
+  el.replaceChildren(h('button', {
+    type: 'button', class: near ? 'hold' : '',
+    title: `Open the delegated view (${viewKey('delegated')}). An item comes back to attention if its delegate posts no status in time, or when you take it back.`,
+    onclick: () => { openDelegated(); say(''); render(); },
+  }, `${near ? '⚠ ' : ''}${text}: see ${viewKey('delegated')}`));
 }
 
 /** A delegated item's notes, as a shows them: newest first. */
@@ -1958,12 +1965,11 @@ function panesNow() {
   if (S.mode === 'ideas') return ideasPanes();
   if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
-    // Yours first, then the line for delegated items. A question you answered here shows
+    // Your items; delegated ones are in the banner below. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
-    const ps = attEntries().map((e) => {
-      if (!e.item) return summaryPane(e.summary);
-      const c = convos.find((x) => x.key === e.item.key);
-      return c ? convoPane(c) : attentionPane(e.item);
+    const ps = B.attention.filter(yours).map((i) => {
+      const c = convos.find((x) => x.key === i.key);
+      return c ? convoPane(c) : attentionPane(i);
     });
     for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, convoPane(c));
     return ps;
@@ -2134,8 +2140,10 @@ function renderPanes() {
   heldBoard = false;
   heldScreens.clear();
   pruneConvos();
+  renderDelegatedBar();
   const ps = panesNow();
   S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
+  shownKeys = ps.map((p) => p.key);
   const root = $('panes');
   // Keep what the developer is doing across a re-render: scroll positions and the input in use.
   // A pane scrolled to the end stays at the end, so a live screen keeps showing its newest line.
@@ -2383,6 +2391,8 @@ async function sendTyped(s, input, note) {
     if (r.ok) {
       input.value = '';
       drafts[s.id] = '';
+      // The hold this message makes reaches the board later: until then its conversation stays.
+      for (const c of convos) if (c.participant === s.id) c.awaiting = true;
       say(note ? `sent to ${s.agent} as your own message. Callboard won't type into ${s.id} until you hand it back: ${note}.` : r.detail, 'hold');
       pollScreens();
     } else say(`E: ${r.error || r.detail}`, 'bad');
@@ -3094,8 +3104,9 @@ function openTitle(id) {
 // ---------------------------------------------------------------- the conversation after an answer
 // Once you answer, the question's pane becomes the asker's live session, as a
 // session pane in the workstreams view: its mirror and a box to type into. It
-// stays in the attention view until you leave the view or the task moves to
-// another stage.
+// closes by itself once the question is answered and the session holds
+// nothing you typed (closeFinishedConvos); you close it with - before that,
+// and it goes when you leave the view or the task moves to another stage.
 
 const convos = [];
 
@@ -3104,7 +3115,7 @@ function startConvo(item, at, did) {
   if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
-  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null });
+  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
   say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
@@ -3126,6 +3137,49 @@ function attentionOut() {
   const at = ps[S.focus] && ps[S.focus].key === `att:${c.key}` ? S.focus + 1 : S.focus;
   S.focus = Math.max(0, Math.min(at, ps.length - 1));
   say(`closed the conversation with ${c.participant} (Q${c.qid}); back to the list`);
+}
+
+/** The keys of the panes last drawn, in order: what S.focus counts in, whatever board came since. */
+let shownKeys = [];
+
+/** Whether you are typing to this session: its box has focus or holds a draft. */
+function typingTo(participant) {
+  const a = document.activeElement;
+  return !!(a && a.dataset && a.dataset.say === participant) || !!(drafts[participant] || '').trim();
+}
+
+/**
+ * On a board update in the attention view: closes each conversation whose
+ * question is answered (its item gone) and whose session holds nothing you
+ * typed, released or never held, unless you are typing to it. Each message
+ * you send there keeps it open until the board shows the hold it makes (a
+ * hold seen before does not count), and then until you release it. Focus
+ * stays on the pane you were on, counted in the panes last drawn, not the
+ * new board's; when that pane is gone (a closed conversation, or an item the
+ * board dropped), it goes to the first pane after it that is still shown, or
+ * the list's top.
+ */
+function closeFinishedConvos() {
+  if (S.mode !== 'attention' || !B || !convos.length) return;
+  const closed = [];
+  for (const c of [...convos]) {
+    const t = task(c.task);
+    const s = t ? t.sessions.find((x) => x.id === c.participant) : null;
+    if (s && s.typed) { c.held = true; c.awaiting = false; continue; }
+    if (B.attention.some((i) => i.key === c.key)) continue;
+    if (c.awaiting && s) continue;
+    if (typingTo(c.participant)) continue;
+    closed.push(c);
+    convos.splice(convos.indexOf(c), 1);
+  }
+  if (!closed.length) return;
+  const ps = panesNow().map((p) => p.key);
+  const at = Math.min(S.focus, shownKeys.length - 1);
+  const was = shownKeys[at];
+  const next = [was, ...shownKeys.slice(at + 1)].find((k) => ps.includes(k));
+  S.focus = next ? ps.indexOf(next) : 0;
+  if (closed.some((c) => `convo:Q${c.qid}` === was)) S.only = false;
+  say(closed.map((c) => `Q${c.qid} answered${c.held ? ' and released' : ''}`).join(', ') + ': back to attention', 'go');
 }
 
 /** Drops a conversation once you leave the attention view, its task closes, or the task moves to another stage. */
@@ -3151,7 +3205,7 @@ function convoPane(c) {
   const p = sessionPane(t, s, 'the release button that appears here, or :release');
   return {
     ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c,
-    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you close it with - or Esc (Esc twice if you are typing), leave the attention view, or the task moves to another stage.')],
+    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane closes by itself, back to the list, once the question is answered and the session released (or never typed into), unless you are typing here. - or Esc (Esc twice if you are typing) closes it at any time; so does leaving the attention view, or the task moving to another stage.')],
     act: () => {
       const input = document.querySelector('.pane.focus input[data-say]');
       if (input) input.focus();
@@ -3846,8 +3900,9 @@ function applyBoard(board) {
     if (DLG.stale !== was) DLG.sync();
   }
   renderTabs();
+  renderDelegatedBar();
   if (holds($('panes'))) heldBoard = true;
-  else renderPanes();
+  else { closeFinishedConvos(); renderPanes(); }
   renderStatus();
   if (S.cmd === null) renderCmd();
   if (first) pollScreens();
