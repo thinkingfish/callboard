@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -105,7 +105,34 @@ every unit and end-to-end file).
 
 ## Outcome
 
-Open: in review.
+Shipped on branch `attention-pane-autoclose`, which merges this entry.
+Review converged at round 3 on 12847dd, after round 1's two findings
+(the per-send hold and focus counted in the drawn panes) were fixed. Each
+criterion is met and checked by a page test in
+`test/console-page.test.ts`:
+
+1. "a conversation closes by itself once its question is answered and
+   the session released, and focus goes to the next item": closed after
+   the release, and on the first board with the answer when never held;
+   focus on the item that followed, or the top; the status line's text.
+   "focus stays on the pane you were on when the same board closes a
+   conversation and drops another item" covers focus when the board also
+   drops an item.
+2. "a conversation stays while you are typing in it, while it holds a
+   draft, and after you send until the hold shows", and "each message
+   sent keeps the conversation until its own hold shows, after an earlier
+   hold and release too". The held case is in the first test above.
+3. "after you answer, - returns from the conversation to the list, first
+   turning off o" still passes, with a draft keeping the conversation
+   open until `Backspace` closes it.
+4. "attention shows delegated items in a banner below its panes, not a
+   pane, which opens the delegated view": no `att:delegated` pane, the
+   banner's text with and without ⚠, `j` staying on the developer's
+   items, and a click opening the delegated view.
+
+`npm run check` passed on both revisions. Not verified: the banner's
+look and native focus in a real browser; the page tests use a DOM
+stand-in.
 
 ## Deferred or Reopen Items
 
