@@ -1,7 +1,7 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand } from './types.ts';
@@ -227,12 +227,45 @@ export function confirmStartup(
   // Codex 0.164 also reports a hidden title-generation thread whose input
   // repeats the briefing but which has no rollout, so a candidate counts only
   // once its rollout exists under CODEX_HOME. Until then, keep waiting.
+  // A subagent the session spawned can report the nonce too (spawned with
+  // the session's history, or told it): its rollout says it is a subagent,
+  // and it is never the session.
   const nonce = launchNonce(launchId);
   const candidates = [...new Set(events.filter((e) => e.event === 'agent-turn-complete' && e.sessionId && e.nonces.includes(nonce)).map((e) => e.sessionId!))];
-  const found = candidates.map((id) => ({ id, rollout: findCodexRollout(p, id) })).filter((x) => x.rollout);
+  const found = candidates.map((id) => ({ id, rollout: findCodexRollout(p, id) })).filter((x) => x.rollout && !isSubagentRollout(x.rollout));
   if (found.length > 1) return { mismatch: `launch reported ${found.length} threads with rollouts: ${found.map((x) => x.id).join(', ')}` };
   if (found.length === 0) return null;
   return { sessionId: found[0]!.id, how: `harness wrote rollout ${found[0]!.rollout}` };
+}
+
+/**
+ * Whether a Codex rollout is a subagent's: its first line, session_meta,
+ * names a subagent source (Codex 0.172: {"subagent": {"thread_spawn":
+ * {"parent_thread_id": …}}}, or {"subagent": {"other": "guardian"}}). Only
+ * that line is read, up to 1 MiB; a line it cannot read is taken for a
+ * session's own.
+ */
+export function isSubagentRollout(path: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const buf = Buffer.alloc(1 << 20);
+    const text = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString('utf8');
+    const end = text.indexOf('\n');
+    const first = end >= 0 ? text.slice(0, end) : text;
+    if (!first.includes('"subagent"')) return false;
+    const d = JSON.parse(first) as { type?: unknown; payload?: { source?: unknown } };
+    const src = d.payload?.source;
+    return d.type === 'session_meta' && !!src && typeof src === 'object' && 'subagent' in src;
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function findCodexRollout(codexHome: string, threadId: string): string | null {

@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { inside } from './paths.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
@@ -16,7 +17,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, launchNonce, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, isSubagentRollout, launchNonce, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -154,6 +155,8 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
+  // Before the launch's thread is known, a turn end from a subagent the session spawned: its rollout says so (ownThread).
+  const subagent = !!launch && !launch.harness_session && event === 'agent-turn-complete' && !!session && subagentThread(c, launch, session);
   // The event, the thread's cursor, and the hold commit together: a cursor
   // moved past a typed message whose hold was lost would never hold again.
   // A crash leaves the spool entry to replay whole.
@@ -166,7 +169,7 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(subagent ? { subagent: true } : {}) }),
     );
     if (r.changes && thread) {
       run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
@@ -179,11 +182,20 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
         + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
         { task: p?.task_id ?? null, participant: launch!.participant_id });
     }
-    if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+    if (r.changes && launch && typed && !subagent) noteTypedPrompt(c, name, at, launch, event, session);
     return r;
   });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/** Whether a Codex thread is a subagent's, by its rollout inside the session's profile. */
+function subagentThread(c: Ctx, launch: LaunchRow, session: string): boolean {
+  const p = q.participant(c.db, launch.participant_id);
+  if (!p || p.harness !== 'codex') return false;
+  const profile = resolve(p.profile);
+  const rollout = findCodexRollout(profile, session);
+  return !!rollout && inside(rollout, profile) && isSubagentRollout(rollout);
 }
 
 /**
@@ -585,7 +597,8 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
         const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
         if (!m) continue;
         const text = readFileSync(join(day, f), 'utf8');
-        if (text.includes(nonce)) return { sessionId: m[1]!, how: `found rollout ${join(day, f)} carrying ${nonce}` };
+        // A subagent the session spawned may carry the nonce too: never the session.
+        if (text.includes(nonce) && !isSubagentRollout(join(day, f))) return { sessionId: m[1]!, how: `found rollout ${join(day, f)} carrying ${nonce}` };
       }
     }
     return null;
@@ -761,14 +774,16 @@ export function stateOfEvent(harness: string, event: string, payload: string): s
  * arguments, that keeps only those. Once the launch is confirmed, its thread
  * is known. Before that, a turn end counts when it carries the launch's
  * nonce (the session's first turn is its briefing) or comes from a thread
- * that reported one: a subagent spawned during the briefing turn reports
- * neither.
+ * that reported one, unless ingest found its rollout to be a subagent's: a
+ * subagent spawned during the briefing turn reports no nonce, and one
+ * spawned with the session's history, or told the nonce, is marked.
  */
 export function ownThread(launch: Pick<LaunchRow, 'id' | 'harness_session'>): { sql: string; args: (string | null)[] } {
   return {
     sql: `NOT (event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
-      ELSE session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
-        WHERE o.launch_id = hook_events.launch_id AND o.event = 'agent-turn-complete' AND o.session_id IS NOT NULL AND n.value = ?) END)`,
+      ELSE (json_extract(payload, '$.subagent') = 1 OR session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
+        WHERE o.launch_id = hook_events.launch_id AND o.event = 'agent-turn-complete' AND o.session_id IS NOT NULL
+          AND json_extract(o.payload, '$.subagent') IS NOT 1 AND n.value = ?)) END)`,
     args: [launch.harness_session, launch.harness_session, launchNonce(launch.id)],
   };
 }

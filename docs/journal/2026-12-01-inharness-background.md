@@ -203,11 +203,18 @@ the subagent's thread gets a cursor of its own. Before confirmation, the
 session's first turn end still carries the launch nonce, since it is the
 first judgment of that thread, and its later turn ends, whose stored
 nonces are now only the new messages', count because their thread
-reported the nonce. Not verified: a subagent spawned with its parent's
-history (a `fork_turns` other than `none`, not seen in the rollouts read)
-might report the briefing, and so the launch nonce, in its first turn;
-before confirmation its turn end would then count as the session's. After
-confirmation the thread ID decides either way.
+reported the nonce. Round 11 (codex-reviewer) showed that a subagent
+reporting the nonce, spawned with its parent's history (a `fork_turns`
+other than `none`, not seen in the rollouts read) or told it, could
+become the confirmed session: startup confirmation, on `main` before this
+branch, took any nonce-bearing thread with a rollout, and with
+`ownThread` the real session's turn ends would then all be dropped. A
+subagent's rollout says what it is (`session_meta.source.subagent`,
+Codex 0.172), so `isSubagentRollout` now keeps it out of startup
+confirmation and the scan for a missing hook, and ingest marks such a
+thread's turn end before confirmation (`subagent` in the payload) so that
+`ownThread` and the typed hold leave it out. How often live Codex forks
+report the briefing was not measured.
 
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
