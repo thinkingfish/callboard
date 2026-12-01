@@ -255,10 +255,13 @@ export function labelIdea(db: DB, n: number, labels: string[], remove = false): 
 }
 
 function setStatus(db: DB, row: IdeaRow, status: IdeaStatus, reason: string | null, what: string): void {
-  tx(db, () => {
-    run(db, 'UPDATE ideas SET status = ?, drop_reason = ?, updated_at = ? WHERE id = ?', status, reason, now(), row.id);
-    logEvent(db, 'idea', `${ideaId(row.id)} ${what} (was ${row.status}${row.drop_reason ? `, dropped because: ${row.drop_reason}` : ''})`);
-  });
+  tx(db, () => writeStatus(db, row, status, reason, what));
+}
+
+/** setStatus's write, inside a transaction the caller holds. */
+function writeStatus(db: DB, row: IdeaRow, status: IdeaStatus, reason: string | null, what: string): void {
+  run(db, 'UPDATE ideas SET status = ?, drop_reason = ?, updated_at = ? WHERE id = ?', status, reason, now(), row.id);
+  logEvent(db, 'idea', `${ideaId(row.id)} ${what} (was ${row.status}${row.drop_reason ? `, dropped because: ${row.drop_reason}` : ''})`);
 }
 
 /** The developer marks an idea done: closed tasks never do. */
@@ -278,14 +281,17 @@ export function markDone(db: DB, n: number): string {
  * passes the question it showed.
  */
 export function dropIdea(db: DB, n: number, reason: string, question?: string): string {
-  const row = getIdea(db, n);
-  if (!row) throw new Error(`no idea ${ideaId(n)}`);
-  const stale = staleQuestion(row, question);
-  if (stale) throw new Error(stale);
   const why = reason.replace(/\s+/g, ' ').trim();
   if (!why) throw new Error('say why it is dropped: --reason "<text>". The reason is kept, so the idea is not proposed again');
-  if (row.status === 'dropped') throw new Error(`${ideaId(n)} is dropped already: ${row.drop_reason}`);
-  setStatus(db, row, 'dropped', why, `dropped: ${why}`);
+  // Read, checked, and written in one transaction, so a question changed by another process in between is never dropped unread.
+  tx(db, () => {
+    const row = getIdea(db, n);
+    if (!row) throw new Error(`no idea ${ideaId(n)}`);
+    const stale = staleQuestion(row, question);
+    if (stale) throw new Error(stale);
+    if (row.status === 'dropped') throw new Error(`${ideaId(n)} is dropped already: ${row.drop_reason}`);
+    writeStatus(db, row, 'dropped', why, `dropped: ${why}`);
+  });
   return `${ideaId(n)} dropped; it stays in callboard idea list --all with the reason`;
 }
 
@@ -329,15 +335,16 @@ export function checkedAnswer(n: number, text: string): string {
  * it showed, so an answer is never kept against another question.
  */
 export function answerIdea(db: DB, n: number, text: string, question?: string): string {
-  const row = getIdea(db, n);
-  if (!row) throw new Error(`no idea ${ideaId(n)}`);
-  const stale = staleQuestion(row, question);
-  if (stale) throw new Error(stale);
-  const why = unanswerable(row);
-  if (why) throw new Error(why);
   const answer = checkedAnswer(n, text);
   const at = now();
+  // Read, checked, and written in one transaction, so the answer is kept against the question it was checked against.
   tx(db, () => {
+    const row = getIdea(db, n);
+    if (!row) throw new Error(`no idea ${ideaId(n)}`);
+    const stale = staleQuestion(row, question);
+    if (stale) throw new Error(stale);
+    const why = unanswerable(row);
+    if (why) throw new Error(why);
     run(db, 'INSERT INTO idea_answers (idea_id, at, question, answer) VALUES (?, ?, ?, ?)', n, at, row.blocker, answer);
     run(db, "UPDATE ideas SET blocker_kind = 'none', blocker_ref = NULL, blocker = NULL, updated_at = ? WHERE id = ?", at, n);
     logEvent(db, 'idea', `${ideaId(n)} answered: it needed you for ${JSON.stringify(row.blocker)}; the blocker is cleared`);

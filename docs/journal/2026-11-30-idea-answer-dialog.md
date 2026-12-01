@@ -84,6 +84,12 @@ build more of an answer-or-drop type of popup, similar to PR body review."
   the answer's size, through `checkedAnswer`) runs before the task is
   added; if answering still fails after that, which only a change between
   the check and the write could cause, the task is discarded.
+- One transaction (review round 3): `answerIdea` and `dropIdea` read the
+  idea, check the expected question and its state, and write, all inside
+  one `BEGIN IMMEDIATE` transaction, so another process's change to the
+  question between the read and the write is seen and refused.
+  `test/ideas.test.ts` lands that change from a second connection just
+  before the transaction begins; the test fails against 65baa6c.
 - Console server (`src/console.ts`): the `idea answer` action sends the
   text on stdin (`--answer-file -`), as an edited brief goes, so the
   command line the console echoes stays short. The target check refuses
@@ -106,7 +112,9 @@ build more of an answer-or-drop type of popup, similar to PR body review."
 Open: in review. Review round 1 (codex-reviewer, 814861e) found that the
 dialog kept an answer against a question changed since it opened, and
 that `idea answer --queue` added the task before checking the answer's
-size; both are fixed as described above. Before the first submission, `npm run check` passed
+size; both are fixed as described above. Round 3 found that the
+question check and the write were still in separate transactions; fixed
+as described above. Before the first submission, `npm run check` passed
 typecheck, 119 of 119 end-to-end tests, and 329 of 330 unit tests; the
 failure, "a run waits while the disk is busy, and starts when it eases"
 in `test/runner.test.ts` (a 30 s wait, in the test runner's admission

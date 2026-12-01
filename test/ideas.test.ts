@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, now } from '../src/db.ts';
+import { openDb, now, type DB } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import { acceptIdea, addIdea, answerIdea, dropIdea, editIdea, ideaShowText, ideaView, ideaViews, markDone, reopenIdea, splitIdea } from '../src/ideas.ts';
 import { blockerText, compareIdeas, parseIdeaId, progressText, shownStatus, stagesText, validDay, type IdeaTask } from '../src/core/ideas.ts';
@@ -114,6 +114,47 @@ test('an answer clears the question and is kept with it; only an open idea that 
   answerIdea(db, p, 'fifty');
   assert.equal(ideaView(db, p)!.answers.length, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'idea' AND detail LIKE 'I2 answered:%'").get()!['n'], 1);
+  db.close();
+});
+
+/**
+ * A connection that, just before its first transaction begins, lets another
+ * process's write land: here, between the read a check needs and the write.
+ */
+function interrupted(db: DB, between: () => void): DB {
+  let fired = false;
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          if (!fired && /^BEGIN/.test(sql)) { fired = true; between(); }
+          return target.exec(sql);
+        };
+      }
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  }) as DB;
+}
+
+test('an answer or a drop for a question another process changed meanwhile is refused, and changes nothing', (t) => {
+  const path = join(tempDir(t), 'callboard.db');
+  const db = openDb(path);
+  const other = openDb(path);
+  run(db, "INSERT INTO clients (name) VALUES ('acme')");
+  const n = addIdea(db, 'acme', { title: 'Starts the ideas tab', blockerKind: 'decision', blocker: 'A' });
+  const toB = () => editIdea(other, n, { blockerKind: 'decision', blocker: 'B' });
+  assert.throws(() => answerIdea(interrupted(db, toB), n, 'Answer to A', 'A'), /I1 no longer asks "A": it asks "B" now, so nothing was changed/);
+  let v = ideaView(db, n)!;
+  assert.deepEqual([v.blockerKind, v.blocker, v.answers.length], ['decision', 'B', 0]);
+  const toC = () => editIdea(other, n, { blockerKind: 'decision', blocker: 'C' });
+  assert.throws(() => dropIdea(interrupted(db, toC), n, 'Reason for B', 'B'), /I1 no longer asks "B": it asks "C" now/);
+  v = ideaView(db, n)!;
+  assert.deepEqual([v.status, v.blocker, v.dropReason], ['open', 'C', null]);
+  // Unchanged meanwhile, both go through.
+  assert.match(answerIdea(interrupted(db, () => {}), n, 'Answer to C', 'C'), /I1 answered/);
+  assert.deepEqual(ideaView(db, n)!.answers.map((a) => [a.question, a.answer]), [['C', 'Answer to C']]);
+  other.close();
   db.close();
 });
 
