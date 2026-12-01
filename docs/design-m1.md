@@ -184,7 +184,11 @@ developer's permission on record (a push, a publish, a message that leaves
 the machine, and for the author a PR body), or a question about scope or next steps beyond
 the brief, goes through `callboard ask`. A worker names the next steps it
 would take on its chore in its report, not in a question in the chat;
-work for later goes to the developer's ideas (`callboard idea propose`).
+work for later goes to the developer's ideas (`callboard idea propose`). A briefing too long
+for the command line, which goes to `<home>/briefings/L<launch>.md`, is the
+same text, so the file carries the section, and the first prompt naming
+the file starts with the launch nonce, so it too reads as Callboard's
+(`test/e2e-long-briefs.test.ts`).
 
 **`callboard say <participant> --as <agent> "<text>"`** (or `--file F`)
 is how a delegate types into a session. It needs the `own-holds`

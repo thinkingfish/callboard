@@ -49,7 +49,7 @@ Written after the work started, from the task brief:
 ## Scope
 
 In: the briefings' "Who is talking to you" section; the worker's report
-taking proposed follow-on work; `callboard say` and its delegation
+naming its next steps on the chore; `callboard say` and its delegation
 (`own-holds`); the `[stopped]` attention item and the `stopped-after`
 setting; a simulator invariant for it. `callboard typing` stays.
 
@@ -62,8 +62,13 @@ prompt, or the developer's typing); reading the agent's reply text.
   author's, reviewer's, and worker's briefings, and the docs template
   reuses those. It names each role's signals (author: submit or ask;
   reviewer: its review round or ask; worker: done or ask). The worker's
-  report bullets gain "Proposed follow-on work … not in a question in the
-  chat".
+  report bullets gain "Next steps you would take on this chore but have
+  not … name them here, not in a question in the chat". The brief asked
+  for proposed follow-on work in the report; PR #40, merged since, sends
+  work for later to the developer's ideas (`callboard idea propose`), "not
+  into the report", so the bullet keeps only next steps on the chore
+  itself, which is what the 2026-11-30 worker asked about, and points work
+  for later to the ideas.
 - **The marker.** `callboard say` types `[<agent>] <text>`, a blank line,
   and `[callboard say M<n>]`. `extractNonces` reads that marker, so the
   hook judges the prompt as not typed. The message still starts with the
@@ -193,8 +198,22 @@ The criteria hold:
    the developer exception was removed (Evidence).
 
 `npm run check` on `d7a9f9b` passed in full: typecheck clean; unit 285
-passed, end-to-end 113 passed; nothing left behind. The commit after it
-changes only this entry.
+passed, end-to-end 113 passed; nothing left behind.
+
+After PR #41 opened, `speaker-tags` was rebased onto `origin/main` at
+`4461472`: PR #37 (long briefs and delegate retry), #38 (the approval
+dialog's diff and preview), #39 (two end-to-end runs at once), and #40
+(ideas). An earlier merge of `ea568b7` (#37 and #38) at `2668a44`, which
+review round 5 converged on, was flattened into the rebased commits. The
+conflicts kept both sides: `ready` gains #37's `retry` and `launch
+abandon`, and `own-holds` keeps `say` (`src/delegate.ts`,
+`docs/design-m1.md`); each briefing carries #40's ideas line and then
+"Who is talking to you"; the worker's report bullet changed as described
+under Briefings. #37 writes a briefing over 8 KB to
+`<home>/briefings/L<n>.md`; that file holds the same text, so it carries
+"Who is talking to you", and `test/e2e-long-briefs.test.ts` now checks it.
+Run: `npm run check` on the rebased branch: typecheck clean; unit 319
+passed, end-to-end 119 passed; nothing left behind.
 
 ## Deferred or Reopen Items
 
