@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [54]
 ---
 
 # Show a session waiting on its own subagent or background task as background
