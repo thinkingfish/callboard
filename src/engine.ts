@@ -16,7 +16,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
+import { confirmStartup, extractNonces, findCodexRollout, launchNonce, type HarnessName, type HookEvidence } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -190,7 +190,9 @@ function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, ev
   if (q.task(c.db, p.task_id)?.closed_at) return;
   // A hold belongs to the session that was typed into, not an older launch of the role.
   if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
-  // Another thread of the same harness, such as Codex's title generation.
+  // Another thread of the same harness, such as Codex's title generation or a subagent the session spawned.
+  // Until the launch is confirmed its thread is not known, so any thread's typed prompt holds; confirm drops
+  // a hold that came from another thread (otherThreadHold).
   if (p.harness_session && session && session !== p.harness_session) return;
   // Typed before the developer released the session, or older than the hold in force.
   if (p.released_at && at <= p.released_at) return;
@@ -570,8 +572,31 @@ function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string
       sessionId, launch.adapter_ref, tag, now(), p.id,
     );
     logEvent(c.db, 'launch-confirmed', `L${launch.id} ${p.role} ${p.harness} session ${sessionId}: ${how}`, { task: p.task_id, participant: p.id });
+    otherThreadHold(c, launch, p, sessionId);
   });
   c.out(`launch L${launch.id} confirmed (${p.id})`);
+}
+
+/**
+ * A hold taken before the launch's thread was known, from a prompt another
+ * thread reported (a Codex subagent's turn end during the briefing turn):
+ * moved to the latest prompt the session's own thread reported typed, or
+ * dropped when there is none.
+ */
+function otherThreadHold(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string): void {
+  if (p.harness !== 'codex' || !p.typed_hook) return;
+  const held = one<{ session_id: string | null; launch_id: number | null }>(c.db, 'SELECT session_id, launch_id FROM hook_events WHERE spool_name = ?', p.typed_hook);
+  if (!held || held.launch_id !== launch.id || !held.session_id || held.session_id === sessionId) return;
+  const own = one<{ spool_name: string; at: string }>(c.db,
+    `SELECT spool_name, at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND (session_id IS NULL OR session_id = ?)
+       AND json_extract(payload, '$.typed') = 1 AND at > ? ORDER BY at DESC, spool_name DESC LIMIT 1`,
+    launch.id, sessionId, p.released_at ?? '');
+  if (own) {
+    run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ? WHERE id = ?', own.at, own.spool_name, p.id);
+    return;
+  }
+  run(c.db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL WHERE id = ?', p.id);
+  logEvent(c.db, 'released', `${p.agent_name}'s hold dropped: the prompt that caused it was another thread's (thread ${held.session_id}, not the session's ${sessionId})`, { task: p.task_id, participant: p.id });
 }
 
 function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string, cause: string, participantStatus: string): void {
@@ -685,11 +710,32 @@ export function stateOfEvent(harness: string, event: string, payload: string): s
   return CLAUDE_STATE[event];
 }
 
+/**
+ * Codex runs its notify program at the end of every thread's turn: a
+ * subagent the session spawned (Codex 0.172), or its title generation,
+ * reports agent-turn-complete with a thread-id of its own. Only the session's
+ * own thread's turn ends are its turns. A condition on hook_events, with its
+ * arguments, that keeps only those. Once the launch is confirmed, its thread
+ * is known. Before that, a turn end counts when it carries the launch's
+ * nonce (the session's first turn is its briefing) or comes from a thread
+ * that reported one: a subagent spawned during the briefing turn reports
+ * neither.
+ */
+export function ownThread(launch: Pick<LaunchRow, 'id' | 'harness_session'>): { sql: string; args: (string | null)[] } {
+  return {
+    sql: `NOT (event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
+      ELSE session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
+        WHERE o.launch_id = hook_events.launch_id AND o.event = 'agent-turn-complete' AND o.session_id IS NOT NULL AND n.value = ?) END)`,
+    args: [launch.harness_session, launch.harness_session, launchNonce(launch.id)],
+  };
+}
+
 export function eventState(db: DB, p: ParticipantRow): { state: string; at: string | null } {
   const launch = q.latestLaunch(db, p.id);
   if (!launch) return { state: 'unknown', at: null };
+  const own = ownThread(launch);
   const rows = all<{ event: string; at: string; payload: string }>(
-    db, 'SELECT event, at, payload FROM hook_events WHERE launch_id = ? ORDER BY at, spool_name', launch.id,
+    db, `SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND ${own.sql} ORDER BY at, spool_name`, launch.id, ...own.args,
   );
   let state = 'unknown';
   let at: string | null = null;

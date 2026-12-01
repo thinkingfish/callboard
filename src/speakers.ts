@@ -13,7 +13,7 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
-import { type Ctx, eventState, signalSince, stateOfEvent, typedHold } from './engine.ts';
+import { type Ctx, eventState, ownThread, signalSince, stateOfEvent, typedHold } from './engine.ts';
 import { readSpool } from './spool.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
@@ -80,9 +80,10 @@ function speakerOf(db: DB, harness: string, row: { event: string; payload: strin
 export function promptsOf(db: DB, p: ParticipantRow): Prompt[] {
   const launch = q.latestLaunch(db, p.id);
   if (!launch) return [];
+  const own = ownThread(launch);
   const rows = all<{ spool_name: string; at: string; event: string; payload: string }>(db,
-    `SELECT spool_name, at, event, payload FROM hook_events WHERE launch_id = ? AND event IN ('UserPromptSubmit', 'agent-turn-complete', 'delivered', 'said')
-     ORDER BY at DESC, spool_name DESC`, launch.id);
+    `SELECT spool_name, at, event, payload FROM hook_events WHERE launch_id = ? AND event IN ('UserPromptSubmit', 'agent-turn-complete', 'delivered', 'said') AND ${own.sql}
+     ORDER BY at DESC, spool_name DESC`, launch.id, ...own.args);
   const out: Prompt[] = [];
   for (const r of rows) {
     const speaker = speakerOf(db, p.harness, r);
@@ -122,10 +123,11 @@ function promptStart(db: DB, p: ParticipantRow, launch: LaunchRow, prompt: Promp
     if (d && d.at < prompt.at) return d.at;
   }
   if (p.harness !== 'codex' || prompt.spool.startsWith('delivered-') || prompt.spool.startsWith('said-')) return prompt.at;
+  const own = ownThread(launch);
   const before = one<{ at: string }>(db,
-    `SELECT at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND (at < ? OR (at = ? AND spool_name < ?))
+    `SELECT at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND ${own.sql} AND (at < ? OR (at = ? AND spool_name < ?))
      ORDER BY at DESC, spool_name DESC LIMIT 1`,
-    launch.id, prompt.at, prompt.at, prompt.spool);
+    launch.id, ...own.args, prompt.at, prompt.at, prompt.spool);
   return before?.at ?? launch.started_at ?? launch.requested_at;
 }
 
@@ -150,7 +152,8 @@ export interface Stop {
  * A launched session that stopped on its turn without a signal: idle after
  * the last prompt, which Callboard or a delegate gave it, with no signal
  * since the Callboard prompt that asked for one. Not while background work
- * it waits on runs, and not when the developer typed into it last, or holds
+ * it waits on runs (a command, or a subagent or task in its harness that
+ * still makes progress), and not when the developer typed into it last, or holds
  * it: the developer is there.
  */
 export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
@@ -168,10 +171,12 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
   const after = all<{ event: string; at: string; payload: string }>(c.db,
-    'SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND at >= ? ORDER BY at, spool_name', launch.id, last.at);
+    `SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND ${ownThread(launch).sql} AND at >= ? ORDER BY at, spool_name`, launch.id, ...ownThread(launch).args, last.at);
   const stop = after.find((r) => stateOfEvent(p.harness, r.event, r.payload) === 'idle');
   if (!stop) return null;
-  if (idleBackground(procs, p)) return null;
+  // Waiting on its own background work: not stopped, unless that work has made no progress past idle-after.
+  const bg = idleBackground(procs, p);
+  if (bg && !bg.stale) return null;
   return { last, owed, at: stop.at };
 }
 

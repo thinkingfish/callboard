@@ -1,0 +1,3 @@
+{"timestamp":"2026-11-30T11:51:00.100Z","type":"session_meta","payload":{"id":"sub-1","session_id":"sub-1","cli_version":"0.172.0","source":{"subagent":{"thread_spawn":{"parent_thread_id":"thread-1","depth":1,"agent_path":"/root/reader_trial"}}},"thread_source":"subagent"}}
+{"timestamp":"2026-11-30T11:51:00.200Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-s1","root_turn_id":"turn-s1","started_at":1,"model_context_window":258400}}
+{"timestamp":"2026-11-30T11:56:00.000Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}

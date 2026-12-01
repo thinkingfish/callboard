@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { deliverable, eventState, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { TEST_CLOCK, nowMs } from '../src/clock.ts';
@@ -20,8 +20,8 @@ import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
 import { BUILTIN_TEMPLATES } from '../src/launch.ts';
 import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
-import { awaitSay, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
-import type { Procs } from '../src/background.ts';
+import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
+import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
@@ -298,6 +298,72 @@ test('no stopped item for the reviewer\'s ready, after a prompt that ends with s
   tick(w.c);
   minutes(w, 5);
   assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
+});
+
+test('a Codex subagent\'s turn end is not the session\'s; [stopped] waits while its subagent makes progress, and is listed once it goes quiet', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  // Callboard types a findings handoff: the session works on it, and spawns a subagent.
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (8, 'demo.1', 'round:2', 'findings', 'demo.1.author', 'feat/demo', 2, 2, '', 'sent', '2026-01-01')");
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H8', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H8]\"]}')", new Date(nowMs()).toISOString());
+  tick(w.c);
+  assert.equal(author(w.db).state, 'working');
+  // Codex runs notify when the subagent's turn ends, with the subagent's thread: not the session's turn.
+  minutes(w, 1);
+  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+  assert.equal(r.status, 0);
+  tick(w.c);
+  assert.equal(one<{ n: number }>(w.db, "SELECT COUNT(*) AS n FROM hook_events WHERE session_id = 'sub-1'")!.n, 1, 'recorded');
+  assert.equal(author(w.db).state, 'working', 'still working on its own turn');
+  assert.equal(typedHold(w.db, author(w.db)), null, 'the subagent\'s prompt is not the developer\'s typing');
+  assert.ok(promptsOf(w.db, author(w.db)).every((p) => p.speaker.who !== 'developer'), 'nor a prompt to the session');
+  minutes(w, 3);
+  assert.deepEqual(stopped(w), []);
+
+  // The session's own turn ends while a subagent it spawned still runs, as the watcher read it from the rollout.
+  turnEnds(['[callboard handoff H8]\nclaude-reviewer signed review round 2 ...']);
+  tick(w.c);
+  assert.equal(author(w.db).state, 'idle');
+  const at = new Date(nowMs()).toISOString();
+  const work = { asked: {}, work: { 'sub-2': { kind: 'subagent', what: 'reader_trial', since: at, progress: at, open: true } } };
+  run(w.db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/p/codex/sessions/rollout-thread-1.jsonl', 1, 0, ?, ?)", JSON.stringify({ work }), at);
+  minutes(w, 5);
+  assert.deepEqual(stopped(w), [], 'waiting on its own subagent');
+  assert.equal(backgroundText(idleBackground(lazyProcs(w.c), author(w.db))!), 'waiting on background work: subagent: reader_trial, 5m 00s');
+  // No progress for longer than idle-after (30 minutes): it may be hung, and the session may be stuck.
+  minutes(w, 26);
+  assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
+  assert.match(backgroundText(idleBackground(lazyProcs(w.c), author(w.db))!), /, no progress for 31m 00s$/);
+});
+
+test('before a Codex launch is confirmed, a subagent\'s turn end holds as typing would, and confirmation drops that hold unless the session\'s own thread was typed into', (t) => {
+  for (const typedToo of [false, true]) {
+    const w = world(t);
+    // Unconfirmed: the session's thread is not known yet; its rollout is under its profile.
+    const profile = tempDir(t);
+    mkdirSync(join(profile, 'sessions', '2026', '01', '01'), { recursive: true });
+    writeFileSync(join(profile, 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), '{}\n');
+    run(w.db, "UPDATE launches SET status = 'started', harness_session = NULL, started_at = ? WHERE id = 1", new Date(nowMs()).toISOString());
+    run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL, profile = ? WHERE id = 'demo.1.author'", profile);
+    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+    assert.equal(sub.status, 0);
+    tick(w.c);
+    assert.ok(typedHold(w.db, author(w.db)), 'held: Callboard cannot yet tell it from the session\'s own thread');
+    assert.equal(author(w.db).harness_session, null);
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'carrying no launch nonce, it is not the briefing turn\'s end');
+    minutes(w, 1);
+    turnEnds(typedToo ? [BRIEFING, 'Also check the tests.'] : [BRIEFING]);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, 'thread-1', 'confirmed');
+    if (typedToo) {
+      assert.ok(typedHold(w.db, author(w.db)), 'the developer typed into the session\'s own thread: still held');
+      assert.equal(one<{ session_id: string }>(w.db, 'SELECT session_id FROM hook_events WHERE spool_name = ?', author(w.db).typed_hook)!.session_id, 'thread-1');
+    } else {
+      assert.equal(typedHold(w.db, author(w.db)), null, 'the hold came from the subagent: dropped');
+      assert.match(one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'released' ORDER BY id DESC LIMIT 1")!.detail, /another thread's \(thread sub-1, not the session's thread-1\)/);
+    }
+  }
 });
 
 test('a signal sent during a Codex turn answers its prompt, though Codex reports the prompt only when the turn ends', (t) => {

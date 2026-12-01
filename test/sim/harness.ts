@@ -52,6 +52,12 @@ export interface Misbehavior {
   ask: number;
   /** Chance a reviewer round carries no verdict. */
   noVerdict: number;
+  /**
+   * Chance, at a step in a turn, that a subagent the session spawned ends a
+   * turn of its own (Codex-like only): Codex runs notify for it with the
+   * subagent's thread-id and the subagent's prompt, while the session works on.
+   */
+  subagentTurnEnd?: number;
 }
 
 export const WELL_BEHAVED: Misbehavior = {
@@ -61,7 +67,7 @@ export const WELL_BEHAVED: Misbehavior = {
 /** What a session's actor reports to the world, for the invariants and the developer. */
 export type Fact =
   | { k: 'received'; ref: string; launchId: number; handoff: number | null; typed: number | null }
-  | { k: 'hook'; ref: string; launchId: number; event: string; typed: number[]; lost: boolean }
+  | { k: 'hook'; ref: string; launchId: number; event: string; typed: number[]; lost: boolean; thread?: string }
   | { k: 'submit'; spool: string; commit: string; roundsBefore: number };
 
 /** What an actor needs from the world. */
@@ -103,6 +109,8 @@ interface Hook {
   typed: number[];
   /** The harness waits for it before its next step. */
   awaited: boolean;
+  /** Another thread's, not the session's. */
+  thread?: string;
 }
 
 const EXIT_DIALOG = [
@@ -138,6 +146,8 @@ export class Actor {
   private readonly transcript: string;
   private turnPrompts: string[] = [];
   private turnTyped: number[] = [];
+  /** Subagents that have ended a turn, each with a thread of its own. */
+  private subagents = 0;
   // What the agent knows, from its briefing.
   role: Role | null = null;
   private name = '';
@@ -255,6 +265,13 @@ export class Actor {
     if (this.rng.chance(this.mis.crash)) {
       this.host.count('crash');
       this.die(1, 'crashed');
+      return;
+    }
+    // Drawn only when configured, so a run without subagents draws what it always did.
+    if (this.kind === 'codex' && this.inTurn && (this.mis.subagentTurnEnd ?? 0) > 0 && this.rng.chance(this.mis.subagentTurnEnd!)) {
+      this.host.count('subagent-turn-end');
+      this.subagents += 1;
+      this.fire('agent-turn-complete', { 'input-messages': ['Read the draft as a new reader.'], 'last-assistant-message': 'read' }, [], `00000000-0000-4000-9000-${String(this.launchId * 100 + this.subagents).padStart(12, '0')}`);
       return;
     }
     const s = this.queue.shift()!;
@@ -406,15 +423,16 @@ export class Actor {
 
   // ------------------------------------------------------------ hooks
 
-  private fire(event: string, extra: Record<string, unknown>, typed: number[] = []): void {
+  /** Fires a hook; thread names another thread than the session's (a Codex subagent's). */
+  private fire(event: string, extra: Record<string, unknown>, typed: number[] = [], thread?: string): void {
     const payload = this.kind === 'claude'
       ? { hook_event_name: event, session_id: this.sessionId, transcript_path: this.transcript, ...extra }
-      : { type: event, 'thread-id': this.sessionId, 'turn-id': `t${this.host.clock.t}`, cwd: this.cwd, ...extra };
+      : { type: event, 'thread-id': thread ?? this.sessionId, 'turn-id': `t${this.host.clock.t}`, cwd: this.cwd, ...extra };
     if (this.rng.chance(this.mis.hookLoss)) {
-      this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event, typed, lost: true });
+      this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event, typed, lost: true, ...(thread ? { thread } : {}) });
       return;
     }
-    const h = { event, payload, typed, awaited: this.kind === 'claude' };
+    const h = { event, payload, typed, awaited: this.kind === 'claude', ...(thread ? { thread } : {}) };
     if (this.kind === 'claude' && event === 'UserPromptSubmit' && this.rng.chance(this.mis.replyBeforeHook)) {
       this.host.count('reply-before-hook');
       this.inflight.push({ ...h, awaited: false });
@@ -433,7 +451,7 @@ export class Actor {
     const launch = ['--launch', String(this.launchId)];
     if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd: this.cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
     else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd: this.cwd, caller: this.caller });
-    this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event: h.event, typed: h.typed, lost: false });
+    this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event: h.event, typed: h.typed, lost: false, ...(h.thread ? { thread: h.thread } : {}) });
   }
 
   // ------------------------------------------------------------ the agent

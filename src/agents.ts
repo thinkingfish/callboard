@@ -27,7 +27,9 @@
 // and a long transcript is read once, as it grows. It reads each Claude
 // Code subagent's transcript beside its session's the same way, and keeps
 // every model response's tokens by class in usage_calls for callboard usage
-// (src/usage.ts).
+// (src/usage.ts). From a session's own file it also keeps the in-harness
+// work the session waits on: its background subagents and tasks
+// (src/inharness.ts).
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -39,6 +41,7 @@ import { type Ctx, typedHold } from './engine.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
+import { type WorkState, claudeWorkLine, codexWorkLine, newWorkState, refreshWork } from './inharness.ts';
 import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
 import { labelOf, recordObservedSkill } from './docs.ts';
@@ -97,6 +100,8 @@ export interface Usage {
   counts?: number;
   /** The reading's version: a row read by an earlier version is read again from the start. */
   v?: number;
+  /** A session's own file: the in-harness work it waits on. Absent from a row read before Callboard kept it, which starts with none. */
+  work?: WorkState;
 }
 
 /** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). */
@@ -403,14 +408,21 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
   const onCall = (x: CallRecord) => calls.push(x);
   // Codex's skills are MCP calls in the same rollout (Claude's reach Callboard through a hook).
   const skills: { skill: string; source: string; at: string | null }[] = [];
+  // The session's own file says what in-harness work it waits on; a subagent's file does not.
+  const work = main ? (u.work ??= newWorkState()) : null;
   const line = p.harness === 'codex'
     ? (s: string) => {
       codexLine(u, s, onCall);
       const x = codexSkillCall(s);
       if (x) skills.push(x);
+      if (work) codexWorkLine(work, s);
     }
-    : (s: string) => claudeLine(u, s, onCall, main);
+    : (s: string) => {
+      claudeLine(u, s, onCall, main);
+      if (work) claudeWorkLine(work, s);
+    };
   const offset = st.size > from ? readAppended(path, from, line) : from;
+  if (work) refreshWork(work, p.harness, p.profile, path, readAppended);
   tx(db, () => {
     const at = nowIso();
     for (const x of calls) {
@@ -690,7 +702,7 @@ function stateOf(db: DB, p: ParticipantRow, bg: Background | null): { state: Age
 }
 
 /** Every session Callboard launched, in view, as rows: unfiltered and unsorted. */
-export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = lazyProcs(() => c.adapter.sessions())): AgentRow[] {
+export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = lazyProcs(c)): AgentRow[] {
   const parts = all<ParticipantRow & { client: string }>(c.db,
     `SELECT p.*, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
      WHERE p.adapter_ref IS NOT NULL AND p.status NOT IN ('planned', 'external') ORDER BY p.task_id, p.role`)
