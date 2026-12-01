@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { ROOT, atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
@@ -40,6 +40,53 @@ function soloTask(e: Env, prof: string, notify?: string): { task: string; repo: 
   assert.match(added, /review bridge not installed, so plan it with a solo template, or install the bridge for a template with a reviewer/);
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
   return { task: 'ops.1', repo };
+}
+
+/**
+ * report show in a terminal (a tmux pane 60 columns wide): the report
+ * rendered and wrapped, no rules of dashes; through $PAGER when taller than
+ * the pane, with the styles as escapes for the pager to show.
+ */
+async function renderedInATerminal(e: Env, task: string): Promise<void> {
+  // Styled unless noColor: the developer's own NO_COLOR, inherited through e.env, is not the test's.
+  const show = (name: string, rows: number, noColor = false): { screen: string; paged: string } => {
+    const paged = join(e.dir, `${name}.paged`);
+    const script = join(e.dir, `${name}.sh`);
+    const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+    const env: NodeJS.ProcessEnv = { ...e.env, PAGER: `cat > ${q(paged)}`, NO_COLOR: noColor ? '1' : undefined };
+    const exports = Object.entries(env).filter(([k, v]) => /^\w+$/.test(k) && v !== undefined).map(([k, v]) => `export ${k}=${q(v!)}`);
+    writeFileSync(script, ['#!/bin/sh', 'unset NO_COLOR', ...exports, `${q(join(ROOT, 'bin', 'callboard'))} report show ${task}`, `echo ${name}-shown`, 'exec cat', ''].join('\n'), { mode: 0o755 });
+    e.tmux('new-session', '-d', '-s', name, '-x', '60', '-y', String(rows), script);
+    return { screen: name, paged };
+  };
+  const tall = show('tty-tall', 40);
+  const screen = await waitForScreen(e, tall.screen, 'report show in a terminal', (s) => s.includes('tty-tall-shown'));
+  e.tmux('kill-session', '-t', `=${tall.screen}`);
+  assert.ok(!existsSync(tall.paged), 'it fits: no pager');
+  const lines = screen.split('\n');
+  assert.match(lines[0]!, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d;/);
+  assert.ok(lines.includes('─'.repeat(60)), 'a rule across the terminal under the header');
+  assert.doesNotMatch(screen, /^-----$/m);
+  // Wrapped to 60 columns at spaces; each line of the report's paragraph starts a line.
+  assert.ok(lines.includes('Verified: the installed binary prints the new version.'));
+  assert.ok(lines.includes('Not done: running servers were left alone; sessions pick it'));
+  assert.ok(lines.includes('up when they restart.'));
+
+  const short = show('tty-short', 8);
+  await waitForScreen(e, short.screen, 'report show in a short terminal', (s) => s.includes('tty-short-shown'));
+  e.tmux('kill-session', '-t', `=${short.screen}`);
+  const paged = readFileSync(short.paged, 'utf8');
+  assert.match(paged, /^\x1b\[2mReport R1 on ops\.1/);
+  assert.ok(paged.includes('\x1b[2m'), 'the styles go to the pager as escapes');
+  assert.ok(paged.includes('Not done: running servers were left alone; sessions pick it\nup when they restart.'));
+
+  // With NO_COLOR set: the same lines, with no style escapes.
+  const plain = show('tty-plain', 8, true);
+  await waitForScreen(e, plain.screen, 'report show with NO_COLOR', (s) => s.includes('tty-plain-shown'));
+  e.tmux('kill-session', '-t', `=${plain.screen}`);
+  const unstyled = readFileSync(plain.paged, 'utf8');
+  assert.ok(!unstyled.includes('\x1b['), 'no escapes');
+  assert.equal(unstyled, paged.replace(/\x1b\[[0-9;]*m/g, ''));
 }
 
 test('template list shows pair and solo with their roles; template set takes one shape', (t) => {
@@ -84,7 +131,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(att, /\[finished\] Ops · ops\.1/);
   // The report's first line only.
   assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\.\n/);
-  assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
+  assert.match(att, /→ read it in the console, where a on this \[finished\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [finished] push', () => existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
@@ -92,12 +139,21 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   const shown = e.cb('report', 'show', task);
   assert.match(shown, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
   assert.ok(shown.includes(REPORT.trimEnd()), 'the full report');
+  // Piped, as here, or with --raw: the Markdown as written, so scripts and agents keep the source.
+  assert.equal(e.cb('report', 'show', task, '--raw'), shown);
+  await renderedInATerminal(e, task);
 
   // A finished task cannot be abandoned; close ends it and acknowledges the report.
   assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 finished \(report R1\); close it without --abandon/);
   await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   const worktree = part(e, `${task}.worker`).worktree;
-  const out = e.cb('close', task);
+  // Bound to a report (as the console's dialog binds it): refused for one that is not the task's latest, and nothing changes.
+  const wrong = e.cbRaw({}, 'ack', task, '--report', 'R2');
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.out, /ops\.1 has no report R2; nothing acknowledged/);
+  assert.match(e.cbRaw({}, 'close', task, '--report', 'R2').out, /ops\.1 has no report R2; nothing closed/);
+  assert.match(e.cb('report', 'show', task), /not acknowledged yet/);
+  const out = e.cb('close', task, '--report', 'R1');
   assert.match(out, /ops\.1 closed as finished \(report R1 acknowledged\)/);
   assert.match(out, /ops\.1\.worker \(fake-worker, fake, [^)]*\): \/exit typed; SessionEnd hook/);
   assert.match(out, new RegExp(`worktree ${worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
@@ -131,7 +187,7 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   await e.tickUntil("the task's next step to be finished", () => lastNext(e, task) === 'finished');
   assert.deepEqual(rows<{ kind: string; status: string }>(e, 'SELECT kind, status FROM handoffs').map((h) => `${h.kind} ${h.status}`), ['answer sent']);
   assert.match(e.cb('attention'), /\[finished\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" finished: fake-worker signalled done after 1 question to you\. Report R1: Installed into ~\/\.local\/bin as you said\./);
-  assert.match(e.cb('ack', task), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
+  assert.match(e.cb('ack', task, '--report', 'R1'), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
   assert.match(e.cb('ack', task), /report R1 was already acknowledged at \d\d:\d\d by callboard ack/);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
@@ -157,7 +213,7 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   const att = e.cb('attention');
   assert.match(att, /\[no-go\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" is a no-go: fake-worker could not do the chore\. Report R1: Could not build skills-mcp: cargo build fails on origin\/main\.\n/);
   assert.doesNotMatch(att, /\[finished\]/);
-  assert.match(att, /→ read it: callboard report show ops\.1; then callboard ack ops\.1, or callboard close ops\.1/);
+  assert.match(att, /→ read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [no-go] push', () => existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1: Task ops\.1 "Refresh skills" is a no-go: /m);

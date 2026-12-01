@@ -407,6 +407,29 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   };
 }
 
+/** Who acknowledged a report or a convergence, from how it was recorded. */
+export const ackVia = (via: string | null): string => (via === 'close' ? 'by callboard close' : via === 'ack' ? 'by callboard ack' : 'by you');
+
+/** Where a report stands: superseded, acknowledged (when, and by what), or not acknowledged yet. */
+export function reportState(r: ReportRow): string {
+  return r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}`
+    : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
+}
+
+/**
+ * Why an ack or close bound to report R<n> (--report, as the console's
+ * report dialog sends it) must not act: R<n> is not the task's report, a
+ * later report came, or the task reopened since. Null when R<n> is still
+ * the report the task ended with.
+ */
+export function staleReport(db: DB, task: string, n: number): string | null {
+  const latest = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', task);
+  if (!latest || !one(db, 'SELECT 1 FROM reports WHERE task_id = ? AND id = ?', task, n)) return `${task} has no report R${n}`;
+  if (latest.id !== n) return `report R${n} is not ${task}'s latest: R${latest.id} came after it; read R${latest.id} first (callboard report show ${task})`;
+  if (latest.superseded_at) return `report R${n} was superseded when ${task} reopened at ${clock(latest.superseded_at)}; its worker is working again`;
+  return null;
+}
+
 /**
  * News that a solo task's worker signalled done, until the developer
  * acknowledges that report: [finished] for the outcome done, [no-go] when
@@ -426,7 +449,7 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
   return {
     key: `${kind}:${t.id}:R${report.id}`, kind, initiative: t.ini_name, task: t.id, at: report.at,
     text: `${head}: ${reportSummary(report.text)}`,
-    action: `read it: callboard report show ${t.id}; then callboard ack ${t.id}, or callboard close ${t.id}`,
+    action: `read it in the console, where a on this [${kind}] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ${t.id}, then callboard ack ${t.id} or callboard close ${t.id}`,
   };
 }
 

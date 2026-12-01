@@ -2056,3 +2056,113 @@ test(':accept, :done, :drop, :reopen, :label, :split, and :e I<n> do what the id
   p.run("closeDialog(); runCommand(':done I9');");
   assert.equal(p.run('S.msg'), 'E94: no idea I9 in view');
 });
+
+// ---------------------------------------------------------------- a solo task's report: the dialog
+
+const REPORT_MD = '## Done\n\nRotated the keys with `rotate.sh`; see [the runbook](https://example.com/run).\n\n- one\n- two\n';
+const reportView = (id: number, o: Record<string, unknown> = {}) => ({
+  id, task: 'solo.1', title: 'Rotate the keys', worker: 'fake-worker', outcome: 'done', at: '', when: '14:02',
+  state: 'not acknowledged yet', acked: false, superseded: false, text: REPORT_MD, cut: 0, ...o,
+});
+const soloTask = (reports: ReturnType<typeof reportView>[]) => ({
+  ...taskView('solo.1'), title: 'Rotate the keys', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
+  thread: reports.map((r) => ({ label: `R${r.id}`, text: 'report from the worker', tone: 'go', at: null, report: r })),
+});
+function withReport(o: Parameters<typeof loadPage>[0] = {}, reports = [reportView(2)]): Page {
+  const p = loadPage(o);
+  const finished = { ...item('finished', 'finished:solo.1:R2', 'solo.1', 'ack solo.1'), text: 'Task solo.1 finished', action: 'read it in the console…', report: reports.at(-1) };
+  p.run(`B = ${JSON.stringify({ ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: ['solo.1'] }], tasks: [soloTask(reports)], attention: [finished] })}; runCommand(':attention'); S.focus = 0; render();`);
+  return p;
+}
+
+test('a on a [finished] item opens the report rendered, with its header; Acknowledge runs callboard ack and closes the dialog', async () => {
+  const p = withReport();
+  assert.match(p.panes()[0]!.text, /a → read the report, then acknowledge it or close the task/);
+  p.run("key('a');");
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(p.run('DLG.kind'), 'report');
+  const d = dialog(p);
+  assert.match(d.text, /R2 · report on solo\.1/);
+  for (const [k, v] of [['task', 'solo.1 "Rotate the keys"'], ['worker', 'fake-worker'], ['outcome', 'done'], ['when', '14:02'], ['state', 'not acknowledged yet']]) {
+    assert.ok(d.all().some((e) => e.className === 'row' && e.text === `${k}${v}`), `the header shows ${k}: ${v}`);
+  }
+  // The report itself, as Markdown: a heading, code, a link that opens in a new tab, a list.
+  const md = d.all().find((e) => e.className === 'md')!;
+  assert.deepEqual(md.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['Done']);
+  assert.deepEqual(md.all().filter((e) => e.tagName === 'CODE').map((e) => e.text), ['rotate.sh']);
+  assert.equal(md.all().find((e) => e.tagName === 'A')!.attrs['href'], 'https://example.com/run');
+  assert.equal(md.all().filter((e) => e.tagName === 'LI').length, 2);
+  assert.equal(button(p, 'Acknowledge')!.disabled, false);
+  button(p, 'Acknowledge')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'ack', args: ['solo.1', '--report=R2'] }, 'bound to the report read');
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('DLG'), null);
+});
+
+test('Close the task runs callboard close; a refusal keeps the dialog open with the error; Cancel changes nothing', async () => {
+  const p = withReport({ reply: { ok: false, error: 'solo.1 has a session that is still working' } });
+  p.run("key('a');");
+  button(p, 'Close the task')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'close', args: ['solo.1', '--report=R2'] });
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).all().find((e) => e.className === 'err bad')!.text, /still working/);
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.sent.length, 1);
+});
+
+test("the report's row in the task's timeline opens the dialog, and a on the thread opens the latest; a superseded report offers neither button", () => {
+  const p = withReport({}, [reportView(1, { superseded: true, state: 'superseded when the task reopened at 13:00' }), reportView(2, { acked: true, state: 'acknowledged at 14:10 by callboard ack' })]);
+  p.run("runCommand(':e solo.1'); render();");
+  const thread = p.panes().at(-1)!;
+  assert.equal(thread.dataset['key'], 'thread:solo.1');
+  assert.match(thread.text, /a opens report R2/);
+  const row1 = thread.all().find((e) => e.className === 'row clickable' && e.text.startsWith('R1'))!;
+  row1.fire('click', { stopPropagation() {} });
+  assert.equal(p.run('DLG.rep.id'), 1);
+  assert.match(dialog(p).text, /superseded when the task reopened at 13:00/);
+  assert.deepEqual([button(p, 'Acknowledge')!.disabled, button(p, 'Close the task')!.disabled], [true, true]);
+  p.run('closeDialog();');
+  // a, with the thread pane focused: the latest report, acknowledged already, so only Close is offered.
+  p.run(`S.focus = ${p.panes().length - 1}; key('a');`);
+  assert.equal(p.run('DLG.rep.id'), 2);
+  assert.deepEqual([button(p, 'Acknowledge')!.disabled, button(p, 'Close the task')!.disabled], [true, false]);
+  assert.match(dialog(p).text, /acknowledged at 14:10 by callboard ack/);
+});
+
+test('a board refresh while the dialog is open: acknowledged elsewhere leaves Close; a later report, a reopen, or a close leaves neither, and says why', () => {
+  const p = withReport();
+  p.run("key('a');");
+  const buttons = () => [button(p, 'Acknowledge')!.disabled, button(p, 'Close the task')!.disabled];
+  const stale = () => dialog(p).all().find((e) => e.className === 'hold')!.text;
+  const refresh = (reports: ReturnType<typeof reportView>[] | null) => p.run(`applyBoard(${JSON.stringify({
+    ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: reports ? ['solo.1'] : [] }], tasks: reports ? [soloTask(reports)] : [], attention: [],
+  })});`);
+  assert.deepEqual(buttons(), [false, false]);
+  // Acknowledged in a terminal: the state says so, and only Close is left.
+  refresh([reportView(2, { acked: true, state: 'acknowledged at 14:10 by callboard ack' })]);
+  assert.match(dialog(p).text, /acknowledged at 14:10 by callboard ack/);
+  assert.deepEqual(buttons(), [true, false]);
+  assert.equal(stale(), '');
+  // The task reopened and its worker sent R3: R2 is not what either button would act on.
+  refresh([reportView(2, { superseded: true, state: 'superseded when the task reopened at 14:20' }), reportView(3)]);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /^R3 came after this report: read it before you acknowledge or close/);
+  // Reopened, no new report yet.
+  refresh([reportView(2, { superseded: true, state: 'superseded when the task reopened at 14:20' })]);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /reopened since: its worker is working again/);
+  // Closed somewhere else.
+  refresh(null);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /solo\.1 is not open any more/);
+  assert.equal(p.sent.length, 0);
+});
+
+test('a report the board cut short says how to read all of it', () => {
+  const p = withReport({}, [reportView(2, { cut: 5000 })]);
+  p.run("key('a');");
+  assert.match(dialog(p).text, /goes on for 5000 more characters\. To read all of it, run: callboard report show solo\.1/);
+});

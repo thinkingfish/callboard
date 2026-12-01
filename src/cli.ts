@@ -1,5 +1,5 @@
 // callboard — command-line interface.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
+import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
@@ -18,7 +19,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
@@ -239,8 +240,11 @@ Decisions
                                         [converged], [finished], or [no-go] item, and a [round-changed] item
                                         once you have read the round. --all: every converged or finished task
                                         not yet acknowledged
+  ack <task> --report R<n>              the same, only if R<n> is still the task's latest report (the
+                                        console's report dialog sends it, so a newer report is not acked unread)
   close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
+  close <task> --report R<n> [--force]  the same, only if R<n> is still the task's latest report
   close --all [--client C] [--initiative I] [--yes] [--force]
                                         every converged or finished open task: lists what it would close,
                                         then asks; with no terminal it needs --yes
@@ -340,7 +344,9 @@ Views
                                         the journal keeps no index file
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
-  report show <task>                    the report a solo task's worker signalled done with
+  report show <task> [--raw]            the report a solo task's worker signalled done with: rendered in a
+                                        terminal (through $PAGER, else less -R, when taller than it); as
+                                        written when piped or with --raw
   docs readers <task> --reader TEXT...  who a docs task is for and what each wants to do; replaces the list
   docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
   docs helped <task> yes|partly|no [--note TEXT]
@@ -368,6 +374,24 @@ Loop
   watch [--interval S] [--console [--port N] [--client C] [--new-token]]
                                         reconcile continuously; --console also serves the console
 `;
+
+/** The report --report names, as R2 or 2; dies on anything else. */
+function reportRef(ref: string): number {
+  const n = /^R?(\d+)$/.exec(ref)?.[1];
+  if (!n) die(`--report takes a report such as R2, not ${ref}`);
+  return Number(n);
+}
+
+/**
+ * Shows text through the developer's pager: $PAGER, else less -R. less
+ * shows the style escapes as styles when LESS is unset. False when no
+ * pager could run, so the caller prints the text itself.
+ */
+function page(text: string): boolean {
+  const pager = process.env['PAGER']?.trim() || 'less -R';
+  const r = spawnSync('sh', ['-c', pager], { input: text, stdio: ['pipe', 'inherit', 'inherit'], env: { ...process.env, LESS: process.env['LESS'] ?? 'R' } });
+  return !r.error && r.status !== 126 && r.status !== 127;
+}
 
 function die(msg: string): never {
   process.stderr.write(`callboard: ${msg}\n`);
@@ -649,7 +673,6 @@ function consoleOpts(db: DB, v: { port?: string; client?: string; 'new-token'?: 
 const TERMINAL_PLACEHOLDER = '(answered in the terminal)';
 
 /** Where an "already happened" message says it happened. */
-const ackVia = (via: string | null) => (via === 'close' ? 'by callboard close' : via === 'ack' ? 'by callboard ack' : 'by you');
 
 /**
  * The tasks a multi-task ack or close acts on: the named tasks, in order and
@@ -2439,8 +2462,14 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'ack': {
       // Acknowledges the converged round or the finished report, not the task: a later one is news again.
-      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' } });
-      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack --all [--client C] [--initiative I]');
+      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, report: { type: 'string' } });
+      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack <task> --report R<n> | ack --all [--client C] [--initiative I]');
+      // Bound to the report the developer read: refused if another one is the task's news now.
+      if (a.values.report !== undefined) {
+        if (ids.length !== 1) die('--report goes with one task: ack <task> --report R<n>');
+        const stale = staleReport(db, ids[0]!, reportRef(a.values.report));
+        if (stale) die(`${stale}; nothing acknowledged`);
+      }
       // The reminder that a later convergence is listed again goes with a single ack, not on every line.
       const several = a.values.all || ids.length > 1;
       const ack = (id: string, end: Ending) => {
@@ -2529,9 +2558,15 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'close': {
       const a = args(rest, {
         abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' },
-        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' },
+        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' }, report: { type: 'string' },
       });
-      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
+      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close <task> --report R<n> [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
+      // Bound to the report the developer read: refused if another one is the task's news now.
+      if (a.values.report !== undefined) {
+        if (ids.length !== 1 || a.values.abandon) die('--report goes with one finished task: close <task> --report R<n>');
+        const stale = staleReport(db, ids[0]!, reportRef(a.values.report));
+        if (stale) die(`${stale}; nothing closed`);
+      }
       if (a.values.reason !== undefined && !a.values.abandon) die('--reason goes with --abandon');
       if (a.values.abandon && a.values.all) die('close --all closes only converged or finished tasks; close any other task by itself with --abandon --reason');
       if (a.values.abandon && ids.length > 1) die('--abandon closes one task at a time; name one task');
@@ -2813,18 +2848,27 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'report': {
-      const [sub, id] = rest;
-      if (sub !== 'show' || !id) die('usage: report show <task>');
+      const a = args(rest, { raw: { type: 'boolean' } });
+      const [sub, id] = a.positionals;
+      if (sub !== 'show' || !id || a.positionals.length > 2) die('usage: report show <task> [--raw]');
       const t = q.task(db, id);
       if (!t) die(`no task ${id}`);
       const r = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', id);
       if (!r) die(`${id} has no report${isSolo(db, id) ? ': its worker has not signalled done' : '; only a solo task\'s worker reports with callboard done'}`);
       const by = q.participant(db, r.by_participant);
-      const state = r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}` : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
-      say(`Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${state}`);
-      say('-----');
-      say(r.text.trimEnd());
-      say('-----');
+      const head = `Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${reportState(r)}`;
+      // Scripts, agents, and --raw get the Markdown as written; a person at a terminal reads it rendered.
+      if (a.values.raw || !process.stdout.isTTY) {
+        say(head);
+        say('-----');
+        say(r.text.trimEnd());
+        say('-----');
+        return;
+      }
+      const width = process.stdout.columns || 80;
+      const color = !process.env['NO_COLOR'];
+      const lines = [...textLines(head, width, color, { d: true }), textLines('─'.repeat(width), width, color, { d: true })[0]!, '', ...terminalLines(r.text, width, color)];
+      if (lines.length < (process.stdout.rows || 24) || !page(lines.join('\n') + '\n')) for (const l of lines) say(l);
       return;
     }
     case 'log': {

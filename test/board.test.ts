@@ -11,7 +11,7 @@ import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
-import { attention, statusText, type AttentionItem } from '../src/view.ts';
+import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
@@ -245,6 +245,22 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.equal(item.kind, 'no-go');
   assert.match(item.text, /is a no-go: fake-worker could not do the chore\. Report R2: Could not build: cargo fails\.$/);
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
+  // The console's report dialog: the item and the timeline row carry the report, whole, with where it stands.
+  assert.deepEqual({ ...item.report!, when: '', at: '' }, {
+    id: 2, task: 'two.1', title: two.title, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
+    state: 'not acknowledged yet', acked: false, superseded: false, text: 'Could not build: cargo fails.\nMechanism: E0433.', cut: 0,
+  });
+  assert.deepEqual(two.thread.map((r) => [r.report!.id, r.report!.superseded, r.report!.state.split(' at ')[0]]), [[1, true, 'superseded when the task reopened'], [2, false, 'not acknowledged yet']]);
+  assert.equal(two.thread[1]!.body, undefined, 'the dialog shows the report, not the row');
+  // An ack or close bound to a report (--report, as the dialog sends it) acts only on the task's latest, unless it reopened since.
+  assert.equal(staleReport(db, 'two.1', 2), null);
+  assert.equal(staleReport(db, 'two.1', 1), "report R1 is not two.1's latest: R2 came after it; read R2 first (callboard report show two.1)");
+  assert.equal(staleReport(db, 'two.1', 9), 'two.1 has no report R9');
+  assert.equal(staleReport(db, 'one.1', 2), 'one.1 has no report R2', "another task's report");
+  run(db, "UPDATE reports SET superseded_at = ? WHERE id = 2", now());
+  assert.match(staleReport(db, 'two.1', 2)!, /^report R2 was superseded when two\.1 reopened at \d\d:\d\d; its worker is working again$/);
+  run(db, 'UPDATE reports SET superseded_at = NULL WHERE id = 2');
+  assert.match(item.action, /^read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show two\.1/);
 });
 
 test('a workstream with no open task and nothing that needs you is quiet, with its closed tasks and last activity', () => {

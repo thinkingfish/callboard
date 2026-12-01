@@ -112,7 +112,9 @@ text. Change it here, not in a harness-specific copy.
   discard);
   `src/reposearch.ts` is the console's repository search;
   `src/core/views.ts` is the console's view order, which text names
-  through `viewKey`.
+  through `viewKey`; `src/core/markdown.ts` reads the Markdown subset
+  for both the console page (which takes `parseMarkdown`'s source) and
+  the terminal (`report show`).
 - `bridge/install.sh` installs review-exchange bridge format 3.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.

@@ -682,6 +682,30 @@ no bridge, and no thread.
   too; a no-go needs no `--abandon`. `reopen` supersedes the report, so
   the worker works again until its next `done`. Reports recorded before
   outcomes existed are `done`.
+- **Reading it (requested by Yao on 2026-12-01).** In the console, `a`
+  on the `[finished]` or `[no-go]` item, a click on the report's row in
+  the task's timeline, or `a` on the timeline (its latest report) opens
+  a dialog: the task, the worker, the outcome, when it came, and whether
+  it is acknowledged; the report rendered as Markdown; and Acknowledge
+  (`callboard ack`), Close the task (`callboard close`), and Cancel. A
+  superseded report offers neither button, since both act on the task's
+  latest report; an acknowledged one offers Close only. The buttons run
+  `ack <task> --report R<n>` and `close <task> --report R<n>`, which
+  refuse unless R<n> is still the task's latest report and the task has
+  not reopened since, so a report that came while the dialog was open is
+  never acknowledged unread; a board refresh also disables the buttons
+  and says why. The board
+  carries at most 64 KiB of a report and says when it cut one. In a
+  terminal, `report show` renders the report with `terminalLines`
+  (`src/core/markdown.ts`): headings bold, bullets and numbers, block
+  quotes behind a bar, code and rules dim, links as their text and then
+  the URL, and paragraphs wrapped to the terminal's width, each source
+  line break kept as the console keeps it, and code spans with their
+  spaces as written. Output taller than the
+  terminal goes through `$PAGER`, else `less -R` (`LESS=R` when `LESS`
+  is unset). Piped, or with `--raw`, it prints the Markdown as written
+  between two rules, as before, so scripts and agents keep the source.
+  `NO_COLOR` turns the styles off.
 - **Guardrails.** The briefing tells the worker never to open a pull
   request or push to a branch someone else is using; to `ask` before
   anything that leaves the machine (a push, a publish, a message; a push
@@ -1323,8 +1347,8 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
   worker signalled `done` with a report you have not acknowledged:
   `[finished]` for the outcome `done`, `[no-go]` when the worker could
   not do the chore. It names the worker, how many questions it asked
-  you, and the report's first line; `callboard report show <task>`
-  prints the rest. Both sort with `[converged]`. "Finished" elsewhere in
+  you, and the report's first line. `a` in the console opens the report
+  dialog; `callboard report show <task>` prints it in a terminal. Both sort with `[converged]`. "Finished" elsewhere in
   this section covers both outcomes: the worker has stopped.
 - **`callboard ack <task>`** acknowledges the converged round or the
   finished report, not the task. A new `callboard submit` that reopens
@@ -1738,7 +1762,9 @@ matching command on the command line, for example `:answer Q3 ` for a
 decision or `:release <participant>` for a typed hold; Enter runs it.
 `:delivery` and `:close` ask for `y` first. Agents' signals (`submit`,
 `ask`, `done`, `derive`) are not actions. A question is the exception to
-`a`: it opens the answer dialog (below).
+`a`: it opens the answer dialog (below). A `[finished]` or `[no-go]` item
+is the other: it opens the report dialog (see *Reading it* under solo
+tasks).
 
 **Pane geometry (requested by Yao on 2026-11-29).** Columns side by side
 fail at both ends: a dozen attention items make slivers that wrap a
@@ -1832,8 +1858,11 @@ empty file, and one over 64 KiB.
   question's first line, the task, the stored copy's path as a small
   detail, and the body rendered as Markdown: headings, lists, task
   lists, code, tables, quotes, and links that open in a new tab. The
-  renderer is a small part of `src/console.html` with no dependency. It
-  builds every element itself and puts document text in text nodes; it
+  parser is `parseMarkdown` in `src/core/markdown.ts`, with no
+  dependency; the console puts its source into the page, as it does
+  `layoutPanes`, and `MD.render` in `src/console.html` draws its tree.
+  The terminal's `report show` reads Markdown with the same parser. The
+  renderer builds every element itself and puts document text in text nodes; it
   never parses the document as HTML. A link is one only when its target
   is http(s) or mailto; any other target is shown beside its label as
   text. Every search in it is bounded, so no input makes it rescan the
