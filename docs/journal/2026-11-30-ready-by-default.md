@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [45]
 ---
 
 # Ready by default: a task with nothing to wait for can start, and --hold keeps one back
