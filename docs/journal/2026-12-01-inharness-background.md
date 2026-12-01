@@ -205,9 +205,10 @@ running session started before the upgrade is not seen.
 ## Outcome
 
 Shipped on branch `inharness-background`, which merges this entry. The
-review converged at round 7 (codex-reviewer) on `2f3c7b4`, after three
-rounds of findings (four, one, and one); three were fixed in round 1 and
-one disputed, which the reviewer accepted. All five criteria hold:
+review converged at round 7 (codex-reviewer) on `2f3c7b4`. Rounds 1, 3,
+and 5 raised findings (four, one, and one). Round 2 fixed three of round
+1's in `ba6d6c1` and disputed the fourth, and round 3 accepted the
+dispute; rounds 4 and 6 fixed the later two. All five criteria hold:
 
 1. `test/inharness.test.ts` reads fixture records
    (`test/fixtures/inharness/`): a Claude background subagent, task, and
@@ -230,8 +231,10 @@ one disputed, which the reviewer accepted. All five criteria hold:
    their timing included (three tests).
 5. A subagent rollout under another client's profile is not read, nor
    one reached through a link out of the session's profile, nor a
-   transcript that links out (`test/inharness.test.ts`); fixtures and
-   state keep no prompt text.
+   transcript that links out (`test/inharness.test.ts`). The Claude
+   fixture holds example prompts on purpose; the first test in
+   `test/inharness.test.ts` asserts that none of them reaches the parsed
+   state.
 
 `npm run check` passed on `2f3c7b4`: 387 unit tests, 126 end-to-end
 tests, and the leftover check (measured).
