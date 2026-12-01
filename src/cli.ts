@@ -30,8 +30,11 @@ import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIME
 import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineCommand } from './agents.ts';
-import { prices, priceText, pricesText, setPrice, unsetPrice, usageReport, usageText } from './usage.ts';
-import { type Dimension, type Period, DIMENSIONS, PERIODS, parsePrice, parseWhen, priceFor } from './core/usage.ts';
+import {
+  type UsageQuery, EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, missingReport, missingText, prices, priceText, pricesText, queryError, setPrice, toCsv,
+  unsetPrice, usageExport, usageReport, usageText,
+} from './usage.ts';
+import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
@@ -261,13 +264,32 @@ Views
                                         each session Callboard launched: harness, model, effort, profile,
                                         state, tokens in context, age, and memory; and each profile's quota
                                         windows with Callboard's share. --all adds ended sessions
-  usage [--by task|initiative|client|role|agent|profile|harness|model|template|phase|subagent]...
-        [--per day|week] [--since WHEN] [--until WHEN] [--client C] [--json]
-                                        what Callboard's sessions used and roughly cost: share, estimated
-                                        cost, calls, tokens, and each token class's share of the cost.
-                                        --by twice groups in two levels (default: task); subagents count
-                                        with their session. WHEN: a date, a time, or how long ago (7d, 12h).
-                                        Costs are estimates from list prices (config show lists them)
+  usage [--rows D[,D…]] [--cols D] [--where D=V[,V…]]… [--measure cost|tokens|calls|coverage] [--top N]
+        [--since WHEN] [--until WHEN] [--client C] [--json]
+                                        what Callboard's sessions used and roughly cost, as a pivot: rows
+                                        nested by each --rows dimension with subtotals (default: task;
+                                        --by is the same), one --cols dimension across with a total, the
+                                        slice --where keeps (one dimension per flag, several values with
+                                        commas), and the measure (default cost). Rows sort by the measure,
+                                        largest first; days, weeks, phases, rounds, and classes in order.
+                                        --top N keeps the largest N values per level, the rest as other.
+                                        D: task, initiative, client, role, agent, profile, harness, model,
+                                        template, phase, subagent, turn, prompt, round, skill, day, week,
+                                        class (input, cache-read, cache-write-5m, cache-write-1h, output,
+                                        reasoning). A turn is one session's work from the prompt that
+                                        started it (its launch, or a handoff) until the next; skill is each
+                                        skill invoked in a call's turn, so a turn's calls count under each.
+                                        WHEN: a date, a time, or how long ago (7d, 12h). Costs are
+                                        estimates from list prices (config show lists them)
+  usage --measure coverage [--rows D…] [--cols D] [--where D=V…] [--list-missing SKILL]
+                                        how consistently skills are invoked: of the turns in each group,
+                                        the share that invoked the skill (skill in the rows or columns, or
+                                        one skill=NAME in --where). --list-missing SKILL lists the turns in
+                                        the slice that did not invoke it: task, role, phase, round, when
+  usage export --csv|--json [--turns] [--where D=V…] [--since WHEN] [--until WHEN] [--client C]
+                                        the rows under the pivot: one per call and token class, with every
+                                        attribute and its estimated cost; --turns, one per turn with the
+                                        skills it invoked. No prompt or response text
   console [--port N] [--client C] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
                                         repositories (where n starts a new task and / searches), ideas,
@@ -2417,25 +2439,66 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'usage': {
-      const a = args(rest, { by: { type: 'string', multiple: true }, per: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, client: { type: 'string' }, json: { type: 'boolean' } });
+      const a = args(rest, {
+        rows: { type: 'string', multiple: true }, by: { type: 'string', multiple: true }, cols: { type: 'string' }, where: { type: 'string', multiple: true },
+        measure: { type: 'string' }, top: { type: 'string' }, 'list-missing': { type: 'string' }, per: { type: 'string' },
+        since: { type: 'string' }, until: { type: 'string' }, client: { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, turns: { type: 'boolean' },
+      });
+      // export is a word, not a flag: the lane gate may put --client before it.
+      const exporting = a.positionals[0] === 'export';
+      if (a.positionals.length > (exporting ? 1 : 0)) die(`usage: usage [--rows D[,D…]] [--cols D] [--where D=V[,V…]]… [--measure ${MEASURES.join('|')}] … | usage export --csv|--json (see callboard help)`);
       const own = agentClient(db);
       if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's usage; run callboard usage without --client");
       if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
-      const by = a.values.by ?? ['task'];
-      for (const d of by) if (!(DIMENSIONS as readonly string[]).includes(d)) die(`--by takes ${DIMENSIONS.join(', ')}`);
-      if (by.length > 2) die('--by takes at most two levels');
-      if (new Set(by).size !== by.length) die(`--by ${by[0]} is named twice`);
+      const dims = (flag: string, vs: string[] | undefined) => {
+        const out = (vs ?? []).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+        for (const d of out) if (!(DIMENSIONS as readonly string[]).includes(d)) die(`--${flag} takes ${DIMENSIONS.join(', ')}`);
+        return out as Dimension[];
+      };
+      const rowsNamed = [...dims('rows', a.values.rows), ...dims('by', a.values.by)];
+      const cols = a.values.cols === undefined || a.values.cols === 'none' ? null : dims('cols', [a.values.cols]);
+      if (cols && cols.length !== 1) die('--cols takes one dimension');
       const per = a.values.per;
       if (per !== undefined && !(PERIODS as readonly string[]).includes(per)) die(`--per takes ${PERIODS.join(' or ')}`);
+      const missing = a.values['list-missing'];
+      const measure = a.values.measure ?? (missing !== undefined ? 'coverage' : 'cost');
+      if (!(MEASURES as readonly string[]).includes(measure)) die(`--measure takes ${MEASURES.join(', ')}`);
+      if (missing !== undefined && measure !== 'coverage') die('--list-missing lists the turns that did not invoke a skill: it goes with --measure coverage');
+      let top: number | null = null;
+      if (a.values.top !== undefined) {
+        top = Number(a.values.top);
+        if (!Number.isInteger(top) || top < 1) die('--top takes a whole number, 1 or more');
+      }
+      let where: Where = {};
       let since: number | null = null;
       let until: number | null = null;
       try {
+        where = parseWhere(a.values.where ?? []);
         if (a.values.since !== undefined) since = parseWhen(a.values.since, nowMs());
         if (a.values.until !== undefined) until = parseWhen(a.values.until, nowMs());
       } catch (e) {
         die((e as Error).message);
       }
-      const report = usageReport(db, { by: by as Dimension[], per: (per ?? null) as Period | null, since, until, client: viewOf(db, a.values.client).client });
+      const query: UsageQuery = {
+        rows: rowsNamed.length ? rowsNamed : undefined, per: (per ?? null) as Period | null, cols: cols ? cols[0]! : null, where,
+        measure: measure as Measure, top, skill: missing ?? null, since, until, client: viewOf(db, a.values.client).client,
+      };
+      if (exporting) {
+        if (a.values.csv === a.values.json) die('usage: usage export --csv|--json [--turns] [--where D=V]… [--since WHEN] [--until WHEN] [--client C]');
+        const what = a.values.turns ? 'turns' : 'calls';
+        const recs = usageExport(db, query, what);
+        say(a.values.csv ? toCsv(what === 'turns' ? EXPORT_TURN_COLUMNS : EXPORT_CALL_COLUMNS, recs) : JSON.stringify(recs, null, 2));
+        return;
+      }
+      if (a.values.csv || a.values.turns) die('--csv and --turns go with usage export');
+      const err = queryError(query);
+      if (err) die(err);
+      if (missing !== undefined) {
+        const r = missingReport(db, query, missing);
+        say(a.values.json ? JSON.stringify(r, null, 2) : missingText(r));
+        return;
+      }
+      const report = usageReport(db, query);
       say(a.values.json ? JSON.stringify(report, null, 2) : usageText(report));
       return;
     }

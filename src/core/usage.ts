@@ -1,7 +1,8 @@
 // What sessions use and roughly cost: the pure rules behind `callboard usage`
 // and the agents view's usage pane. Token classes, the price table, the
-// phases of a task, and grouping. No I/O: src/usage.ts reads the calls and
-// the task's rounds from the database and hands them here.
+// phases of a task, turns, and the pivot (grouping, filters, measures). No
+// I/O: src/usage.ts reads the calls, turns, and rounds from the database and
+// hands them here.
 
 /** The token classes a response's usage is split into. Disjoint: their sum is every token the response used. */
 export const CLASSES = ['input', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'output', 'reasoning'] as const;
@@ -233,28 +234,387 @@ export function phaseRank(p: string): number {
   return p === FOLLOW_UP ? 1e6 : 1e6 + 1;
 }
 
-// ---------------------------------------------------------------- grouping
+// ---------------------------------------------------------------- turns
 
-/** What use can be grouped by. */
-export const DIMENSIONS = ['task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent'] as const;
-export type Dimension = (typeof DIMENSIONS)[number];
-export const PERIODS = ['day', 'week'] as const;
-export type Period = (typeof PERIODS)[number];
-
-/** One response's use, with what it is attributed to. */
-export interface Call extends Record<Dimension, string> {
+/** What starts a participant's turn: its launch, or a prompt Callboard sent it (a handoff's kind: first-review, findings, journal, …). */
+export interface TurnStart {
   at: number;
-  tokens: Tokens;
+  prompt: string;
+  /** The round the prompt concerns, when it names one. */
+  round: number | null;
 }
 
-export interface Row {
-  /** The value of each level's dimension, outermost first; a period first when grouped per day or week. A subtotal row has fewer keys than the levels. */
-  keys: string[];
+/** What a participant did that ends its turn: a round it wrote, a submission, a report. */
+export interface TurnEnd {
+  at: number;
+  /** In words: "round 4", "submitted 1a2b3c4d5e", "reported". */
+  what: string;
+  /** The round it wrote, for a round. */
+  round: number | null;
+}
+
+/** One turn of a participant: from the prompt that started it until the next one. */
+export interface TurnSpan {
+  /** 1 for the participant's first turn. */
+  n: number;
+  from: number;
+  /** When the next turn starts; Infinity for the last. */
+  to: number;
+  prompt: string;
+  /** The round the turn wrote; else the round its prompt concerns; else null. */
+  round: number | null;
+  /** The first signal or round in the turn, in words; null when it has none yet. */
+  ended: string | null;
+}
+
+/**
+ * A participant's turns, in order. A turn runs from its start until the
+ * next one starts, so every call and skill use after the first start falls
+ * in exactly one turn; the signal or round that ended it labels it.
+ */
+export function turnSpans(starts: TurnStart[], ends: TurnEnd[]): TurnSpan[] {
+  const ss = [...starts].sort((a, b) => a.at - b.at);
+  const es = [...ends].sort((a, b) => a.at - b.at);
+  return ss.map((s, i) => {
+    const to = ss[i + 1]?.at ?? Infinity;
+    const inside = es.filter((e) => e.at >= s.at && e.at < to);
+    return { n: i + 1, from: s.at, to, prompt: s.prompt, round: inside.find((e) => e.round !== null)?.round ?? s.round, ended: inside[0]?.what ?? null };
+  });
+}
+
+/** The index of the turn holding a time: the last to start at or before it, or the first for a time before them all; -1 with no turns. */
+export function spanAt(spans: TurnSpan[], at: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+  if (hi < 0) return -1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (spans[mid]!.from <= at) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+// ---------------------------------------------------------------- the pivot
+
+/**
+ * What use can be grouped, pivoted, and filtered by. turn, prompt, and
+ * round are those of the turn a call fell in; skill is each skill invoked in
+ * it; day and week are local; class is the token class.
+ */
+export const DIMENSIONS = [
+  'task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
+  'turn', 'prompt', 'round', 'skill', 'day', 'week', 'class',
+] as const;
+export type Dimension = (typeof DIMENSIONS)[number];
+/** The dimensions a call carries as attributes; day, week, class, and skill are derived. */
+export type AttrDim = Exclude<Dimension, 'day' | 'week' | 'class' | 'skill'>;
+export const PERIODS = ['day', 'week'] as const;
+export type Period = (typeof PERIODS)[number];
+/** Dimensions of a call and not of a turn: coverage, which counts turns, cannot use them. */
+export const CALL_ONLY: readonly Dimension[] = ['model', 'subagent', 'class'];
+
+export const MEASURES = ['cost', 'tokens', 'calls', 'coverage'] as const;
+export type Measure = (typeof MEASURES)[number];
+
+/** How a token class is named as a value of the class dimension. */
+export const CLASS_KEY: Record<TokenClass, string> = {
+  input: 'input', cacheRead: 'cache-read', cacheWrite: 'cache-write-5m', cacheWrite1h: 'cache-write-1h', output: 'output', reasoning: 'reasoning',
+};
+
+/** The value of a dimension a call or turn does not have, and of the skill dimension in a turn that invoked none. */
+export const NONE = 'none';
+/** The row or column the values past --top fold into. */
+export const OTHER = 'other';
+
+/** One response's use, with what it is attributed to. */
+export interface Call {
+  /** The response's key in usage_calls. */
+  key: string;
+  at: number;
+  tokens: Tokens;
+  attrs: Record<AttrDim, string>;
+  /** The skills invoked in the turn the call fell in. */
+  skills: string[];
+}
+
+/** One participant's turn, for coverage: what it is attributed to, and the skills it invoked. */
+export interface Turn {
+  /** The turn's ID, as the turn dimension names it. */
+  id: string;
+  /** When it started. */
+  at: number;
+  /** Every attribute but model and subagent. */
+  attrs: Record<Exclude<AttrDim, 'model' | 'subagent'>, string>;
+  skills: string[];
+  /** The calls made in it; a turn with none and no skill did no work and is left out. */
+  calls: number;
+  ended: string | null;
+}
+
+/** Each dimension's values to keep: a fact is in the slice when, for each one named, it has one of them. */
+export type Where = Partial<Record<Dimension, string[]>>;
+
+export interface PivotSpec {
+  /** Nested, outermost first; none for the total alone. */
+  rows: Dimension[];
+  cols: Dimension | null;
+  measure: Measure;
+  /** Per level (and across): the largest N values, the rest folded into "other". */
+  top: number | null;
+  where: Where;
+  /** Coverage: the skill whose coverage is shown when no row or column is the skill dimension. */
+  skill?: string | null;
+}
+
+/** What a group of calls or turns adds up to. */
+export interface Cell {
+  /** Distinct calls. */
   calls: number;
   tokens: Tokens;
   cost: Cost;
-  /** This row's share of the whole report's estimated cost, 0 to 1; null when nothing in it, or in the report, has a price. */
-  share: number | null;
+  /** Coverage: the turns in the group, and those that invoked the skill. */
+  turns: number;
+  hits: number;
+}
+
+export interface PivotRow {
+  /** The value of each row dimension, outermost first; a subtotal has fewer keys than the row dimensions, the total none. */
+  keys: string[];
+  /** The whole row, across every column. */
+  total: Cell;
+  /** One per column, in the pivot's column order; none without a column dimension. */
+  cells: Cell[];
+}
+
+export interface Pivot {
+  cols: string[];
+  /** Every group, each subtotal before its subgroups. */
+  rows: PivotRow[];
+  total: PivotRow;
+  /** The values each dimension has in the slice, at most VALUES_MAX each, for completing a filter. */
+  values: Partial<Record<Dimension, string[]>>;
+}
+
+export const VALUES_MAX = 200;
+
+/** Why a pivot cannot be made, in words; null when it can. */
+export function specError(s: PivotSpec): string | null {
+  const dims = [...s.rows, ...(s.cols ? [s.cols] : [])];
+  for (const d of [...dims, ...Object.keys(s.where)]) if (!(DIMENSIONS as readonly string[]).includes(d)) return `"${d}" is not a dimension: ${DIMENSIONS.join(', ')}`;
+  const twice = dims.find((d, i) => dims.indexOf(d) !== i);
+  if (twice) return `${twice} is named twice in the rows and columns`;
+  if (s.top !== null && !(Number.isInteger(s.top) && s.top > 0)) return 'top is a whole number of values, 1 or more';
+  if (s.measure !== 'coverage') return null;
+  const callOnly = [...dims, ...Object.keys(s.where)].find((d) => CALL_ONLY.includes(d as Dimension));
+  if (callOnly) return `coverage counts turns, which have no ${callOnly}: leave ${CALL_ONLY.join(', ')} out of the rows, columns, and filters`;
+  if (!dims.includes('skill') && !s.skill && (s.where.skill?.length ?? 0) !== 1) return 'coverage needs a skill: put skill in the rows or columns, or name one skill to filter on (skill=<name>)';
+  return null;
+}
+
+interface Fact {
+  id: string;
+  at: number;
+  attrs: Record<string, string>;
+  skills: string[];
+  /** A turn, for coverage; else one token class of a call. */
+  turn: boolean;
+  cls: TokenClass | null;
+  n: number;
+  usd: number;
+  priced: boolean;
+}
+
+const NATURAL: Partial<Record<Dimension, (a: string, b: string) => number>> = {
+  day: (a, b) => a.localeCompare(b),
+  week: (a, b) => a.localeCompare(b),
+  phase: (a, b) => phaseRank(a) - phaseRank(b) || a.localeCompare(b),
+  class: (a, b) => classRank(a) - classRank(b),
+  round: (a, b) => (a === NONE ? 1 : 0) - (b === NONE ? 1 : 0) || Number(a) - Number(b),
+};
+
+function classRank(k: string): number {
+  const i = CLASSES.findIndex((c) => CLASS_KEY[c] === k);
+  return i < 0 ? CLASSES.length : i;
+}
+
+function emptyCell(): Cell {
+  return { calls: 0, tokens: noTokens(), cost: noCost(), turns: 0, hits: 0 };
+}
+
+function aggregate(facts: Iterable<Fact>, sel: Set<string> | null): Cell {
+  const c = emptyCell();
+  const calls = new Set<string>();
+  for (const f of facts) {
+    if (f.turn) {
+      c.turns++;
+      if (sel && f.skills.some((s) => sel.has(s))) c.hits++;
+      continue;
+    }
+    calls.add(f.id);
+    if (!f.cls) continue;
+    c.tokens[f.cls] += f.n;
+    if (f.priced) {
+      c.cost.byClass[f.cls] += f.usd;
+      c.cost.usd += f.usd;
+    } else c.cost.unpriced += f.n;
+  }
+  c.calls = calls.size;
+  return c;
+}
+
+/** A cell's measure: dollars, tokens, calls, or coverage (0 to 1); null for coverage of no turns. */
+export function measureOf(c: Cell, m: Measure): number | null {
+  if (m === 'cost') return c.cost.usd;
+  if (m === 'tokens') return sumTokens(c.tokens);
+  if (m === 'calls') return c.calls;
+  return c.turns ? c.hits / c.turns : null;
+}
+
+/** How groups rank by a measure: the measure, then tokens (or turns, for coverage). */
+function weight(c: Cell, m: Measure): number[] {
+  return [measureOf(c, m) ?? -1, m === 'coverage' ? c.turns : sumTokens(c.tokens)];
+}
+
+function byWeight(m: Measure) {
+  return (a: [string, Cell], b: [string, Cell]): number => {
+    const x = weight(a[1], m);
+    const y = weight(b[1], m);
+    return y[0]! - x[0]! || y[1]! - x[1]! || a[0].localeCompare(b[0], undefined, { numeric: true });
+  };
+}
+
+/**
+ * The values to show at one level, in order, given each value's cell: with
+ * top, the largest N (by the measure), the rest folded. Days, weeks,
+ * phases, token classes, and rounds are in their own order; the rest by the
+ * measure, largest first; "other" last.
+ */
+function chooseValues(d: Dimension, cells: Map<string, Cell>, m: Measure, top: number | null): { kept: string[]; folded: string[] } {
+  const ranked = [...cells.entries()].sort(byWeight(m)).map((e) => e[0]);
+  const kept = top !== null && ranked.length > top ? ranked.slice(0, top) : ranked;
+  const folded = ranked.slice(kept.length);
+  const natural = NATURAL[d];
+  if (natural) kept.sort(natural);
+  return { kept, folded };
+}
+
+/** The use, grouped by the rows' dimensions (nested, with subtotals) and the column dimension, filtered, by the measure. */
+export function pivot(calls: Call[], turns: Turn[], table: PriceEntry[], spec: PivotSpec): Pivot {
+  const m = spec.measure;
+  const where = spec.where;
+  const facts: Fact[] = [];
+  if (m === 'coverage') {
+    for (const t of turns) {
+      if (!t.calls && !t.skills.length) continue;
+      facts.push({ id: t.id, at: t.at, attrs: t.attrs, skills: t.skills, turn: true, cls: null, n: 0, usd: 0, priced: false });
+    }
+  } else {
+    const prices = new Map<string, PriceEntry | null>();
+    for (const c of calls) {
+      const model = c.attrs.model;
+      if (!prices.has(model)) prices.set(model, priceFor(table, model));
+      const cost = costOf(c.tokens, prices.get(model)!);
+      const base = { id: c.key, at: c.at, attrs: c.attrs, skills: c.skills, turn: false };
+      const used = CLASSES.filter((k) => c.tokens[k] > 0);
+      if (!used.length) facts.push({ ...base, cls: null, n: 0, usd: 0, priced: true });
+      for (const k of used) {
+        const p = prices.get(model)?.price[k];
+        facts.push({ ...base, cls: k, n: c.tokens[k], usd: p === undefined ? 0 : cost.byClass[k], priced: p !== undefined });
+      }
+    }
+  }
+  // Coverage: every turn is counted under each skill, and a group's hits are those that invoked its skill.
+  const universe = where.skill ?? [...new Set([...facts.flatMap((f) => f.skills), ...(spec.skill ? [spec.skill] : [])])].sort();
+  const raw = (f: Fact, d: Dimension): string[] => {
+    switch (d) {
+      case 'day': case 'week': return [periodOf(f.at, d)];
+      case 'class': return [f.cls ? CLASS_KEY[f.cls] : NONE];
+      case 'skill': return f.turn ? universe : f.skills.length ? [...new Set(f.skills)] : [NONE];
+      default: return [f.attrs[d] || NONE];
+    }
+  };
+  const valuesOf = (f: Fact, d: Dimension): string[] => {
+    const v = raw(f, d);
+    const keep = where[d];
+    return keep ? v.filter((x) => keep.includes(x)) : v;
+  };
+  const slice = facts.filter((f) => (Object.keys(where) as Dimension[]).every((d) => valuesOf(f, d).length > 0));
+
+  const values: Partial<Record<Dimension, string[]>> = {};
+  for (const d of DIMENSIONS) {
+    const seen = new Set<string>();
+    for (const f of slice) {
+      for (const v of valuesOf(f, d)) seen.add(v);
+      if (seen.size >= VALUES_MAX) break;
+    }
+    values[d] = [...seen].sort(NATURAL[d] ?? ((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+  }
+
+  const partition = (fs: Fact[], d: Dimension): Map<string, Fact[]> => {
+    const out = new Map<string, Fact[]>();
+    for (const f of fs) for (const v of valuesOf(f, d)) {
+      let l = out.get(v);
+      if (!l) out.set(v, (l = []));
+      l.push(f);
+    }
+    return out;
+  };
+  const selOf = (d: Dimension, v: string, folded: string[], sel: Set<string> | null): Set<string> | null =>
+    d !== 'skill' ? sel : new Set(v === OTHER ? folded : [v]);
+  // Above the skill dimension's level, or in the total column beside skill columns, a turn counts when it invoked any of the skills.
+  const rootSel = spec.skill ? new Set([spec.skill]) : where.skill?.length === 1 ? new Set(where.skill)
+    : [...spec.rows, spec.cols].includes('skill') ? new Set(universe) : null;
+
+  // The columns, chosen over the whole slice.
+  let cols: string[] = [];
+  let colFolded: string[] = [];
+  const colIndex = new Map<string, number>();
+  if (spec.cols) {
+    const parts = partition(slice, spec.cols);
+    const cells = new Map([...parts].map(([v, fs]) => [v, aggregate(fs, selOf(spec.cols!, v, [], rootSel))]));
+    const { kept, folded } = chooseValues(spec.cols, cells, m, spec.top);
+    cols = folded.length ? [...kept, OTHER] : kept;
+    colFolded = folded;
+    kept.forEach((v, i) => colIndex.set(v, i));
+    for (const v of folded) colIndex.set(v, kept.length);
+  }
+  const cellsOf = (fs: Fact[], sel: Set<string> | null): Cell[] => {
+    if (!spec.cols) return [];
+    const buckets: Set<Fact>[] = cols.map(() => new Set());
+    for (const f of fs) for (const v of valuesOf(f, spec.cols)) {
+      const i = colIndex.get(v);
+      if (i !== undefined) buckets[i]!.add(f);
+    }
+    return buckets.map((b, i) => aggregate(b, selOf(spec.cols!, cols[i]!, colFolded, sel)));
+  };
+
+  const rows: PivotRow[] = [];
+  const build = (fs: Fact[], level: number, keys: string[], sel: Set<string> | null): void => {
+    if (level >= spec.rows.length) return;
+    const d = spec.rows[level]!;
+    const parts = partition(fs, d);
+    const cells = new Map([...parts].map(([v, l]) => [v, aggregate(l, selOf(d, v, [], sel))]));
+    const { kept, folded } = chooseValues(d, cells, m, spec.top);
+    const groups: [string, Fact[]][] = kept.map((v) => [v, parts.get(v)!]);
+    if (folded.length) groups.push([OTHER, [...new Set(folded.flatMap((v) => parts.get(v)!))]]);
+    for (const [v, l] of groups) {
+      const s = selOf(d, v, folded, sel);
+      rows.push({ keys: [...keys, v], total: v === OTHER ? aggregate(l, s) : cells.get(v)!, cells: cellsOf(l, s) });
+      build(l, level + 1, [...keys, v], s);
+    }
+  };
+  build(slice, 0, [], rootSel);
+  return { cols, rows, total: { keys: [], total: aggregate(slice, rootSel), cells: cellsOf(slice, rootSel) }, values };
+}
+
+/** The turns in a slice that did not invoke a skill, oldest first: where it was skipped. A filter on skill does not apply. */
+export function missingTurns(turns: Turn[], where: Where, skill: string): Turn[] {
+  const dims = (Object.keys(where) as Dimension[]).filter((d) => d !== 'skill');
+  return turns
+    .filter((t) => (t.calls > 0 || t.skills.length > 0) && !t.skills.includes(skill))
+    .filter((t) => dims.every((d) => where[d]!.includes(d === 'day' || d === 'week' ? periodOf(t.at, d) : (t.attrs as Record<string, string>)[d] || NONE)))
+    .sort((a, b) => a.at - b.at);
 }
 
 /** The local day (YYYY-MM-DD) of a time, or the Monday its week starts on. */
@@ -266,56 +626,20 @@ export function periodOf(at: number, per: Period): string {
 }
 
 /**
- * The calls grouped by period (when `per` is set) and then by each
- * dimension in `by`, in order, with their tokens, estimated cost, and share
- * of the whole. Every level has its rows: a group's subtotal comes first,
- * then its subgroups. At each level, periods are in time order, phases in
- * the order they happen, and anything else by cost, largest first (tokens
- * where nothing is priced).
+ * Parses filters as the developer writes them: dim=value, several values of
+ * one dimension with commas, the same dimension again adding values.
  */
-export function groupCalls(calls: Call[], by: Dimension[], per: Period | null, table: PriceEntry[]): { rows: Row[]; total: Row } {
-  const groups = new Map<string, Row>();
-  const total: Row = { keys: [], calls: 0, tokens: noTokens(), cost: noCost(), share: null };
-  const prices = new Map<string, PriceEntry | null>();
-  for (const c of calls) {
-    if (!prices.has(c.model)) prices.set(c.model, priceFor(table, c.model));
-    const cost = costOf(c.tokens, prices.get(c.model)!);
-    const keys = [...(per ? [periodOf(c.at, per)] : []), ...by.map((d) => c[d])];
-    const into = [total];
-    for (let i = 1; i <= keys.length; i++) {
-      const id = JSON.stringify(keys.slice(0, i));
-      let g = groups.get(id);
-      if (!g) groups.set(id, (g = { keys: keys.slice(0, i), calls: 0, tokens: noTokens(), cost: noCost(), share: null }));
-      into.push(g);
-    }
-    for (const r of into) {
-      r.calls++;
-      addTokens(r.tokens, c.tokens);
-      addCost(r.cost, cost);
-    }
+export function parseWhere(args: string[]): Where {
+  const out: Where = {};
+  for (const a of args) {
+    const m = /^([a-z]+)=(.+)$/.exec(a);
+    if (!m) throw new Error(`"${a}": a filter is <dimension>=<value>[,<value>…], as role=author or harness=claude,codex`);
+    const d = m[1] as Dimension;
+    if (!(DIMENSIONS as readonly string[]).includes(d)) throw new Error(`"${m[1]}" is not a dimension: ${DIMENSIONS.join(', ')}`);
+    const vs = m[2]!.split(',').map((x) => x.trim()).filter(Boolean);
+    out[d] = [...new Set([...(out[d] ?? []), ...vs])];
   }
-  const rows = [...groups.values()];
-  // A group with no priced tokens has no share of a cost: '—', not 0%.
-  for (const r of [...rows, total]) r.share = total.cost.usd > 0 && !(r.cost.usd === 0 && r.cost.unpriced > 0) ? r.cost.usd / total.cost.usd : null;
-  const weight = (keys: string[]) => {
-    const r = groups.get(JSON.stringify(keys))!;
-    return r.cost.usd * 1e12 + sumTokens(r.tokens);
-  };
-  const dims: (Dimension | 'period')[] = [...(per ? ['period' as const] : []), ...by];
-  rows.sort((a, b) => {
-    const len = Math.min(a.keys.length, b.keys.length);
-    for (let i = 0; i < len; i++) {
-      const x = a.keys[i]!;
-      const y = b.keys[i]!;
-      if (x === y) continue;
-      const d = dims[i];
-      if (d === 'period') return x.localeCompare(y);
-      if (d === 'phase') return phaseRank(x) - phaseRank(y) || x.localeCompare(y);
-      return weight(b.keys.slice(0, i + 1)) - weight(a.keys.slice(0, i + 1)) || x.localeCompare(y, undefined, { numeric: true });
-    }
-    return a.keys.length - b.keys.length;
-  });
-  return { rows, total };
+  return out;
 }
 
 /** "$12.34", "$0.0042", "<$0.0001". */
