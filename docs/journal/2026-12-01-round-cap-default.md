@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [48]
 ---
 
 # Raise the default reviewer-round cap to 10, set by a preference
