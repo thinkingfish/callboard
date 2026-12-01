@@ -23,12 +23,15 @@
 // was appended to each transcript or rollout since it last read it, and keeps
 // the counts in session_usage, with the offset it reached. The views read
 // that table, so the console and the CLI never read a transcript themselves,
-// and a long transcript is read once, as it grows.
+// and a long transcript is read once, as it grows. It reads each Claude
+// Code subagent's transcript beside its session's the same way, and keeps
+// every model response's tokens by class in usage_calls for callboard usage
+// (src/usage.ts).
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { type DB, logEvent } from './db.ts';
+import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { type Ctx, typedHold } from './engine.ts';
@@ -39,6 +42,7 @@ import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
 import { labelOf } from './docs.ts';
 import { fmt, viewOf } from './gate.ts';
+import { type Tokens, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
 
 // ---------------------------------------------------------------- reading a session's usage
 
@@ -67,7 +71,11 @@ export interface Limits {
   windows: QuotaWindow[];
 }
 
-/** What Callboard keeps from a transcript or rollout: counts, the model, and the effort. */
+/**
+ * What Callboard keeps from a transcript or rollout: the latest reading
+ * (model, effort, context) and Codex's limits. The tokens used are kept per
+ * response in usage_calls, where a response in several files counts once.
+ */
 export interface Usage {
   model: string | null;
   effort: string | null;
@@ -77,21 +85,37 @@ export interface Usage {
   window: number | null;
   /** When the latest reading was made. */
   at: string | null;
-  /** Tokens used so far: input (cached or not) and output, over every request. */
-  total: number;
-  /** total, by BUCKET_MS bucket (its start, in epoch ms). */
-  buckets: Record<string, number>;
   /** Codex: the latest rate-limit report for each limit. */
   limits: Record<string, Limits>;
-  /** Claude: the latest message counted, so its repeated entries (one per content block) count once. */
-  last: { id: string; tokens: number; bucket: string | null } | null;
   /** Codex: the cumulative total at the latest token_count. */
   prevTotal: number;
+  /** Codex: the cumulative total by class at the latest token_count. */
+  prevTokens?: Tokens;
+  /** Codex: how many token counts with new tokens the rollout has had, each one call. */
+  counts?: number;
+  /** The reading's version: a row read by an earlier version is read again from the start. */
+  v?: number;
 }
 
+/** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. */
+export const USAGE_VERSION = 2;
+
 export function newUsage(): Usage {
-  return { model: null, effort: null, context: null, window: null, at: null, total: 0, buckets: {}, limits: {}, last: null, prevTotal: 0 };
+  return { model: null, effort: null, context: null, window: null, at: null, limits: {}, prevTotal: 0, counts: 0, v: USAGE_VERSION };
 }
+
+/** One model response, as a transcript or rollout line gives it: its own ID when it has one, its model, and its tokens by class. */
+export interface CallRecord {
+  /** The response's ID (Claude) or which token count of the rollout it is (Codex); null when the line names none. */
+  id: string | null;
+  at: string | null;
+  model: string;
+  tokens: Tokens;
+  /** False for a subagent's response; Codex's are always the session's. */
+  main: boolean;
+}
+
+export type OnCall = (c: CallRecord) => void;
 
 const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
 const str = (x: unknown): string | null => (typeof x === 'string' && x !== '' ? x : null);
@@ -101,13 +125,12 @@ function bucketOf(at: string | null): string | null {
   return Number.isFinite(ms) ? String(Math.floor(ms / BUCKET_MS) * BUCKET_MS) : null;
 }
 
-function addTokens(u: Usage, bucket: string | null, n: number): void {
-  u.total += n;
-  if (bucket !== null) u.buckets[bucket] = (u.buckets[bucket] ?? 0) + n;
-}
-
-/** One line of a Claude Code transcript. Lines that are not an assistant message's usage are skipped unparsed. */
-export function claudeLine(u: Usage, line: string): void {
+/**
+ * One line of a Claude Code transcript. Lines that are not an assistant
+ * message's usage are skipped unparsed. onCall gets the response's tokens by
+ * class; main is false for a subagent's transcript.
+ */
+export function claudeLine(u: Usage, line: string, onCall?: OnCall, main = true): void {
   if (!line.includes('"usage"') || !line.includes('"assistant"')) return;
   let d: Record<string, unknown>;
   try {
@@ -119,20 +142,18 @@ export function claudeLine(u: Usage, line: string): void {
   if (d['type'] !== 'assistant' || !m || typeof m['usage'] !== 'object' || !m['usage']) return;
   const us = m['usage'] as Record<string, unknown>;
   const inContext = num(us['input_tokens']) + num(us['cache_read_input_tokens']) + num(us['cache_creation_input_tokens']);
-  const tokens = inContext + num(us['output_tokens']);
   const at = str(d['timestamp']);
-  const bucket = bucketOf(at);
+  // The same message is written once per content block, each with its usage so far: usage_calls keeps it once, keyed by its ID.
   const id = str(m['id']) ?? str(d['requestId']) ?? null;
-  // The same message is written once per content block, each with its usage so far: count it once, at its latest.
-  if (id && u.last && u.last.id === id) {
-    u.total -= u.last.tokens;
-    if (u.last.bucket !== null) u.buckets[u.last.bucket] = (u.buckets[u.last.bucket] ?? 0) - u.last.tokens;
+  const model = str(m['model']);
+  if (onCall && model !== '<synthetic>') {
+    // A sidechain line in a session's own transcript (Claude Code before subagents had files of their own) is a subagent's.
+    const own = main && d['isSidechain'] !== true;
+    const t = claudeTokens(us, own);
+    if (sumTokens(t) > 0) onCall({ id: id && `claude:${id}`, at, model: model ?? 'unknown', tokens: t, main: own });
   }
-  addTokens(u, bucket, tokens);
-  u.last = id ? { id, tokens, bucket } : null;
   // A subagent's messages use tokens, but not the session's context.
   if (d['isSidechain'] === true) return;
-  const model = str(m['model']);
   if (model && model !== '<synthetic>') u.model = model;
   const effort = str(d['effort']);
   if (effort) u.effort = effort;
@@ -170,8 +191,8 @@ export function codexLimits(rl: Record<string, unknown>, at: string): { id: stri
   return windows.length ? { id, limits: { at, windows } } : null;
 }
 
-/** One line of a Codex rollout. Only turn_context and token_count lines are parsed. */
-export function codexLine(u: Usage, line: string): void {
+/** One line of a Codex rollout. Only turn_context and token_count lines are parsed. onCall gets each count's new tokens by class. */
+export function codexLine(u: Usage, line: string, onCall?: OnCall): void {
   const turn = line.includes('"turn_context"');
   if (!turn && !line.includes('"token_count"')) return;
   let d: Record<string, unknown>;
@@ -192,11 +213,25 @@ export function codexLine(u: Usage, line: string): void {
   if (d['type'] !== 'event_msg' || p['type'] !== 'token_count') return;
   const info = p['info'] as Record<string, unknown> | null | undefined;
   if (info) {
-    const total = num((info['total_token_usage'] as Record<string, unknown> | undefined)?.['total_tokens']);
+    const cumulative = (info['total_token_usage'] ?? {}) as Record<string, unknown>;
+    const total = num(cumulative['total_tokens']);
     // A total below the last one is a new count (a resumed thread): all of it is new.
-    const added = total >= u.prevTotal ? total - u.prevTotal : total;
-    addTokens(u, bucketOf(at), added);
+    const reset = total < u.prevTotal;
+    const added = reset ? total : total - u.prevTotal;
     u.prevTotal = total;
+    const classes = codexTokens(cumulative);
+    if (added > 0) {
+      const prev = reset ? noTokens() : u.prevTokens ?? noTokens();
+      let t = noTokens();
+      for (const k of CLASSES) t[k] = classes[k] - prev[k];
+      // Classes that do not add up to the new total (a count that names only total_tokens) leave it all as input.
+      if (CLASSES.some((k) => t[k] < 0) || sumTokens(t) !== added) t = { ...noTokens(), input: added };
+      // Each count with new tokens is one call, named by its place in the rollout: the same on every read, and
+      // distinct after a reset, however the totals repeat. A repeated count (a rate-limit update) adds nothing.
+      u.counts = (u.counts ?? 0) + 1;
+      onCall?.({ id: `codex:${u.counts}`, at, model: u.model ?? 'unknown', tokens: t, main: true });
+    }
+    u.prevTokens = classes;
     const last = info['last_token_usage'] as Record<string, unknown> | undefined;
     if (last) u.context = num(last['total_tokens']);
     if (typeof info['model_context_window'] === 'number') u.window = info['model_context_window'];
@@ -240,12 +275,6 @@ export function readAppended(path: string, offset: number, onLine: (line: string
   }
 }
 
-/** Drops buckets older than a week and a day. */
-function prune(u: Usage): void {
-  const cut = nowMs() - KEEP_MS;
-  for (const k of Object.keys(u.buckets)) if (Number(k) < cut) delete u.buckets[k];
-}
-
 interface UsageRow {
   launch_id: number;
   path: string;
@@ -255,47 +284,105 @@ interface UsageRow {
   read_at: string;
 }
 
-/** The files a launch's usage is read from: its transcripts (Claude, fake) or its rollout (Codex), each under its profile. */
-export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): string[] {
+/** A file a launch's usage is read from: main is false for a Claude Code subagent's transcript. */
+export interface SessionFile {
+  path: string;
+  main: boolean;
+}
+
+/**
+ * The subagents' transcripts beside a Claude Code transcript: Claude Code
+ * 2.1.332 writes a subagent's to <dir>/<session id>/subagents/agent-<id>.jsonl,
+ * next to agent-<id>.meta.json, which names its type and description.
+ */
+export function subagentFiles(transcript: string): string[] {
+  if (!transcript.endsWith('.jsonl')) return [];
+  const dir = join(transcript.slice(0, -'.jsonl'.length), 'subagents');
+  try {
+    return readdirSync(dir).filter((n) => n.startsWith('agent-') && n.endsWith('.jsonl')).sort().map((n) => join(dir, n));
+  } catch {
+    return [];
+  }
+}
+
+/** The files a launch's usage is read from: its transcripts and their subagents' (Claude, fake) or its rollout (Codex), each under its profile. */
+export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFile[] {
   const profile = resolve(p.profile);
   const under = (f: string) => resolve(f).startsWith(profile + sep) && f.endsWith('.jsonl');
   if (p.harness === 'codex') {
     const known = one<{ path: string }>(db, 'SELECT path FROM session_usage WHERE launch_id = ?', l.id);
-    if (known) return [known.path];
+    if (known) return [{ path: known.path, main: true }];
     const found = l.harness_session ? findCodexRollout(profile, l.harness_session) : null;
-    return found && under(found) ? [found] : [];
+    return found && under(found) ? [{ path: found, main: true }] : [];
   }
   // A hook names the transcript; /clear starts another, so every one the launch reported counts.
   const paths = all<{ path: string | null }>(db,
     "SELECT DISTINCT json_extract(payload, '$.transcript_path') AS path FROM hook_events WHERE launch_id = ? AND json_extract(payload, '$.transcript_path') IS NOT NULL", l.id);
-  return paths.map((x) => x.path!).filter(under);
+  return paths.map((x) => x.path!).filter(under).flatMap((path) => [
+    { path, main: true },
+    ...subagentFiles(path).filter(under).map((s) => ({ path: s, main: false })),
+  ]);
 }
+
+/** Launches read by the backfill in one pass: those older than a week, read once after an upgrade. */
+const BACKFILL_PER_PASS = 5;
+const BACKFILL_SETTING = 'usage_backfill_launch';
 
 /**
  * The watcher's step: reads what was appended to each recent launch's files
  * since the last read, at most every USAGE_EVERY_MS for a file, and keeps the
- * counts. A launch is read while its session runs, and for a week after it
- * started, so a window's share still counts it.
+ * counts and the calls. A launch is read while its session runs, and for a
+ * week after it started, so a window's share still counts it. An older
+ * launch is read once, a few a pass, so a report covers the calls made
+ * before Callboard kept them.
  */
 export function collectUsage(c: Ctx): void {
   const since = new Date(nowMs() - KEEP_MS).toISOString();
   const launches = all<LaunchRow>(c.db,
     `SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id
      WHERE l.harness_session IS NOT NULL AND (l.requested_at >= ? OR p.status = 'running') ORDER BY l.id`, since);
-  for (const l of launches) {
+  const done = Number(one<{ value: string }>(c.db, 'SELECT value FROM settings WHERE key = ?', BACKFILL_SETTING)?.value ?? 0);
+  const older = all<LaunchRow>(c.db,
+    `SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id
+     WHERE l.harness_session IS NOT NULL AND l.id > ? AND l.requested_at < ? AND p.status <> 'running' ORDER BY l.id LIMIT ?`, done, since, BACKFILL_PER_PASS);
+  for (const l of [...launches, ...older]) {
     const p = q.participant(c.db, l.participant_id);
     if (!p || p.status === 'external') continue;
-    for (const path of sessionFiles(c.db, l, p)) {
+    for (const f of sessionFiles(c.db, l, p)) {
       try {
-        readOne(c.db, l, p, path);
+        readOne(c.db, l, p, f);
       } catch (e) {
-        logEvent(c.db, 'error', `reading ${path} for usage: ${(e as Error).message}`, { task: p.task_id, participant: p.id });
+        logEvent(c.db, 'error', `reading ${f.path} for usage: ${(e as Error).message}`, { task: p.task_id, participant: p.id });
       }
     }
   }
+  if (older.length) run(c.db, 'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', BACKFILL_SETTING, String(older.at(-1)!.id));
 }
 
-function readOne(db: DB, l: LaunchRow, p: ParticipantRow, path: string): void {
+/** A subagent's type and description, from the meta file beside its transcript; nothing else is read from it. */
+function subagentMeta(path: string): { type: string | null; description: string | null } {
+  try {
+    const m = JSON.parse(readFileSync(`${path.slice(0, -'.jsonl'.length)}.meta.json`, 'utf8')) as Record<string, unknown>;
+    return { type: str(m['agentType']), description: str(m['description']) };
+  } catch {
+    return { type: null, description: null };
+  }
+}
+
+/** Keeps a call: each count is the largest seen, and it belongs to the file with its earliest line, a main session's on a tie. */
+const UPSERT_CALL = `INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, cache_read, cache_write, cache_write_1h, output, reasoning)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (key) DO UPDATE SET
+    input = MAX(input, excluded.input), cache_read = MAX(cache_read, excluded.cache_read), cache_write = MAX(cache_write, excluded.cache_write),
+    cache_write_1h = MAX(cache_write_1h, excluded.cache_write_1h), output = MAX(output, excluded.output), reasoning = MAX(reasoning, excluded.reasoning),
+    launch_id = CASE WHEN excluded.at < at OR (excluded.at = at AND excluded.main > main) THEN excluded.launch_id ELSE launch_id END,
+    path = CASE WHEN excluded.at < at OR (excluded.at = at AND excluded.main > main) THEN excluded.path ELSE path END,
+    model = CASE WHEN excluded.at < at OR (excluded.at = at AND excluded.main > main) THEN excluded.model ELSE model END,
+    main = CASE WHEN excluded.at < at OR (excluded.at = at AND excluded.main > main) THEN excluded.main ELSE main END,
+    at = MIN(at, excluded.at)`;
+
+function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void {
+  const { path, main } = f;
   const row = one<UsageRow>(db, 'SELECT * FROM session_usage WHERE launch_id = ? AND path = ?', l.id, path);
   if (row && nowMs() - Date.parse(row.read_at) < USAGE_EVERY_MS) return;
   let st;
@@ -304,27 +391,58 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, path: string): void {
   } catch {
     return; // not written yet, or removed
   }
-  // A replaced or truncated file is read again from the start.
-  const fresh = !row || row.ino !== st.ino || st.size < row.offset;
-  const u: Usage = fresh ? newUsage() : (JSON.parse(row.state) as Usage);
+  const kept = row ? (JSON.parse(row.state) as Usage) : null;
+  // A replaced or truncated file, or one read by an earlier version, is read again from the start.
+  const fresh = !row || !kept || kept.v !== USAGE_VERSION || row.ino !== st.ino || st.size < row.offset;
+  const u: Usage = fresh ? newUsage() : kept;
   const from = fresh ? 0 : row.offset;
-  const line = p.harness === 'codex' ? (s: string) => codexLine(u, s) : (s: string) => claudeLine(u, s);
+  const calls: CallRecord[] = [];
+  const onCall = (x: CallRecord) => calls.push(x);
+  const line = p.harness === 'codex' ? (s: string) => codexLine(u, s, onCall) : (s: string) => claudeLine(u, s, onCall, main);
   const offset = st.size > from ? readAppended(path, from, line) : from;
-  prune(u);
-  run(db, `INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT (launch_id, path) DO UPDATE SET ino = excluded.ino, offset = excluded.offset, state = excluded.state, read_at = excluded.read_at`,
-  l.id, path, st.ino, offset, JSON.stringify(u), nowIso());
+  tx(db, () => {
+    const at = nowIso();
+    for (const x of calls) {
+      // A line with no ID of its own counts once per file and time.
+      const key = x.id ? (p.harness === 'codex' ? `${x.id}@${path}` : x.id) : `line:${path}@${x.at ?? ''}`;
+      const t = x.tokens;
+      run(db, UPSERT_CALL, key, l.id, path, x.main ? 1 : 0, x.at ?? at, x.model, t.input, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.output, t.reasoning);
+    }
+    // Read until it names a type: the meta file may follow the transcript's first line.
+    if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {
+      const m = subagentMeta(path);
+      run(db, 'INSERT OR REPLACE INTO usage_subagents (path, launch_id, agent_type, description) VALUES (?, ?, ?, ?)', path, l.id, m.type, m.description);
+    }
+    run(db, `INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (launch_id, path) DO UPDATE SET ino = excluded.ino, offset = excluded.offset, state = excluded.state, read_at = excluded.read_at`,
+    l.id, path, st.ino, offset, JSON.stringify(u), at);
+  });
 }
 
-/** A launch's usage over all its files: the latest reading, and every file's tokens. */
-export function launchUsage(db: DB, launchId: number): Usage | null {
+/** A launch's usage: its latest reading, and the tokens its calls used. */
+export interface LaunchUsage extends Usage {
+  /** Tokens used so far, every class, over every call the launch made (its subagents' too), each counted once. */
+  total: number;
+  /** total, by BUCKET_MS bucket (its start, in epoch ms), for the last week and a day. */
+  buckets: Record<string, number>;
+}
+
+/**
+ * A launch's usage over all its files: the latest reading (a subagent's file
+ * makes none), and the tokens from usage_calls, so the agents view, the
+ * quota panes, and callboard usage count each response once and alike.
+ */
+export function launchUsage(db: DB, launchId: number): LaunchUsage | null {
   const rows = all<UsageRow>(db, 'SELECT * FROM session_usage WHERE launch_id = ?', launchId);
   if (!rows.length) return null;
   const us = rows.map((r) => JSON.parse(r.state) as Usage).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
-  const out = { ...us.at(-1)!, total: 0, buckets: {} as Record<string, number> };
-  for (const u of us) {
-    out.total += u.total;
-    for (const [k, v] of Object.entries(u.buckets)) out.buckets[k] = (out.buckets[k] ?? 0) + v;
+  const out: LaunchUsage = { ...us.at(-1)!, total: 0, buckets: {} };
+  const cut = nowMs() - KEEP_MS;
+  for (const c of all<{ at: string; n: number }>(db,
+    'SELECT at, input + cache_read + cache_write + cache_write_1h + output + reasoning AS n FROM usage_calls WHERE launch_id = ?', launchId)) {
+    out.total += c.n;
+    const b = bucketOf(c.at);
+    if (b !== null && Number(b) + BUCKET_MS > cut) out.buckets[b] = (out.buckets[b] ?? 0) + c.n;
   }
   return out;
 }
@@ -734,7 +852,7 @@ export function profileViews(c: Ctx, client?: string | null, rows?: AgentRow[]):
   const out: ProfileView[] = [];
   for (const e of profiles.values()) {
     const mine = launches.filter((l) => l.harness === e.harness && resolve(l.profile) === e.path);
-    const usages = mine.map((l) => ({ task: l.task_id, u: launchUsage(c.db, l.id) })).filter((x): x is { task: string; u: Usage } => !!x.u);
+    const usages = mine.map((l) => ({ task: l.task_id, u: launchUsage(c.db, l.id) })).filter((x): x is { task: string; u: LaunchUsage } => !!x.u);
     // The provider's latest report: Codex's from the rollouts, Claude's from the status line.
     let report: Limits | null = null;
     let source: string;

@@ -636,9 +636,10 @@ CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
 
 -- What the watcher read from a launch's transcript (Claude, fake) or rollout
 -- (Codex), for the agents view: the offset it reached, so the next read
--- starts there, and the counts (src/agents.ts Usage, as JSON): the model,
--- the effort, tokens in context, tokens used by 5-minute bucket, and Codex's
--- rate limits. Never any prompt or response text.
+-- starts there, and the latest reading (src/agents.ts Usage, as JSON): the
+-- model, the effort, tokens in context, and Codex's rate limits. Never any
+-- prompt or response text. A subagent's transcript has a row of its own.
+-- The tokens used are kept per response, in usage_calls.
 CREATE TABLE IF NOT EXISTS session_usage (
   launch_id INTEGER NOT NULL REFERENCES launches(id),
   path      TEXT NOT NULL,
@@ -647,6 +648,42 @@ CREATE TABLE IF NOT EXISTS session_usage (
   state     TEXT NOT NULL,
   read_at   TEXT NOT NULL,
   PRIMARY KEY (launch_id, path)
+);
+
+-- Each model response a launch's sessions made, for callboard usage: its
+-- tokens by class (src/core/usage.ts), its model, and when. key is the
+-- response's own ID (Claude: the message ID, else the request ID; Codex: the
+-- rollout and which of its token counts it is), so a response written to several lines
+-- or files counts once: each count is the largest any line gave, and the
+-- response belongs to the file with its earliest line, a main session's on
+-- a tie. main is 0 for a subagent's response: a line of its own transcript,
+-- or a sidechain line in its session's. Never any text.
+CREATE TABLE IF NOT EXISTS usage_calls (
+  key            TEXT PRIMARY KEY,
+  launch_id      INTEGER NOT NULL REFERENCES launches(id),
+  path           TEXT NOT NULL,
+  main           INTEGER NOT NULL,
+  at             TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  input          INTEGER NOT NULL DEFAULT 0,
+  cache_read     INTEGER NOT NULL DEFAULT 0,
+  cache_write    INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h INTEGER NOT NULL DEFAULT 0,
+  output         INTEGER NOT NULL DEFAULT 0,
+  reasoning      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls (at);
+CREATE INDEX IF NOT EXISTS usage_calls_launch ON usage_calls (launch_id);
+
+-- A Claude Code subagent's transcript, read beside its session's: what
+-- agent-*.meta.json names it (its type, and the description its session
+-- gave it).
+CREATE TABLE IF NOT EXISTS usage_subagents (
+  path        TEXT PRIMARY KEY,
+  launch_id   INTEGER NOT NULL REFERENCES launches(id),
+  agent_type  TEXT,
+  description TEXT
 );
 
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.

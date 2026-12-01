@@ -50,6 +50,26 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   assert.doesNotMatch(e.cb('agents', '--client', 'acme', '--state', 'working'), /demo\.1\.author/);
   assert.match(e.cbRaw({}, 'agents', '--sort', 'size').out, /--sort takes task, state, profile, context, age/);
 
+  // usage: the reply's tokens, attributed to the task, role, and phase; its model has no price until you give it one.
+  const use = e.cb('usage', '--by', 'phase', '--by', 'role');
+  assert.match(use, /by phase, then role\nCosts are estimates from list prices per token class, not a bill/);
+  assert.match(use, /\n {2}total +— +no price +1 +42k\n {2}implementation +— +no price +1 +42k\n {4}author +— +no price +1 +42k\n/);
+  assert.match(use, /No price for fake-opus: their tokens show, with no cost/);
+  assert.match(e.cbRaw({}, 'config', 'set', 'price', 'fake-opus', 'inputs=4').out, /config set price: "inputs=4": a price is one of input, cache-read/);
+  assert.match(e.cb('config', 'set', 'price', 'fake-opus', 'input=4', 'cache-read=0.2', 'cache-write-1h=8', 'output=20'),
+    /callboard usage estimates fake-opus at input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens/);
+  assert.match(e.cb('config', 'show'), /\nprice fake-opus: input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens \(set by you on \d{4}-\d\d-\d\d\)/);
+  // The reply: 2 input, 40000 cache read, 2000 cache writes (1-hour in a session), 300 output.
+  assert.match(e.cb('usage', '--by', 'model'), /\n {2}fake-opus +100% +~\$0\.03 +1 +42k +cache write 1h 53% · cache read 27% · output 20% · input <1%/);
+  const json = JSON.parse(e.cb('usage', '--by', 'task', '--per', 'day', '--json')) as { estimate: boolean; total: { cost: number; calls: number }; rows: { keys: string[] }[] };
+  assert.equal(json.estimate, true);
+  assert.equal(Math.round(json.total.cost * 1e6), 30008);
+  assert.deepEqual(json.rows.map((r) => r.keys.length), [1, 2], 'a day, then the task in it');
+  assert.match(e.cb('config', 'unset', 'price', 'fake-opus'), /fake-opus has no price: callboard usage shows its tokens with no cost/);
+  assert.match(e.cbRaw({}, 'usage', '--by', 'size').out, /--by takes task, initiative, client, role, agent, profile, harness, model, template, phase, subagent/);
+  assert.match(e.cbRaw({}, 'usage', '--since', 'last week').out, /"last week" is not a time/);
+  assert.match(e.cb('usage', '--client', 'other'), /client other · by task\n.*\n\n {2}No calls recorded in this range\./);
+
   // Idle past idle-after: listed, as waiting on that work.
   advance(e, 31 * 60_000);
   const att = e.cb('attention');

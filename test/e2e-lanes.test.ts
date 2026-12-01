@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LANES, laneOf } from '../src/cli.ts';
@@ -99,7 +100,15 @@ test('a session of one client sees none of another client\'s identifiers in any 
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE task_id = 'custwork.1'").length, 1);
   assert.equal(rows(e, "SELECT 1 FROM derivations WHERE source_task = 'custwork.1'").length, 1);
   assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'custwork.1'").length > 0);
+  // Each client's author made one call (as the watcher keeps them; here written directly), with a model named for its client.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [n, task, model] of [[901, 'iopwork.1', 'claude-opus-5-5'], [902, 'custwork.1', 'CUST-MODEL']] as const) {
+    db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'r', '2026-11-30T10:00:00.000Z')").run(n, `${task}.author`);
+    db.prepare("INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, output) VALUES (?, ?, '/t.jsonl', 1, '2026-11-30T10:00:00.000Z', ?, 1000, 10)").run(`k${n}`, n, model);
+  }
+  db.close();
   // The developer's views show both clients, as before.
+  assert.match(e.cb('usage', '--by', 'client', '--by', 'model'), /customer[\s\S]*CUST-MODEL/);
   const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list') + e.cb('shadow', 'list');
   for (const id of [/custwork\.1/, /CUST-QUESTION/, /cust-derived/, /iopwork\.1/]) assert.match(dev, id);
   assert.match(e.cb('attention'), /Customer Initiative · custwork\.1[\s\S]*fake-author \(author on custwork\.1\) was refused 2 commands/);
@@ -114,6 +123,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
     ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
     ['agents'], ['agents', '--all'], ['agents', '--client', 'iop'],
+    ['usage'], ['usage', '--by', 'client', '--by', 'model'], ['usage', '--by', 'task', '--client', 'iop', '--json'],
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
@@ -128,6 +138,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
   assert.match(e.cbRaw(IOP, 'status').out, /iopwork\.1\s+Iop task/);
   assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
   assert.match(e.cbRaw(IOP, 'shadow', 'list').out, /iopwork\.1/);
+  assert.match(e.cbRaw(IOP, 'usage').out, /client iop · by task[\s\S]*\n {2}iopwork\.1 +100% /);
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;
@@ -138,7 +149,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     assert.match(got.out, new RegExp(`no idea ${r[2]} for client iop; callboard idea list shows them`));
   }
   assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--client', 'customer').out, /you can read only your own client's ideas \(client iop\); leave out --client/);
-  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));

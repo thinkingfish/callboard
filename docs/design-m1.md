@@ -1747,7 +1747,7 @@ every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
 Command mode (`:`): `:1` to `:7`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:shadow`, `:agents`
-(`:ag`; `:agents all`), `:sort` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
+(`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
@@ -2037,8 +2037,9 @@ only counts, never prompt or response text:
   transcript a hook named (`transcript_path`), checked to be under the
   session's profile. The tokens in context are the latest assistant
   message's input, cache read, and cache creation tokens. A message written
-  once per content block counts once; a subagent's messages count toward
-  tokens used, not toward context.
+  once per content block counts once, as does one in both a session's and
+  its subagent's transcript; a subagent's messages count toward tokens
+  used, not toward context.
 - Codex: the rollout under `CODEX_HOME/sessions` for the session's thread.
   Its latest `token_count` gives the tokens in context
   (`last_token_usage`), the window (`model_context_window`), and the
@@ -2046,8 +2047,9 @@ only counts, never prompt or response text:
 
 The watcher reads them: each pass reads what was appended to each file
 since the offset it last reached, at most every 30 s per file, and keeps
-the counts in `session_usage` (tokens by five-minute bucket, kept for eight
-days, so a window's share can be added up). A long transcript is therefore
+the latest reading in `session_usage` and each response's tokens in
+`usage_calls` (see Usage and estimated cost), from which the tokens used
+and a window's share are added up. A long transcript is therefore
 read once, as it grows, and the console and the CLI read only the table.
 State comes from the hooks, as everywhere else, so it is live in the
 console; the counts are at most 30 s behind while the watcher runs.
@@ -2086,6 +2088,57 @@ sessions and iop's profiles only, and an agent running `callboard agents`
 sees its own client (the command is in the read lane). Reading is limited
 to the files of sessions Callboard launched under each profile, plus the
 end of a Codex profile's newest rollout for its rate-limit records.
+
+**Usage and estimated cost** (callboard.47, decided by Yao on 2026-11-30
+as idea I6). `callboard usage` and the agents view's usage pane show what
+the sessions used and roughly cost, grouped by one or two of task,
+initiative, client, role, agent, profile, harness, model, template, phase,
+and subagent, and per day or week over a range (`--by`, `--per`,
+`--since`, `--until`, `--client`, `--json`; `:usage by=D[,D] since=…
+per=…` on the console, which reads `GET /api/usage`). Each row gives its
+share of the estimated cost, the cost, its calls, its tokens, and each
+token class's share of the cost. The rules are in `src/core/usage.ts`,
+the queries in `src/usage.ts`.
+
+- *Calls.* While it reads a transcript or rollout, the watcher also keeps
+  each model response in `usage_calls`: its tokens by class, its model,
+  and when. Claude's classes are input, cache read, cache write (5-minute
+  and 1-hour, as `usage.cache_creation` splits them; with no split, 1-hour
+  for a session's own response and 5-minute for a subagent's) and output.
+  Codex's come from the cumulative `token_count` and the turn's model:
+  input, cached input, cache write, output, and reasoning (cached input
+  and cache writes are part of Codex's `input_tokens`, reasoning part of
+  its `output_tokens`, so each is taken out of the class holding it). A
+  response is keyed by its message ID (else its request ID), so one
+  written to several lines or files counts once, each count at the largest
+  value any line gave, and belongs to the file with its earliest line (a
+  session's own response wins a tie). A Codex call is keyed by its place
+  among the rollout's counts with new tokens, so a resumed thread whose
+  count starts again makes new calls, and a reread makes the same ones.
+  The agents view's tokens used and the quota panes' shares are added up
+  from the same calls, so every view counts a response once. A reading kept before calls were
+  kept is read again from the start, and launches older than a week are
+  read once, five a pass.
+- *Subagents.* Beside each Claude transcript `<dir>/<id>.jsonl`, the
+  watcher reads `<dir>/<id>/subagents/agent-*.jsonl` (Claude Code 2.1.332's
+  layout, checked on this machine), attributes its calls to the launch,
+  and keeps the type and description from `agent-*.meta.json`
+  (`usage_subagents`). Codex's own subagent rollouts (its auto-review)
+  write no token counts, so they cannot be counted.
+- *Cost.* A price per model and token class, in dollars per million
+  tokens: the published list prices for the models in use, dated, built in
+  (`DEFAULT_PRICES`), and the developer's own on top (`callboard config set
+  price <model> input=… cache-read=… …`, `config unset price`, listed by
+  `config show`). A model's entry also covers its IDs with a date or
+  version after it. A class or model with no price shows its tokens and
+  "no price", and is left out of the cost. Every cost is labeled an
+  estimate.
+- *Phases.* From the task's submissions and reviewer rounds:
+  implementation until the first submission; each submission starts the
+  next review round (the reviewer reviewing, the author answering its
+  findings) until the review converges (the first converged reviewer round
+  after the last with findings); after that, the follow-up (journal, PR
+  body, PR), which a later catch-up submission does not end.
 
 **Idle, but waiting on background work.** A session idle while a command
 it started still runs is shown as `idle · waiting on background work:
@@ -2596,8 +2649,10 @@ SQLite holds:
   the session submitted it
 - each change to a round the developer acknowledged (`round_change_acks`)
 - for each launch's transcript or rollout, the offset the watcher read to
-  and the counts it found (`session_usage`): model, effort, tokens in
-  context, tokens used by five-minute bucket, and Codex's rate limits; and,
+  and the latest reading (`session_usage`): model, effort, tokens in
+  context, and Codex's rate limits; each
+  response's tokens by class, model, and time (`usage_calls`), and each
+  subagent transcript's type and description (`usage_subagents`); and,
   as files under `<home>/status/`, the figures each Claude session's status
   line received (rate limits, context window, effort). No text from either
 

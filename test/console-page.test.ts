@@ -1619,16 +1619,16 @@ test('the agents view: a row per running session, the ended left out until :agen
   p.run("runCommand(':agents'); render();");
   assert.equal(p.run('S.mode'), 'agents');
   const panes = p.panes();
-  assert.deepEqual(panes.map((e) => e.dataset['key']), ['agents:sessions', 'agents:profile:claude:/h/.claude', 'agents:profile:codex:/h/.codex']);
+  assert.deepEqual(panes.map((e) => e.dataset['key']), ['agents:sessions', 'agents:usage', 'agents:profile:claude:/h/.claude', 'agents:profile:codex:/h/.codex']);
   const table = panes[0]!.text;
   assert.match(table, /demo\.1 author.*claude · claude-opus-5-5effort high~\/\.claude.*running\/idle · waiting on background work: npm run check, 3m 10s/);
   assert.match(table, /180k \/ 200k · 90%/);
   assert.match(table, /demo\.1 reviewer.*codex · gpt-6-astraeffort default~\/\.codex.*waiting for permission/);
   assert.doesNotMatch(table, /demo\.2/, 'an exited session is left out');
   assert.match(table, /1 ended session not shown: :agents all lists them\./);
-  assert.match(panes[1]!.text, /measured by Callboard, not the provider's quota/);
-  assert.match(panes[1]!.text, /Callboard: 74k tokens · demo\.1 74k/);
-  assert.match(panes[2]!.text, /weekly32% used · resets in 3d/);
+  assert.match(panes[2]!.text, /measured by Callboard, not the provider's quota/);
+  assert.match(panes[2]!.text, /Callboard: 74k tokens · demo\.1 74k/);
+  assert.match(panes[3]!.text, /weekly32% used · resets in 3d/);
   assert.equal(p.byId('tabs').children[6]!.textContent, '7 agents (2)');
 
   p.run("runCommand(':agents all'); render();");
@@ -1636,7 +1636,7 @@ test('the agents view: a row per running session, the ended left out until :agen
   p.run("runCommand(':sort state'); render();");
   assert.match(p.panes()[0]!.text, /reviewer[\s\S]*demo\.1 author[\s\S]*demo\.2 author/, 'waiting for permission first, exited last');
   p.run("runCommand(':filter profile=~/.codex'); render();");
-  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['agents:sessions', 'agents:profile:codex:/h/.codex']);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['agents:sessions', 'agents:usage', 'agents:profile:codex:/h/.codex']);
   assert.doesNotMatch(p.panes()[0]!.text, /demo\.1 author/);
   p.run("runCommand(':filter state=idle'); render();");
   assert.match(p.panes()[0]!.text, /demo\.1 author/, 'idle also matches idle on background work');
@@ -1645,6 +1645,51 @@ test('the agents view: a row per running session, the ended left out until :agen
   p.run("runCommand(':filter'); runCommand(':sort size');");
   assert.match(String(p.run('S.msg')), /^E475: :sort takes task\|state\|profile\|context\|age/);
   assert.equal(p.run('focusedTask()'), null, 'no command acts on a task from here unless it names one');
+  assert.equal(p.sent.length, 0);
+});
+
+/** A usage report as /api/usage gives it: by phase, then role. */
+const usageRow = (keys: string[], cost: number, share: number | null, o: Record<string, unknown> = {}) => ({
+  keys, calls: 2, tokens: 31252, byClass: {}, cost, costByClass: {}, unpriced: 0, share, classes: cost ? 'cache write 1h 42% · cache read 32% · output 26%' : '', ...o,
+});
+const USAGE = {
+  estimate: true, by: ['phase', 'role'], per: null, since: '2026-11-23T12:00:00.000Z', until: null, client: null, pricesAsOf: '2026-11-30', readAt: '2026-11-30T10:05:00Z',
+  total: usageRow([], 0.15, 1, { calls: 6, unpriced: 30400 }),
+  rows: [usageRow(['implementation'], 0.019, 0.13), usageRow(['implementation', 'author'], 0.019, 0.13),
+    usageRow(['follow-up'], 0, null, { unpriced: 30400 }), usageRow(['follow-up', 'reviewer'], 0, null, { unpriced: 30400 })],
+  noPrice: ['gpt-6-astra-mini'], prices: [],
+};
+
+test('the agents view\'s usage pane: estimated cost and share by what :usage chooses, read again when the choice changes', async () => {
+  const asked: string[] = [];
+  const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/usage?') ? { ok: true, usage: USAGE } : { ok: false, error: 'no' }) }); } });
+  p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
+  p.run("runCommand(':agents'); render();");
+  assert.deepEqual(asked, ['/api/usage?by=task&since=7d'], 'by task over the last week at first');
+  assert.match(p.panes()[1]!.text, /Reading the usage…/);
+  await settle();
+  p.run('render();');
+  const pane = p.panes()[1]!;
+  assert.match(pane.text, /usage and estimated costby task · last 7d/);
+  assert.match(pane.text, /total 100%~\$0\.15631k/, 'share, estimated cost, calls, tokens');
+  assert.match(pane.text, /implementation 13%~\$0\.019231kcache write 1h 42% · cache read 32% · output 26%/);
+  assert.match(pane.text, /reviewer —no price231k/, 'no price: no share and no cost, its tokens shown');
+  assert.match(pane.text, /Costs are estimates from list prices per token class, not a bill/);
+  assert.match(pane.text, /No price for gpt-6-astra-mini: their tokens show, with no cost\./);
+  p.run('render();');
+  assert.equal(asked.length, 1, 'not read again within 30 s for the same choice');
+
+  p.run("runCommand(':usage by=phase,role since=30d per=week');");
+  assert.equal(asked[1], '/api/usage?by=phase&by=role&since=30d&per=week');
+  assert.equal(p.run('S.focus'), 1, 'the usage pane in focus');
+  assert.match(String(p.run('S.msg')), /^usage by phase, then role per week · last 30d/);
+  p.run("runCommand(':usage by=phase,role,model');");
+  assert.match(String(p.run('S.msg')), /^E475: by is one or two of task, initiative/);
+  p.run("runCommand(':usage since=yesterday');");
+  assert.match(String(p.run('S.msg')), /^E475: since is 1d, 7d, 30d, all/);
+  await settle();
+  p.run("runCommand(':usage');");
+  assert.equal(asked.at(-1), '/api/usage?by=task&since=7d', ':usage alone goes back to by task over the last 7 days');
   assert.equal(p.sent.length, 0);
 });
 
