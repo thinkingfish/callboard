@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -172,7 +172,42 @@ working directory, from what Callboard recorded about each launch.
 
 ## Outcome
 
-Open: implemented and tested in this branch; awaiting review.
+Shipped on branch `usage-attribution`, which merges this entry. Review
+converged at round 3 (codex-reviewer, commit 3630cf2) after two findings in
+round 1, both fixed: Codex calls keyed by cumulative total merged after a
+reset, and the agents view and quota panes double-counted a response found
+in two files (see Design and Implementation).
+
+Against the criteria:
+
+1. Classes per response, with its model: met. `claudeTokens` and
+   `codexTokens` in `src/core/usage.ts`; the per-launch total for the
+   agents view and the quota panes now comes from the same calls
+   (`launchUsage`).
+2. Counted once: met. `usage_calls` keyed by message ID (else request ID)
+   with the largest of each count, in the file with the earliest line;
+   `test/usage.test.ts` covers partial output across lines and files and
+   the tie.
+3. Subagents: met for Claude Code, with `agentType` and `description` in
+   `usage_subagents`. Codex's auto-review subagents write no token counts
+   and are not counted.
+4. Cost: met. Dated list prices built in, `config set|unset price`, "no
+   price" for a model or class without one, and every cost labeled an
+   estimate beside its tokens.
+5. Phases: met. `phaseTimeline`, tested against recorded submissions and
+   rounds, including a catch-up and findings after a convergence.
+6. `callboard usage`: met, with all the flags; it is in the read lane, and
+   `test/e2e-lanes.test.ts` checks that an agent sees only its client.
+7. Agents tab: met. The usage pane and `:usage`, through `GET /api/usage`,
+   in `test/console-page.test.ts` and `test/e2e-console.test.ts`.
+8. Incremental store: met. The watcher writes calls as it reads appended
+   bytes; the report and the console read only tables.
+9. Tests and check: met. `npm run check` at 3630cf2 passed (322 unit, 118
+   end-to-end). In the first revision's full run, `e2e-agents` failed once
+   on its existing background-work assertion under load, and passed alone
+   twice; the next full run passed.
+
+No cost or performance figure was a criterion; none was measured.
 
 ## Derived Documents
 
