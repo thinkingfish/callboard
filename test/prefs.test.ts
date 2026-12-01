@@ -14,8 +14,12 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'repos.roots',
+    'advisor', 'advisor.harness', 'advisor.model', 'repos.roots',
   ]);
+  assert.equal(prefKey('advisor').default, 'on');
+  assert.equal(prefKey('advisor.harness').default, 'codex');
+  assert.throws(() => prefKey('advisor').check('sometimes'), /advisor is on or off/);
+  assert.throws(() => prefKey('advisor.harness').check('gemini'), /advisor\.harness is codex, claude, fake/);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);
   const check = (k: string, v: string) => prefKey(k).check(v);

@@ -97,6 +97,13 @@ text. Change it here, not in a harness-specific copy.
   use and estimated cost by task, role, model, phase, and the rest;
   `src/core/usage.ts` holds its pure rules (token classes, the price
   table, a task's phases, grouping).
+- `src/advisor.ts` is the advisor: one standing session per client, in a
+  task and initiative of its own (lifecycle `advisor`), that briefs the
+  developer on each converged pair task before the PR body is drafted. It
+  holds the briefings, the advisor's questions to authors, its memory and
+  the memory's log, the case it reads, and its relaunch for each briefing;
+  `src/core/advisor.ts` holds its prompt text, the briefing's sections, and
+  how memory reads.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);

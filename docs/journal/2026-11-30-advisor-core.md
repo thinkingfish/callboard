@@ -1,0 +1,161 @@
+---
+status: open
+opened: 2026-11-30
+updated: 2026-12-01
+---
+
+# A standing advisor per client briefs the developer before the PR body
+
+## Goal
+
+The developer approves PR bodies without having been briefed on the change,
+and a body written for everyone serves no one. A coworker who did not do
+the work reads each converged change cold and briefs the developer first,
+so understanding the change and writing for collaborators become two
+steps. This is part 1 of 3 of idea I1 (Callboard task `callboard.53`): the
+advisor, its memory, the briefing, and their place after convergence, in
+the CLI. The design was decided with the developer on 2026-11-29 (the
+advisor design brief, kept outside the repository). Lifecycle mode:
+single-PR.
+
+## Decision Criteria
+
+From the task brief, written before the work:
+
+1. One advisor session per client, Codex by default, started when the
+   first briefing is due and kept; `callboard advisor status|restart`. It
+   runs in its client's lane.
+2. A memory store in Callboard's database, about the developer and the
+   project, never code or a change's details; every change logged with
+   what prompted it; changed only by the advisor; `callboard advisor
+   memory [--log]`.
+3. Context renewed between briefings: after its memory updates for one
+   briefing, the next starts from a fresh session with only the memory and
+   that task's case.
+4. A case file for a converged pair or docs task (not solo): the diff at
+   the converged commit, the review thread, the journal entry, the brief,
+   and the developer's questions and answers. Claims labeled by source.
+5. Questions to the author through a recorded channel, each with the
+   section it served; the briefing shows how many it took.
+6. The briefing with the design's fixed sections, stored while the task is
+   open and deleted at close; `callboard briefing show`; the `[converged]`
+   item says it is ready; the developer's read is recorded.
+7. After convergence: journal step, briefing, PR-body draft (which may use
+   the briefing's "what collaborators need to know"), approval. The PR-body
+   prompt waits for the briefing, and says so and goes on when the advisor
+   fails or is off.
+8. On every convergence, with a setting to turn it off per client or
+   initiative.
+9. No delegation covers the briefing.
+10. Tests with the fake harness for each of the above; `npm run check`
+    passes.
+
+## Scope
+
+In: the schema, `src/advisor.ts`, `src/core/advisor.ts`, the engine's
+ingest, PR-body gate, and delivery, the launch path, close, the
+`[converged]` item, the CLI and its lanes, three preference keys, the fake
+harness and the simulator's advisor. Out (parts 2 and 3): the console
+pane and conversation, the advisor's check of the developer's edited PR
+body, depth from context and `briefing.depth`, docs tasks' own briefing
+sections, and the "for the docs" note at close.
+
+## Evidence
+
+- The design brief records the 2026-11-29 failures: drafted bodies wrong
+  in places in four of four, one accurate body of about 1,900 words, and
+  approvals given without a briefing.
+- Before this change the PR-body prompt followed the journal step
+  directly (`ensureFollowUps` in `src/engine.ts`).
+
+## Design and Implementation
+
+**Where the advisor lives.** Every session Callboard runs is a participant
+of a task, and launches, hooks, usage, typed holds, and lanes all key on
+that. The advisor gets a task of its own (`advisor-<client>`) in an
+initiative of its own whose lifecycle is `advisor`, so it reuses all of
+that, its lane included (participant → task → initiative → client), while
+every view of active work, which reads `lifecycle = 'active'`, leaves it
+out. Alternative considered: a participant on each briefed task. It gets
+close and attribution for free, but there is no advisor between tasks to
+restart or talk to, and nothing "standing"; rejected.
+
+**Context renewal by relaunch.** Each briefing after the first ends the
+advisor's idle session and launches a fresh one whose first prompt holds
+only its notes and that task's case. "Reused" means the same advisor
+(participant, name, memory, lane) serves every briefing of its client;
+the session is replaced. Judgment call: renewing in place (`/clear` in
+Claude Code, `/new` in Codex) would keep one process, but it changes the
+harness session ID, which the transcript reader, receipts, and the
+typed-hold check all key on; a relaunch changes nothing they rely on. The
+design allows "a compacted or restarted session".
+
+**When memory is in.** The advisor submits the briefing, then updates its
+notes, then ends its turn. Callboard takes the turn ending after the
+briefing was written (`done_at`) as the sign the notes are in, instead of
+a further signal; the next briefing waits for it. The briefing's
+`written_at` is the time the command ran, so a Stop hook ingested in the
+same pass still counts.
+
+**The case.** `prepareCase` writes `case.md` (task, brief, the developer's
+questions and answers, the journal entries the branch changes),
+`diff.patch` (from the fork point), and `thread.md` under
+`<home>/cases/<task>/`, and checks the converged commit out detached at
+`.callboard-worktrees/<branch>-advisor`, which is the session's working
+directory, so it can run the tests there.
+
+**The flow.** `briefingGate`, called where the PR-body follow-up was
+created, records the briefing as due and moves the client's advisor
+along (`driveAdvisor`): one briefing at a time per client, in order. The
+PR-body prompt is created only once the briefing is written, failed, or
+off, and carries `briefingLines`: the collaborators section quoted, or why
+there is none. A client without a profile for the advisor's harness fails
+the briefing at once, before anything is created.
+
+**Questions.** `advisor ask` and `advisor answer` are signals; each
+question becomes a handoff to the author (`advisor-question`) and each
+answer a handoff to the advisor (`advisor-answer`), so they are delivered,
+held, and receipted like any other. No review turn supersedes them; they
+are cancelled when the briefing stops waiting.
+
+**Lanes.** The advisor's signals name the task it briefs, not its own, so
+`advisor ask`, `remember`, `forget`, and `briefing submit` are checked as
+the advisor's in the CLI and again at ingest (same client, a briefing in
+progress); the advisor may not send task signals at all. `briefing` and
+`advisor restart` are never delegated.
+
+**Close.** The briefing's text is deleted and its row kept (read and
+question counts stay, as evidence for the "dial back" decision); the
+advisor's session ends when it is in that task's checkout; the checkout
+and the case go.
+
+**Settings.** `advisor` (on|off, default on; global, client, or
+initiative), `advisor.harness` (default codex) and `advisor.model`
+(global or client). The profile is always the client's binding.
+
+**Simulator.** Its harness now plays the advisor (it submits a briefing),
+and its scheduler steps the advisor's session.
+
+## Outcome
+
+Open: implemented and under review.
+
+## Derived Documents
+
+- `AGENTS.md` layout notes name `src/advisor.ts` and `src/core/advisor.ts`.
+
+## Deferred or Reopen Items
+
+- Parts 2 and 3 of I1 (above).
+- The schema fixtures (`test/fixtures/schemas/generate.ts`) are
+  regenerated after this merges, as for every schema change.
+- A briefing that never finishes waits until the developer runs
+  `callboard briefing skip`; there is no timeout.
+- The developer typing into the advisor holds delivery of authors' answers
+  to it until `callboard release`, as for any session.
+- An advisor session ended for renewal is killed, not sent `/exit`, and its
+  harness temp files stay until a sweep lists them.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.
