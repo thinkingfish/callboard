@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [44]
 ---
 
 # Show what sessions use and roughly cost, by task, role, model, and phase
