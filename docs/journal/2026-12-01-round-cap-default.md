@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -108,7 +108,34 @@ the task brief; this entry has no other record of that task's rounds.
 
 ## Outcome
 
-Open: implemented on branch `round-cap-default`, under review.
+Shipped on branch `round-cap-default`, which merges this entry. Each
+criterion is met and checked by a test:
+
+1. `test/e2e-restart.test.ts` writes nine reviewer rounds with findings
+   and finds no hold, then a tenth and finds `[hold-round-cap]` with
+   "10 reviewer rounds without convergence (cap 10)". `test/predict.test.ts`
+   checks the same boundary in the pure prediction.
+2. `test/prefs.test.ts` resolves the cap from the global, client, and
+   repository layers, the most specific winning, and shows that another
+   client's task keeps the global value. The end-to-end test raises the
+   cap on the initiative layer over a lower global value, releasing the
+   hold, then lowers it to hold the task again.
+3. With the task's own cap set, the unit test sets values on the global,
+   client, and repository layers and the end-to-end test lowers the
+   initiative layer; the task keeps its own cap in each.
+4. The end-to-end test matches the attention item's text and action for
+   the default, an initiative-layer value, and a task's own cap, and the
+   output of `cap <task>` and `status`. A test in `test/prefs.test.ts`
+   runs the suggested `pref set --repo` command through `sh` for paths
+   with spaces, quotes, and shell metacharacters.
+5. `src/core/` imports no preference reader: `predict` takes `cap` from
+   `taskSnapshot`, and falls back only to the constant `DEFAULT_MAX_ROUNDS`.
+
+Verification at `1fd2903`: `npm run check` passed (typecheck; 339 unit,
+122 end-to-end, and the cleanup check), and `npm run sim:core` passed
+(11 tests) at `e405695`, the last commit that changed the simulator.
+Review: round 1 found the unquoted repository path (fixed in `1fd2903`);
+round 3 converged.
 
 ## Deferred or Reopen Items
 
