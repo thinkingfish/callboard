@@ -627,7 +627,7 @@ CREATE TABLE IF NOT EXISTS briefings (
   round       INTEGER NOT NULL,      -- the converged round it briefs
   commit_sha  TEXT NOT NULL,
   client      TEXT NOT NULL,
-  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off | unchanged (only the journal changed since the last one)
+  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off
   reason      TEXT,                  -- failed, off, or why a queued one waits: in words
   advisor     TEXT,                  -- the advisor's participant id
   launch_id   INTEGER,               -- the session that wrote it

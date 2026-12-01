@@ -118,11 +118,16 @@ off, and carries `briefingLines`: the collaborators section quoted, or why
 there is none. A client without a profile for the advisor's harness fails
 the briefing at once, before anything is created. A convergence with a PR
 already open (a fix, a rebase) is briefed too, without holding the push,
-which the developer approved with the body (review round 1). Judgment
-call: a convergence whose only changes since the last written briefing
-are under `docs/journal/`, such as the PR number added after the PR
-opened, gets no briefing of its own; it is recorded as `unchanged` with
-that reason, and `briefing show` shows the one that stands.
+which the developer approved with the body (review round 1). That
+includes a convergence that changes only the journal, such as the PR
+number added after the PR opened. Tried and withdrawn in review round 3:
+recording such a convergence as `unchanged` and keeping the earlier
+briefing. A journal edit can correct a claim the briefing relied on (a
+test reported passing that fails), so file names cannot tell a
+PR-number-only change from a substantive one; and a closed task's
+deleted briefing could have been named as the one that stands. Whether
+briefing every convergence is worth its cost is the developer's "dial
+back" decision, for which the read and question counts are kept.
 
 **Questions.** `advisor ask` and `advisor answer` are signals; each
 question becomes a handoff to the author (`advisor-question`) and each

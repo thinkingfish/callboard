@@ -216,7 +216,7 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex\n  cannot start: client beta has no codex profile binding/);
 });
 
-test('a convergence with a PR open is briefed too, without holding the push; one that changed only the journal needs no briefing', async (t) => {
+test('a convergence with a PR open is briefed too, without holding the push, a journal-only change included', async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   const prof = profiles(e);
@@ -236,20 +236,15 @@ test('a convergence with a PR open is briefed too, without holding the push; one
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
-  const all = () => rows<{ round: number; status: string; reason: string | null; commit_sha: string }>(e, 'SELECT round, status, reason, commit_sha FROM briefings ORDER BY round');
+  const all = () => rows<{ round: number; status: string; commit_sha: string }>(e, 'SELECT round, status, commit_sha FROM briefings ORDER BY round');
   const pushes = () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'push' AND status = 'sent'").length;
-  await e.tickUntil('two pushes sent and the journal-only convergence decided', () => pushes() === 2 && all().at(-1)?.status === 'unchanged');
+  const head = () => e.git('rev-parse', 'feat/demo');
+  await e.tickUntil('two pushes sent and the last convergence briefed', () => pushes() === 2 && all().at(-1)?.commit_sha === head() && all().at(-1)?.status === 'written');
   const bs = all();
-  const fix = e.git('rev-parse', 'feat/demo~1');
-  const last = bs.at(-1)!;
-  const before = bs.at(-2)!;
-  // Every convergence before the journal-only one was briefed, the code fix made after the PR opened included.
-  assert.deepEqual(bs.slice(0, -1).map((b) => b.status), bs.slice(0, -1).map(() => 'written'));
-  assert.equal(before.commit_sha, fix, 'the fix after the PR opened is briefed');
-  assert.equal(last.commit_sha, e.git('rev-parse', 'feat/demo'));
-  assert.equal(last.reason, `only the engineering journal changed since the briefing on round ${before.round}`);
-  assert.equal(advisorLaunches(e).length, bs.length - 1, 'a fresh session for each briefing, none for the journal-only one');
-  // The developer reads the briefing that stands, and the converged item says why there is no new one.
-  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 "Task of demo", round ${before.round} `));
-  assert.match(e.cb('attention'), /No new briefing: only the engineering journal changed since the briefing on round \d+; that one stands: callboard briefing show demo\.1\./);
+  // Every convergence is briefed: the code fix made after the PR opened, and the journal change after it,
+  // which can correct what an earlier briefing relied on.
+  assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
+  assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the fix after the PR opened is briefed');
+  assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 "Task of demo", round ${bs.at(-1)!.round} `));
 });
