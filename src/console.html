@@ -81,9 +81,6 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .held { margin-top: 6px; color: var(--hold); }
 button.small { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
 .screen { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
-.pred { padding: 4px 6px; border-left: 2px solid transparent; }
-.pred + .pred { margin-top: 4px; }
-.pred.pick { border-left-color: var(--focus); background: var(--sel); }
 a { color: var(--focus); }
 
 .status { display: flex; flex-wrap: wrap; background: var(--sel); }
@@ -211,7 +208,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <button data-key="k"><kbd>k</kbd> up</button>
     <button data-key="l"><kbd>l</kbd> right</button>
     <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
-    <button data-key="-"><kbd>-</kbd> zoom out</button>
+    <button data-key="-"><kbd>-</kbd> <kbd>Esc</kbd> zoom out</button>
     <button data-key="o"><kbd>o</kbd> only</button>
     <button data-key="Tab"><kbd>Tab</kbd> mode</button>
     <button data-key="a"><kbd>a</kbd> act</button>
@@ -226,12 +223,12 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
-      <tr><td>- Backspace</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list.</td></tr>
+      <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → shadow → agents</span>. <span id="help-jump">:1 to :7</span> jump to one.</td></tr>
+      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
@@ -248,17 +245,6 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
       <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
     </table>
-    <h2 style="margin-top:12px">Judging predictions (<span class="vk" data-view="shadow">:6</span> shadow, then Enter on a task)</h2>
-    <table>
-      <tr><td>y</td><td>Callboard predicted right: that party acted next, under that account.</td></tr>
-      <tr><td>n</td><td>It predicted wrong: press the number of the reason, then type a note (optional, except for other) and press Enter. Esc cancels.</td></tr>
-      <tr><td>Enter</td><td>Take the suggestion shown under the prediction, when there is one. Nothing is marked until you press a key.</td></tr>
-      <tr><td>s</td><td>Skip to the next prediction to judge, leaving this one unmarked.</td></tr>
-      <tr><td>u</td><td>Undo your last mark in this task.</td></tr>
-      <tr><td>A</td><td>Include predictions made while delivery was on, or leave them out again (also :shadow all). By default the view asks only about predictions made while delivery was off: with delivery on, a wrong prediction already shows up as a hold or a stalled turn. Works on the list of tasks too.</td></tr>
-      <tr><td>j k ↓ ↑</td><td>Move between predictions. After each mark you move to the next one to judge.</td></tr>
-      <tr><td>- Backspace</td><td>Back to the list of tasks.</td></tr>
-    </table>
     <h2 style="margin-top:12px">Commands</h2>
     <table>
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
@@ -267,13 +253,13 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
       <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
-      <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q).</td></tr>
-      <tr><td><span class="vk" data-view="shadow">:6</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:7</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used and their estimated cost, grouped as :usage chooses. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
+      <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used and their estimated cost, grouped as :usage chooses. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
       <tr><td>:usage [by=D[,D]] [since=1d|7d|30d|all] [per=day|week|none]</td><td>In agents, group the usage pane: by one or two of task, initiative, client, role, agent, profile, harness, model, template, phase, and subagent, over the last day, week, month, or everything recorded, and per day or week. It shows each group's share of the estimated cost, the cost, its calls and tokens, and each token class's share of the cost. Costs are estimates from list prices, not a bill; callboard config show lists the prices. :usage alone goes back to by task over the last 7 days.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
-      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
+      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
       <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
@@ -295,7 +281,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
-      <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, done) are not available here.</td></tr>
+      <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
     </table>
   </div>
 </div>
@@ -317,10 +303,8 @@ const S = {
   search: null, searching: false,
   /** The first key of a two-key command (z), while the second is awaited. */
   pending: null,
-  /** The shadow view's open task; pick: the prediction in focus; ask: a wrong mark being asked for (reason, then note). */
-  sh: { task: null, pick: null, ask: null, after: null, focusId: null },
-  /** The shadow view includes predictions made while delivery was on (A toggles). Off: only those made while it was off. */
-  shAll: false,
+  /** A line under the open command line, such as which argument it still needs; gone once the line closes. */
+  cmdHint: null,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
   ag: { sort: 'task', all: false, f: {} },
   /** The agents view's usage pane (:usage): one or two dimensions to group by, how far back, and per day or week. */
@@ -328,8 +312,6 @@ const S = {
   /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
   ideas: { pick: null, f: {}, all: false },
 };
-/** The open task's predictions from /api/shadow, with what happened next and a suggestion for each. */
-let SH = null;
 
 /** The number of a view on the tabs, for text that sends you there: ":5". Text names a view through this, never by its number. */
 const viewKey = (mode) => `:${VIEWS.findIndex((v) => v.mode === mode) + 1}`;
@@ -953,7 +935,7 @@ function threadPane(t) {
 
 function streamPane(s) {
   return {
-    key: `stream:${s.id}`, kind: 'stream', stream: s, title: s.id, tag: `${s.client} · ${s.delivery ? 'delivery ON' : 'shadow'}`,
+    key: `stream:${s.id}`, kind: 'stream', stream: s, title: s.id, tag: `${s.client} · ${s.delivery ? 'delivery ON' : 'delivery off'}`,
     body: () => [
       h('div', { class: 'dim' }, s.name),
       s.goal ? row('goal', s.goal, 'dim') : '',
@@ -1263,280 +1245,12 @@ function toggleMark() {
   say(m.length ? `${m.length} marked: n starts a task in them (a docs task writes to the first and tracks the rest; another template adds one task in each)` : 'nothing marked', 'dim');
 }
 
-// ---------------------------------------------------------------- shadow
-// Level 0 lists the tasks with predictions to judge; Enter opens one, whose
-// predictions come from /api/shadow as a timeline. A mark runs callboard
-// shadow mark through the server, like any other action.
-
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
-const toJudge = (x) => x.judgeable && !x.mark;
 
-// With delivery on, a wrong prediction shows up as a hold or a stalled turn,
-// so the view asks only about predictions made while delivery was off, unless
-// you press A to include the others.
-
-/** The shadow view's tasks: those with predictions to judge made while delivery was off, or every one after A. */
-const shadowList = () => (B ? (S.shAll ? B.shadowAll : B.shadow) || [] : []);
-const shadowCount = () => shadowList().reduce((n, t) => n + t.toJudge, 0);
-/** Predictions to judge made while delivery was on, which the view leaves out until you press A. */
-const shadowHidden = () => (B && B.counts && !S.shAll ? B.counts.shadowHidden || 0 : 0);
-const hiddenText = (n) => `${plural(n, 'more prediction')} to judge ${n === 1 ? 'was' : 'were'} made while delivery was on: A includes ${n === 1 ? 'it' : 'them'}`;
-
-function toggleShadowAll() {
-  S.shAll = !S.shAll;
-  if (S.level === 0) S.focus = 0;
-  else {
-    // Drop the timeline read under the other filter, so nothing in it can be judged under the new heading.
-    SH = null;
-    loadShadow();
-  }
-  say(S.shAll ? 'Including predictions made while delivery was on. A again shows only those made while it was off.' : 'Showing only predictions made while delivery was off. A includes the others.');
-}
-
-function shadowCounts(t) {
-  return [
-    h('span', { class: t.toJudge ? 'hold' : 'dim' }, `${t.toJudge} to judge`),
-    h('span', { class: 'dim' }, ' · '), h('span', { class: t.right ? 'go' : 'dim' }, `${t.right} right`),
-    h('span', { class: 'dim' }, ' · '), h('span', { class: t.wrong ? 'bad' : 'dim' }, `${t.wrong} wrong`),
-  ];
-}
-
-function shadowTaskPane(t) {
-  return {
-    key: `shadow:${t.task}`, kind: 'task', shadow: t, title: t.task,
-    tag: `${t.initiative} · ${t.delivery ? 'delivery ON' : 'delivery off: shadow mode'}${t.closed ? ' · closed' : ''}`,
-    body: () => [
-      h('div', { class: 'dim' }, t.title),
-      sep(),
-      row('marks', shadowCounts(t)),
-      t.waiting ? row('waiting', `${plural(t.waiting, 'more prediction')}: you can judge it once the step it predicts has happened`, 'dim') : '',
-      !S.shAll && t.hidden ? row('hidden', hiddenText(t.hidden), 'dim') : '',
-      sep(),
-      t.delivery ? (S.shAll ? '' : h('div', { class: 'dim' }, 'These were made while delivery was off, before it was turned on.'))
-        : h('div', { class: 'hold' }, 'Delivery is off for this workstream. Judge these before you turn it on.'),
-      h('div', { class: 'dim' }, '⏎ judges them in order, oldest first'),
-    ],
-    enter: () => openShadow(t.task),
-    act: () => openShadow(t.task),
-  };
-}
-
-function markText(x) {
-  if (x.mark === 'right') return h('span', { class: 'go' }, 'right');
-  if (x.mark === 'wrong') return h('span', { class: 'bad' }, `wrong${x.markReason ? ` (${x.markReason})` : ''}${x.markNote ? `: ${x.markNote}` : ''}`);
-  return x.judgeable ? h('span', { class: 'hold' }, 'to judge') : h('span', { class: 'dim' }, 'waiting: the step it predicts has not happened yet');
-}
-
-function askRows(x) {
-  const a = S.sh.ask;
-  if (!a || a.id !== x.id) return '';
-  if (a.step === 'reason') {
-    return [
-      h('div', { class: 'fx', style: 'margin-top:6px' }, `What was wrong with P${x.id}? Press its number (Esc cancels):`),
-      SH.reasons.map((r, i) => row(String(i + 1), [h('b', null, r.name), h('span', { class: 'dim' }, `: ${r.help}`)])),
-    ];
-  }
-  const other = a.reason === 'other';
-  const input = h('input', {
-    class: 'shadow-note', data: { say: `note:${x.id}` }, autocomplete: 'off', spellcheck: 'false',
-    placeholder: other ? 'what was wrong (needed for other); Enter saves, Esc cancels' : 'a note, if you want one; Enter saves, Esc cancels',
-    oninput: (e) => { a.note = e.target.value; },
-    onkeydown: (e) => { if (e.key === 'Escape') { S.sh.ask = null; say('not marked'); render(); } },
-    onfocus: () => { S.insert = true; renderStatus(); },
-    onblur: () => { S.insert = false; renderStatus(); },
-  });
-  input.value = a.note || '';
-  return [
-    h('div', { class: 'fx', style: 'margin-top:6px' }, `P${x.id} wrong (${a.reason}). ${other ? 'Say what was wrong:' : 'Add a note, or press Enter for none:'}`),
-    h('form', { class: 'say', onsubmit: (e) => { e.preventDefault(); finishWrong(); } }, input),
-  ];
-}
-
-function predBlock(x) {
-  const pick = x.id === S.sh.pick;
-  return h('div', { class: `pred${pick ? ' pick' : ''}`, data: { pred: String(x.id) }, onclick: () => { if (selecting()) return; S.sh.pick = x.id; renderPanes(); } },
-    row(`P${x.id}`, [h('span', { class: 'dim' }, `${clock(x.at)} · ${plural(x.rounds, 'round')} in the thread · ${x.delivery ? 'made while delivery was on · ' : ''}`), markText(x)], '', pick ? 'fx' : ''),
-    row('predicted', x.predicted, whoTone(x.next === 'waiting-on-yao' ? 'you' : x.next)),
-    x.judgeable ? row('then', x.happened ? `${x.happened.text}, ${x.happened.after} (${clock(x.happened.at)})` : 'nothing in the exchange', x.happened ? '' : 'dim') : '',
-    x.carried ? row('carried', x.carried, 'dim') : '',
-    x.judgeable ? row('suggests', x.suggestion ? x.suggestion.text : x.none, x.suggestion ? (x.suggestion.mark === 'right' ? 'go' : 'bad') : 'dim') : '',
-    pick ? askRows(x) : '');
-}
-
-function shadowTimelinePane() {
-  const t = SH && SH.task.task === S.sh.task ? SH.task : null;
-  return {
-    key: `shadow-timeline:${S.sh.task}`, kind: 'thread', title: `${S.sh.task} · predictions in order`,
-    tag: t ? `${t.initiative} · ${t.delivery ? 'delivery ON' : 'delivery off: shadow mode'}` : '',
-    minCol: 100,
-    body: () => {
-      if (!t) return h('div', { class: 'dim' }, 'reading its predictions…');
-      return [
-        h('div', { class: 'dim' }, t.title),
-        row('marks', shadowCounts(t)),
-        !S.shAll && t.hidden ? row('hidden', hiddenText(t.hidden), 'dim') : '',
-        row('keys', 'y right · n wrong · ⏎ take the suggestion · s skip · u undo · j k move · A delivery-on too · - back', 'dim'),
-        sep(),
-        SH.items.length ? SH.items.map(predBlock) : h('div', { class: 'dim' }, 'Every prediction in this task was made while delivery was on.'),
-      ];
-    },
-    act: () => say('y marks it right, n wrong, Enter takes the suggestion', 'dim'),
-  };
-}
-
-function openShadow(id) {
-  S.mode = 'shadow';
-  S.level = 1;
-  S.focus = 0;
-  S.only = false;
-  if (S.sh.task !== id) { SH = null; S.sh = { task: id, pick: null, ask: null, after: null, focusId: null }; }
-  S.sh.ask = null;
-  loadShadow();
-}
-
-/** Puts focus on the prediction asked for: after a mark the next one to judge, after an undo the one undone. */
-function placePick() {
-  const items = SH.items;
-  const at = (id) => items.findIndex((x) => x.id === id);
-  let i = -1;
-  if (S.sh.focusId !== null) i = at(S.sh.focusId);
-  else if (S.sh.after !== null) {
-    i = items.findIndex((x) => x.id > S.sh.after && toJudge(x));
-    if (i < 0) i = items.findIndex(toJudge);
-    if (i < 0) i = at(S.sh.after);
-  } else if (S.sh.pick !== null) i = at(S.sh.pick);
-  if (i < 0) i = items.findIndex(toJudge);
-  if (i < 0) i = items.length - 1;
-  S.sh.focusId = null;
-  S.sh.after = null;
-  S.sh.pick = i >= 0 ? items[i].id : null;
-}
-
-/** Scrolls the prediction in focus into view: after you open a task, move, mark, or undo, never on a background refresh. */
+/** Scrolls the picked row into view: after you open a view or move, never on a background refresh. */
 function revealPick() {
   const pick = $('panes').querySelector('.pick');
   if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
-}
-
-/** Timeline reads in the order they were asked for, and the latest one shown, so an older answer never replaces a newer one. */
-let shadowAsked = 0;
-let shadowShown = 0;
-
-/**
- * Reads the open task's predictions again. background: a board push, not
- * something you did. It then keeps where you were reading, and while you
- * select text in the pane it waits, as a board redraw does (holds).
- * An answer is dropped if the view moved on: another task, the other
- * delivery filter (A), or a later read already shown.
- */
-async function loadShadow(background) {
-  const id = S.sh.task;
-  if (!id) return;
-  const every = S.shAll;
-  const n = ++shadowAsked;
-  let j;
-  try {
-    const r = await fetch(`/api/shadow?task=${encodeURIComponent(id)}${every ? '&all=1' : ''}`, { headers: { 'X-Callboard-Token': TOKEN } });
-    j = await r.json();
-  } catch (e) {
-    j = { ok: false, error: e.message };
-  }
-  if (S.sh.task !== id || S.shAll !== every || n < shadowShown || S.mode !== 'shadow' || S.level !== 1) return;
-  shadowShown = n;
-  if (!j.ok) {
-    if (!background) say(`E: cannot read ${id}'s predictions: ${j.error}`, 'bad');
-  } else {
-    SH = j.shadow;
-    placePick();
-  }
-  if (background) {
-    renderTabs();
-    if (holds($('panes'))) heldBoard = true;
-    else renderPanes();
-    renderStatus();
-    return;
-  }
-  render();
-  revealPick();
-}
-
-const picked = () => (SH ? SH.items.find((x) => x.id === S.sh.pick) || null : null);
-
-async function shadowMark(x, verdict, reason, note) {
-  S.sh.ask = null;
-  S.sh.after = x.id;
-  const r = await runAction('shadow', ['mark', `P${x.id}`, verdict, ...(reason ? [`--reason=${reason}`] : []), ...(note ? [`--note=${note}`] : [])]);
-  if (!r || !r.ok) S.sh.after = null;
-  await loadShadow();
-}
-
-function finishWrong() {
-  const a = S.sh.ask;
-  const x = picked();
-  if (!a || !x || a.id !== x.id) return;
-  const note = (a.note || '').trim();
-  if (a.reason === 'other' && !note) { say('other needs a note: say what was wrong, or press Esc', 'bad'); renderCmd(); return; }
-  return shadowMark(x, 'wrong', a.reason, note);
-}
-
-/** A key at the second level of the shadow view; false for one it leaves to the other views. */
-function shadowKey(k) {
-  const x = picked();
-  const a = S.sh.ask;
-  if (a && a.step === 'reason') {
-    if (k === 'Escape') { S.sh.ask = null; say('not marked'); return true; }
-    const r = /^[1-9]$/.test(k) && SH.reasons[Number(k) - 1];
-    if (!r) { say(`press 1 to ${SH.reasons.length} for the reason, or Esc`, 'bad'); return true; }
-    S.sh.ask = { id: a.id, step: 'note', reason: r.name, note: '' };
-    say('');
-    return true;
-  }
-  if (a && a.step === 'note') {
-    // Focus left the note box: Esc cancels, any other key goes back to it.
-    if (k === 'Escape') { S.sh.ask = null; say('not marked'); }
-    return true;
-  }
-  if (!SH || !x) return ['y', 'n', 's', 'u', 'Enter'].includes(k) ? (say('no predictions to judge here yet', 'dim'), true) : false;
-  const items = SH.items;
-  const i = items.indexOf(x);
-  const judgeOk = () => {
-    if (x.judgeable) return true;
-    say(`P${x.id} is the task's current prediction: you can judge it once the step it predicts has happened`, 'dim');
-    return false;
-  };
-  switch (k) {
-    case 'j': case 'ArrowDown':
-      if (i < items.length - 1) S.sh.pick = items[i + 1].id; else say('this is the last prediction', 'dim');
-      return true;
-    case 'k': case 'ArrowUp':
-      if (i > 0) S.sh.pick = items[i - 1].id; else say('this is the first prediction', 'dim');
-      return true;
-    case 'y':
-      if (judgeOk()) shadowMark(x, 'right', null, null);
-      return true;
-    case 'n':
-      if (judgeOk()) { S.sh.ask = { id: x.id, step: 'reason' }; say(''); }
-      return true;
-    case 'Enter':
-      if (!judgeOk()) return true;
-      if (!x.suggestion) { say(`${x.none}. Press y or n.`, 'dim'); return true; }
-      shadowMark(x, x.suggestion.mark, x.suggestion.reason, null);
-      return true;
-    case 's': {
-      const n = items.findIndex((y, j) => j > i && toJudge(y));
-      if (n >= 0) { S.sh.pick = items[n].id; say(`P${x.id} skipped`, 'dim'); } else say('nothing left to judge after this one', 'dim');
-      return true;
-    }
-    case 'u': {
-      const last = items.filter((y) => y.mark && y.markedAt).sort((p, q) => (p.markedAt < q.markedAt ? 1 : p.markedAt > q.markedAt ? -1 : q.id - p.id))[0];
-      if (!last) { say('no mark to undo in this task', 'dim'); return true; }
-      S.sh.focusId = last.id;
-      runAction('shadow', ['unmark', `P${last.id}`]).then(() => loadShadow());
-      return true;
-    }
-    default:
-      return false;
-  }
 }
 
 // ---------------------------------------------------------------- ideas
@@ -1693,21 +1407,55 @@ function ideasFilter(args) {
   return say(args.length ? `showing ideas with ${ideaFilterText()}` : 'showing every proposed and open idea', 'dim');
 }
 
+/** The repositories an idea's task can go in: its initiative's, or with none named, its client's initiatives'. */
+function ideaRepos(x) {
+  const inis = x.initiative ? [x.initiative] : B.streams.filter((s) => s.client === x.client).map((s) => s.id);
+  return B.repos.filter((r) => r.initiatives.some((i) => inis.includes(i)));
+}
+
+/**
+ * :accept, :done, :drop, :edit, :label, :reopen, and :split, each with an
+ * idea's ID or on the picked one: what a, D, x, e, L, R, and s do in the
+ * ideas view. :drop I3 WHY and :label I3 WORD... act without the dialog.
+ */
+function ideaCommand(cmd, args) {
+  const id = args[0] && /^I\d+$/i.test(args[0]) ? args[0].toUpperCase() : null;
+  const x = id ? ideaById(id) : S.mode === 'ideas' ? pickedIdea() : null;
+  if (id && !x) return say(`E94: no idea ${args[0]} in view`, 'bad');
+  const rest = args.slice(id ? 1 : 0);
+  // Only :drop (a reason) and :label (labels) take more words.
+  if (rest.length && cmd !== 'drop' && cmd !== 'label') return say(`E488: :${cmd} takes an idea, such as :${cmd} I3, or acts on the one picked in the ideas view`, 'bad');
+  if (!x) return askMore(cmd, 'name the idea, such as I3 (Tab completes)');
+  // Show the idea it acts on, in the ideas view, even if the table leaves it out now.
+  if (S.mode !== 'ideas') { S.mode = 'ideas'; S.level = 0; S.focus = 0; S.only = false; }
+  if (!ideaRowsShown().some((r) => r.id === x.id)) { S.ideas.f = {}; S.ideas.all = true; }
+  if (S.ideas.pick !== x.id) { S.ideas.pick = x.id; loadIdea(); }
+  switch (cmd) {
+    case 'accept': return x.status === 'proposed' ? runAction('idea', ['accept', x.id]) : say(`${x.id} is ${x.status}: only a proposed idea is accepted`, 'dim');
+    case 'done':
+      S.confirm = { text: `Mark ${x.id} done? Closed tasks never do it for you (callboard idea done).`, run: () => runAction('idea', ['done', x.id]) };
+      return;
+    case 'drop': return rest.length ? runAction('idea', ['drop', x.id, `--reason=${rest.join(' ')}`]) : dropIdeaDialog(x);
+    case 'reopen': return runAction('idea', ['reopen', x.id]);
+    case 'label': return rest.length ? runAction('idea', ['label', x.id, ...rest]) : labelIdeaDialog(x);
+    case 'split': return splitIdeaDialog(x);
+    default: return editIdea(x);
+  }
+}
+
 /** :queue [I<n>] [repository]: the new-task form for the idea, in the repository its initiative uses. */
 function queueIdea(x, repoKey) {
-  if (!x) return say('E471: name the idea (:queue I3), or pick one in the ideas view', 'bad');
+  if (!x) return askMore('queue', 'name the idea, such as I3, or pick one in the ideas view (Tab completes)');
   if (x.status === 'proposed') return say(`${x.id} is proposed: a accepts it first`, 'hold');
   if (x.status !== 'open') return say(`${x.id} is ${x.status}: R opens it again first`, 'hold');
-  // The repositories of its initiative, or with none named, of its client's initiatives.
-  const inis = x.initiative ? [x.initiative] : B.streams.filter((s) => s.client === x.client).map((s) => s.id);
-  let repos = B.repos.filter((r) => r.initiatives.some((i) => inis.includes(i)));
+  let repos = ideaRepos(x);
   if (repoKey) {
     const r = repo(repoKey);
-    if (!r) return say(`E94: no repository ${repoKey} in view (Tab completes)`, 'bad');
+    if (!r) return say(`E94: no repository ${repoKey} in view`, 'bad');
     repos = [r];
   }
   if (!repos.length) return say(`${x.id}'s ${x.initiative ? `initiative ${x.initiative}` : `client ${x.client}`} has no repository in view: find one in ${viewKey('repos')} with /, then :queue ${x.id} <repository>`, 'dim');
-  if (repos.length > 1) return say(`${x.id} can go in ${repos.map((r) => r.key).join(', ')}: :queue ${x.id} <repository> (Tab completes)`, 'dim');
+  if (repos.length > 1) return askMore(`queue ${x.id}`, `${x.id} can go in ${repos.map((r) => r.key).join(', ')}: name the repository (Tab completes)`);
   if (!x.hasBrief || x.briefPath) return openNewTask([repos[0]], { idea: x });
   // The brief's text, which the board leaves out.
   return getJson(`/api/idea?id=${encodeURIComponent(x.id)}`).then((j) => {
@@ -2101,7 +1849,6 @@ function panesNow() {
   if (!B) return [];
   if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'ideas') return ideasPanes();
-  if (S.mode === 'shadow') return S.level === 0 ? shadowList().map(shadowTaskPane) : [shadowTimelinePane()];
   if (S.mode === 'delegated') return heldItems().map(heldPane);
   if (S.mode === 'attention') {
     // Yours first, then the line for delegated items. A question you answered here shows
@@ -2143,10 +1890,6 @@ function emptyText() {
   if (S.mode === 'agents') return 'No sessions and no profiles in view: callboard client set binds a profile to a client.';
   if (S.mode === 'ideas') return `No ideas${B.client ? ` for client ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose, and they show here for you to accept or drop.`;
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
-  if (S.mode === 'shadow') {
-    const n = shadowHidden();
-    return `No predictions to judge${B.client ? ` for client ${B.client}` : ''}${S.shAll ? '' : ' among those made while delivery was off'}. You can judge a prediction once the step after it has happened.${n ? ` ${hiddenText(n)}, if you want to audit ${n === 1 ? 'it' : 'them'}.` : ''}`;
-  }
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos' && S.level === 0 && S.search) {
     if (!S.search.hits) return 'searching…';
@@ -2351,7 +2094,7 @@ function renderPanes() {
 function tabLabel(mode) {
   const n = VIEWS.findIndex((v) => v.mode === mode);
   const c = B && B.counts;
-  const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})` : mode === 'shadow' && shadowCount() ? ` (${shadowCount()})`
+  const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
     : mode === 'ideas' && c.proposed ? ` (${c.proposed} proposed)` : '';
@@ -2374,7 +2117,6 @@ function renderTabs() {
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
     S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; usage ${useChoiceText()}; profiles and their quotas`] :
-    S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
   const parts = trail.filter(Boolean);
@@ -2384,7 +2126,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS' : S.mode === 'shadow' ? ['SHADOW', 'PREDICTIONS'][S.level]
+  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
     : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
@@ -2436,17 +2178,18 @@ function renderCmd() {
   if (S.cmd !== null) {
     if (!el.querySelector('input')) {
       const input = h('input', { id: 'cmdline', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'command line', onkeydown: cmdKey, onblur: () => { if (S.cmd !== null) { S.cmd = null; render(); } } });
-      el.replaceChildren(input);
+      el.replaceChildren(input, ...(S.cmdHint ? [h('div', { class: 'hint dim' }, S.cmdHint)] : []));
       input.value = `:${S.cmd}`;
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
     return;
   }
+  S.cmdHint = null;
   const kids = [];
   if (S.confirm) kids.push(h('span', { class: 'hold' }, `${S.confirm.text} (y/n)`));
   else if (S.msg) kids.push(h('span', { class: S.tone }, S.msg));
-  else kids.push(h('span', { class: 'dim' }, `try ${viewKey('attention')} for attention, ${viewKey('shadow')} for shadow, :e <task> · ? for keys`));
+  else kids.push(h('span', { class: 'dim' }, `try ${viewKey('attention')} for attention, :e <task> · ? for keys`));
   if (S.out) kids.push(h('pre', null, S.out));
   el.replaceChildren(...kids);
 }
@@ -2474,8 +2217,19 @@ function show(msg, copy) {
 
 function startCmd(text) {
   S.cmd = text;
+  S.cmdHint = null;
   S.out = null;
   S.msg = '';
+}
+
+/**
+ * A command that stops for one more argument: the command line opens again
+ * with what was typed and a space, and the hint says what to name, so Tab
+ * completes it there rather than switching views.
+ */
+function askMore(line, hint) {
+  startCmd(`${line.trim()} `);
+  S.cmdHint = hint;
 }
 
 async function api(path, body) {
@@ -3209,7 +2963,7 @@ function convoPane(c) {
   const p = sessionPane(t, s, 'the release button that appears here, or :release');
   return {
     ...p, key: `convo:Q${c.qid}`, title: `Q${c.qid} answered · ${s.role} · ${s.agent}`, convo: c,
-    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you close it with - (Esc first if you are typing), leave the attention view, or the task moves to another stage.')],
+    body: () => [intro(s.agent), sep(), p.body(), h('div', { class: 'detail', style: 'margin-top:6px' }, 'This pane stays until you close it with - or Esc (Esc twice if you are typing), leave the attention view, or the task moves to another stage.')],
     act: () => {
       const input = document.querySelector('.pane.focus input[data-say]');
       if (input) input.focus();
@@ -3300,8 +3054,9 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue'];
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
+  'accept', 'done', 'drop', 'reopen', 'label', 'split'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -3314,11 +3069,6 @@ function focusedItem() {
   return p && p.item ? p.item : null;
 }
 function focusedTask() {
-  if (S.mode === 'shadow') {
-    if (S.level === 1) return S.sh.task;
-    const p = focusedPane();
-    return p && p.shadow ? p.shadow.task : null;
-  }
   if (S.mode === 'attention' || S.mode === 'delegated') {
     const p = focusedPane();
     if (p && p.convo) return p.convo.task;
@@ -3348,9 +3098,31 @@ function focusedStream() {
   return S.mode === 'streams' && S.level === 1 ? S.stream : null;
 }
 
-function names(head) {
+/** Which ideas each idea command takes: those it can act on now. */
+const IDEA_COMMANDS = {
+  queue: (x) => x.status === 'open', accept: (x) => x.status === 'proposed', done: (x) => x.status === 'open',
+  drop: (x) => x.status === 'open' || x.status === 'proposed', reopen: (x) => x.status === 'done' || x.status === 'dropped',
+  split: (x) => x.status === 'open' || x.status === 'proposed', label: () => true,
+};
+
+/** What Tab completes the last word of a command line to; parts are its words, the command first. */
+function names(head, parts = [head, '']) {
   if (!B) return [];
-  if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key)];
+  const ideas = B.ideas || [];
+  const named = parts.length > 2 && /^I\d+$/i.test(parts[1]) ? ideaById(parts[1].toUpperCase()) : null;
+  if (IDEA_COMMANDS[head]) {
+    if (parts.length === 2) {
+      const ids = ideas.filter(IDEA_COMMANDS[head]).map((x) => x.id);
+      // :queue <repository> queues the picked idea.
+      const picked = head === 'queue' && S.mode === 'ideas' ? pickedIdea() : null;
+      return [...ids, ...(picked && IDEA_COMMANDS.queue(picked) ? ideaRepos(picked).map((r) => r.key) : [])];
+    }
+    // After the idea: :queue takes one of its repositories, :label any number of labels already in use.
+    if (head === 'queue') return named && parts.length === 3 ? ideaRepos(named).map((r) => r.key) : [];
+    if (head === 'label') return named ? [...new Set(ideas.flatMap((x) => x.labels))].filter((l) => !parts.slice(2, -1).includes(l)) : [];
+    return [];
+  }
+  if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key), ...ideas.map((x) => x.id)];
   if (['ack', 'cap', 'verdict', 'close'].includes(head)) return B.tasks.map((t) => t.id);
   if (head === 'take') return heldItems().map((i) => i.takeRef);
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
@@ -3370,7 +3142,6 @@ function names(head) {
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
   if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
   if (head === 'title') return B.tasks.map((t) => t.id);
-  if (head === 'queue') return [...(B.ideas || []).filter((x) => x.status === 'open').map((x) => x.id), ...B.repos.map((r) => r.key)];
   if (head === 'start' || head === 'hold' || head === 'unhold') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
 }
@@ -3385,7 +3156,7 @@ function complete(c) {
   }
   const head = parts[0];
   const last = parts[parts.length - 1];
-  const pool = head === 'delivery' && parts.length === 2 ? ['on', 'off'] : head === 'delivery' ? (B ? B.streams.map((s) => s.id) : []) : names(head);
+  const pool = head === 'delivery' && parts.length === 2 ? ['on', 'off'] : head === 'delivery' ? (B ? B.streams.map((s) => s.id) : []) : names(head, parts);
   const m = [...new Set(pool)].filter((x) => x.startsWith(last));
   if (m.length === 1) return [...parts.slice(0, -1), m[0]].join(' ') + ' ';
   if (m.length > 1) {
@@ -3474,27 +3245,18 @@ function runCommand(line) {
       const x = named || (S.mode === 'ideas' ? pickedIdea() : null);
       return queueIdea(x, named ? args[1] : args[0]);
     }
+    case 'accept': case 'done': case 'drop': case 'reopen': case 'label': case 'split':
+      return ideaCommand(cmd, args);
     case 'delegated': case 'del':
       openDelegated();
       return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
-    case 'shadow': {
-      if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :shadow opens the shadow view; :shadow all includes predictions made while delivery was on, or leaves them out again', 'bad');
-      if (args[0] === 'all') {
-        // In a task's predictions, stay there; from anywhere else, open the list of tasks.
-        if (S.mode !== 'shadow') { S.mode = 'shadow'; S.level = 0; S.only = false; }
-        return toggleShadowAll();
-      }
-      S.mode = 'shadow'; S.level = 0; S.focus = 0; S.only = false;
-      const n = shadowCount();
-      const hidden = shadowHidden();
-      return say(`${n ? `${plural(n, 'prediction')} to judge in ${plural(shadowList().length, 'task')}: Enter opens one` : 'No predictions to judge.'}${hidden ? ` ${hiddenText(hidden)}.` : ''}`);
-    }
     case 'e': case 'edit': {
-      if (!rest) return say('E32: no name: :e <workstream|task|repository>', 'bad');
+      if (!rest) return say('E32: no name: :e <workstream|task|repository|idea>', 'bad');
+      if (/^I\d+$/i.test(rest)) return ideaCommand('edit', [rest]);
       if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
       if (task(rest)) return openTask(rest, S.mode === 'repos' ? 'repos' : 'streams');
       if (repo(rest)) { S.mode = 'repos'; S.repo = rest; S.level = 1; S.focus = 0; S.only = false; return; }
-      return say(`E94: no workstream, task, or repository named "${rest}" (Tab completes)`, 'bad');
+      return say(`E94: no workstream, task, or repository named "${rest}"`, 'bad');
     }
     case 'only': case 'on':
       S.only = true; return;
@@ -3541,7 +3303,7 @@ function runCommand(line) {
     case 'take': {
       const i = focusedItem();
       const ref = args[0] || (S.mode === 'delegated' && i && i.takeRef) || null;
-      if (!ref) return say(`E471: name the item (:take <task>, Tab completes), or focus one in the delegated view (${viewKey('delegated')})`, 'bad');
+      if (!ref) return askMore('take', `name the item, or focus one in the delegated view (${viewKey('delegated')}) (Tab completes)`);
       return runAction('take', [ref]);
     }
     case 'release': {
@@ -3613,6 +3375,23 @@ function cmdKey(e) {
 
 const FOLD_KEYS = { o: ['open', false], c: ['close', false], a: ['toggle', false], R: ['open', true], M: ['close', true] };
 
+/**
+ * Zooms out one level, for -, Backspace, and Esc: false when there is no
+ * level to leave. In attention, which has one level, it leaves only mode or
+ * a conversation (attentionOut); with neither, - says so and Esc is silent.
+ */
+function zoomOut(quiet) {
+  if (S.mode === 'attention') {
+    const p = focusedPane();
+    if (quiet && !S.only && !(p && p.convo)) return false;
+    attentionOut();
+    return true;
+  }
+  if (S.level === 0) return false;
+  S.level -= 1; S.focus = 0; S.only = false; say('');
+  return true;
+}
+
 function key(k) {
   if (DLG) return;
   const ps = panesNow();
@@ -3626,21 +3405,18 @@ function key(k) {
     return;
   }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
-  if (S.mode === 'shadow' && S.level === 1 && $('help').hidden && shadowKey(k)) {
-    render();
-    revealPick();
-    const note = document.querySelector('.shadow-note');
-    if (note) note.focus();
-    return;
-  }
   if (S.mode === 'ideas' && $('help').hidden && ideasKey(k)) {
     render();
     revealPick();
     return;
   }
   const inSearch = S.mode === 'repos' && S.level === 0 && S.search;
-  if (k === 'Escape' && inSearch && $('help').hidden) closeSearch('search closed');
-  else if (k === 'Escape') { $('help').hidden = true; say(''); }
+  // Esc closes one layer per press: a text box and a dialog close before
+  // this (the keydown listener and dialogKey), then help or the search, then
+  // a zoom level. At the top level it only clears the message line.
+  if (k === 'Escape' && !$('help').hidden) { $('help').hidden = true; say(''); }
+  else if (k === 'Escape' && inSearch) closeSearch('search closed');
+  else if (k === 'Escape') { if (!zoomOut(true)) say(''); }
   else if (k === '/' && S.mode === 'repos' && S.level === 0) openSearch();
   else if (k === ' ' && inSearch) toggleMark();
   else if (k === 'n') newTaskHere();
@@ -3655,11 +3431,7 @@ function key(k) {
     const f = ps[S.focus];
     if (f && f.enter) { f.enter(); S.only = false; say(''); }
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
-  } else if (k === '-' || k === 'Backspace') {
-    if (S.mode === 'attention') attentionOut();
-    else if (S.mode === 'shadow' && S.level === 1) { S.level = 0; S.focus = Math.max(0, shadowList().findIndex((t) => t.task === S.sh.task)); S.sh.ask = null; say(''); }
-    else if (S.level > 0) { S.level -= 1; S.focus = 0; S.only = false; say(''); }
-  } else if (k === 'A' && S.mode === 'shadow') toggleShadowAll();
+  } else if (k === '-' || k === 'Backspace') zoomOut(false);
   else if (k === 'o') S.only = !S.only;
   else if (k === 'Tab') {
     S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + 1) % VIEWS.length].mode;
@@ -3695,6 +3467,8 @@ document.addEventListener('keydown', (e) => {
   if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   key(e.key);
+  // A key that opened the command line (q asking for a repository) must not type itself into it.
+  if (S.cmd !== null) e.preventDefault();
 });
 
 $('panes').addEventListener('click', (e) => {
@@ -3862,8 +3636,6 @@ function applyBoard(board) {
   const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });
   if (open.length !== P.open.length || openRepos.length !== P.openRepos.length) { P.open = open; P.openRepos = openRepos; savePrefs(); }
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
-  // The open task's predictions may have changed: a new one, or a mark made elsewhere.
-  if (S.mode === 'shadow' && S.level === 1) loadShadow(true);
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.

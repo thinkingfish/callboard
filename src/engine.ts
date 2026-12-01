@@ -861,9 +861,9 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   return { rounds, prediction, bridge, parts, submissions, solo };
 }
 
-/** delivery: the initiative's delivery in this pass, stored so the shadow review can ask only about shadow-mode predictions. */
+/** delivery: the initiative's delivery in this pass, stored with the prediction. */
 function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, delivery: boolean): void {
-  // A task that has not started has no turn to predict, so nothing for the shadow review to judge.
+  // A task that has not started has no turn to predict.
   if (isNotStarted(p)) return;
   const key = predictionKey(p);
   const last = q.lastPrediction(c.db, task.id);
@@ -1358,7 +1358,7 @@ export function tick(c: Ctx): void {
 
 export { signatureProblem };
 
-/** The prompt Callboard would send for the task's current turn (shadow relay aid). */
+/** The prompt Callboard would send for the task's current turn, for callboard relay show. */
 export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;

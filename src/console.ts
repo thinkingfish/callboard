@@ -29,8 +29,7 @@ import { SESSION_COLS, TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.t
 import { layoutPanes } from './core/layout.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
-import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews, shadowDetail } from './board.ts';
-import { WRONG_REASONS } from './core/shadow.ts';
+import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews } from './board.ts';
 import { parseTrack } from './core/docs.ts';
 import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
 import { repoRoot } from './launch.ts';
@@ -143,7 +142,7 @@ const ID = /^[\w.-]+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'prediction' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
+type Target = { kind: 'question' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -360,31 +359,6 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return {
       argv: ['initiative', 'add', id, ...flags.map((f) => `--${f.name}=${f.value}`)],
       target: { kind: 'client', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
-    };
-  },
-  // A mark on a shadow prediction, as callboard shadow mark takes it, or taking one back.
-  shadow: (a) => {
-    const [sub, pid, verdict, ...flags] = a;
-    const m = /^P(\d+)$/.exec(pid ?? '');
-    const usage = 'usage: :shadow mark P<id> right | :shadow mark P<id> wrong --reason=<reason> [--note=<text>] | :shadow unmark P<id>';
-    if (!m) throw new HttpError(400, usage);
-    const target: Target = { kind: 'prediction', id: Number(m[1]) };
-    if (sub === 'unmark' && a.length === 2) return { argv: ['shadow', 'unmark', pid!], target };
-    if (sub !== 'mark' || (verdict !== 'right' && verdict !== 'wrong')) throw new HttpError(400, usage);
-    let reason: string | null = null;
-    let note: string | null = null;
-    for (const f of flags) {
-      if (f.startsWith('--reason=') && reason === null) reason = f.slice('--reason='.length);
-      else if (f.startsWith('--note=') && note === null) note = f.slice('--note='.length);
-      else throw new HttpError(400, usage);
-    }
-    const reasons: readonly string[] = WRONG_REASONS;
-    if (verdict === 'right' && reason !== null) throw new HttpError(400, 'a right mark takes no reason');
-    if (verdict === 'wrong' && (reason === null || !reasons.includes(reason))) throw new HttpError(400, `a wrong mark needs --reason=${reasons.join('|')}`);
-    if (reason === 'other' && !note?.trim()) throw new HttpError(400, 'a wrong mark for another reason needs a note that says what was wrong');
-    return {
-      argv: ['shadow', 'mark', pid!, verdict, ...(reason ? [`--reason=${reason}`] : []), ...(note?.trim() ? [`--note=${note.trim()}`] : [])],
-      target,
     };
   },
   close: (a) => {
@@ -610,8 +584,6 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       ? one<{ client: string }>(db, 'SELECT client FROM ideas WHERE id = ?', t.id)
       : t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
-      : t.kind === 'prediction'
-        ? one<{ client: string }>(db, 'SELECT i.client FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
       : t.kind === 'task'
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
@@ -625,7 +597,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'prediction' ? `P${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
@@ -720,17 +692,6 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       streams.add(res);
       req.on('close', () => streams.delete(res));
       res.write(`event: board\ndata: ${current()}\n\n`);
-      return;
-    }
-    if (route === 'GET /api/shadow') {
-      // One task's predictions, each with what happened next and a suggestion: the shadow view's second level.
-      const id = u.searchParams.get('task') ?? '';
-      if (!ID.test(id)) throw new HttpError(400, 'name a task, e.g. callboard.3');
-      checkScope({ kind: 'task', id });
-      // all=1: include predictions made while delivery was on (the view's toggle).
-      const detail = shadowDetail(c, id, u.searchParams.get('all') === '1');
-      if (!detail) throw new HttpError(404, `${id} has no predictions`);
-      sendJson(res, 200, { ok: true, shadow: detail });
       return;
     }
     if (route === 'GET /api/usage') {
