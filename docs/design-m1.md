@@ -116,7 +116,7 @@ does not stop it from pasting into a conversation you are having with the
 agent: you ask something, the agent answers and goes idle, and every other
 check passes. Check 3 covers that. Every prompt Callboard sends carries a
 nonce, `[callboard launch L<n>]` or `[callboard handoff H<n>]`, and a
-prompt you relay from `callboard shadow prompt` carries
+prompt you relay from `callboard relay show` carries
 `[callboard shadow relay]`. When a session Callboard launched reports a
 prompt with none of them, someone typed into it. For Claude the prompt is
 `UserPromptSubmit`'s `prompt`. For Codex it is each of
@@ -419,8 +419,8 @@ showed "the author is working" with no session running.
   needs: a submission with no reviewer, an author round with no reviewer,
   or a started reviewer with no author. A round or submission on the
   thread counts as started, whatever the participants say.
-- **No turn to judge.** Queued and planned predictions are not recorded,
-  so the shadow review never asks about them.
+- **No turn to predict.** Queued and planned tasks get no recorded
+  prediction.
 - **Waiting for another task.** `callboard task add … --after <task>`
   (repeatable) and `callboard task after <task> <other>` make a task wait;
   `callboard task after <task> --clear [<other>]` stops it waiting for one
@@ -480,7 +480,7 @@ changed only with SQL, and so could a title.
   may see (a session sees its own client's), or suggests `initiative
   add` when there are none. A missing task is named the same way
   (`no task nope.9`) by `start`, `cap`, `assign`, `verdict`, `pr seen`,
-  `private-name dismiss`, and `shadow prompt|relayed`, which had folded
+  `private-name dismiss`, and `relay show|done`, which had folded
   it into their usage line. `initiative list [--client C]` prints each
   active initiative's id, name, client, delivery, and open tasks; it is
   a read, scoped like `status`.
@@ -716,7 +716,7 @@ briefing carries the values in effect for its task.
   preferences existed counts as having received none. `pref show --for
   <task>` says which of the task's sessions already have the current
   values. `handoff show` prints the prompt with the appended section, as
-  sent. `shadow prompt` appends it the same way for a manual relay.
+  sent. `relay show` appends it the same way for a manual relay.
 - **Push policy is advice.** Callboard enforces `push.policy` only through
   the briefing. It does not block `git push` in a session, as for solo
   workers.
@@ -753,7 +753,7 @@ checks them:
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
   `test/e2e-lanes.test.ts` fails until the command has one.
-- **Reads** are `status`, `agents`, `attention`, `shadow list|report`,
+- **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
   From a session, a read runs as if `--client <its client>` were given. A
@@ -1213,92 +1213,30 @@ delegated action.
 
 With delivery off, relaying each prompt is your job, so `callboard
 attention` lists every agent turn whose prompt is due as a `[relay]` item
-with the command to run. It clears when you run `callboard shadow relayed
-<task> <trigger>` after pasting, or by itself once the recipient reads
-the round that gave it the turn. The trigger (for example `round:6` or
-`submission:3`) is printed by `shadow prompt` and names the turn whose
-prompt you pasted. Callboard refuses it if the thread has moved to a newer
-turn, so an acknowledgement never covers a turn you have not seen. A first review has no such round, so it clears only
-on `shadow relayed`. With delivery on, Callboard's own handoffs replace
-these items.
+with the commands to run; in the console, `a` on the item shows them.
+`callboard relay show <task>` prints the prompt Callboard would send and
+the turn's trigger (for example `round:6` or `submission:3`). The item
+clears when you run `callboard relay done <task> <trigger>` after pasting,
+or by itself once the recipient reads the round that gave it the turn.
+Callboard refuses the trigger if the thread has moved to a newer turn, so
+an acknowledgement never covers a turn you have not seen. A first review
+has no such round, so it clears only on `relay done`. With delivery on,
+Callboard's own handoffs replace these items. `shadow prompt` and `shadow
+relayed`, the commands' names until 2026-11-30, still work and print the
+new name.
 
-## Judging predictions (requested by Yao on 2026-11-29)
+## Shadow review, removed on 2026-11-30
 
-You judge a prediction by what happened next in its exchange, so you
-review one exchange at a time, in order. `callboard shadow review` groups
-its cards by task, oldest task first, under a heading that names the task
-and whether its workstream has delivery on; `--task T` (or the task as an
-argument) reviews one. The console's shadow view (`:6`, below) does the
-same with keys.
-
-Each card shows the evidence and a suggested mark, both from one pure
-function, `judge` in `src/core/shadow.ts`:
-
-- **What happened next.** The first event in the exchange after the
-  prediction and no later than the prediction that replaced it: a round
-  (placed by its number, after the prediction's rounds), a submission, a
-  question, your answer to one, a worker's report, or your own action on
-  the task (a verdict, a cap, a docs decision, typing into a session, a
-  release, an ack, a close). Callboard's handoff, or your relay in shadow
-  mode, is shown beside it as what carried the turn; it is not the next
-  event, since it only passes the turn on.
-- **The suggestion.** Right when the predicted party acted next: the
-  predicted agent in its role, or you after a pause, or nothing (or only
-  you) after convergence. Wrong, `missed-pause`, when an agent was
-  predicted and the next event was an answer, verdict, cap, or docs
-  decision of yours. Wrong, `wrong-role`, when the other role acted, or an
-  agent acted while the prediction said the exchange waited on you.
-  Otherwise there is no suggestion, and the card says why: the role's
-  agent had another name, the next event was your typing or a close,
-  nothing happened before the next prediction, or a round followed
-  convergence.
-
-The suggestion is never saved by itself: `y`, `n`, or taking the
-suggestion is the judgment. A task's current prediction gets no card
-until its step happens. `callboard shadow unmark P<id>` takes a mark
-back, and `shadow mark ... --reason other` needs `--note`.
-`--marked` revisits predictions you have already marked.
-
-### Only predictions made while delivery was off (requested by Yao on 2026-11-30)
-
-You judge predictions so that you can trust an initiative's predictions
-before you turn its delivery on. Once delivery is on, Callboard acts on
-each prediction and you see the result: a wrong one shows up as a hold,
-a `[handoff-unconfirmed]` item, or a stalled turn. So the shadow review,
-`shadow list`, and the console's shadow view ask only about predictions
-made while delivery was off.
-
-- **Recorded with the prediction.** Each row in `predictions` stores
-  the initiative's delivery when it was made (`delivery`, 0 or 1),
-  taken from the same pass that decides whether to deliver. The view
-  scopes by that, not by the initiative's delivery now, so predictions
-  made in shadow mode stay to judge after delivery turns on, and
-  predictions made with delivery on stay hidden if it is turned off
-  again. A database from before this change fills the column in when
-  it opens, from the latest `delivery turned on|off for <initiative>`
-  event at or before each prediction. Every `delivery` command has
-  logged one since the first version, and an initiative starts with
-  delivery off, so a prediction with no earlier event was made with
-  delivery off.
-- **What is hidden is counted.** Each view counts the predictions it
-  leaves out that are still to judge (unmarked, with their step
-  happened), and says how to include them: "Not shown: 2 unjudged
-  predictions made while delivery was on. To judge them too: callboard
-  shadow review --all". The empty review and the console's empty view
-  say they cover only predictions made while delivery was off.
-- **Opting in.** `shadow list --all` and `shadow review --all` include
-  every prediction; `list --all` tags those made with delivery on. In
-  the console, `A` (or `:shadow all`) toggles the same, in the list of
-  tasks and in a task's predictions; `GET /api/shadow?task=T&all=1`
-  returns them all. The board carries both lists (`shadow`,
-  `shadowAll`) and `counts.shadowHidden`, so the toggle in the list of
-  tasks needs no extra request. `--marked` took over the old meaning of
-  `review --all`.
-- **Reports are unchanged.** `shadow report` counts every prediction
-  and lists every wrong one, whatever the delivery when it was made.
-- **Headings.** A task's heading in the review names the delivery now
-  and, when it differs, the delivery the cards were made under: "(made
-  while delivery was off; it is on now)".
+Until 2026-11-30 you could judge each recorded prediction right or wrong
+(`callboard shadow list|mark|unmark|review|report` and the console's
+shadow view), which is how M1 earned trust in the predictions before
+delivery was turned on. With delivery on for the developer's initiatives,
+the review had served its purpose and was removed (journal:
+`2026-11-30-drop-shadow-review`). Callboard still records every
+prediction, with the delivery it was made under, because the engine
+delivers from them; the marks already stored stay in the database, and
+nothing reads them. `shadow` followed by a removed subcommand says it was
+removed and names `relay show`.
 
 ## Idle turns
 
@@ -1673,9 +1611,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Seven views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 shadow`, `7 agents`),
-opened with `:1` to `:7` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
+`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 agents`),
+opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1714,22 +1652,6 @@ move focus between panes:
   none. The console never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams. Quiet repositories fold; `n` starts a new
   task and `/` searches ("Adding tasks" above).
-- *Shadow*: one pane per task with predictions to judge, with its counts
-  (to judge, right, wrong) and its delivery mode; tasks whose workstream
-  has delivery off come first, since those are the ones to judge before
-  turning delivery on. Only predictions made while delivery was off are
-  listed; each pane and the empty view count the others, and `A`
-  includes them ("Only predictions made while delivery was off" above).
-  `Enter` lists the task's predictions in order, each
-  with what it predicted, what happened next and when, the handoff or
-  relay that carried the turn, and the suggestion ("Judging predictions"
-  above). The list comes from `GET /api/shadow?task=T`, scoped like every
-  other request. There, `y` marks right; `n` asks for the reason by number
-  and then a note (optional, except for `other`); `Enter` takes the
-  suggestion; `s` skips; `u` undoes the task's latest mark; `j`/`k` move.
-  After each mark, focus moves to the next prediction to judge. A mark
-  runs `callboard shadow mark` (and `u`, `shadow unmark`) through the
-  console's action list, so agents cannot send one.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -1742,11 +1664,16 @@ attention item and the report's row in its thread. `a` on either offers
 **Keys and commands.** Normal mode: `h`/`l`, left and right arrows, or
 `1`–`9` move focus to the previous, next, or numbered pane; `j`/`k` and
 the up and down arrows move to the pane below or above; `Enter` zooms in,
-`-` or Backspace zooms out, `o` shows only the focused pane, `=` makes
+`-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
-Command mode (`:`): `:1` to `:7`, `:streams` (`:ws`), `:attention`
-(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:shadow`, `:agents`
+Esc closes one layer per press, the top one first: a text box, then a
+dialog, then the search, the command line, or help, then a zoom level; at
+the top level it does nothing. In attention, which has one level, Esc
+leaves `o` or a conversation as `-` does, but where there is neither it
+stays quiet instead of saying so.
+Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
+(`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:help`, and the developer actions below.
@@ -1759,8 +1686,7 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
-`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`, the shadow
-view's marks (`shadow mark` and `shadow unmark`, sent by its keys),
+`:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
 `:start <task>` and `:start <task> --role <role> --force` (to start a
 launch that waits for memory), `:title` and `:brief` (`task title`,
 `task brief`), and the new-task form's `initiative add`, `task add`,
@@ -2003,7 +1929,7 @@ the same as one for a task that does not exist.
 
 ## Agents (callboard.22, requested by Yao on 2026-11-29)
 
-The console's agents view (`:7`, `:agents`) and `callboard agents
+The console's agents view (`:6`, `:agents`) and `callboard agents
 [--client C] [--all] [--task T] [--state S] [--profile P] [--sort
 task|state|profile|context|age]` show what each session Callboard launched
 is using, and each profile's quota. The data comes from `src/agents.ts`;
@@ -2217,7 +2143,7 @@ before any lookup, and a participant this home does not know (a session
 pointed at another Callboard home) sees no client's detail. A
 sweep finding is shown in a scoped view only when Callboard knows it is
 that client's (the temp files of one of its ended sessions). Scoping
-`status`, `attention`'s other items, `shadow`, and the other read
+`status`, `attention`'s other items, and the other read
 commands for agent sessions is a separate task.
 
 **The gate.** Every launch goes through `launchParticipant`: `start`,
@@ -2668,7 +2594,7 @@ store no prompt text and no environment values.
   view, as the letter scoped them out. A task's own PR is watched (see
   After convergence), but review threads are not yet rounds.
 - Enrolling sessions started elsewhere. `callboard assign` records an
-  external session for shadow predictions, but it never makes that
+  external session for predictions in shadow mode, but it never makes that
   session deliverable.
 - A terminal board. `status`, `attention`, and the web console are the
   views; a tmux-pane fallback for the console is a later task, rendering
@@ -2719,3 +2645,15 @@ label, split, mark done, drop with a reason, accept a proposal, and
 reopen; each runs `callboard idea` or `task add --idea`. Ideas are not in
 attention: they are a list to choose from, not something waiting on the
 developer. The tab counts the proposed ones.
+
+The command line does the same for a named idea or the picked one:
+`:queue`, `:accept`, `:done`, `:drop` (`:drop I3 WHY` without the
+dialog), `:reopen`, `:label` (`:label I3 WORD...` adds labels), `:split`,
+and `:e I3` to edit. Tab completes the ideas each command can act on,
+then a repository after `:queue I3` (those of its initiative) and the
+labels in use after `:label I3`. A command that stops because it needs
+one more argument, such as `:queue I3` when its initiative has several
+repositories (or `q` on that idea), opens the command line again with
+what was typed and a space, and the hint under it says what to name, so
+Tab completes there instead of switching views. The "Tab completes" hint
+shows only while the command line is open.

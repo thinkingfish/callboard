@@ -113,7 +113,7 @@ test('fifth reviewer round without convergence stops and asks', (t) => {
   assert.match(e.cb('attention'), /\[hold-round-cap\][\s\S]*5 reviewer rounds without convergence \(cap 5\)/);
 });
 
-test('shadow mode predicts without delivering, and predictions can be marked', (t) => {
+test('shadow mode predicts without delivering, and the review commands are gone', (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
@@ -139,92 +139,13 @@ test('shadow mode predicts without delivering, and predictions can be marked', (
     'author:claude-author', 'reviewer:codex-reviewer', 'author:claude-author', 'waiting-on-yao:-', 'author:claude-author', 'reviewer:codex-reviewer', 'converged:-',
   ]);
   assert.equal(rows(e, 'SELECT 1 FROM handoffs').length, 0, 'shadow mode never creates handoffs');
-  // The review loop: one card at a time, saved as each answer comes in.
-  const next = e.cb('shadow', 'review', '--next');
-  assert.match(next, /P1  demo\.1 .*\n  recorded .*\n  predicted  author claude-author under .*\n  because .*\n  then       P2 after \d+s: reviewer codex-reviewer/);
-  assert.match(next, /callboard shadow mark P1 right\n.*callboard shadow mark P1 wrong --reason wrong-role\|wrong-account\|missed-pause\|other/);
-  // What happened next, and the suggestion it gives.
-  assert.match(next, /^\n=== demo\.1 "Task of demo": 7 predictions to judge, in order \(shadow mode, delivery off\) ===\n/);
-  assert.match(next, /\n  happened   submission S1 by claude-author, \d+s later\n  suggests   right: submission S1 by claude-author, \d+s later\n/);
-  assert.match(next, /6 more after this one/);
-  const first = e.cbIn('y\nyes\nn\n9\n2\nother profile\n\nq\n', {}, 'shadow', 'review');
-  assert.equal(first.status, 0, first.out);
-  assert.match(first.out, /Please answer 1, 2, 3, or 4/);
-  assert.match(first.out, /Marked 3 \(2 right, 1 wrong\), skipped 1, stopped early/);
-  const marks = () => rows<{ mark: string | null; mark_reason: string | null; mark_note: string | null }>(e, 'SELECT mark, mark_reason, mark_note FROM predictions ORDER BY id');
-  assert.deepEqual(marks().slice(0, 5).map((m) => ({ ...m })), [
-    { mark: 'right', mark_reason: null, mark_note: null },
-    { mark: 'right', mark_reason: null, mark_note: null },
-    { mark: 'wrong', mark_reason: 'wrong-account', mark_note: 'other profile' },
-    { mark: null, mark_reason: null, mark_note: null },
-    { mark: null, mark_reason: null, mark_note: null },
-  ]);
-  // Unmarked only by default; running out of input stops with the commands.
-  const second = e.cbIn('y\ny\n', {}, 'shadow', 'review', '--task', 'demo.1');
-  assert.match(second.out, /^\n=== demo\.1 "Task of demo": 4 predictions to judge, in order \(shadow mode, delivery off\) ===\n\nP4 /);
-  // The pause P4 predicted was right: your answer came next.
-  assert.match(second.out, /P4 [^\n]*\n(?:  .*\n)*  happened   your answer to Q1 \(in the terminal\), \d+s later\n  suggests   right: the next event was your answer to Q1/);
-  assert.match(second.out, /No answer for P6; stopping\. Answer with:\n  callboard shadow mark P6 right/);
-  e.cbIn('y\ny\n', {}, 'shadow', 'review');
-  assert.match(e.cb('shadow', 'review'), /No unmarked predictions/);
-  // --marked revisits marked ones.
-  assert.match(e.cbIn('s\ns\ny\nq\n', {}, 'shadow', 'review', '--marked').out, /marked     wrong \(wrong-account\): other profile[\s\S]*P3 marked right/);
-  const report = e.cb('shadow', 'report');
-  assert.match(report, /demo\.1: 7 predictions, 7 right, 0 wrong, 0 unmarked; 1 pause prediction\(s\); converged/);
-  assert.match(e.cbRaw({}, 'shadow', 'mark', 'P1', 'wrong').out, /needs --reason/);
-
-  // A second client's predictions stay out of a view filtered to the first.
-  e.cb('client', 'set', 'bolt', '--fake', prof);
-  e.cb('initiative', 'add', 'other', '--client', 'bolt', '--name', 'Other', '--repo', e.repo);
-  e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other');
-  e.cb('assign', 'other.1', '--role', 'author', '--agent', 'bolt-author', '--harness', 'claude', '--profile', prof);
-  e.cb('tick');
-  assert.match(e.cb('shadow', 'list'), /other\.1/);
-  assert.doesNotMatch(e.cb('shadow', 'list', '--client', 'acme'), /other\.1|bolt/);
-  assert.match(e.cb('shadow', 'list', 'demo.1'), /demo\.1/);
-  // other.1's only prediction is current: nothing has happened yet to judge it by.
-  const pend = e.cb('shadow', 'review', '--client', 'bolt');
-  assert.match(pend, /Nothing to review yet among predictions made while delivery was off\.\nNot asked yet, because the predicted step has not happened: P\d+ \(other\.1\)/);
-  assert.doesNotMatch(pend, /Was that who/);
-  assert.doesNotMatch(e.cb('shadow', 'report', '--client', 'acme'), /other\.1/);
-  assert.match(e.cb('shadow', 'report', '--client', 'bolt'), /^other\.1: 1 predictions/);
-});
-
-test('the shadow review groups cards by task, oldest task first, and --task reviews one', (t) => {
-  const e = setup(t);
-  const prof = e.profile('acme', {});
-  basicInitiative(e, { profileDir: prof });
-  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task');
-  for (const task of ['demo.1', 'demo.2']) {
-    e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', prof);
-    e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'codex', '--profile', prof);
+  // The review commands were removed: each says so and points to relaying, which stays.
+  for (const sub of ['list', 'mark', 'unmark', 'review', 'report']) {
+    const r = e.cbRaw({}, 'shadow', sub);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`^callboard: shadow ${sub} was removed with the shadow review: Callboard no longer asks you to judge its predictions\\. To relay a prompt with delivery off: callboard relay show <task>`));
   }
-  // Interleaved: demo.2 moves first, then demo.1.
-  e.cb('tick');
-  e.git('checkout', '-qb', 'feat/two');
-  e.git('commit', '-q', '--allow-empty', '-m', 'two');
-  e.cb('submit', '--task', 'demo.2', '--revision', 'HEAD', '--as', 'claude-author');
-  e.cb('tick');
-  e.git('checkout', '-qb', 'feat/demo');
-  e.git('commit', '-q', '--allow-empty', '-m', 'one');
-  e.cb('submit', '--task', 'demo.1', '--revision', 'HEAD', '--as', 'claude-author');
-  e.cb('tick');
-  const out = e.cbIn('s\ns\n', {}, 'shadow', 'review').out;
-  const one = out.indexOf('=== demo.1 "Task of demo": 1 prediction to judge');
-  const two = out.indexOf('=== demo.2 "Second task": 1 prediction to judge');
-  assert.ok(one >= 0 && two > one, out);
-  assert.match(out.slice(one, two), /P\d+  demo\.1 [\s\S]*happened   submission S2 by claude-author/);
-  assert.match(out.slice(two), /P\d+  demo\.2 [\s\S]*happened   submission S1 by claude-author[\s\S]*suggests   right: submission S1/);
-  const only = e.cb('shadow', 'review', '--task', 'demo.2', '--next');
-  assert.match(only, /=== demo\.2 /);
-  assert.doesNotMatch(only, /demo\.1/);
-  assert.match(only, /^Not asked yet, because the predicted step has not happened: P\d+ \(demo\.2\)/m);
-  // A wrong mark for another reason needs a note; unmark takes a mark back.
-  const p = rows<{ id: number }>(e, "SELECT id FROM predictions WHERE task_id = 'demo.2' ORDER BY id")[0]!.id;
-  assert.match(e.cbRaw({}, 'shadow', 'mark', `P${p}`, 'wrong', '--reason', 'other').out, /needs --note/);
-  e.cb('shadow', 'mark', `P${p}`, 'wrong', '--reason', 'missed-pause');
-  assert.match(e.cb('shadow', 'unmark', `P${p}`), new RegExp(`P${p} unmarked \\(was wrong, missed-pause\\)`));
-  assert.equal(rows<{ mark: string | null }>(e, 'SELECT mark FROM predictions WHERE id = ?', p)[0]!.mark, null);
+  assert.doesNotMatch(e.cb('help'), /shadow (list|mark|unmark|review|report)|shadow predictions/);
 });
 
 test('a question names its own task: an asker from another task is rejected', (t) => {
@@ -278,7 +199,7 @@ test('a submission after an author round reaches the reviewer with the submitted
   assert.equal(fresh!.commit_sha, b);
   assert.doesNotMatch(fresh!.hold_reason ?? '', /submission/);
   assert.match(fresh!.prompt, new RegExp(`git checkout --detach ${b}`));
-  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git checkout --detach ${b}`));
+  assert.match(e.cb('relay', 'show', task), new RegExp(`git checkout --detach ${b}`));
 
   // Same commit submitted after the round: the held handoff is updated in place.
   e.git('checkout', '-qb', 'feat/same');
@@ -312,7 +233,7 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   e.cb('tick');
   // Until it is relayed, the turn is a relay for you, not an idle agent.
   assert.doesNotMatch(e.cb('attention'), /Idle turns/);
-  e.cb('shadow', 'relayed', task, 'submission:1');
+  e.cb('relay', 'done', task, 'submission:1');
   assert.doesNotMatch(e.cb('attention'), /Idle turns/, 'a turn just relayed is not idle');
   // Past idle-after (30 min by default) on Callboard's clock.
   advance(e, 31 * 60_000);
@@ -347,7 +268,7 @@ test('a converged round stamped with a newer submission than the one first hande
   const last = rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions ORDER BY id DESC LIMIT 1')[0]!;
   assert.equal(last.next, 'reviewer');
   assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}, but the branch was at`));
-  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git diff ${a} `));
+  assert.match(e.cb('relay', 'show', task), new RegExp(`git diff ${a} `));
 });
 
 test('in shadow mode, attention lists each due relay until it is relayed or the round is read', (t) => {
@@ -364,10 +285,15 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   e.cb('tick');
   const due = e.cb('attention');
   assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[\s\S]*codex-reviewer \(reviewer, fake, profile .*\)'s turn: author submitted [0-9a-f]{10} \(HEAD\) for review\. Delivery is off/);
-  assert.match(due, /callboard shadow prompt demo\.1, paste it into codex-reviewer's session, then: callboard shadow relayed demo\.1 submission:1/);
-  assert.match(e.cb('shadow', 'prompt', task), /After pasting: callboard shadow relayed demo\.1 submission:1/);
-  assert.match(e.cbRaw({}, 'shadow', 'relayed', task).out, /usage: shadow relayed <task> <trigger>/);
-  assert.match(e.cb('shadow', 'relayed', task, 'submission:1'), /relay of submission:1 to codex-reviewer \(reviewer\) recorded/);
+  assert.match(due, /callboard relay show demo\.1, paste it into codex-reviewer's session, then: callboard relay done demo\.1 submission:1/);
+  const shown = e.cb('relay', 'show', task);
+  assert.match(shown, /After pasting: callboard relay done demo\.1 submission:1/);
+  // The old names still work, and say the new one.
+  // The notice goes to stderr, which the test reads after stdout, so a piped prompt stays clean.
+  assert.equal(e.cb('shadow', 'prompt', task), `${shown}callboard shadow prompt is now callboard relay show\n`);
+  assert.match(e.cbRaw({}, 'relay', 'done', task).out, /usage: relay done <task> <trigger>/);
+  assert.match(e.cbRaw({}, 'shadow', 'relayed', task).out, /^callboard shadow relayed is now callboard relay done\ncallboard: usage: relay done <task> <trigger>/);
+  assert.equal(e.cb('shadow', 'relayed', task, 'submission:1'), 'relay of submission:1 to codex-reviewer (reviewer) recorded\ncallboard shadow relayed is now callboard relay done\n');
   assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
   // A findings round: the relay clears once the author reads it.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
@@ -380,7 +306,7 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
   e.cb('tick');
   assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
-  assert.match(e.cbRaw({}, 'shadow', 'relayed', task, 'round:2').out, /relay of round:2 to codex-reviewer|no agent turn/);
+  assert.match(e.cbRaw({}, 'relay', 'done', task, 'round:2').out, /relay of round:2 to codex-reviewer|no agent turn/);
 });
 
 test('a relay acknowledgement covers only the turn it names, even between watcher passes', (t) => {
@@ -393,17 +319,17 @@ test('a relay acknowledgement covers only the turn it names, even between watche
   e.git('commit', '-q', '--allow-empty', '-m', 'work');
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');
-  e.cb('shadow', 'relayed', task, 'submission:1');
+  e.cb('relay', 'done', task, 'submission:1');
   // The reviewer signs findings; no tick runs before the developer looks.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
-  const prompt = e.cb('shadow', 'prompt', task);
+  const prompt = e.cb('relay', 'show', task);
   assert.match(prompt, /^Paste into claude-author \(author/);
-  assert.match(prompt, /After pasting: callboard shadow relayed demo\.1 round:1/);
+  assert.match(prompt, /After pasting: callboard relay done demo\.1 round:1/);
   // Before the tick, attention already shows the author's relay as due: it reads the live thread.
   assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author .*'s turn: reviewer round 1 has findings/);
   // Acknowledging the old turn's trigger is refused; the printed one is recorded.
-  assert.match(e.cbRaw({}, 'shadow', 'relayed', task, 'submission:1').out, /the turn has moved on: you named submission:1, but the live turn is round:1 \(claude-author, author\); nothing recorded/);
-  assert.match(e.cb('shadow', 'relayed', task, 'round:1'), /relay of round:1 to claude-author \(author\) recorded/);
+  assert.match(e.cbRaw({}, 'relay', 'done', task, 'submission:1').out, /the turn has moved on: you named submission:1, but the live turn is round:1 \(claude-author, author\); nothing recorded/);
+  assert.match(e.cb('relay', 'done', task, 'round:1'), /relay of round:1 to claude-author \(author\) recorded/);
   e.cb('tick');
   assert.doesNotMatch(e.cb('attention'), /\[relay\]/, 'the acknowledged turn stays acknowledged after the tick');
   // The author's next round is a new turn: the earlier acknowledgement does not cover it.
@@ -427,7 +353,7 @@ test('a submission during a re-review does not hide the author round that starte
   const a = e.git('rev-parse', 'HEAD').toString().trim();
   e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed at A');
   e.cb('tick');
-  assert.match(e.cb('shadow', 'prompt', task), new RegExp(`git checkout --detach ${a}`));
+  assert.match(e.cb('relay', 'show', task), new RegExp(`git checkout --detach ${a}`));
   e.git('commit', '-q', '--allow-empty', '-m', 'B');
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');

@@ -240,10 +240,13 @@ test('the close an item offers for a closed task reaches the server, by a and En
 
 test('an unknown command gets a vim-style error, and agent signals are not commands', () => {
   const p = withBoard();
-  for (const c of ['bogus', 'submit', 'ask', 'derive', 'done']) {
+  for (const c of ['bogus', 'submit', 'ask', 'derive']) {
     p.run(`runCommand(':${c} x');`);
     assert.equal(p.run('S.msg'), `E492: Not a console command: ${c}`);
   }
+  // :done marks an idea done; the agent's done signal is not a console command.
+  p.run("runCommand(':done x');");
+  assert.equal(p.run('S.msg'), 'E488: :done takes an idea, such as :done I3, or acts on the one picked in the ideas view');
   assert.equal(p.sent.length, 0);
 });
 
@@ -956,29 +959,11 @@ test('after you answer, - returns from the conversation to the list, first turni
   assert.equal(q.run('S.focus'), 0);
 });
 
-// ---------------------------------------------------------------- numbered views and the shadow view
+// ---------------------------------------------------------------- numbered views, and Esc
 
-const shadowTask = (task: string, o: Record<string, unknown> = {}) => ({ task, title: `Title of ${task}`, initiative: 'demo', delivery: false, closed: false, toJudge: 2, right: 0, wrong: 0, waiting: 1, hidden: 0, ...o });
-const predItem = (id: number, o: Record<string, unknown> = {}) => ({
-  id, at: '2026-11-29T10:00:00Z', rounds: 1, next: 'reviewer', predicted: `fake-reviewer (reviewer, profile ~/.codex): P${id}'s reason`, judgeable: true,
-  happened: { label: 'r2', text: 'round 2 by fake-reviewer (findings)', at: '2026-11-29T10:04:00Z', after: '4 min later' }, carried: null,
-  suggestion: { mark: 'right', reason: null, text: 'right: round 2 by fake-reviewer (findings), 4 min later' }, none: null,
-  mark: null, markReason: null, markNote: null, markedAt: null, delivery: false, ...o,
-});
-const REASONS = ['wrong-role', 'wrong-account', 'missed-pause', 'other'].map((name) => ({ name, help: `help for ${name}` }));
-
-/** A page whose /api/shadow answers with detail, which a test may change between fetches. */
-function withShadow(detail: { task: unknown; items: unknown[]; reasons: unknown[] }) {
-  const p = loadPage({
-    fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/shadow?task=') ? { ok: true, shadow: JSON.parse(JSON.stringify(detail)) } : { ok: false, error: 'no' }) }),
-  });
-  p.run(`B = ${JSON.stringify({ ...BOARD, shadow: [shadowTask('demo.2', { delivery: true }), shadowTask('demo.1')], counts: { ...BOARD.counts, shadow: 4 } })};`);
-  return p;
-}
-
-test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare digits still move between panes', () => {
+test(':1 to :6 open the numbered views, Tab cycles through all six, and bare digits still move between panes', () => {
   const p = withBoard();
-  p.run(`B.shadow = []; B.counts.shadow = 0; B.ideas = []; B.counts.proposed = 0;`);
+  p.run(`B.ideas = []; B.counts.proposed = 0;`);
   p.run("runCommand(':2');");
   assert.equal(p.run('S.mode'), 'attention');
   p.run("runCommand(':3');");
@@ -988,24 +973,22 @@ test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare d
   p.run("runCommand(':5');");
   assert.equal(p.run('S.mode'), 'ideas');
   p.run("runCommand(':6');");
-  assert.equal(p.run('S.mode'), 'shadow');
-  assert.equal(p.run('S.msg'), 'No predictions to judge.');
-  p.run("render();");
-  assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\.$/);
+  assert.equal(p.run('S.mode'), 'agents');
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':7');");
-  assert.equal(p.run('S.mode'), 'agents');
-  p.run("runCommand(':1');");
-  p.run("runCommand(':8');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :7 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 ideas, 6 shadow, 7 agents/);
-  // Tab: workstreams → attention → delegated → repositories → ideas → shadow → agents → workstreams.
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: 1 workstreams, 2 attention, 3 delegated, 4 repositories, 5 ideas, 6 agents/);
+  // The shadow view is gone, and so is its command.
+  p.run("runCommand(':shadow');");
+  assert.equal(p.run('S.msg'), 'E492: Not a console command: shadow');
+  // Tab: workstreams → attention → delegated → repositories → ideas → agents → workstreams.
   const seen = [];
-  for (let i = 0; i < 7; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'shadow', 'agents', 'streams']);
+  for (let i = 0; i < 6; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'agents', 'streams']);
   // The tabs are in the same order, and the help names each view by its number.
-  assert.deepEqual(p.byId('tabs').children.slice(0, 7).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 ideas', '6 shadow', '7 agents']);
-  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → shadow → agents');
+  assert.deepEqual(p.byId('tabs').children.slice(0, 6).map((t) => t.textContent), ['1 workstreams', '2 attention (3)', '3 delegated', '4 repositories', '5 ideas', '6 agents']);
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → agents');
+  assert.equal(p.byId('help-jump').textContent, ':1 to :6');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -1013,226 +996,84 @@ test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare d
   assert.equal(p.sent.length, 0);
 });
 
-test('the shadow view lists tasks with predictions to judge, shadow mode first as the board orders them', () => {
-  const p = withShadow({ task: shadowTask('demo.1'), items: [], reasons: REASONS });
-  p.run("runCommand(':shadow'); render();");
-  assert.equal(p.run('S.msg'), '4 predictions to judge in 2 tasks: Enter opens one');
-  const panes = p.panes();
-  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.2', 'shadow:demo.1']);
-  assert.match(panes[1]!.text, /2 to judge · 0 right · 0 wrong/);
-  assert.match(panes[1]!.text, /Delivery is off for this workstream\. Judge these before you turn it on\./);
-  assert.match(panes[1]!.text, /1 more prediction: you can judge it once the step it predicts has happened/);
-  assert.doesNotMatch(panes[0]!.text, /Delivery is off/);
-  assert.equal(p.run("S.focus = 1; focusedTask()"), 'demo.1');
-});
-
-test('the shadow view leaves out predictions made while delivery was on, says how many, and A includes them', async () => {
-  const p = withShadow({ task: shadowTask('demo.1', { hidden: 1 }), items: [predItem(1)], reasons: REASONS });
-  // demo.1 switched to delivery on: two from before the switch, one after. live.1 always delivered.
-  const scoped = [shadowTask('demo.1', { delivery: true, hidden: 1 })];
-  const every = [shadowTask('demo.1', { delivery: true, toJudge: 3 }), shadowTask('live.1', { initiative: 'live', delivery: true, toJudge: 3 })];
-  p.run(`B.shadow = ${JSON.stringify(scoped)}; B.shadowAll = ${JSON.stringify(every)}; B.counts.shadow = 2; B.counts.shadowHidden = 4;`);
-  p.run("runCommand(':shadow'); render();");
-  assert.equal(p.run('S.msg'), '2 predictions to judge in 1 task: Enter opens one 4 more predictions to judge were made while delivery was on: A includes them.');
-  assert.equal(p.run("tabLabel('shadow').text"), '6 shadow (2)');
-  assert.match(p.byId('crumbs').text, /made while delivery was off$/);
-  let panes = p.panes();
-  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1']);
-  assert.match(panes[0]!.text, /hidden1 more prediction to judge was made while delivery was on: A includes it/);
-  assert.match(panes[0]!.text, /These were made while delivery was off, before it was turned on\./);
-  // A: both tasks, every count, and the timeline asks the server for all of them.
-  p.run("key('A'); render();");
-  assert.match(String(p.run('S.msg')), /^Including predictions made while delivery was on\./);
-  assert.equal(p.run("tabLabel('shadow').text"), '6 shadow (6)');
-  panes = p.panes();
-  assert.deepEqual(panes.map((e) => e.dataset['key']), ['shadow:demo.1', 'shadow:live.1']);
-  assert.doesNotMatch(panes[0]!.text, /hidden|These were made/);
-  p.run("S.focus = 0; key('Enter');");
-  await settle(); await settle();
-  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')), ['/api/shadow?task=demo.1&all=1']);
-  // A again in the timeline: only those made while delivery was off.
-  p.run("key('A');");
-  await settle(); await settle();
-  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')).at(-1), '/api/shadow?task=demo.1');
-  assert.equal(p.run('S.shAll'), false);
-  assert.match(p.panes()[0]!.text, /hidden1 more prediction to judge was made while delivery was on: A includes it/);
-  // Nothing left from shadow mode: the empty view says what it left out.
-  p.run("key('-'); B.shadow = []; B.counts.shadow = 0; render();");
-  assert.match(p.byId('panes').text, /No predictions to judge among those made while delivery was off\. You can judge a prediction once the step after it has happened\. 4 more predictions to judge were made while delivery was on: A includes them, if you want to audit them\./);
-  p.run("runCommand(':shadow all'); render();");
-  assert.equal(p.run('S.shAll'), true);
-  assert.equal(p.panes().length, 2);
-  p.run("runCommand(':shadow some');");
-  assert.match(String(p.run('S.msg')), /^E488: :shadow opens the shadow view; :shadow all includes/);
-});
-
-test('a timeline answer for the other delivery filter, or older than one shown, never replaces what the view shows', async () => {
-  // Each fetch waits until the test answers it, so answers can arrive out of order.
-  const asked: { url: string; answer: (items: unknown[]) => void }[] = [];
-  const p = loadPage({
-    fetch: (url) => new Promise((resolve) => asked.push({
-      url, answer: (items) => resolve({ json: () => Promise.resolve({ ok: true, shadow: { task: shadowTask('demo.1'), items, reasons: REASONS } }) }),
-    })),
-  });
-  p.run(`B = ${JSON.stringify({ ...BOARD, shadow: [shadowTask('demo.1')], shadowAll: [shadowTask('demo.1')], counts: { ...BOARD.counts, shadow: 2, shadowHidden: 1 } })};`);
-  const shown = () => JSON.parse(String(p.run('JSON.stringify(SH ? SH.items.map((x) => x.id) : null)'))) as number[] | null;
-  const scoped = [predItem(1), predItem(2)];
-  const every = [...scoped, predItem(3, { delivery: true })];
-  p.run("runCommand(':shadow all'); key('Enter');");
-  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1']);
-  // A: back to delivery off while the all=1 read is still out. The old timeline goes at once.
-  p.run("key('A');");
-  assert.equal(shown(), null);
-  assert.match(p.panes()[0]!.text, /reading its predictions…/);
-  assert.equal(p.run("shadowKey('y')"), true);
-  assert.equal(p.sent.length, 0, 'nothing to judge while the new filter is read');
-  assert.deepEqual(asked.map((a) => a.url), ['/api/shadow?task=demo.1&all=1', '/api/shadow?task=demo.1']);
-  // The scoped answer arrives first, then the older all=1 one: the second is dropped.
-  asked[1]!.answer(scoped);
-  await settle(); await settle();
-  assert.deepEqual(shown(), [1, 2]);
-  asked[0]!.answer(every);
-  await settle(); await settle();
-  assert.deepEqual(shown(), [1, 2], 'the all=1 answer came for the other filter');
-  assert.doesNotMatch(p.panes()[0]!.text, /made while delivery was on ·/);
-  // Same filter, out of order: a background read asked later and answered first wins over the earlier one.
-  p.run('loadShadow(); loadShadow(true);');
-  asked[3]!.answer([predItem(1, { mark: 'right', markedAt: '2026-11-29T11:00:00Z' }), predItem(2)]);
-  await settle(); await settle();
-  asked[2]!.answer(scoped);
-  await settle(); await settle();
-  assert.equal(p.run('SH.items[0].mark'), 'right', 'the earlier read answered last is dropped');
-});
-
-test('Enter opens a task: its predictions in order with what happened next; y, n with a reason, and Enter on a suggestion mark them', async () => {
-  const detail: { task: unknown; reasons: unknown[]; items: Record<string, unknown>[] } = {
-    task: shadowTask('demo.1'), reasons: REASONS,
-    items: [
-      predItem(1, { mark: 'right', markedAt: '2026-11-29T11:00:00Z' }),
-      predItem(2),
-      predItem(3, { next: 'author', predicted: 'fake-author (author, profile ~/.claude): working', happened: { label: 'Q3', text: 'your answer to Q3', at: '2026-11-29T10:20:00Z', after: '10 min later' },
-        suggestion: { mark: 'wrong', reason: 'missed-pause', text: 'wrong, missed-pause: the next event was your answer to Q3, 10 min later' } }),
-      predItem(4, { suggestion: null, none: 'no suggestion: the next event was your close of the task' }),
-      predItem(5, { judgeable: false, happened: null, suggestion: null, none: 'no suggestion: the predicted step has not happened yet' }),
-    ],
-  };
-  const p = withShadow(detail);
-  p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
-  await settle(); await settle();
-  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/shadow')), ['/api/shadow?task=demo.1']);
-  assert.equal(p.run('S.level'), 1);
-  assert.equal(p.run('S.sh.pick'), 2, 'focus starts on the first prediction to judge');
-  const text = p.panes()[0]!.text;
-  assert.match(text, /P1.*right/);
-  assert.match(text, /predictedfake-reviewer \(reviewer, profile ~\/\.codex\): P2's reason/);
-  assert.match(text, /thenround 2 by fake-reviewer \(findings\), 4 min later/);
-  assert.match(text, /suggestsright: round 2 by fake-reviewer/);
-  assert.match(text, /suggestsno suggestion: the next event was your close of the task/);
-  assert.match(text, /P5.*waiting: the step it predicts has not happened yet/);
-
-  // y: right. The task's counts and marks come back from the server, and focus moves to the next one to judge.
-  detail.items[1] = predItem(2, { mark: 'right', markedAt: '2026-11-29T11:01:00Z' });
-  p.run("key('y');");
-  await settle(); await settle(); await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P2', 'right'] });
-  assert.equal(p.run('S.sh.pick'), 3);
-
-  // Enter takes the suggestion: wrong, missed-pause.
-  detail.items[2] = { ...(detail.items[2] as object), mark: 'wrong', markReason: 'missed-pause', markedAt: '2026-11-29T11:02:00Z' };
-  p.run("key('Enter');");
-  await settle(); await settle(); await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P3', 'wrong', '--reason=missed-pause'] });
-  assert.equal(p.run('S.sh.pick'), 4);
-
-  // P4 has no suggestion: Enter says so and marks nothing.
-  p.run("key('Enter');");
-  assert.equal(p.sent.length, 2);
-  assert.match(String(p.run('S.msg')), /^no suggestion: the next event was your close of the task\. Press y or n\./);
-
-  // n: pick the reason by number, then the note; other needs one.
-  p.run("key('n');");
-  assert.match(p.panes()[0]!.text, /What was wrong with P4\? Press its number \(Esc cancels\):1wrong-role: help for wrong-role/);
-  p.run("key('9');");
-  assert.match(String(p.run('S.msg')), /^press 1 to 4 for the reason, or Esc/);
-  p.run("key('4');");
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(S.sh.ask)'))), { id: 4, step: 'note', reason: 'other', note: '' });
-  p.run("finishWrong();");
-  assert.match(String(p.run('S.msg')), /^other needs a note/);
-  assert.equal(p.sent.length, 2);
-  p.run("S.sh.ask.note = '  closed it to rebase  '; finishWrong();");
-  await settle(); await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['mark', 'P4', 'wrong', '--reason=other', '--note=closed it to rebase'] });
-
-  // Esc at the reason leaves it unmarked.
-  p.run("S.sh.pick = 2; key('n'); key('Escape');");
-  assert.equal(p.run('S.sh.ask'), null);
-  assert.equal(p.sent.length, 3);
-
-  // The current prediction cannot be judged yet.
-  p.run("S.sh.pick = 5; key('y');");
-  assert.equal(p.sent.length, 3);
-  assert.match(String(p.run('S.msg')), /^P5 is the task's current prediction/);
-
-  // j and k move; s skips to the next one to judge; u undoes the latest mark in this task (P3, at 11:02).
-  p.run("S.sh.pick = 1; key('j');");
-  assert.equal(p.run('S.sh.pick'), 2);
-  p.run("key('k'); key('k');");
-  assert.equal(p.run('S.sh.pick'), 1);
-  assert.equal(p.run('S.msg'), 'this is the first prediction');
-  p.run("SH.items[1].mark = null; key('s');");
-  assert.equal(p.run('S.sh.pick'), 2);
-  p.run("key('u');");
-  await settle(); await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'shadow', args: ['unmark', 'P3'] });
-  assert.equal(p.run('S.sh.pick'), 3, 'focus goes to the prediction whose mark was undone');
-
-  // - goes back to the list, on the task it came from.
-  p.run("key('-');");
-  assert.equal(p.run('S.level'), 0);
-  assert.equal(p.run('S.focus'), 1);
-});
-
-test('j, k, and s keep the prediction in focus in view in a timeline longer than its pane', async () => {
-  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: Array.from({ length: 20 }, (_, i) => predItem(i + 1)) });
-  const shown: string[] = [];
-  const proto = El.prototype as unknown as { scrollIntoView?: () => void };
-  proto.scrollIntoView = function (this: El) { if (this.className.split(' ').includes('pick')) shown.push(this.dataset['pred']!); };
-  try {
-    p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
-    await settle(); await settle();
-    assert.equal(shown.at(-1), '1', 'opening a task shows the first one to judge');
-    for (let i = 0; i < 15; i++) p.run("key('j');");
-    assert.equal(p.run('S.sh.pick'), 16);
-    assert.equal(shown.at(-1), '16');
-    p.run("key('k');");
-    assert.equal(shown.at(-1), '15');
-    p.run("key('s');");
-    assert.equal(shown.at(-1), '16');
-    // A board push re-reads the timeline but leaves where you are reading alone.
-    const n = shown.length;
-    p.run('applyBoard(B);');
-    await settle(); await settle();
-    assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2);
-    assert.equal(shown.length, n);
-  } finally {
-    delete proto.scrollIntoView;
+test("the page's help and key hints name no view or key that is gone", () => {
+  const html = pageSource();
+  assert.doesNotMatch(html, /shadow(?!:|\s*\{|-)/i, 'nothing names the shadow view (box-shadow is CSS)');
+  assert.doesNotMatch(html, /\/api\/shadow|predictions to judge/);
+  // Each view the help names by number names it by the number its tab shows.
+  const views = JSON.parse(/const VIEWS = (\[.*?\]);/.exec(html)![1]!) as { mode: string }[];
+  for (const m of html.matchAll(/<span class="vk" data-view="(\w+)">:(\d)<\/span>/g)) {
+    assert.equal(views.findIndex((v) => v.mode === m[1]) + 1, Number(m[2]), `the help's :${m[2]} for ${m[1]}`);
   }
+  assert.match(html, /<td>- Backspace Esc<\/td><td>Zoom out one level\./);
+  assert.match(html, /<button data-key="-"><kbd>-<\/kbd> <kbd>Esc<\/kbd> zoom out<\/button>/);
 });
 
-test('a background refresh of the timeline waits while you select text in it', async () => {
-  const p = withShadow({ task: shadowTask('demo.1'), reasons: REASONS, items: [predItem(1), predItem(2)] });
-  p.run("runCommand(':shadow'); S.focus = 1; render(); key('Enter');");
-  await settle(); await settle();
-  const before = p.panes();
-  const body = before[0]!.querySelector('.pane-body');
-  Object.assign(p.selection, { isCollapsed: false, anchorNode: body, focusNode: body });
-  p.run('applyBoard(B);');
-  await settle(); await settle();
-  assert.equal(p.fetched.filter((u) => u.startsWith('/api/shadow')).length, 2, 'the timeline was read again');
-  assert.deepEqual(p.panes(), before, 'but the pane keeps its text, and the selection');
-  p.selection.isCollapsed = true;
-  p.doc.fire('selectionchange');
-  assert.notEqual(p.panes()[0], before[0], 'the redraw that waited runs once the selection clears');
+test('Esc zooms out one level at a time, as - does, and does nothing at the top level', () => {
+  const p = withBoard();
+  p.run("runCommand(':e demo.1'); render();");
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify([S.mode, S.level])'))), ['streams', 2]);
+  // A text box first: the session's input box. Esc leaves the box; the level stays.
+  const box = p.panes().flatMap((e) => e.all()).find((e) => e.dataset['say'] === 'demo.1.author')!;
+  keydown(p, 'Escape', box);
+  assert.equal(p.run('S.level'), 2);
+  keydown(p, 'Escape');
+  assert.equal(p.run('S.level'), 1);
+  keydown(p, 'Escape');
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify([S.mode, S.level])'))), ['streams', 0]);
+  p.run("say('a message');");
+  keydown(p, 'Escape');
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify([S.mode, S.level, S.focus, S.msg])'))), ['streams', 0, 0, ''], 'the top level: nothing to leave, only the message clears');
+  // - still says when there is nothing to zoom out of in attention; Esc stays quiet.
+  p.run("runCommand(':attention'); S.focus = 0; render();");
+  keydown(p, '-');
+  assert.match(String(p.run('S.msg')), /^nothing to zoom out of/);
+  keydown(p, 'Escape');
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify([S.mode, S.focus, S.msg])'))), ['attention', 0, '']);
+});
+
+test('Esc closes one layer per press: a text box, then a dialog, then search, the command line, or help, then a zoom level', () => {
+  // Attention, with o showing only the focused question: the zoom level Esc leaves last.
+  const p = withQuestions();
+  p.run("key('o');");
+  assert.equal(p.run('S.only'), true);
+  p.run("key('a');");
+  assert.equal(dialog(p).hidden, false);
+  const [body] = areas(p);
+  keydown(p, 'Escape', body!);
+  assert.equal(dialog(p).hidden, false, 'the text box first');
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.equal(dialog(p).hidden, true, 'then the dialog');
+  assert.equal(p.run('S.only'), true, 'and nothing under it');
+  // Help.
+  keydown(p, '?');
+  assert.equal(p.byId('help').hidden, false);
+  keydown(p, 'Escape');
+  assert.equal(p.byId('help').hidden, true);
+  assert.equal(p.run('S.only'), true);
+  // The command line: its own box takes the Esc.
+  keydown(p, ':');
+  assert.equal(p.run('S.cmd'), '');
+  p.run("cmdKey({ key: 'Escape', target: { value: ':', blur() {} }, preventDefault() {} });");
+  assert.equal(p.run('S.cmd'), null);
+  assert.equal(p.run('S.only'), true);
+  // Then the level: every pane again.
+  keydown(p, 'Escape');
+  assert.equal(p.run('S.only'), false);
+  assert.equal(p.run('S.msg'), 'every pane shown again');
+
+  // Search, in repositories, with help open over it: help, then search, then the level (none here).
+  const r = withBoard();
+  r.run("runCommand(':repos'); render(); key('/'); S.searching = false; key('?');");
+  assert.ok(r.run('S.search'));
+  keydown(r, 'Escape');
+  assert.equal(r.byId('help').hidden, true);
+  assert.ok(r.run('S.search'), 'help first');
+  keydown(r, 'Escape');
+  assert.equal(r.run('S.search'), null);
+  assert.equal(r.run('S.msg'), 'search closed');
+  keydown(r, 'Escape');
+  assert.deepEqual(JSON.parse(String(r.run('JSON.stringify([S.mode, S.level])'))), ['repos', 0]);
 });
 
 /** An item a delegate holds, as the board carries it. */
@@ -1296,10 +1137,11 @@ test('a on a delegated item shows its notes and the command it would run; :take 
   assert.deepEqual(p.sent.at(-1), { cmd: 'take', args: ['converged:demo.3:1'] });
   p.run("runCommand(':take demo.2');");
   assert.deepEqual(p.sent.at(-1), { cmd: 'take', args: ['demo.2'] });
-  // Outside the delegated view, :take needs a name.
+  // Outside the delegated view, :take needs a name: the command line stays open for it.
   p.run("runCommand(':attention'); S.focus = 0; runCommand(':take');");
   assert.equal(p.sent.length, 3);
-  assert.match(String(p.run('S.msg')), /^E471: name the item/);
+  assert.equal(p.run('S.cmd'), 'take ');
+  assert.match(String(p.run('S.cmdHint')), /^name the item, or focus one in the delegated view \(:3\) \(Tab completes\)$/);
 });
 
 test('a on a [round-changed] item puts :ack for its task on the command line', () => {
@@ -1629,7 +1471,7 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(panes[2]!.text, /measured by Callboard, not the provider's quota/);
   assert.match(panes[2]!.text, /Callboard: 74k tokens · demo\.1 74k/);
   assert.match(panes[3]!.text, /weekly32% used · resets in 3d/);
-  assert.equal(p.byId('tabs').children[6]!.textContent, '7 agents (2)');
+  assert.equal(p.byId('tabs').children[5]!.textContent, '6 agents (2)');
 
   p.run("runCommand(':agents all'); render();");
   assert.match(p.panes()[0]!.text, /demo\.2 author/);
@@ -1868,9 +1710,10 @@ test('e waits for the idea\'s brief before it opens the edit form, even when a n
 
 test('q opens the new-task form from the picked idea, prefilled, and adds the task linked to it', async () => {
   const p = withIdeas();
-  // I4's initiative uses two repositories: q says which, and :queue names one.
+  // I4's initiative uses two repositories: q opens the command line at :queue I4, which Tab completes.
   p.run("S.ideas.pick = 'I4'; key('q');");
-  assert.equal(p.run('S.msg'), 'I4 can go in app, lib: :queue I4 <repository> (Tab completes)');
+  assert.equal(p.run('S.cmd'), 'queue I4 ');
+  assert.equal(p.run('complete("queue I4 a")'), 'queue I4 app ');
   p.run("runCommand(':queue I4 app');");
   await settle(); await settle(); await settle();
   assert.equal(p.run('DLG.kind'), 'new');
@@ -1893,4 +1736,95 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   // A proposed idea is accepted first.
   p.run("closeDialog(); S.ideas.pick = 'I5'; key('q');");
   assert.equal(p.run('S.msg'), 'I5 is proposed: a accepts it first');
+});
+
+test('a command that needs one more argument keeps the command line open, with the hint under it, where Tab completes', () => {
+  const p = withIdeas();
+  // q with two repositories: the key opens the line, and does not type itself into it.
+  let prevented = false;
+  p.run("S.ideas.pick = 'I4';");
+  for (const fn of p.doc.listeners['keydown'] ?? []) fn({ key: 'q', target: null, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(p.run('S.cmd'), 'queue I4 ');
+  const hint = () => p.byId('cmd').all().find((e) => e.className === 'hint dim')?.text ?? null;
+  assert.equal(hint(), 'I4 can go in app, lib: name the repository (Tab completes)');
+  assert.equal(p.run('S.msg'), '', 'the hint is not left in the message line');
+  // Typed on the line: Enter on :queue I4 alone stops at the same place, with the line open again.
+  p.run("S.cmd = null; render(); runCommand(':queue I4'); render();");
+  assert.equal(p.run('S.cmd'), 'queue I4 ');
+  assert.equal(hint(), 'I4 can go in app, lib: name the repository (Tab completes)');
+  // Esc closes the line, and the hint goes with it.
+  p.run("cmdKey({ key: 'Escape', target: { value: ':queue I4 ', blur() {} }, preventDefault() {} });");
+  assert.equal(p.run('S.cmd'), null);
+  assert.equal(hint(), null);
+  assert.doesNotMatch(p.byId('cmd').text, /Tab completes/);
+  // An idea command with no idea named, outside the ideas view, asks for one the same way.
+  p.run("runCommand(':streams'); runCommand(':label'); render();");
+  assert.equal(p.run('S.cmd'), 'label ');
+  assert.equal(hint(), 'name the idea, such as I3 (Tab completes)');
+  // A wrong name is an error, with the line closed and no Tab hint.
+  p.run("S.cmd = null; runCommand(':queue I4 nope'); render();");
+  assert.equal(p.run('S.msg'), 'E94: no repository nope in view');
+  assert.equal(p.run('S.cmd'), null);
+});
+
+test('Tab completes idea IDs for each idea command, then a repository after :queue I<n> and labels in use after :label I<n>', () => {
+  const p = withIdeas();
+  const c = (line: string) => p.run(`complete(${JSON.stringify(line)})`);
+  const pool = (line: string) => JSON.parse(String(p.run(`JSON.stringify(names(${JSON.stringify(line.split(' ')[0])}, ${JSON.stringify(line.split(' '))}))`))) as string[];
+  // Each command offers the ideas it can act on: I5 proposed, I4 and I3 open, I2 done, I1 dropped.
+  assert.deepEqual(pool('accept '), ['I5']);
+  assert.deepEqual(pool('done '), ['I4', 'I3']);
+  assert.deepEqual(pool('drop '), ['I5', 'I4', 'I3']);
+  assert.deepEqual(pool('reopen '), ['I2', 'I1']);
+  assert.deepEqual(pool('split '), ['I5', 'I4', 'I3']);
+  assert.deepEqual(pool('label '), ['I5', 'I4', 'I3', 'I2', 'I1']);
+  assert.ok(['I5', 'I4', 'I3', 'I2', 'I1'].every((id) => pool('edit ').includes(id)), ':edit takes any idea');
+  assert.equal(c('accept I'), 'accept I5 ');
+  assert.equal(c('reopen I1'), 'reopen I1 ');
+  // :queue: open ideas, then the picked idea's repositories (I5 is picked: proposed, so none);
+  // after an idea, that idea's repositories.
+  assert.deepEqual(pool('queue '), ['I4', 'I3']);
+  p.run("S.ideas.pick = 'I4';");
+  assert.deepEqual(pool('queue '), ['I4', 'I3', 'app', 'lib']);
+  assert.deepEqual(pool('queue I4 '), ['app', 'lib']);
+  assert.deepEqual(pool('queue I3 '), ['lib'], "I3's initiative, ops, uses lib only");
+  assert.equal(c('queue I3 '), 'queue I3 lib ');
+  assert.deepEqual(pool('queue I4 app '), []);
+  // :label I<n>: every label in use, less those already typed.
+  assert.deepEqual(pool('label I3 '), ['console', 'soon']);
+  assert.equal(c('label I3 soon c'), 'label I3 soon console ');
+  assert.deepEqual(pool('label I3 soon '), ['console']);
+});
+
+test(':accept, :done, :drop, :reopen, :label, :split, and :e I<n> do what the ideas view\'s keys do, for the named idea', async () => {
+  const p = withIdeas();
+  p.run("runCommand(':accept I5');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['accept', 'I5'] });
+  p.run("runCommand(':accept I4');");
+  assert.equal(p.run('S.msg'), 'I4 is open: only a proposed idea is accepted');
+  p.run("runCommand(':done I4'); S.confirm.run();");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['done', 'I4'] });
+  p.run("runCommand(':drop I3 not worth it now');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I3', '--reason=not worth it now'] });
+  p.run("runCommand(':label I3 console later');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['label', 'I3', 'console', 'later'] });
+  // From another view, a done idea: the ideas view opens with it picked, done and dropped shown.
+  p.run("runCommand(':streams'); runCommand(':reopen I2');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['reopen', 'I2'] });
+  assert.equal(p.run('S.mode'), 'ideas');
+  assert.equal(p.run('S.ideas.pick'), 'I2');
+  assert.equal(p.run('S.ideas.all'), true);
+  // Without text, the dialogs the keys open.
+  p.run("runCommand(':split I3');");
+  assert.match(p.byId('dialog').text, /^I3 · split into stages/);
+  p.run("closeDialog(); runCommand(':label I4');");
+  assert.match(p.byId('dialog').text, /^I4 · labels/);
+  p.run("closeDialog(); runCommand(':drop');");
+  assert.match(p.byId('dialog').text, /^I4 · drop/, 'no idea named: the one picked last, by :label I4');
+  p.run("closeDialog(); runCommand(':e I3');");
+  await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'idea-edit');
+  p.run("closeDialog(); runCommand(':done I9');");
+  assert.equal(p.run('S.msg'), 'E94: no idea I9 in view');
 });

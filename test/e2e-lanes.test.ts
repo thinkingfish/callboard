@@ -109,7 +109,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
   db.close();
   // The developer's views show both clients, as before.
   assert.match(e.cb('usage', '--by', 'client', '--by', 'model'), /customer[\s\S]*CUST-MODEL/);
-  const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list') + e.cb('shadow', 'list');
+  const dev = e.cb('status') + e.cb('attention') + e.cb('derive', 'list');
   for (const id of [/custwork\.1/, /CUST-QUESTION/, /cust-derived/, /iopwork\.1/]) assert.match(dev, id);
   assert.match(e.cb('attention'), /Customer Initiative · custwork\.1[\s\S]*fake-author \(author on custwork\.1\) was refused 2 commands/);
   // An idea of each client: I1 is iop's, I2 customer's.
@@ -118,7 +118,6 @@ test('a session of one client sees none of another client\'s identifiers in any 
 
   const reads = [
     ['status'], ['status', '--all'], ['status', '--client', 'iop'], ['attention'], ['attention', '--client=iop'],
-    ['shadow', 'list'], ['shadow', 'list', 'custwork.1'], ['shadow', 'report'], ['shadow', 'report', 'custwork.1'],
     ['derive', 'list'], ['pref', 'show'], ['pref', 'show', '--for', 'iopwork.1'], ['pref', 'show', '--initiative', 'iopwork'],
     ['template', 'list'], ['help'], ['resources'], ['resources', '--client', 'iop'], ['docs', 'show', 'iopwork.1'], ['private-check', '--task', 'iopwork.1'],
     ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
@@ -137,7 +136,6 @@ test('a session of one client sees none of another client\'s identifiers in any 
   // Its own work is there.
   assert.match(e.cbRaw(IOP, 'status').out, /iopwork\.1\s+Iop task/);
   assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
-  assert.match(e.cbRaw(IOP, 'shadow', 'list').out, /iopwork\.1/);
   assert.match(e.cbRaw(IOP, 'usage').out, /client iop · by task[\s\S]*\n {2}iopwork\.1 +100% /);
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
@@ -149,7 +147,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     assert.match(got.out, new RegExp(`no idea ${r[2]} for client iop; callboard idea list shows them`));
   }
   assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--client', 'customer').out, /you can read only your own client's ideas \(client iop\); leave out --client/);
-  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['shadow', 'list', '--client=customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -262,7 +260,7 @@ const DEVELOPER: string[][] = [
   ['plan', 'show', 'iopwork.1'], ['start'], ['retry', 'nosuch'], ['launch', 'abandon', 'L999'], ['assign'], ['release', 'nosuch'],
   ['answer', 'Q999', 'yes'], ['answered', 'Q999'], ['verdict'], ['cap', 'iopwork.1', '9'], ['ack', 'iopwork.1'], ['close'],
   ['reopen', 'iopwork.1'], ['handoff', 'list'], ['signal', 'dismiss', '999'], ['console', '--port', 'none'], ['probe', 'nosuch'],
-  ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['shadow', 'mark', 'P999', 'right'], ['shadow', 'review', '--next'],
+  ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['relay', 'show', 'iopwork.1'], ['relay', 'done', 'iopwork.1', 'x'],
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],

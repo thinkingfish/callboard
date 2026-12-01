@@ -10,7 +10,7 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, shadowDetail, type RepoPrs } from '../src/board.ts';
+import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
 import { attention, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
@@ -265,33 +265,3 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
 });
 
-test('the shadow view counts predictions made while delivery was off; those made while it was on are hidden until asked for', () => {
-  initiative('flip', 'acme');
-  initiative('live', 'acme');
-  task('flip.1', 'flip', 'flip-1', 'Turned delivery on midway');
-  task('live.1', 'live', 'live-1', 'Delivered throughout');
-  let n = 0;
-  const pred = (taskId: string, next: string, delivery: number, mark: string | null = null) =>
-    run(db, "INSERT INTO predictions (task_id, at, rounds, next, reason, key, delivery, mark) VALUES (?, ?, 0, ?, 'r', ?, ?, ?)", taskId, now(), next, `k${n++}`, delivery, mark);
-  // flip.1: two made in shadow mode (one marked), then delivery turned on: one judgeable, one current.
-  pred('flip.1', 'author', 0, 'right');
-  pred('flip.1', 'reviewer', 0);
-  pred('flip.1', 'author', 1);
-  pred('flip.1', 'reviewer', 1);
-  pred('live.1', 'author', 1);
-  pred('live.1', 'reviewer', 1);
-  run(db, "UPDATE initiatives SET delivery = 1 WHERE id IN ('flip', 'live')");
-  const b = buildBoard(c, { client: 'acme' });
-  const view = (ts: typeof b.shadow) => ts.filter((x) => x.task === 'flip.1' || x.task === 'live.1').map((x) => [x.task, x.toJudge, x.waiting, x.hidden, x.right]);
-  assert.deepEqual(view(b.shadow), [['flip.1', 1, 0, 1, 1]], 'only the one made before delivery turned on; live.1 has none to judge');
-  assert.deepEqual(view(b.shadowAll), [['flip.1', 2, 1, 0, 1], ['live.1', 1, 1, 0, 0]]);
-  assert.equal(b.counts.shadowHidden, 2, "live.1's is counted as hidden though live.1 is not listed");
-  const detail = shadowDetail(c, 'flip.1')!;
-  assert.deepEqual(detail.items.map((x) => [x.next, x.delivery]), [['author', false], ['reviewer', false]]);
-  assert.equal(detail.items[1]!.judgeable, true, 'a later prediction made while delivery was on replaced it');
-  assert.equal(detail.task.hidden, 1);
-  assert.deepEqual(shadowDetail(c, 'flip.1', true)!.items.map((x) => x.delivery), [false, false, true, true]);
-  assert.deepEqual(shadowDetail(c, 'live.1')!.items, []);
-  for (const id of ['flip.1', 'live.1']) run(db, "UPDATE tasks SET closed_at = ? WHERE id = ?", now(), id);
-  run(db, "UPDATE initiatives SET lifecycle = 'archived' WHERE id IN ('flip', 'live')");
-});
