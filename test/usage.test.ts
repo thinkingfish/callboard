@@ -14,10 +14,14 @@ import { all, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import {
-  claudeTokens, codexTokens, costOf, groupCalls, noTokens, parsePrice, parseWhen, periodOf, phaseAt, phaseTimeline, priceFor, priceTable, usd,
-  type Call, type Tokens,
+  claudeTokens, codexTokens, costOf, measureOf, missingTurns, noTokens, parsePrice, parseWhen, parseWhere, periodOf, phaseAt, phaseTimeline, pivot, priceFor,
+  priceTable, spanAt, specError, sumTokens, turnSpans, usd,
+  type AttrDim, type Call, type Dimension, type Pivot, type PivotSpec, type Tokens, type Turn, type Where,
 } from '../src/core/usage.ts';
-import { prices, setPrice, unsetPrice, usageReport, usageText } from '../src/usage.ts';
+import {
+  EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, missingReport, missingText, prices, setPrice, toCsv, unsetPrice, usageData, usageExport, usageReport, usageText,
+} from '../src/usage.ts';
+import { recordObservedSkill } from '../src/docs.ts';
 import { tempDir } from './helpers.ts';
 
 const T = (iso: string) => Date.parse(iso);
@@ -78,31 +82,131 @@ test('phases: implementation, a round per submission until the review converges,
   assert.deepEqual(phaseTimeline({ submissions: [], reviews: [] }), [{ from: -Infinity, phase: 'implementation' }], 'a solo task is all implementation');
 });
 
-test('grouping: subtotals before their subgroups, phases in order, the rest by cost; shares of the whole; days and weeks', () => {
-  const call = (task: string, phase: string, model: string, at: string, t: Partial<Tokens>): Call => ({
-    at: T(at), tokens: tok(t), task, phase, model, initiative: 'a', client: 'acme', role: 'author', agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', subagent: 'main session',
-  });
-  const calls = [
-    call('a.1', 'review 1', 'claude-opus-5-5', '2026-11-30T10:00:00Z', { output: 1_000_000 }), // $20
-    call('a.1', 'implementation', 'claude-opus-5-5', '2026-11-29T10:00:00Z', { input: 1_000_000 }), // $4
-    call('a.2', 'implementation', 'claude-opus-5-5', '2026-11-30T10:00:00Z', { output: 2_000_000 }), // $40
-    call('a.2', 'implementation', 'fake-model', '2026-11-30T11:00:00Z', { input: 500 }),
-  ];
+/** A call with every attribute; skills are those of its turn. */
+const call = (key: string, task: string, phase: string, model: string, at: string, t: Partial<Tokens>, o: Partial<Record<AttrDim, string>> = {}, skills: string[] = []): Call => ({
+  key, at: T(at), tokens: tok(t), skills,
+  attrs: { task, phase, model, initiative: 'a', client: 'acme', role: 'author', agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', subagent: 'main session',
+    turn: `${task}.author#1`, prompt: 'launch', round: 'none', ...o },
+});
+const CALLS = [
+  call('k1', 'a.1', 'review 1', 'claude-opus-5-5', '2026-11-30T10:00:00Z', { output: 1_000_000 }, { role: 'reviewer', harness: 'codex' }, ['pr-guide']), // $20
+  call('k2', 'a.1', 'implementation', 'claude-opus-5-5', '2026-11-29T10:00:00Z', { input: 1_000_000 }, {}, ['pr-guide', 'technical-prose']), // $4
+  call('k3', 'a.2', 'implementation', 'claude-opus-5-5', '2026-11-30T10:00:00Z', { output: 2_000_000, cacheRead: 1_000_000 }), // $40 + $0.2
+  call('k4', 'a.2', 'implementation', 'fake-model', '2026-11-30T11:00:00Z', { input: 500 }),
+];
+const spec = (o: Partial<PivotSpec>): PivotSpec => ({ rows: ['task'], cols: null, measure: 'cost', top: null, where: {}, ...o });
+const keysOf = (p: Pivot) => p.rows.map((r) => r.keys);
+const row = (p: Pivot, ...keys: string[]) => p.rows.find((r) => JSON.stringify(r.keys) === JSON.stringify(keys))!;
+
+test('the pivot: nested rows with subtotals before their subgroups, phases in order, the rest by the measure', () => {
   const table = priceTable({});
-  const { rows, total } = groupCalls(calls, ['task', 'phase'], null, table);
-  assert.deepEqual(rows.map((r) => r.keys), [['a.2'], ['a.2', 'implementation'], ['a.1'], ['a.1', 'implementation'], ['a.1', 'review 1']]);
-  assert.equal(total.cost.usd, 64);
-  assert.equal(total.cost.unpriced, 500);
-  assert.equal(total.calls, 4);
-  near(rows[0]!.share!, 40 / 64, 'a.2\'s share');
-  const days = groupCalls(calls, ['task'], 'day', table).rows;
-  assert.deepEqual(days.map((r) => r.keys), [['2026-11-29'], ['2026-11-29', 'a.1'], ['2026-11-30'], ['2026-11-30', 'a.2'], ['2026-11-30', 'a.1']]);
+  const p = pivot(CALLS, [], table, spec({ rows: ['task', 'phase'] }));
+  assert.deepEqual(keysOf(p), [['a.2'], ['a.2', 'implementation'], ['a.1'], ['a.1', 'implementation'], ['a.1', 'review 1']]);
+  near(p.total.total.cost.usd, 64.2, 'the total');
+  assert.equal(p.total.total.cost.unpriced, 500);
+  assert.equal(p.total.total.calls, 4);
+  near(row(p, 'a.1').total.cost.usd, 24, 'a subtotal');
+  // By day: in time order, whatever the cost.
+  assert.deepEqual(keysOf(pivot(CALLS, [], table, spec({ rows: ['day', 'task'] }))), [['2026-11-29'], ['2026-11-29', 'a.1'], ['2026-11-30'], ['2026-11-30', 'a.2'], ['2026-11-30', 'a.1']]);
+  // Each measure ranks by itself: by calls a.2 and a.1 tie at 2, then by tokens.
+  assert.deepEqual(keysOf(pivot(CALLS, [], table, spec({ measure: 'calls' }))), [['a.2'], ['a.1']]);
+  assert.deepEqual(keysOf(pivot(CALLS, [], table, spec({ rows: ['model'], measure: 'tokens' }))), [['claude-opus-5-5'], ['fake-model']]);
+  assert.deepEqual(keysOf(pivot(CALLS, [], table, spec({ rows: [] }))), [], 'no rows: the total alone');
   assert.equal(periodOf(T('2026-12-02T10:00:00Z'), 'week'), '2026-11-30', 'a week starts on Monday');
   assert.equal(periodOf(T('2026-11-29T23:00:00Z'), 'week'), '2026-11-23');
   const now = T('2026-11-30T12:00:00Z');
   assert.equal(parseWhen('7d', now), T('2026-11-23T12:00:00Z'));
   assert.equal(parseWhen('2026-11-30', now), T('2026-11-30T00:00:00Z'));
   assert.throws(() => parseWhen('last week', now), /is not a time/);
+});
+
+test('the pivot: token class across, with a total column; a call counts once in a row however many classes it used', () => {
+  const p = pivot(CALLS, [], priceTable({}), spec({ rows: ['task'], cols: 'class', measure: 'tokens' }));
+  assert.deepEqual(p.cols, ['input', 'cache-read', 'output'], 'classes in their own order, only those used');
+  const a2 = row(p, 'a.2');
+  assert.deepEqual(a2.cells.map((c) => sumTokens(c.tokens)), [500, 1_000_000, 2_000_000]);
+  assert.equal(a2.total.calls, 2, 'k3 used two classes and counts once');
+  assert.deepEqual(a2.cells.map((c) => c.calls), [1, 1, 1]);
+  near(pivot(CALLS, [], priceTable({}), spec({ rows: ['task'], cols: 'class' })).total.cells[1]!.cost.usd, 0.2, 'cache read\'s cost, across');
+  assert.deepEqual(p.total.cells.map((c) => sumTokens(c.tokens)), [1_000_500, 1_000_000, 3_000_000]);
+});
+
+test('the pivot: filters on several dimensions, several values of one, and a class or skill filter', () => {
+  const table = priceTable({});
+  const by = (where: Where, rows: Dimension[] = ['task']) => pivot(CALLS, [], table, spec({ rows, where, measure: 'calls' }));
+  assert.equal(by({ task: ['a.1'], phase: ['implementation'] }).total.total.calls, 1);
+  assert.equal(by({ phase: ['implementation', 'review 1'], harness: ['claude'] }).total.total.calls, 3);
+  assert.equal(by({ model: ['nope'] }).total.total.calls, 0);
+  const cls = pivot(CALLS, [], table, spec({ rows: ['task'], cols: 'class', where: { class: ['output'] }, measure: 'tokens' }));
+  assert.deepEqual([cls.cols, sumTokens(cls.total.total.tokens)], [['output'], 3_000_000], 'a class filter keeps only that class\'s tokens');
+  const skill = pivot(CALLS, [], table, spec({ rows: ['skill'], where: { skill: ['technical-prose'] } }));
+  assert.deepEqual([keysOf(skill), skill.total.total.calls], [[['technical-prose']], 1], 'a skill filter keeps the calls in turns that invoked it, under that skill alone');
+  assert.deepEqual(by({ task: ['a.1'] }).values.phase, ['implementation', 'review 1'], 'the values in the slice, for completion');
+  assert.deepEqual(parseWhere(['role=author', 'harness=claude,codex', 'role=reviewer']), { role: ['author', 'reviewer'], harness: ['claude', 'codex'] });
+  assert.throws(() => parseWhere(['size=3']), /"size" is not a dimension/);
+  assert.throws(() => parseWhere(['role']), /a filter is <dimension>=<value>/);
+});
+
+test('the pivot: --top folds the rest of each level into other, counted once; skill rows count a call under each of its skills', () => {
+  const table = priceTable({});
+  const more = [...CALLS, call('k5', 'a.3', 'implementation', 'claude-opus-5-5', '2026-11-30T12:00:00Z', { input: 1000 }),
+    call('k6', 'a.4', 'implementation', 'claude-opus-5-5', '2026-11-30T12:00:00Z', { input: 10 })];
+  const p = pivot(more, [], table, spec({ rows: ['task', 'model'], top: 1, measure: 'calls' }));
+  assert.deepEqual(keysOf(p), [['a.2'], ['a.2', 'claude-opus-5-5'], ['a.2', 'other'], ['other'], ['other', 'claude-opus-5-5']]);
+  assert.equal(row(p, 'other').total.calls, 4, 'a.1, a.3, and a.4');
+  const cols = pivot(more, [], table, spec({ rows: ['model'], cols: 'task', top: 2, measure: 'calls' }));
+  assert.deepEqual(cols.cols, ['a.2', 'a.1', 'other'], 'a.2 and a.1 tie on calls; a.2 has more tokens');
+  assert.equal(cols.total.cells[2]!.calls, 2);
+  // k2's turn invoked two skills: it counts under both, and once in the total.
+  const s = pivot(CALLS, [], table, spec({ rows: ['skill', 'task'] }));
+  assert.deepEqual(keysOf(s), [['none'], ['none', 'a.2'], ['pr-guide'], ['pr-guide', 'a.1'], ['technical-prose'], ['technical-prose', 'a.1']]);
+  near(row(s, 'pr-guide').total.cost.usd, 24, 'pr-guide: k1 and k2');
+  near(row(s, 'technical-prose').total.cost.usd, 4, 'technical-prose: k2');
+  near(s.total.total.cost.usd, 64.2, 'the total counts k2 once');
+  const folded = pivot(CALLS, [], table, spec({ rows: ['skill'], top: 1, measure: 'calls' }));
+  assert.deepEqual(keysOf(folded), [['none'], ['other']]);
+  assert.equal(row(folded, 'other').total.calls, 2, 'k2 is in both folded skills, and counts once in other');
+});
+
+test('turns: from each prompt until the next, labeled by the round it wrote or the one its prompt names, and what ended it', () => {
+  const spans = turnSpans(
+    [{ at: 30, prompt: 'findings', round: 2 }, { at: 0, prompt: 'launch', round: null }, { at: 60, prompt: 'journal', round: null }],
+    [{ at: 20, what: 'submitted r1', round: null }, { at: 40, what: 'round 3', round: 3 }, { at: 45, what: 'submitted r2', round: null }],
+  );
+  assert.deepEqual(spans, [
+    { n: 1, from: 0, to: 30, prompt: 'launch', round: null, ended: 'submitted r1' },
+    { n: 2, from: 30, to: 60, prompt: 'findings', round: 3, ended: 'round 3' },
+    { n: 3, from: 60, to: Infinity, prompt: 'journal', round: null, ended: null },
+  ]);
+  assert.deepEqual([-5, 0, 29, 30, 59, 60, 1e9].map((x) => spanAt(spans, x)), [0, 0, 0, 1, 1, 2, 2], 'before the first start is the first turn');
+  assert.equal(spanAt([], 5), -1);
+});
+
+test('coverage: of the turns in each group, the share that invoked the skill; a turn with no call is left out; --list-missing', () => {
+  const turn = (id: string, role: string, phase: string, skills: string[], calls = 3, at = '2026-11-30T10:00:00Z'): Turn => ({
+    id, at: T(at), skills, calls, ended: null,
+    attrs: { task: 'a.1', initiative: 'a', client: 'acme', role, agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', phase, turn: id, prompt: 'launch', round: 'none' },
+  });
+  const turns = [
+    turn('t1', 'author', 'follow-up', ['pr-guide']), turn('t2', 'author', 'follow-up', ['pr-guide', 'engineering-journal']),
+    turn('t3', 'author', 'follow-up', [], 5, '2026-11-30T09:00:00Z'), turn('t4', 'author', 'implementation', ['engineering-journal']),
+    turn('t5', 'reviewer', 'review 1', ['review-guide']), turn('t6', 'reviewer', 'review 1', [], 0),
+  ];
+  const table = priceTable({});
+  const p = pivot([], turns, table, spec({ rows: ['role', 'phase'], cols: 'skill', measure: 'coverage' }));
+  assert.deepEqual(p.cols, ['engineering-journal', 'pr-guide', 'review-guide']);
+  const fu = row(p, 'author', 'follow-up');
+  assert.deepEqual(fu.cells.map((c) => [c.hits, c.turns]), [[1, 3], [2, 3], [0, 3]], 'pr-guide in 2 of 3 follow-up turns');
+  assert.deepEqual([fu.total.hits, fu.total.turns], [2, 3], 'the total column: turns that invoked any of the skills');
+  assert.deepEqual([row(p, 'reviewer').cells[2]!.hits, row(p, 'reviewer').cells[2]!.turns], [1, 1], 't6 made no call: left out');
+  const one = pivot([], turns, table, spec({ rows: ['phase'], measure: 'coverage', where: { skill: ['pr-guide'], role: ['author'] } }));
+  assert.deepEqual(one.rows.map((r) => [r.keys[0], measureOf(r.total, 'coverage')]), [['implementation', 0], ['follow-up', 2 / 3]],
+    'one skill named in a filter: its coverage; the filter does not drop the turns that skipped it');
+  assert.equal(specError(spec({ measure: 'coverage' })), 'coverage needs a skill: put skill in the rows or columns, or name one skill to filter on (skill=<name>)');
+  assert.match(specError(spec({ rows: ['model', 'skill'], measure: 'coverage' }))!, /coverage counts turns, which have no model/);
+  assert.match(specError(spec({ rows: ['task'], cols: 'task' }))!, /task is named twice/);
+  assert.deepEqual(missingTurns(turns, { phase: ['follow-up'], skill: ['x'] }, 'pr-guide').map((t) => t.id), ['t3']);
+  assert.deepEqual(missingTurns(turns, {}, 'review-guide').map((t) => t.id), ['t3', 't1', 't2', 't4'], 'oldest first; t6 did no work');
 });
 
 // ---------------------------------------------------------------- reading, and the report
@@ -350,10 +454,125 @@ test('a launch older than a week is read once, a few a pass, so a report covers 
   w.setNow('2026-12-20T12:00:00Z');
   collectUsage(w.c);
   assert.equal(one(w.db, 'SELECT COUNT(*) AS n FROM usage_calls').n, 7, 'all three launches, read by the backfill');
-  assert.equal(one(w.db, "SELECT CAST(value AS INTEGER) AS v FROM settings WHERE key = 'usage_backfill_launch'").v, 3);
+  assert.equal(one(w.db, "SELECT CAST(value AS INTEGER) AS v FROM settings WHERE key = 'usage_backfill_launch_v3'").v, 3);
   // Read once: what is appended later to an old session is not read again.
   appendFileSync(w.transcript, reply('msg_late', '2026-12-20T11:00:00.000Z', 'claude-opus-5-5', { input_tokens: 1 }));
   w.setNow('2026-12-20T12:01:00Z');
   collectUsage(w.c);
   assert.equal(one(w.db, 'SELECT COUNT(*) AS n FROM usage_calls').n, 7);
+});
+
+/**
+ * The prompts Callboard sent in the world's task, the author's reply round,
+ * and the skills each session invoked: the author's through the hook, the
+ * reviewer's as MCP calls in its rollout (one not a skill, one failed).
+ */
+function withTurns(w: World): void {
+  const handoff = (to: string, kind: string, round: number | null, at: string, sent = at) =>
+    run(w.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at, sending_at, sent_at) VALUES ('a.1', ?, ?, ?, 'b', ?, 0, 'PROMPT TEXT', 'sent', ?, ?, ?)",
+      `${kind}:${at}`, kind, to, round, at, at, sent);
+  handoff('a.1.reviewer', 'first-review', null, '2026-11-30T10:11:00.000Z');
+  // Callboard stopped mid-delivery, and recovered it as sent at 10:52: the session was working on it from 10:39.
+  handoff('a.1.author', 'findings', 2, '2026-11-30T10:39:00.000Z', '2026-11-30T10:52:00.000Z');
+  handoff('a.1.reviewer', 're-review', null, '2026-11-30T10:46:00.000Z');
+  handoff('a.1.author', 'journal', null, '2026-11-30T11:01:00.000Z');
+  handoff('a.1.reviewer', 'catch-up', null, '2026-11-30T11:31:00.000Z');
+  run(w.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES ('a.1', 3, 'claude-author', 'author', NULL, 'c', 'h', '2026-11-30T10:44:00.000Z', '2026-11-30T10:44:30.000Z')");
+  recordObservedSkill(w.db, 'a.1.author', 1, 'engineering-journal', 'h-skill-1', '2026-11-30T10:05:00.000Z');
+  recordObservedSkill(w.db, 'a.1.author', 1, 'pr-guide', 'h-skill-2', '2026-11-30T10:55:00.000Z');
+  const mcp = (at: string, id: string, server: string, tool: string, status = 'completed') => line({ timestamp: at, type: 'event_msg',
+    payload: { type: 'item_completed', item: { type: 'McpToolCall', id, server, tool, arguments: { q: 'ARGUMENT TEXT' }, status, result: { content: [{ type: 'text', text: 'RESULT TEXT' }] } } } });
+  // A session whose hook recorded a skill and whose transcript has not been read: no call, one skill.
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at, template) VALUES ('a.2', 'a', '/r/a', 'b2', '2026-11-30T09:00:00.000Z', 'pair')");
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, adapter_ref, harness_session)
+    VALUES ('a.2.author', 'a.2', 'author', 'claude', '/w', 'claude-author', ?, 'running', 'idle', 'ref-a2', 's-2')`, w.dir);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (4, 'a.2.author', 'confirmed', 'ref-a2', 's-2', '2026-11-30T11:40:00.000Z', '2026-11-30T11:40:00.000Z')");
+  recordObservedSkill(w.db, 'a.2.author', 4, 'engineering-journal', 'h-skill-3', '2026-11-30T11:41:00.000Z');
+  appendFileSync(w.rollout, [mcp('2026-11-30T10:36:00.000Z', 'call_1', 'skills', 'review-exchange'), mcp('2026-11-30T10:36:30.000Z', 'call_2', 'skills', 'vault_search'),
+    mcp('2026-11-30T10:47:00.000Z', 'call_3', 'skills', 'review-exchange', 'failed')].join(''));
+}
+
+test('turns: built from launches and handoffs, ended by rounds and submissions; Codex skills from its rollout; coverage by role and phase, and where a skill was skipped', (t) => {
+  const w = world(t);
+  withTurns(w);
+  collectUsage(w.c);
+  assert.deepEqual(all<{ skill: string; source: string }>(w.db, "SELECT skill, source FROM skill_uses WHERE participant_id = 'a.1.reviewer'").map((r) => ({ ...r })),
+    [{ skill: 'review-exchange', source: 'rollout:call_1' }], 'a skills server\'s skill, not its other tools, nor a failed call');
+  // Read again from the start: the same call is not counted twice.
+  run(w.db, "UPDATE session_usage SET state = json_remove(state, '$.v')");
+  w.setNow('2026-11-30T12:01:02Z');
+  collectUsage(w.c);
+  assert.equal(one(w.db, "SELECT COUNT(*) AS n FROM skill_uses WHERE participant_id = 'a.1.reviewer'").n, 1);
+
+  const { calls, turns } = usageData(w.db, { client: 'acme' });
+  assert.deepEqual(turns.filter((x) => x.calls || x.skills.length).map((x) => [x.id, x.attrs.prompt, x.attrs.phase, x.attrs.round, x.ended, x.skills, x.calls]), [
+    ['a.1.author#1', 'launch', 'implementation', 'none', 'submitted c0', ['engineering-journal'], 3],
+    ['a.1.reviewer#2', 'first-review', 'review 1', '2', 'round 2', ['review-exchange'], 1],
+    ['a.1.author#2', 'findings', 'review 1', '3', 'round 3', ['pr-guide'], 1],
+    ['a.1.reviewer#3', 're-review', 'review 2', '4', 'round 4', [], 1],
+    ['a.2.author#1', 'launch', 'implementation', 'none', null, ['engineering-journal'], 0],
+  ], 'the reviewer\'s launch turn, the journal turn, and the catch-up made no call; a.2\'s author invoked a skill with no call read yet');
+  // msg_t (10:50) came after the findings were being delivered (10:39), before they were recovered as sent (10:52).
+  const msgT = calls.find((c) => c.key === 'claude:msg_t')!;
+  assert.deepEqual([msgT.attrs.turn, msgT.attrs.prompt, msgT.attrs.round, msgT.skills], ['a.1.author#2', 'findings', '3', ['pr-guide']]);
+
+  const cov = usageReport(w.db, { rows: ['role', 'phase'], cols: 'skill', measure: 'coverage', client: 'acme' });
+  assert.deepEqual(cov.colKeys, ['engineering-journal', 'pr-guide', 'review-exchange']);
+  const at = (...k: string[]) => cov.rows.find((r) => JSON.stringify(r.keys) === JSON.stringify(k))!;
+  assert.deepEqual(at('reviewer').cells.map((c) => [c.hits, c.turns]), [[0, 2], [0, 2], [1, 2]]);
+  assert.deepEqual(at('author', 'review 1').cells.map((c) => c.coverage), [0, 1, 0]);
+  assert.deepEqual(at('author', 'implementation').cells.map((c) => [c.hits, c.turns]), [[2, 2], [0, 2], [0, 2]], 'a.2\'s turn counts, with its skill');
+  const text = usageText(cov);
+  assert.match(text, /^Skill coverage · everything recorded · client acme · by role, then phase · across skill\nOf the turns in each group, the share that invoked the skill/);
+  assert.match(text, /\n {2}author +67% \(2\/3\) +33% \(1\/3\) +0% \(0\/3\) +100% \(3\/3\)\n/);
+  assert.match(text, /\n {4}review 2 +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\)\n/);
+  assert.match(text, /A total over skills is the share of turns that invoked any of them\./);
+
+  const missing = missingReport(w.db, { where: { role: ['reviewer'] }, client: 'acme' }, 'review-exchange');
+  assert.deepEqual(missing.missing.map((x) => x.id), ['a.1.reviewer#3']);
+  assert.match(missingText(missing), /^Turns that did not invoke review-exchange · everything recorded · where role=reviewer: 1 of 2\n\n {2}task +role +phase +round +prompt +started +ended +turn\n {2}a\.1 +reviewer +review 2 +4 +re-review +2026-11-30 10:46 +round 4 +a\.1\.reviewer#3$/);
+
+  // Cost by skill: a turn's calls count under each skill invoked in it, and the text says so.
+  const bySkill = usageReport(w.db, { rows: ['skill'], client: 'acme' });
+  assert.deepEqual(bySkill.rows.map((r) => r.keys[0]), ['review-exchange', 'engineering-journal', 'pr-guide', 'none'], 'by estimated cost; none (the re-review) has no price');
+  assert.equal(bySkill.perSkill, true);
+  assert.match(usageText(bySkill), /A turn's calls count under each skill invoked in it, so the skills add up to more than the total/);
+  assert.throws(() => usageReport(w.db, { rows: ['model'], measure: 'coverage', where: { skill: ['pr-guide'] } }), /coverage counts turns, which have no model/);
+});
+
+test('the report across a column: token class across, filters, each measure; and the export, one row per call and class with every attribute', (t) => {
+  const w = world(t);
+  withTurns(w);
+  collectUsage(w.c);
+  const r = usageReport(w.db, { rows: ['role'], cols: 'class', measure: 'tokens', where: { harness: ['codex'] }, client: 'acme' });
+  assert.deepEqual(r.colKeys, ['input', 'cache-read', 'output', 'reasoning']);
+  assert.deepEqual(r.rows.map((x) => x.keys), [['reviewer']], 'the filter keeps the Codex reviewer');
+  assert.deepEqual(r.total.cells.map((c) => c.tokens), [10000, 40000, 700, 300]);
+  const text = usageText(r);
+  assert.match(text, /^Use in tokens · everything recorded · client acme · by role · across class · where harness=codex\n\n/, 'no cost, so no word on estimates');
+  assert.match(text, /\n {12}input +cache-read +output +reasoning +total\n {2}total +10k +40k +700 +300 +51k\n {2}reviewer +10k +40k +700 +300 +51k/);
+  assert.equal(usageReport(w.db, { rows: ['task'], measure: 'calls', client: 'acme' }).total.value, 6);
+  near(usageReport(w.db, { rows: ['task'], client: 'acme' }).total.value!, usageReport(w.db, { rows: ['task'], client: 'acme' }).total.cost, 'cost is the default measure');
+  assert.deepEqual(usageReport(w.db, { rows: ['task'], top: 1 }).rows.map((x) => x.keys[0]), ['o.1', 'other']);
+
+  const rows = usageExport(w.db, { client: 'acme', where: { task: ['a.1'] } }, 'calls');
+  assert.deepEqual(Object.keys(rows[0]!), [...EXPORT_CALL_COLUMNS]);
+  const t2 = rows.filter((x) => x['call'] === 'claude:msg_t');
+  assert.deepEqual(t2.map((x) => [x['class'], x['tokens'], x['turn'], x['prompt'], x['round'], x['skills'], x['role'], x['phase']]),
+    [['input', 7, 'a.1.author#2', 'findings', '3', 'pr-guide', 'author', 'review 2'], ['output', 9, 'a.1.author#2', 'findings', '3', 'pr-guide', 'author', 'review 2']]);
+  near(t2[1]!['est_cost_usd'] as number, 9 * 20 / 1e6, 'output\'s estimated cost');
+  assert.equal(rows.find((x) => x['model'] === 'gpt-6-astra-mini')!['est_cost_usd'], null, 'no price: no cost');
+  assert.equal(usageExport(w.db, { client: 'acme', where: { class: ['reasoning'] } }, 'calls').length, 2, 'a class filter keeps that class\'s rows');
+  const csv = toCsv(EXPORT_CALL_COLUMNS, rows);
+  assert.equal(csv.split('\n')[0], EXPORT_CALL_COLUMNS.join(','));
+  assert.equal(csv.split('\n').length, rows.length + 1);
+  assert.doesNotMatch(csv + JSON.stringify(usageExport(w.db, {}, 'turns')), /TEXT/, 'no prompt, argument, or result text');
+  const tr = usageExport(w.db, { client: 'acme' }, 'turns');
+  assert.deepEqual(Object.keys(tr[0]!), [...EXPORT_TURN_COLUMNS]);
+  assert.deepEqual(tr.map((x) => [x['turn'], x['skills'], x['calls']]),
+    [['a.1.author#1', 'engineering-journal', 3], ['a.1.reviewer#2', 'review-exchange', 1], ['a.1.author#2', 'pr-guide', 1], ['a.1.reviewer#3', '', 1], ['a.2.author#1', 'engineering-journal', 0]]);
+  for (const d of ['model', 'subagent', 'class']) {
+    assert.throws(() => usageExport(w.db, { where: { [d]: ['x'] } }, 'turns'), new RegExp(`a turn has no ${d}: leave model, subagent, class out of the filters`));
+  }
+  assert.equal(toCsv(['a'], [{ a: 'x,"y"' }]), 'a\n"x,""y"""');
 });

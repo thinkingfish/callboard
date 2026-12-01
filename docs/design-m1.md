@@ -2045,14 +2045,28 @@ to the files of sessions Callboard launched under each profile, plus the
 end of a Codex profile's newest rollout for its rate-limit records.
 
 **Usage and estimated cost** (callboard.47, decided by Yao on 2026-11-30
-as idea I6). `callboard usage` and the agents view's usage pane show what
-the sessions used and roughly cost, grouped by one or two of task,
-initiative, client, role, agent, profile, harness, model, template, phase,
-and subagent, and per day or week over a range (`--by`, `--per`,
-`--since`, `--until`, `--client`, `--json`; `:usage by=D[,D] since=…
-per=…` on the console, which reads `GET /api/usage`). Each row gives its
-share of the estimated cost, the cost, its calls, its tokens, and each
-token class's share of the cost. The rules are in `src/core/usage.ts`,
+as idea I6; a pivot since callboard.52). `callboard usage` and the agents
+view's usage pane show what the sessions used, roughly cost, or how
+consistently they invoked each skill, as a pivot: rows nested by any
+number of dimensions with subtotals (`--rows`, or `--by`), one dimension
+across with a total column (`--cols`), filters on any dimension
+(`--where D=V[,V…]`, one dimension per flag), a measure (`--measure
+cost|tokens|calls|coverage`, cost by default), `--top N` per level with
+the rest folded into "other", and `--since`, `--until`, `--client`
+(lanes as every read), `--json`. The dimensions are task, initiative,
+client, role, agent, profile, harness, model, template, phase, subagent,
+turn, prompt, round, skill, day, week, and class (the token class: input,
+cache-read, cache-write-5m, cache-write-1h, output, reasoning). Rows sort
+by the measure, largest first; days, weeks, phases, rounds, and classes
+keep their own order. `callboard usage export --csv|--json` gives the
+rows under it, one per call and token class with every attribute and its
+estimated cost, or one per turn (`--turns`) with its skills; no text. On
+the console, `:usage rows=… cols=… measure=… D=V top=… since=…` chooses
+(Tab completes settings, dimensions, and the slice's values), Enter zooms
+into the pane, where j/k/h/l move a cursor over the cells, Enter drills
+into one (its row's and column's values become one filter step), and Esc
+or `-` backs out the last step; it reads `GET /api/usage`. The rules
+(classes, prices, phases, turns, the pivot) are in `src/core/usage.ts`,
 the queries in `src/usage.ts`.
 
 - *Calls.* While it reads a transcript or rollout, the watcher also keeps
@@ -2094,6 +2108,38 @@ the queries in `src/usage.ts`.
   findings) until the review converges (the first converged reviewer round
   after the last with findings); after that, the follow-up (journal, PR
   body, PR), which a later catch-up submission does not end.
+
+- *Turns.* A turn is one participant's work from the prompt that
+  started it (its launch, or a handoff: first-review, findings,
+  re-review, catch-up, answer, journal, pr-body, …) until the next one.
+  A handoff's turn starts when its delivery started (`sending_at`): a
+  delivery recovered after Callboard stopped is stamped sent only when it
+  is recovered, after the session may have worked on it.
+  It is labeled with its task, role, the phase when it started, the
+  prompt, and its round: the round it wrote, else the one its prompt
+  names. The first round, submission, or report in it says what ended it.
+  A turn runs to the next prompt rather than to its signal so that every
+  call and skill use falls in exactly one turn. Calls and skill uses fall
+  in the turn whose span holds their time; a turn with no call and no
+  skill did no work (a launch whose first prompt came right after it) and
+  is left out of coverage.
+- *Skills.* `skill_uses` holds each skill a session was observed to
+  invoke: Claude's through the PostToolUse hook (the Skill tool, or a
+  skills-mcp tool), Codex's from the MCP calls in its rollout
+  (`item_completed` with an `McpToolCall` of a skills server), read by
+  the watcher with the token counts. A skills server's tools named as a
+  skill is (kebab-case) count; its catalog and vault tools do not. The
+  record's source is the hook event or the call's ID, so nothing counts
+  twice. The skill dimension of a call is each skill invoked in its turn,
+  so a turn's calls count under each of its skills and the skills add up
+  to more than the total, as the output says. Coverage counts turns: of
+  the turns in a group, the share that invoked the skill (skill in the
+  rows or columns, or one `skill=` filter, which then does not drop the
+  turns that skipped it); a total over several skills counts a turn that
+  invoked any of them. `--list-missing <skill>` lists the turns in the
+  slice that did not invoke it, with task, role, phase, round, prompt,
+  when, and what ended it. Coverage has no model, subagent, or class,
+  which belong to calls.
 
 **Idle, but waiting on background work.** A session idle while a command
 it started still runs is shown as `idle · waiting on background work:

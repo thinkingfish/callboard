@@ -1503,16 +1503,26 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.equal(p.sent.length, 0);
 });
 
-/** A usage report as /api/usage gives it: by phase, then role. */
+/** A usage group as /api/usage gives it. */
 const usageRow = (keys: string[], cost: number, share: number | null, o: Record<string, unknown> = {}) => ({
-  keys, calls: 2, tokens: 31252, byClass: {}, cost, costByClass: {}, unpriced: 0, share, classes: cost ? 'cache write 1h 42% · cache read 32% · output 26%' : '', ...o,
+  keys, calls: 2, tokens: 31252, byClass: {}, cost, costByClass: {}, unpriced: 0, turns: 0, hits: 0, coverage: null, value: cost, share,
+  classes: cost ? 'cache write 1h 42% · cache read 32% · output 26%' : '', cells: [], ...o,
 });
+/** A report as /api/usage gives it: by phase, then role. */
 const USAGE = {
-  estimate: true, by: ['phase', 'role'], per: null, since: '2026-11-23T12:00:00.000Z', until: null, client: null, pricesAsOf: '2026-11-30', readAt: '2026-11-30T10:05:00Z',
+  estimate: true, by: ['phase', 'role'], cols: null, colKeys: [], measure: 'cost', top: null, where: {}, skill: null, perSkill: false,
+  since: '2026-11-23T12:00:00.000Z', until: null, client: null, pricesAsOf: '2026-11-30', readAt: '2026-11-30T10:05:00Z',
   total: usageRow([], 0.15, 1, { calls: 6, unpriced: 30400 }),
   rows: [usageRow(['implementation'], 0.019, 0.13), usageRow(['implementation', 'author'], 0.019, 0.13),
     usageRow(['follow-up'], 0, null, { unpriced: 30400 }), usageRow(['follow-up', 'reviewer'], 0, null, { unpriced: 30400 })],
-  noPrice: ['gpt-6-astra-mini'], prices: [],
+  values: { role: ['author', 'reviewer'], phase: ['implementation', 'follow-up'] }, noPrice: ['gpt-6-astra-mini'], prices: [],
+};
+/** The same use by role, with token class across. */
+const cell = (calls: number, cost: number) => usageRow([], cost, null, { calls, tokens: calls * 1000 });
+const PIVOT = {
+  ...USAGE, by: ['role'], cols: 'class', colKeys: ['input', 'output'],
+  total: usageRow([], 0.15, 1, { calls: 6, cells: [cell(6, 0.05), cell(4, 0.1)] }),
+  rows: [usageRow(['author'], 0.1, 0.66, { cells: [cell(4, 0.03), cell(3, 0.07)] }), usageRow(['reviewer'], 0.05, 0.33, { cells: [cell(2, 0.02), cell(1, 0.03)] })],
 };
 
 test('the agents view\'s usage pane: estimated cost and share by what :usage chooses, read again when the choice changes', async () => {
@@ -1520,12 +1530,12 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/usage?') ? { ok: true, usage: USAGE } : { ok: false, error: 'no' }) }); } });
   p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
   p.run("runCommand(':agents'); render();");
-  assert.deepEqual(asked, ['/api/usage?by=task&since=7d'], 'by task over the last week at first');
+  assert.deepEqual(asked, ['/api/usage?rows=task&measure=cost&since=7d'], 'cost by task over the last week at first');
   assert.match(p.panes()[1]!.text, /Reading the usage…/);
   await settle();
   p.run('render();');
   const pane = p.panes()[1]!;
-  assert.match(pane.text, /usage and estimated costby task · last 7d/);
+  assert.match(pane.text, /usage and estimated costestimated cost by task · last 7d/);
   assert.match(pane.text, /total 100%~\$0\.15631k/, 'share, estimated cost, calls, tokens');
   assert.match(pane.text, /implementation 13%~\$0\.019231kcache write 1h 42% · cache read 32% · output 26%/);
   assert.match(pane.text, /reviewer —no price231k/, 'no price: no share and no cost, its tokens shown');
@@ -1535,17 +1545,102 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   assert.equal(asked.length, 1, 'not read again within 30 s for the same choice');
 
   p.run("runCommand(':usage by=phase,role since=30d per=week');");
-  assert.equal(asked[1], '/api/usage?by=phase&by=role&since=30d&per=week');
+  assert.equal(asked[1], '/api/usage?rows=week,phase,role&measure=cost&since=30d', 'by is rows; per puts the period first');
   assert.equal(p.run('S.focus'), 1, 'the usage pane in focus');
-  assert.match(String(p.run('S.msg')), /^usage by phase, then role per week · last 30d/);
-  p.run("runCommand(':usage by=phase,role,model');");
-  assert.match(String(p.run('S.msg')), /^E475: by is one or two of task, initiative/);
+  assert.match(String(p.run('S.msg')), /^usage estimated cost by week, then phase, then role · last 30d/);
+  p.run("runCommand(':usage rows=phase,size');");
+  assert.match(String(p.run('S.msg')), /^E475: rows is one or more of task, initiative/);
   p.run("runCommand(':usage since=yesterday');");
   assert.match(String(p.run('S.msg')), /^E475: since is 1d, 7d, 30d, all/);
+  p.run("runCommand(':usage rows=role cols=role');");
+  assert.match(String(p.run('S.msg')), /^E475: role is in the rows and the columns/);
+  p.run("runCommand(':usage measure=money');");
+  assert.match(String(p.run('S.msg')), /^E475: measure is cost, tokens, calls, coverage/);
   await settle();
   p.run("runCommand(':usage');");
-  assert.equal(asked.at(-1), '/api/usage?by=task&since=7d', ':usage alone goes back to by task over the last 7 days');
+  assert.equal(asked.at(-1), '/api/usage?rows=task&measure=cost&since=7d', ':usage alone goes back to cost by task over the last 7 days');
   assert.equal(p.sent.length, 0);
+});
+
+test('the usage pane as a pivot: a column across, Enter zooms in, the cursor drills into a cell, and Esc or - backs out one filter at a time', async () => {
+  const asked: string[] = [];
+  const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, usage: url.includes('cols=class') ? PIVOT : USAGE }) }); } });
+  p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
+  p.run("runCommand(':usage rows=role cols=class'); render();");
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d');
+  await settle();
+  p.run('render();');
+  assert.match(p.panes()[1]!.text, /inputoutputtotal/, 'the column values, then the total');
+  assert.match(p.panes()[1]!.text, /author~\$0\.03~\$0\.07~\$0\.1/);
+  assert.match(p.panes()[1]!.text, /Enter zooms in to drill down/);
+
+  keydown(p, 'Enter');
+  assert.deepEqual([p.run('S.level'), p.panes().map((e) => e.dataset['key'])], [1, ['agents:usage']], 'zoomed into the pane alone');
+  assert.match(p.panes()[0]!.text, /j k rows · h l columns · Enter drills into the cell · Esc or - backs out/);
+  const picked = () => p.panes()[0]!.all().filter((e) => e.tagName === 'TD' && /\bpick\b/.test(e.className)).map((e) => e.text);
+  assert.deepEqual(picked(), ['~$0.05'], 'the total row\'s first column');
+  keydown(p, 'j');
+  keydown(p, 'l');
+  keydown(p, 'l');
+  assert.deepEqual(picked(), ['~$0.1'], 'author, the total column, last');
+  keydown(p, 'l');
+  assert.match(String(p.run('S.msg')), /this is the total, the last column/);
+  keydown(p, 'h');
+  keydown(p, 'h');
+  keydown(p, 'h');
+  assert.deepEqual(picked(), ['~$0.03'], 'author, input: h stops at the first column');
+  keydown(p, 'Enter');
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d&where=role%3Dauthor&where=class%3Dinput', 'its row and column become filters');
+  await settle();
+  p.run('render();');
+  assert.match(p.panes()[0]!.text, /all › role=author, class=input {2}\(Esc or - backs out\)/);
+  assert.match(String(p.byId('crumbs').text), /agents › usage: estimated cost by role across class · last 7d · where role=author · class=input/);
+  // A filter typed on the command line is a step too, and completes from the slice's values.
+  assert.equal(p.run("complete('usage phase=fo')"), 'usage phase=follow-up ');
+  assert.equal(p.run("complete('usage rows=role,ph')"), 'usage rows=role,phase ');
+  assert.equal(p.run("complete('usage measure=cov')"), 'usage measure=coverage ');
+  p.run("runCommand(':usage phase=review 1');");
+  assert.match(asked.at(-1)!, /&where=phase%3Dreview%201$/, 'a word with no = continues the value');
+  assert.equal(p.run('S.level'), 1, 'still zoomed in');
+  keydown(p, '-');
+  await settle();
+  assert.match(asked.at(-1)!, /where=class%3Dinput$/, '- backs out the last filter');
+  keydown(p, 'Escape');
+  await settle();
+  assert.equal(asked.at(-1), '/api/usage?rows=role&cols=class&measure=cost&since=7d', 'Esc backs out the drill');
+  assert.equal(p.run('S.level'), 1);
+  keydown(p, 'Escape');
+  assert.deepEqual([p.run('S.level'), p.run('S.focus')], [0, 1], 'with no filter left, Esc leaves the zoom, the usage pane in focus');
+  // The total row with the total column is the whole slice: nothing to drill into.
+  keydown(p, 'Enter');
+  keydown(p, 'l');
+  keydown(p, 'l');
+  keydown(p, 'Enter');
+  assert.match(String(p.run('S.msg')), /the total is the whole slice already/);
+  keydown(p, 'm');
+  await settle();
+  assert.match(asked.at(-1)!, /measure=tokens/, 'm changes the measure');
+  keydown(p, 'r');
+  assert.equal(p.run('S.cmd'), 'usage rows=role', 'r opens :usage to change the rows');
+  p.run("runCommand(':usage clear');");
+  assert.equal(p.run('S.use.steps.length'), 0);
+  assert.equal(p.sent.length, 0);
+});
+
+test('a drill never widens the slice: a cell under an "other" row, or in an "other" column, is several values and is not drilled into', () => {
+  const p = withBoard();
+  const R = { by: ['task', 'model'], cols: 'class', colKeys: ['input', 'other'] };
+  const line = (keys: string[]) => JSON.stringify({ row: { keys } });
+  const filters = (keys: string[], col: number) => p.run(`JSON.stringify(cellFilters(${JSON.stringify(R)}, ${line(keys)}, ${col}))`);
+  assert.equal(filters(['a.1', 'opus'], 0), '[["task",["a.1"]],["model",["opus"]],["class",["input"]]]');
+  assert.equal(filters(['a.1', 'opus'], 2), '[["task",["a.1"]],["model",["opus"]]]', 'the total column adds no column filter');
+  assert.equal(filters(['other', 'opus'], 0), 'null', 'under a folded task: model=opus alone would add the top task');
+  assert.equal(filters(['a.1', 'opus'], 1), 'null', 'an "other" column: the row alone would add every class');
+  assert.equal(filters([], 2), '[]', 'the total');
+  p.run(`USE = { key: useKey(), read: Date.now(), error: null, report: ${JSON.stringify({ ...PIVOT, by: ['task'], rows: [usageRow(['other'], 0.1, 0.6, { cells: [cell(1, 0.1), cell(1, 0)] })] })} };`);
+  p.run('usageDrill(1, 0);');
+  assert.match(String(p.run('S.msg')), /"other" is several values: :usage top=none shows them/);
+  assert.equal(p.run('S.use.steps.length'), 0);
 });
 
 test('a session pane says when an idle session waits on background work', () => {

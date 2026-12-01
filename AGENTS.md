@@ -91,13 +91,15 @@ text. Change it here, not in a harness-specific copy.
   `[stopped]` item).
 - `src/agents.ts` holds the agents view's data: what the watcher reads
   from sessions' transcripts (subagents' too) and rollouts, including each
-  response's tokens by class (`usage_calls`), the status line's quota
+  response's tokens by class (`usage_calls`) and the skills a Codex
+  session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree.
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
-  use and estimated cost by task, role, model, phase, and the rest;
-  `src/core/usage.ts` holds its pure rules (token classes, the price
-  table, a task's phases, grouping).
+  a pivot of use, estimated cost, and skill coverage over any of task,
+  role, model, phase, turn, skill, token class, and the rest, and its
+  export; `src/core/usage.ts` holds its pure rules (token classes, the
+  price table, a task's phases, turns, the pivot).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);

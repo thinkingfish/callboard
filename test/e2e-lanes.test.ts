@@ -123,6 +123,8 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['journal', '--repo', ROOT], ['delegated'], ['attention', '--delegated'], ['initiative', 'list'], ['initiative', 'list', '--client', 'iop'],
     ['agents'], ['agents', '--all'], ['agents', '--client', 'iop'],
     ['usage'], ['usage', '--by', 'client', '--by', 'model'], ['usage', '--by', 'task', '--client', 'iop', '--json'],
+    ['usage', '--rows', 'client,task', '--cols', 'model', '--measure', 'tokens', '--json'], ['usage', '--rows', 'model', '--where', 'harness=fake,claude'],
+    ['usage', 'export', '--csv'], ['usage', 'export', '--json', '--turns'], ['usage', '--list-missing', 'pr-guide'],
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
@@ -137,6 +139,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
   assert.match(e.cbRaw(IOP, 'status').out, /iopwork\.1\s+Iop task/);
   assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
   assert.match(e.cbRaw(IOP, 'usage').out, /client iop · by task[\s\S]*\n {2}iopwork\.1 +100% /);
+  assert.match(e.cbRaw(IOP, 'usage', 'export', '--csv').out, /\n[^\n]*,iopwork\.1,iopwork,iop,/, 'the export, its own client\'s calls');
 
   // Naming the other client, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own client's work \(client iop\); leave out --client, or pass --client iop/;

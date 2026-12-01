@@ -65,6 +65,23 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   assert.equal(json.estimate, true);
   assert.equal(Math.round(json.total.cost * 1e6), 30008);
   assert.deepEqual(json.rows.map((r) => r.keys.length), [1, 2], 'a day, then the task in it');
+  // The pivot: token class across, filtered, in tokens.
+  assert.match(e.cb('usage', '--rows', 'role', '--cols', 'class', '--measure', 'tokens', '--where', 'harness=fake'),
+    /^Use in tokens · everything recorded · by role · across class · where harness=fake\n\n {10}input +cache-read +cache-write-1h +output +total\n {2}total +2 +40k +2k +300 +42k\n {2}author +2 +40k +2k +300 +42k\n$/);
+  assert.match(e.cb('usage', '--rows', 'role', '--where', 'harness=codex'), /\n {2}No calls recorded in this range\./);
+  const csv = e.cb('usage', 'export', '--csv').split('\n').filter(Boolean);
+  assert.equal(csv[0], 'at,call,task,initiative,client,role,agent,profile,harness,model,template,phase,subagent,turn,prompt,round,skills,day,week,class,tokens,est_cost_usd');
+  assert.equal(csv.length, 1 + 4, 'one row per class the reply used');
+  assert.match(csv.find((l) => l.includes(',output,'))!, /,demo\.1,demo,acme,author,[^,]+,[^,]+,fake,fake-opus,[^,]*,implementation,main session,demo\.1\.author#1,launch,none,,\d{4}-\d\d-\d\d,\d{4}-\d\d-\d\d,output,300,0\.006$/);
+  // Coverage: the author's turn invoked no skill, and --list-missing names it.
+  assert.match(e.cb('usage', '--measure', 'coverage', '--rows', 'role,phase', '--where', 'skill=pr-guide'),
+    /^Skill coverage of pr-guide [\s\S]*\n {2}author +0% +0 of 1\n {4}implementation +0% +0 of 1/m);
+  assert.match(e.cb('usage', '--list-missing', 'pr-guide'), /Turns that did not invoke pr-guide · everything recorded: 1 of 1\n\n {2}task +role +phase +round +prompt +started +ended +turn\n {2}demo\.1 +author +implementation +none +launch /);
+  assert.match(e.cbRaw({}, 'usage', '--measure', 'coverage').out, /coverage needs a skill: put skill in the rows or columns/);
+  assert.match(e.cbRaw({}, 'usage', '--measure', 'coverage', '--rows', 'model', '--where', 'skill=x').out, /coverage counts turns, which have no model/);
+  assert.match(e.cbRaw({}, 'usage', '--cols', 'size').out, /--cols takes task, initiative/);
+  assert.match(e.cbRaw({}, 'usage', '--where', 'size=3').out, /"size" is not a dimension/);
+  assert.match(e.cbRaw({}, 'usage', 'export').out, /usage: usage export --csv\|--json/);
   assert.match(e.cb('config', 'unset', 'price', 'fake-opus'), /fake-opus has no price: callboard usage shows its tokens with no cost/);
   assert.match(e.cbRaw({}, 'usage', '--by', 'size').out, /--by takes task, initiative, client, role, agent, profile, harness, model, template, phase, subagent/);
   assert.match(e.cbRaw({}, 'usage', '--since', 'last week').out, /"last week" is not a time/);
@@ -80,7 +97,8 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   await e.tickUntil('the background command to end', () => !/waiting on background work/.test(e.cb('status')));
   // Its briefing asked for a submission and none came: listed as stopped without a signal, not as an idle turn.
   const after = e.cb('attention');
-  assert.match(after, /\[stopped\] Initiative demo · demo\.1[\s\S]*stopped on its turn at \S+ after Callboard's briefing, with no submission/);
+  // The clock moves on past the stop: near midnight it is another day, and the time shows its date.
+  assert.match(after, /\[stopped\] Initiative demo · demo\.1[\s\S]*stopped on its turn at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d after Callboard's briefing, with no submission/);
   assert.doesNotMatch(after, /has been idle on its turn/);
   assert.ok(existsSync(stop));
 });

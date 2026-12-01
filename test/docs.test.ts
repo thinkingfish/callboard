@@ -8,7 +8,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { classify, sameCode, stripComments, syntaxFor } from '../src/core/textonly.ts';
-import { DOCS_SKILLS, checkSkills, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
+import { DOCS_SKILLS, checkSkills, codexSkillCall, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
 import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { briefing, convergedPrompt } from '../src/core/prompts.ts';
@@ -71,6 +71,14 @@ test('track specs, declared skills, and observed tool calls parse', () => {
   assert.equal(skillOfTool('mcp__skills-mcp__technical-prose', {}), 'technical-prose');
   assert.equal(skillOfTool('Skill', { skill: 'superpowers:brainstorming' }), 'superpowers:brainstorming');
   assert.equal(skillOfTool('Bash', { command: 'ls' }), null);
+  assert.equal(skillOfTool('mcp__skills-mcp__vault_search', {}), null, 'the skills server\'s other tools are not skills');
+  // Codex: an MCP call of a skills server in the rollout, unless it failed; its ID is the source.
+  const mcp = (item: Record<string, unknown>) => JSON.stringify({ timestamp: '2026-11-30T10:00:00.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'McpToolCall', status: 'completed', ...item } } });
+  assert.deepEqual(codexSkillCall(mcp({ id: 'call_1', server: 'skills', tool: 'review-exchange' })), { skill: 'review-exchange', source: 'rollout:call_1', at: '2026-11-30T10:00:00.000Z' });
+  assert.equal(codexSkillCall(mcp({ id: 'call_2', server: 'skills', tool: 'skill_catalog' })), null);
+  assert.equal(codexSkillCall(mcp({ id: 'call_3', server: 'codex_apps', tool: 'github.fetch_pr' })), null);
+  assert.equal(codexSkillCall(mcp({ id: 'call_4', server: 'skills', tool: 'pr-guide', status: 'failed' })), null);
+  assert.equal(codexSkillCall('{"type":"McpToolCall"'), null, 'a partial last line');
 });
 
 test('templates: a saved one without the new fields keeps working; docs is Codex writing, Claude as editor', () => {
