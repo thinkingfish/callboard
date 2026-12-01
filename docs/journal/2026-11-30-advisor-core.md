@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
 ---
@@ -155,7 +155,42 @@ and its scheduler steps the advisor's session.
 
 ## Outcome
 
-Open: implemented and under review.
+Shipped from branch `advisor-core`, which merges it. The review converged
+at round 5 on 560d35a after two rounds of findings: the draft directory
+and briefing every convergence with a PR open (round 1), and withdrawing
+the journal-only exception (round 3). main was then merged in (#46, #47;
+one conflict, in `AGENTS.md`'s layout notes, keeping both sides).
+
+Against the decision criteria:
+
+1. Met: one advisor participant per client (`advisor-<client>.advisor`),
+   Codex by default, `advisor status|restart`; lanes reuse the client of
+   its task. End-to-end tests 2 and 3 in `test/e2e-advisor.test.ts`.
+2. Met: `advisor_notes` and `advisor_memory_log`, changed only by the
+   advisor's signals, shown by `advisor memory [--log]`. Tests 1 to 3.
+3. Met, by relaunch (see Design): test 2 checks that the second session's
+   first prompt holds the first session's note and not the first task's
+   case.
+4. Met: `prepareCase`; the labels are in the advisor's prompt
+   (`test/advisor.test.ts`). The advisor's checking of claims is its own
+   work and is not tested beyond the prompt.
+5. Met: tests 1 (the question, its section, the answer back) and the
+   count in `briefing show` and attention.
+6. Met: test 1 (stored, shown, first read recorded, refused to a session,
+   deleted at close with its draft, checkout, and case).
+7. Met: test 1 checks that the PR-body prompt waits and comes after the
+   briefing; test 3 that it goes on when the advisor is off or cannot
+   start.
+8. Met, on every convergence including those after a PR opens (test 4);
+   `pref set advisor off` per client or initiative (test 3).
+9. Met: `briefing` and `advisor restart` are in `NEVER_DELEGATED`; the
+   lanes test refuses them to a session.
+10. Met: `npm run check` passed at each revision; the measured counts are
+    in the review thread.
+
+Not verified: no real Codex or Claude advisor was launched. The launch
+arguments a real harness gets are checked in `test/harness.test.ts`, and
+the flow runs with the fake harness and in the simulator.
 
 ## Derived Documents
 
