@@ -25,14 +25,13 @@ import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { chainForTask, prefsFor, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
+import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
-import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, reviewLoop, stdinLines, taskHeading, unmark as unmarkPrediction } from './review.ts';
 import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineCommand } from './agents.ts';
 import { prices, priceText, pricesText, setPrice, unsetPrice, usageReport, usageText } from './usage.ts';
 import { type Dimension, type Period, DIMENSIONS, PERIODS, parsePrice, parseWhen, priceFor } from './core/usage.ts';
-import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
@@ -272,7 +271,7 @@ Views
   console [--port N] [--client C] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
                                         repositories (where n starts a new task and / searches), ideas,
-                                        shadow predictions, and agents.
+                                        and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
   attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
@@ -290,24 +289,10 @@ Views
   docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
   docs helped <task> yes|partly|no [--note TEXT]
                                         your read of a converged docs task: did it help the readers it names?
-  shadow list [task] [--client C] [--all]
-                                        predictions made while delivery was off, with their marks;
-                                        --all adds those made while it was on
-  shadow mark P<id> right|wrong [--reason wrong-role|wrong-account|missed-pause|other] [--note TEXT]
-  shadow unmark P<id>                   take a mark back
-  shadow review [task | --task T] [--client C] [--all] [--marked] [--next]
-                                        judge unmarked predictions one task at a time, oldest
-                                        task first, [y/n/s/q], once the step after each one has
-                                        happened; each card shows what happened next and a
-                                        suggested mark; --next prints one card and the commands
-                                        that answer it. Only predictions made while delivery was
-                                        off, so you can trust them before you turn it on; --all
-                                        adds those made while it was on; --marked revisits marked
-                                        ones. The console's shadow view (${viewKey('shadow')}) does the same
-  shadow prompt <task>                  the prompt Callboard would send now, for a manual relay
-  shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
-  shadow report [task] [--client C]     every prediction's tally and the wrong ones, whatever
-                                        the delivery when it was made
+  relay show <task>                     with delivery off: the prompt Callboard would send now, to paste
+                                        into the session yourself (old name: shadow prompt)
+  relay done <task> <trigger>           you pasted it; clears that turn's [relay] item in attention
+                                        (old name: shadow relayed)
 
 Resources
   resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
@@ -678,23 +663,6 @@ function hookCommand(argv: string[]): void {
   }
 }
 
-/** Per-task tally of shadow predictions and their marks. */
-function reportLines(rows: PredictionRow[]): string[] {
-  const out: string[] = [];
-  const byTask = new Map<string, PredictionRow[]>();
-  for (const p of rows) byTask.set(p.task_id, [...(byTask.get(p.task_id) ?? []), p]);
-  for (const [task, ps] of byTask) {
-    const right = ps.filter((p) => p.mark === 'right').length;
-    const wrong = ps.filter((p) => p.mark === 'wrong');
-    const ended = ps.find((p) => p.next === 'converged' || p.next === 'finished');
-    const solo = ps.some((p) => p.next === 'worker' || p.next === 'finished');
-    const pauses = ps.filter((p) => p.next === 'waiting-on-yao').length;
-    out.push(`${task}: ${ps.length} predictions, ${right} right, ${wrong.length} wrong, ${ps.length - right - wrong.length} unmarked; ${pauses} pause prediction(s); ${ended ? ended.next : solo ? 'not finished' : 'not converged'}`);
-    for (const w of wrong) out.push(`  wrong P${w.id} (${w.mark_reason}): ${w.next} ${w.agent ?? ''} — ${w.reason}${w.mark_note ? ` — note: ${w.mark_note}` : ''}`);
-  }
-  return out;
-}
-
 /** A revision resolved in the checkout at cwd: the full commit, and the repository's shared git directory. */
 function resolveRevision(cwd: string, revision: string): { commit: string; commonDir: string } {
   const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -803,7 +771,9 @@ export const LANES: Record<string, LaneEntry> = {
   probe: DEV,
   log: DEV,
   report: DEV,
-  shadow: { subs: { list: READ, report: READ }, other: DEV },
+  relay: DEV,
+  // The old names of relay show and relay done; the review commands it also held are gone.
+  shadow: DEV,
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
   delegate: DEV,
@@ -1873,7 +1843,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const p of q.participantsOf(db, task.id)) {
           if (p.status === 'planned' || p.status === 'ended') continue;
           if (p.status === 'external') {
-            say(`  ${p.agent_name} (${p.role}) was started outside Callboard; callboard shadow prompt appends these to the prompt you relay.`);
+            say(`  ${p.agent_name} (${p.role}) was started outside Callboard; callboard relay show appends these to the prompt you relay.`);
             continue;
           }
           say(prefsReceived(db, p) === section
@@ -2583,103 +2553,25 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       die('usage: derive list | derive accept D<id> [--add-scope owner|repo] | derive reject D<id>');
     }
+    case 'relay':
     case 'shadow': {
-      const [sub] = rest;
-      // list, review, and report take an optional task and --client, so one
-      // client's predictions can be read without printing another's. list and
-      // review show only predictions made while delivery was off, unless --all:
-      // with delivery on, a wrong prediction shows up as a hold or a stalled
-      // turn, so judging it tells you nothing new. report counts every one.
-      const scopeOpts = { client: { type: 'string' }, task: { type: 'string' }, all: { type: 'boolean' } } as const;
-      const scoped = (o: { client?: string; task?: string; delivered: 'hide' | 'only' | 'any'; unmarkedOnly?: boolean }): PredictionRow[] => {
-        const where: string[] = [];
-        const params: string[] = [];
-        if (o.task) { where.push('p.task_id = ?'); params.push(o.task); }
-        if (o.client) { where.push('i.client = ?'); params.push(o.client); }
-        if (o.delivered === 'hide') where.push('p.delivery IS NOT 1');
-        if (o.delivered === 'only') where.push('p.delivery = 1');
-        if (o.unmarkedOnly) where.push('p.mark IS NULL');
-        return all<PredictionRow>(db, `SELECT p.* FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.created_at, t.id, p.id`, ...params);
-      };
-      // A prediction is judged by what happened next, so a task's current
-      // prediction waits until a later one replaces it. Converged is final.
-      const decided = (p: PredictionRow) => p.next === 'converged' || p.next === 'finished' || !!one(db, 'SELECT 1 FROM predictions WHERE task_id = ? AND id > ?', p.task_id, p.id);
-      // What --all would add for you to judge, and how to see it.
-      const hiddenNote = (o: { client?: string; task?: string }, cmd: string): string => {
-        const n = scoped({ ...o, delivered: 'only', unmarkedOnly: true }).filter(decided).length;
-        return n ? `Not shown: ${plural(n, 'unjudged prediction')} made while delivery was on. To judge ${n === 1 ? 'it' : 'them'} too: callboard shadow ${cmd} --all` : '';
-      };
+      // Relaying for a workstream with delivery off: relay show prints the
+      // prompt Callboard would send, relay done records that you pasted it.
+      // shadow prompt and shadow relayed are their old names; the review
+      // commands that shared the shadow command are gone.
+      const OLD: Record<string, string> = { prompt: 'show', relayed: 'done' };
+      const REMOVED = ['list', 'mark', 'unmark', 'review', 'report'];
+      let sub = rest[0];
+      if (cmd === 'shadow') {
+        if (sub && REMOVED.includes(sub)) die(`shadow ${sub} was removed with the shadow review: Callboard no longer asks you to judge its predictions. To relay a prompt with delivery off: callboard relay show <task>`);
+        if (!sub || !OLD[sub]) die('usage: relay show <task> | relay done <task> <trigger> (shadow prompt and shadow relayed are their old names)');
+        process.stderr.write(`callboard shadow ${sub} is now callboard relay ${OLD[sub]}\n`);
+        sub = OLD[sub];
+      }
       const x = rest[1];
-      if (sub === 'list') {
-        const a = args(rest.slice(1), scopeOpts);
-        const o = { client: a.values.client, task: a.values.task ?? a.positionals[0] };
-        const rows = scoped({ ...o, delivered: a.values.all ? 'any' : 'hide' });
-        for (const p of rows) say(`P${p.id} ${p.at} ${p.task_id} r${p.rounds} → ${p.next}${p.agent ? ` ${p.agent} @ ${p.profile}` : ''}: ${p.reason}  [${p.mark ?? 'unmarked'}${p.mark_reason ? `: ${p.mark_reason}` : ''}]${a.values.all && p.delivery === 1 ? '  (delivery on)' : ''}`);
-        if (a.values.all) return;
-        if (!rows.length) say('No predictions made while delivery was off.');
-        const note = hiddenNote(o, 'list');
-        if (note) say(note);
-        return;
-      }
-      if (sub === 'mark') {
-        const id = idNum(x, 'P');
-        const verdict = rest[2];
-        if (verdict !== 'right' && verdict !== 'wrong') die('usage: shadow mark P<id> right|wrong [--reason R] [--note TEXT]');
-        const a = args(rest.slice(3), { reason: { type: 'string' }, note: { type: 'string' } });
-        const reasons: readonly string[] = WRONG_REASONS;
-        if (verdict === 'wrong' && (!a.values.reason || !reasons.includes(a.values.reason))) die(`a wrong mark needs --reason ${reasons.join('|')}`);
-        if (verdict === 'wrong' && a.values.reason === 'other' && !a.values.note?.trim()) die('a wrong mark for another reason needs --note saying what was wrong');
-        if (!one(db, 'SELECT 1 FROM predictions WHERE id = ?', id)) die(`no prediction P${id}`);
-        markPrediction(db, id, verdict, verdict === 'wrong' ? a.values.reason ?? null : null, a.values.note ?? null);
-        say(`P${id} marked ${verdict}`);
-        return;
-      }
-      if (sub === 'unmark') {
-        const id = idNum(x, 'P');
-        const p = one<PredictionRow>(db, 'SELECT * FROM predictions WHERE id = ?', id);
-        if (!p) die(`no prediction P${id}`);
-        unmarkPrediction(db, id);
-        say(p.mark ? `P${id} unmarked (was ${p.mark}${p.mark_reason ? `, ${p.mark_reason}` : ''})` : `P${id} was not marked`);
-        return;
-      }
-      if (sub === 'review') {
-        const a = args(rest.slice(1), { ...scopeOpts, marked: { type: 'boolean' }, next: { type: 'boolean' } });
-        const flags = a.values;
-        const o = { client: flags.client, task: flags.task ?? a.positionals[0] };
-        const candidates = scoped({ ...o, delivered: flags.all ? 'any' : 'hide', unmarkedOnly: !flags.marked });
-        const preds = candidates.filter(decided);
-        const pending = candidates.filter((p) => !decided(p));
-        const pendingNote = pending.length
-          ? `Not asked yet, because the predicted step has not happened: ${pending.map((p) => `P${p.id} (${p.task_id})`).join(', ')}.`
-          : '';
-        const hidden = flags.all ? '' : hiddenNote(o, 'review');
-        const notes = () => { for (const n of [pendingNote, hidden]) if (n) say(n); };
-        if (!preds.length) {
-          const made = flags.all ? '' : ' made while delivery was off';
-          say(flags.marked || pending.length ? `Nothing to review yet${flags.all ? '' : ' among predictions made while delivery was off'}.` : `No unmarked predictions${made}. Use --marked to revisit marked ones.`);
-          notes();
-          return;
-        }
-        const group = (task: string) => preds.filter((p) => p.task_id === task);
-        if (flags.next) {
-          say(`\n${taskHeading(db, preds[0]!.task_id, group(preds[0]!.task_id))}`);
-          say(reviewCard(db, preds[0]!, `1 of ${preds.length}`));
-          say(`\n${answerHelp(preds[0]!.id)}`);
-          if (preds.length > 1) say(`${preds.length - 1} more after this one.`);
-          notes();
-          return;
-        }
-        const r = reviewLoop(db, preds, { read: stdinLines(), write: (t) => process.stdout.write(t) });
-        say(`\nMarked ${r.right + r.wrong} (${r.right} right, ${r.wrong} wrong), skipped ${r.skipped}${r.stopped ? ', stopped early' : ''}.`);
-        notes();
-        const tasks = [...new Set(preds.map((p) => p.task_id))];
-        reportLines(all<PredictionRow>(db, `SELECT * FROM predictions WHERE task_id IN (${tasks.map(() => '?').join(', ')}) ORDER BY task_id, id`, ...tasks)).forEach((l) => say(l));
-        return;
-      }
-      if (sub === 'prompt') {
+      if (sub === 'show') {
         const t = q.task(db, x ?? '');
-        if (!x) die('usage: shadow prompt <task>');
+        if (!x) die('usage: relay show <task>');
         if (!t) die(`no task ${x}`);
         const w = wouldSend(c, t);
         if (!w) {
@@ -2690,32 +2582,27 @@ export function main(argv: string[], given: CliIo = {}): void {
         say('-----');
         say(w.text);
         say('-----');
-        say(`After pasting: callboard shadow relayed ${t.id} ${w.trigger}`);
+        say(`After pasting: callboard relay done ${t.id} ${w.trigger}`);
         return;
       }
-      if (sub === 'relayed') {
-        // The acknowledgement names the turn's trigger, printed by shadow
-        // prompt, and is checked against the live turn from the thread.
+      if (sub === 'done') {
+        // The acknowledgement names the turn's trigger, printed by relay
+        // show, and is checked against the live turn from the thread.
         const t = q.task(db, x ?? '');
         const named = rest[2];
-        if (!x || !named) die('usage: shadow relayed <task> <trigger>, as printed by callboard shadow prompt');
+        if (!x || !named) die('usage: relay done <task> <trigger>, as printed by callboard relay show');
         if (!t) die(`no task ${x}`);
         const w = wouldSend(c, t);
         if (!w) die(`${t.id} has no agent turn to relay right now; nothing recorded`);
         if (named !== w.trigger) {
-          die(`the turn has moved on: you named ${named}, but the live turn is ${w.trigger} (${w.to.agent_name}, ${w.to.role}); nothing recorded. Run callboard shadow prompt ${t.id} for the current prompt.`);
+          die(`the turn has moved on: you named ${named}, but the live turn is ${w.trigger} (${w.to.agent_name}, ${w.to.role}); nothing recorded. Run callboard relay show ${t.id} for the current prompt.`);
         }
         run(db, 'INSERT OR IGNORE INTO relays (task_id, trigger_key, at) VALUES (?, ?, ?)', t.id, w.trigger, now());
         logEvent(db, 'relayed', `relay of ${w.trigger} to ${w.to.agent_name} acknowledged by the developer`, { task: t.id, participant: w.to.id });
         say(`relay of ${w.trigger} to ${w.to.agent_name} (${w.to.role}) recorded`);
         return;
       }
-      if (sub === 'report') {
-        const a = args(rest.slice(1), { client: scopeOpts.client, task: scopeOpts.task });
-        reportLines(scoped({ client: a.values.client, task: a.values.task ?? a.positionals[0], delivered: 'any' })).forEach((l) => say(l));
-        return;
-      }
-      die('usage: shadow list|mark|unmark|review|prompt|relayed|report');
+      die('usage: relay show <task> | relay done <task> <trigger>');
     }
     case 'delegate': {
       const [sub, agent] = rest;

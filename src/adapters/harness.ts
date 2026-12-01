@@ -252,7 +252,7 @@ export function findCodexRollout(codexHome: string, threadId: string): string | 
 /**
  * Prompt nonces found in a hook payload, without storing the prompt text.
  * `[callboard shadow relay]` marks a Callboard prompt the developer pasted
- * by hand (callboard shadow prompt), so a relay is not a typed prompt.
+ * by hand (callboard relay show), so a relay is not a typed prompt.
  * `[callboard say M<n>]` marks a message a delegate typed with callboard
  * say, which is the delegate's, not the developer's.
  */

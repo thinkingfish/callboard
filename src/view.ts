@@ -264,7 +264,7 @@ export function relayedAt(c: Ctx, taskId: string, trigger: string | null): strin
 /**
  * In shadow mode, whether the developer still has to relay the current turn's
  * prompt. It is done once the developer acknowledges that turn's trigger
- * (callboard shadow relayed), or once the recipient has read the round that
+ * (callboard relay done), or once the recipient has read the round that
  * gave it the turn. The live turn is computed from the thread, so an
  * acknowledgement of an earlier turn never covers a newer one.
  */
@@ -595,7 +595,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({
           key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
           text: `${p.target.agentName} (${labelOf(c.db, t, p.next)}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
-          action: `callboard shadow prompt ${t.id}, paste it into ${where}, then: callboard shadow relayed ${t.id} ${p.trigger}`,
+          action: `callboard relay show ${t.id}, paste it into ${where}, then: callboard relay done ${t.id} ${p.trigger}`,
         });
       }
       items.push(...docsItems(c, t, snap.rounds, p));

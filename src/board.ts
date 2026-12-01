@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
-import { type HandoffRow, type InitiativeRow, type ParticipantRow, type PredictionRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
@@ -27,8 +27,6 @@ import { type Procs, backgroundText, idleBackground, lazyProcs } from './backgro
 import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
-import { carriedTurns, evidenceFor, observedEvents } from './review.ts';
-import { REASON_HELP, WRONG_REASONS, predictedText } from './core/shadow.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
@@ -284,61 +282,6 @@ export interface ClientView {
   profiles: { harness: string; profile: string }[];
 }
 
-/** A task's shadow predictions, as the shadow view lists it: one pane per task with predictions to judge. */
-export interface ShadowTaskView {
-  task: string;
-  title: string;
-  initiative: string;
-  /** Whether its workstream has delivery on; a task in shadow mode is listed first. */
-  delivery: boolean;
-  closed: boolean;
-  /** Unmarked predictions whose next step has happened, so they can be judged. */
-  toJudge: number;
-  right: number;
-  wrong: number;
-  /** The current prediction, unmarked, which waits until its step happens. */
-  waiting: number;
-  /**
-   * Unmarked predictions made while delivery was on whose step has happened:
-   * left out of toJudge unless the view includes them. With delivery on, a
-   * wrong prediction shows up as a hold or a stalled turn, so judging it is
-   * optional.
-   */
-  hidden: number;
-}
-
-/** One prediction in a task's timeline, with the evidence for judging it. */
-export interface ShadowItemView {
-  id: number;
-  at: string;
-  rounds: number;
-  /** author, reviewer, worker, waiting-on-yao, converged, or finished. */
-  next: string;
-  /** The party with its role and profile, or the pause and its reason. */
-  predicted: string;
-  /** Whether its next step has happened; the current prediction waits. */
-  judgeable: boolean;
-  happened: { label: string; text: string; at: string; after: string } | null;
-  /** The handoff Callboard sent, or the prompt you relayed, after it. */
-  carried: string | null;
-  suggestion: { mark: 'right' | 'wrong'; reason: string | null; text: string } | null;
-  /** Why there is no suggestion. */
-  none: string | null;
-  mark: string | null;
-  markReason: string | null;
-  markNote: string | null;
-  markedAt: string | null;
-  /** Made while delivery was on. */
-  delivery: boolean;
-}
-
-export interface ShadowDetail {
-  task: ShadowTaskView;
-  items: ShadowItemView[];
-  /** The reasons a wrong mark can give, in the order the developer picks them by number. */
-  reasons: { name: string; help: string }[];
-}
-
 export interface Board {
   at: string;
   client: string | null;
@@ -347,15 +290,8 @@ export interface Board {
   tasks: TaskView[];
   attention: AttentionView[];
   repos: RepoView[];
-  /** Tasks with predictions to judge that were made while delivery was off: shadow mode first, then oldest task first. */
-  shadow: ShadowTaskView[];
-  /** The same with the predictions made while delivery was on, for the shadow view's toggle. */
-  shadowAll: ShadowTaskView[];
-  /**
-   * attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's.
-   * shadow: predictions to judge made while delivery was off; shadowHidden: those made while it was on.
-   */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; shadow: number; shadowHidden: number; proposed: number };
+  /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; proposed: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
@@ -831,67 +767,6 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
   return out;
 }
 
-// ---------------------------------------------------------------- shadow
-
-/** A prediction can be judged once a later one replaced it, or when it ended the exchange. */
-const JUDGEABLE = "(p.next IN ('converged', 'finished') OR EXISTS (SELECT 1 FROM predictions l WHERE l.task_id = p.task_id AND l.id > p.id))";
-
-interface ShadowCounts { task_id: string; title: string; branch: string; initiative_id: string; delivery: number; closed_at: string | null; to_judge: number; right: number; wrong: number; waiting: number; hidden: number }
-
-/**
- * A task's counts. Without every, only predictions made while delivery was off
- * count as to judge or waiting; the others are counted as hidden. Marks count
- * whenever the prediction was made.
- */
-function shadowSql(every: boolean): string {
-  const shown = every ? '1' : 'p.delivery IS NOT 1';
-  return `SELECT p.task_id, t.title, t.branch, t.initiative_id, i.delivery, t.closed_at,
-    SUM(p.mark IS NULL AND ${JUDGEABLE} AND ${shown}) AS to_judge, SUM(p.mark = 'right') AS right, SUM(p.mark = 'wrong') AS wrong,
-    SUM(p.mark IS NULL AND NOT ${JUDGEABLE} AND ${shown}) AS waiting,
-    SUM(p.mark IS NULL AND ${JUDGEABLE} AND NOT (${shown})) AS hidden
-  FROM predictions p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id`;
-}
-
-function shadowTask(r: ShadowCounts): ShadowTaskView {
-  return {
-    task: r.task_id, title: r.title || r.branch, initiative: r.initiative_id, delivery: r.delivery === 1, closed: !!r.closed_at,
-    toJudge: Number(r.to_judge), right: Number(r.right), wrong: Number(r.wrong), waiting: Number(r.waiting), hidden: Number(r.hidden),
-  };
-}
-
-/**
- * Every task with predictions in active workstreams (one client's, when asked), with its counts: shadow mode
- * first, then oldest task first. Only predictions made while delivery was off count as to judge, unless every.
- */
-export function shadowTasks(c: Ctx, client?: string, every = false): ShadowTaskView[] {
-  return all<ShadowCounts>(c.db, `${shadowSql(every)} WHERE i.lifecycle = 'active'${client ? ' AND i.client = ?' : ''}
-    GROUP BY p.task_id ORDER BY i.delivery, t.created_at, t.id`, ...(client ? [client] : []))
-    .map(shadowTask);
-}
-
-/**
- * One task's predictions in order, each with what happened next and a suggestion; null for a task with none.
- * Only those made while delivery was off, unless every; task.hidden counts the ones left out still to judge.
- */
-export function shadowDetail(c: Ctx, taskId: string, every = false): ShadowDetail | null {
-  const counts = one<ShadowCounts>(c.db, `${shadowSql(every)} WHERE p.task_id = ? GROUP BY p.task_id`, taskId);
-  if (!counts) return null;
-  const events = observedEvents(c.db, taskId);
-  const carried = carriedTurns(c.db, taskId);
-  const items = all<PredictionRow>(c.db, `SELECT * FROM predictions WHERE task_id = ?${every ? '' : ' AND delivery IS NOT 1'} ORDER BY id`, taskId).map((p): ShadowItemView => {
-    const ev = evidenceFor(c.db, p, events, carried);
-    return {
-      id: p.id, at: p.at, rounds: p.rounds, next: p.next, predicted: predictedText(p), judgeable: ev.judgeable,
-      happened: ev.next ? { label: ev.next.label, text: ev.next.text, at: ev.next.at, after: ev.after ?? '' } : null,
-      carried: ev.carried?.text ?? null,
-      suggestion: ev.suggestion, none: ev.none,
-      mark: p.mark, markReason: p.mark_reason, markNote: p.mark_note, markedAt: p.marked_at,
-      delivery: p.delivery === 1,
-    };
-  });
-  return { task: shadowTask(counts), items, reasons: WRONG_REASONS.map((r) => ({ name: r, help: REASON_HELP[r] })) };
-}
-
 // ---------------------------------------------------------------- board
 
 /** Everything the console shows, narrowed to one client when asked. */
@@ -907,10 +782,6 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
-  // Every task with predictions, split by the toggle: the default view lists tasks with any to judge from shadow mode.
-  const shadowEvery = shadowTasks(c, o.client, true);
-  const shadowScoped = shadowTasks(c, o.client);
-  const shadow = shadowScoped.filter((t) => t.toJudge > 0);
   // Not in attention: ideas are a list to choose from, not something waiting on the developer.
   const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null }));
   return {
@@ -931,8 +802,6 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     tasks,
     attention: items,
     repos,
-    shadow,
-    shadowAll: shadowEvery.filter((t) => t.toJudge > 0),
     counts: {
       decisions: items.filter((i) => i.kind === 'decision').length,
       attention: items.filter((i) => !i.idle && isYours(i)).length,
@@ -941,8 +810,6 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       idle: items.filter((i) => i.idle).length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
-      shadow: shadow.reduce((n, t) => n + t.toJudge, 0),
-      shadowHidden: shadowScoped.reduce((n, t) => n + t.hidden, 0),
       proposed: ideas.filter((i) => i.status === 'proposed').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),

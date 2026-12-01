@@ -250,7 +250,7 @@ test('delegated items reach the page with their notes, and take takes one back, 
   assert.equal(rows(e, 'SELECT 1 FROM take_backs').length, 1);
 });
 
-test('the shadow view: one task\'s predictions with what happened next, marked from the console and counted by shadow report', async (t) => {
+test('with delivery off, attention shows the relay and its commands; the shadow view and its marks are gone', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme');
   basicInitiative(e, { profileDir: prof });
@@ -261,64 +261,21 @@ test('the shadow view: one task\'s predictions with what happened next, marked f
   tick(e);
   e.cb('submit', '--task', 'demo.1', '--revision', 'HEAD', '--as', 'claude-author');
   tick(e);
-  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
-  tick(e);
-  e.cb('ask', '--task', 'demo.1', '--as', 'claude-author', 'Per request or per operation?');
-  tick(e);
-  e.cb('answered', 'Q1');
-  tick(e);
-  // Another client's task, with a prediction to judge.
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
-  e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'hush-branch', '--title', 'Hush title');
-  e.cb('assign', 'hush.1', '--role', 'author', '--agent', 'hush-author', '--harness', 'claude', '--profile', prof);
-  tick(e);
-  e.cb('ask', '--task', 'hush.1', '--as', 'hush-author', 'Hush question?');
-  tick(e);
-  const preds = rows<{ id: number; task_id: string; next: string }>(e, 'SELECT id, task_id, next FROM predictions ORDER BY id');
-  const demo = preds.filter((p) => p.task_id === 'demo.1').map((p) => p.id);
-  const hush = preds.find((p) => p.task_id === 'hush.1')!.id;
-  assert.equal(demo.length, 5);
+  assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1'").length > 0, 'predictions are still recorded');
 
   const c = await startConsole(e, 'console', '--client', 'acme');
-  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { shadow: { task: string; toJudge: number; delivery: boolean }[]; counts: { shadow: number } };
-  assert.deepEqual(board.shadow.map((x) => [x.task, x.toJudge, x.delivery]), [['demo.1', 4, false]], 'the current prediction waits, and hush.1 is another client\'s');
-  assert.equal(board.counts.shadow, 4);
-  assert.equal((await http(c, 'GET', '/api/shadow?task=hush.1')).status, 404);
-  assert.equal((await action(c, 'shadow', ['mark', `P${hush}`, 'right'])).error, `no prediction P${hush} for client acme`);
-
-  interface Item { id: number; predicted: string; judgeable: boolean; happened: { text: string } | null; suggestion: { mark: string; reason: string | null; text: string } | null; mark: string | null }
-  const detail = async () => (JSON.parse((await http(c, 'GET', '/api/shadow?task=demo.1')).body) as { shadow: { task: { toJudge: number; right: number; wrong: number }; items: Item[]; reasons: { name: string }[] } }).shadow;
-  const d = await detail();
-  assert.deepEqual(d.items.map((x) => x.id), demo);
-  assert.deepEqual(d.reasons.map((r) => r.name), ['wrong-role', 'wrong-account', 'missed-pause', 'other']);
-  assert.match(d.items[0]!.predicted, /^claude-author \(author, profile .*\): /);
-  assert.equal(d.items[0]!.happened?.text, 'submission S1 by claude-author');
-  assert.match(d.items[0]!.suggestion!.text, /^right: submission S1 by claude-author, \d+s later$/);
-  assert.equal(d.items[1]!.happened?.text, 'round 1 by codex-reviewer (findings)');
-  assert.match(d.items[2]!.happened!.text, /^Q1 from claude-author \("Per request or per operation\?"\)$/);
-  assert.match(d.items[3]!.predicted, /^waiting on you: /);
-  assert.match(d.items[3]!.suggestion!.text, /^right: the next event was your answer to Q1 \(in the terminal\)/);
-  assert.equal(d.items[4]!.judgeable, false);
-  assert.equal(d.items[4]!.suggestion, null);
-
-  // y, n with a reason and a note, and the suggestion taken: each runs callboard shadow mark.
-  assert.equal((await action(c, 'shadow', ['mark', `P${demo[0]}`, 'right'])).ok, true);
-  assert.equal((await action(c, 'shadow', ['mark', `P${demo[2]}`, 'wrong', '--reason=missed-pause', '--note=it was my call'])).ok, true);
-  const s = d.items[3]!.suggestion!;
-  assert.equal((await action(c, 'shadow', ['mark', `P${demo[3]}`, s.mark, ...(s.reason ? [`--reason=${s.reason}`] : [])])).ok, true);
-  // A wrong mark needs a reason, and other needs a note.
-  assert.equal((await action(c, 'shadow', ['mark', `P${demo[1]}`, 'wrong'])).status, 400);
-  assert.match((await action(c, 'shadow', ['mark', `P${demo[1]}`, 'wrong', '--reason=other'])).error!, /needs a note/);
-  assert.equal((await action(c, 'shadow', ['mark', `P${demo[1]}`, 'right', '--reason=other'])).status, 400);
-  const after = await detail();
-  assert.deepEqual([after.task.toJudge, after.task.right, after.task.wrong], [1, 2, 1]);
-  assert.deepEqual(rows<{ mark: string | null; mark_reason: string | null; mark_note: string | null }>(e, 'SELECT mark, mark_reason, mark_note FROM predictions WHERE id = ?', demo[2]!).map((x) => ({ ...x })),
-    [{ mark: 'wrong', mark_reason: 'missed-pause', mark_note: 'it was my call' }]);
-  assert.match(e.cb('shadow', 'report', 'demo.1'), /^demo\.1: 5 predictions, 2 right, 1 wrong, 2 unmarked/);
-  // u: the console takes the last mark back.
-  assert.equal((await action(c, 'shadow', ['unmark', `P${demo[3]}`])).ok, true);
-  assert.match(e.cb('shadow', 'report', 'demo.1'), /^demo\.1: 5 predictions, 1 right, 1 wrong, 3 unmarked/);
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as Board & Record<string, unknown> & { counts: Record<string, number> };
+  // The relay is an attention item; a shows its shell command, which names the new commands.
+  const relay = board.attention.find((i) => i.kind === 'relay')! as Board['attention'][number] & { act: { run: string | null } };
+  assert.equal(relay.key, 'relay:demo.1:submission:1');
+  assert.equal(relay.act.run, "callboard relay show demo.1, paste it into codex-reviewer's session, then: callboard relay done demo.1 submission:1");
+  // Nothing of the shadow view is left on the board, the server, or its actions.
+  assert.deepEqual(['shadow', 'shadowAll'].filter((k) => k in board), []);
+  assert.deepEqual(['shadow', 'shadowHidden'].filter((k) => k in board.counts), []);
+  assert.equal((await http(c, 'GET', '/api/shadow?task=demo.1')).status, 404);
+  const mark = await action(c, 'shadow', ['mark', 'P1', 'right']);
+  assert.equal(mark.status, 400);
+  assert.match(mark.error!, /^the console does not run "shadow"/);
 });
 
 test('live: a question arrives after a tick, is answered from the console, and typing into a session holds it', async (t) => {
