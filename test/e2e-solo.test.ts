@@ -48,12 +48,14 @@ function soloTask(e: Env, prof: string, notify?: string): { task: string; repo: 
  * the pane, with the styles as escapes for the pager to show.
  */
 async function renderedInATerminal(e: Env, task: string): Promise<void> {
-  const show = (name: string, rows: number): { screen: string; paged: string } => {
+  // Styled unless noColor: the developer's own NO_COLOR, inherited through e.env, is not the test's.
+  const show = (name: string, rows: number, noColor = false): { screen: string; paged: string } => {
     const paged = join(e.dir, `${name}.paged`);
     const script = join(e.dir, `${name}.sh`);
     const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
-    const exports = Object.entries({ ...e.env, PAGER: `cat > ${q(paged)}` }).filter(([k, v]) => /^\w+$/.test(k) && v !== undefined).map(([k, v]) => `export ${k}=${q(v!)}`);
-    writeFileSync(script, ['#!/bin/sh', ...exports, `${q(join(ROOT, 'bin', 'callboard'))} report show ${task}`, `echo ${name}-shown`, 'exec cat', ''].join('\n'), { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = { ...e.env, PAGER: `cat > ${q(paged)}`, NO_COLOR: noColor ? '1' : undefined };
+    const exports = Object.entries(env).filter(([k, v]) => /^\w+$/.test(k) && v !== undefined).map(([k, v]) => `export ${k}=${q(v!)}`);
+    writeFileSync(script, ['#!/bin/sh', 'unset NO_COLOR', ...exports, `${q(join(ROOT, 'bin', 'callboard'))} report show ${task}`, `echo ${name}-shown`, 'exec cat', ''].join('\n'), { mode: 0o755 });
     e.tmux('new-session', '-d', '-s', name, '-x', '60', '-y', String(rows), script);
     return { screen: name, paged };
   };
@@ -77,6 +79,14 @@ async function renderedInATerminal(e: Env, task: string): Promise<void> {
   assert.match(paged, /^\x1b\[2mReport R1 on ops\.1/);
   assert.ok(paged.includes('\x1b[2m'), 'the styles go to the pager as escapes');
   assert.ok(paged.includes('Not done: running servers were left alone; sessions pick it\nup when they restart.'));
+
+  // With NO_COLOR set: the same lines, with no style escapes.
+  const plain = show('tty-plain', 8, true);
+  await waitForScreen(e, plain.screen, 'report show with NO_COLOR', (s) => s.includes('tty-plain-shown'));
+  e.tmux('kill-session', '-t', `=${plain.screen}`);
+  const unstyled = readFileSync(plain.paged, 'utf8');
+  assert.ok(!unstyled.includes('\x1b['), 'no escapes');
+  assert.equal(unstyled, paged.replace(/\x1b\[[0-9;]*m/g, ''));
 }
 
 test('template list shows pair and solo with their roles; template set takes one shape', (t) => {

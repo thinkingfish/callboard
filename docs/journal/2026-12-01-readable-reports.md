@@ -138,13 +138,16 @@ actions pass `--report=R<n>` to the CLI and refuse other flags);
 the task's, and `close --report R1` closes; `--raw` equals the piped output,
 and `report show` in a 60-column tmux pane: rendered and wrapped without
 a pager when it fits, through `$PAGER` with its style escapes when the
-pane is eight lines tall).
+pane is eight lines tall, and the same lines without escapes under
+`NO_COLOR`). Review round 3 found the styled case failing when the
+developer's own `NO_COLOR` reached the fixture through the inherited
+environment; the fixture now unsets it except in the `NO_COLOR` case.
 
 ## Outcome
 
 Open: in review. `npm run check` passed on the first submitted
 revision (typecheck; 357 unit and 122 end-to-end tests; the run left
-nothing behind). Review round 1 found two problems, both fixed above.
+nothing behind). Review round 1 found two problems and round 3 one in a test, all fixed above.
 
 ## Deferred or Reopen Items
 
@@ -156,4 +159,4 @@ nothing behind). Review round 1 found two problems, both fixed above.
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — opened and updated this entry.
-- `review-exchange` — answered review round 1.
+- `review-exchange` — answered review rounds 1 and 3.
