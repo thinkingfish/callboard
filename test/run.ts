@@ -10,10 +10,11 @@
 //   it measures CPU, disk, and memory use, memory pressure, and the runs
 //   already in progress, projects what this run will add from what earlier
 //   runs added, and says why while it waits. CALLBOARD_TEST_SLOTS,
-//   when set, is the most runs at once. Each admitted run holds a flock(1)
-//   lock under $XDG_RUNTIME_DIR for the whole run, so a run killed outright
-//   frees its place. Where flock is missing, runs go one at a time with a pid
-//   lock file instead.
+//   when set, is the most runs at once; CALLBOARD_TEST_E2E_RUNS (default
+//   2) is the most runs with end-to-end files at once. Each admitted run
+//   holds a flock(1) lock under $XDG_RUNTIME_DIR for the whole run, so a
+//   run killed outright frees its place. Where flock is missing, runs go
+//   one at a time with a pid lock file instead.
 // - Unit test files run CALLBOARD_TEST_UNIT_CONCURRENCY at once (default 8),
 //   then end-to-end files (test/e2e-*.test.ts), which run tmux sessions and a
 //   `callboard tick` process every 500 ms each, run
@@ -32,7 +33,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { admit, gone, runCost } from './admission.ts';
+import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
 import { killServer, testServer } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -52,6 +53,7 @@ function count(name: string, fallback: number | null): number | null {
   return n;
 }
 const SLOTS = count('CALLBOARD_TEST_SLOTS', null);
+const E2E_LIMIT = count('CALLBOARD_TEST_E2E_RUNS', E2E_RUNS);
 const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', 4);
 
@@ -167,7 +169,7 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-const admission = await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, say: (l) => process.stderr.write(`${l}\n`) });
+const admission = await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));

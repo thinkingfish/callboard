@@ -26,12 +26,17 @@
 //   resources.max-pressure. A run always starts when no other is in
 //   progress. CALLBOARD_TEST_SLOTS, when set, is the most runs at once;
 //   unset, the most is floor(cores / projected CPU).
-// - One run with end-to-end files at a time: two runs' end-to-end tests at
-//   once fail on timing on this machine. Runs of unit files only start by
-//   the measurements above, beside anything.
-//   Such a run also holds the older runner's slot locks
-//   (callboard-test-slot-<n>.lock), writing its pid into them, so a runner
-//   on a branch without this one waits for it too.
+// - At most CALLBOARD_TEST_E2E_RUNS runs with end-to-end files at once
+//   (E2E_RUNS, 2, when unset). Until 2026-11-30 the limit was one: two
+//   runs' end-to-end tests at once failed on timing (journal, 2026-11-29),
+//   before the tests waited for events on tmux servers of their own
+//   (2026-11-30-test-event-waits.md). Setting it to 1 restores one at a
+//   time. Runs of unit files only start by the measurements above, beside
+//   anything.
+//   A run with end-to-end files also holds the slot locks of the runners
+//   before this one (callboard-test-slot-<n>.lock), writing its pid into
+//   them, so a runner that knows only slots waits for it too. It leaves a
+//   slot that another run of this runner already holds to that run.
 // - First come, first served: a waiting run holds a ticket,
 //   callboard-test-wait-<pid>.ticket, with its arrival time, locked like a
 //   run's lock file, and only the earliest live waiter may be admitted. A
@@ -71,6 +76,8 @@ export const FIRST_MS = 2_000;
 export const HISTORY = 5;
 /** Windows a run must measure alone before what it added is learned from. */
 export const MIN_WINDOWS = 3;
+/** The most runs with end-to-end files at once when CALLBOARD_TEST_E2E_RUNS is unset. */
+export const E2E_RUNS = 2;
 /** A run's footprint per unit of cost before there is history: a full suite (cost 8) as 8 cores, 1.5 GiB, and a fifth of the disk's time. */
 export const DEFAULT: Footprint = { cpu: 1, memory: (1.5 * GiB) / 8, disk: 20 / 8 };
 
@@ -116,6 +123,8 @@ export interface Rules {
   cap: number;
   /** Whether CALLBOARD_TEST_SLOTS set the cap. */
   capSet: boolean;
+  /** The most runs with end-to-end files at once (CALLBOARD_TEST_E2E_RUNS). */
+  e2eRuns: number;
   maxPressure: number;
   minAvailable: number;
 }
@@ -215,11 +224,11 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
   const cpuHolds = u.cpu !== null && u.cpu + sum('cpu') + mine.cpu > cpuLimit;
   if (cpuHolds) cpu += ` (this run adds about ${num(mine.cpu)}, and starts while the total stays within ${num(cpuLimit)})`;
 
-  // Two runs' end-to-end tests at once fail on timing (journal, 2026-11-29),
-  // so a run with end-to-end files waits for any other that has them.
-  if (e2e && inProgress.some((x) => x.e2e !== false)) {
-    reasons.push('another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)');
-  }
+  // Runs with end-to-end files at once are limited apart from the rest: two
+  // at once failed on timing before the tests waited for events (journal,
+  // 2026-11-29 and 2026-11-30), which busy CPU does not show.
+  const inE2e = e2e ? inProgress.filter((x) => x.e2e !== false).length : 0;
+  if (e2e && inE2e >= r.e2eRuns) reasons.push(e2eLimit(inE2e, r.e2eRuns));
   if (inProgress.length >= r.cap) {
     reasons.push(r.capSet
       ? `at most ${r.cap} at once (CALLBOARD_TEST_SLOTS)`
@@ -241,6 +250,15 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
   if (!inProgress.length) return { ok: true, alone: held, reasons, cpuHolds, summary };
   return { ok: !held, alone: false, reasons, cpuHolds, summary };
 }
+
+/** "1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)". */
+export function e2eLimit(n: number, limit: number): string {
+  const now = n === 1 ? '1 run is in its end-to-end tests' : `${n} runs are in their end-to-end tests`;
+  return `${now} (at most ${limit} run${limit === 1 ? '' : 's'} with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)`;
+}
+
+/** What holds a run while a runner that knows only slots has one: it runs alone. */
+export const OLDER_RUNNER = 'a run of an older test runner is in progress, and that runner runs alone';
 
 /** "waiting for the machine: CPU 11.2 of 16 cores busy (…), 2 runs in progress; next check in 10 s". */
 export function waitingLine(v: Verdict, checkMs: number): string {
@@ -348,6 +366,15 @@ function hold(file: string, wait: boolean): Promise<Holder | null> {
   });
 }
 
+/** The pid a slot lock names, which a run of this runner writes into it; 0 for none. */
+function owner(file: string): number {
+  try {
+    return Number(readFileSync(file, 'utf8').trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Whether someone holds the flock on a file. */
 function held(file: string): boolean {
   return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
@@ -386,30 +413,31 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
     if (!/^callboard-test-slot-\d+\.lock$/.test(name)) continue;
     const file = join(lockDir, name);
     if (!held(file)) continue;
-    let owner = 0;
-    try {
-      owner = Number(readFileSync(file, 'utf8').trim()) || 0;
-    } catch {
-      owner = 0;
-    }
-    if (!ours.has(owner)) out.push({ pid: 0, started: 0, footprint: fallback, e2e: true });
+    if (!ours.has(owner(file))) out.push({ pid: 0, started: 0, footprint: fallback, e2e: true });
   }
   return out;
 }
 
 /**
- * Takes the slot locks of the runner before this one, which still runs on
- * branches that have not merged it, so that runner waits while this run's
- * end-to-end tests go: slot 1 and any other slot file present. Each holds
- * this run's pid, so inProgress does not count it as another run. Resolves
- * null, holding nothing, when an older runner has a slot.
+ * Takes the slot locks of the runners that know only slots, which still run
+ * on branches that have not merged this one, so such a runner waits while
+ * this run's end-to-end tests go: slot 1 and any other slot file present.
+ * Each holds this run's pid, so inProgress does not count it as another
+ * run. A slot held under the pid of a run in progress (`ours`) is left to
+ * that run: the older runner waits for it already. Resolves null, holding
+ * nothing, when an older runner has a slot.
+ *
+ * When the run that holds a slot ends before one that left it, an older
+ * runner may take the slot while that run goes on: two runs with
+ * end-to-end files at once, which E2E_RUNS allows.
  */
-async function holdSlots(lockDir: string): Promise<Holder[] | null> {
+async function holdSlots(lockDir: string, ours: ReadonlySet<number>): Promise<Holder[] | null> {
   const names = new Set(['callboard-test-slot-1.lock', ...readdirSync(lockDir).filter((n) => /^callboard-test-slot-\d+\.lock$/.test(n))]);
   const got: Holder[] = [];
   for (const name of names) {
     const h = await hold(join(lockDir, name), false);
     if (!h) {
+      if (ours.has(owner(join(lockDir, name)))) continue;
       for (const g of got) g.release();
       return null;
     }
@@ -543,6 +571,8 @@ export interface AdmitOptions {
   slots: number | null;
   /** Whether this run has end-to-end files. */
   e2e: boolean;
+  /** CALLBOARD_TEST_E2E_RUNS, or E2E_RUNS when unset. */
+  e2eRuns: number;
   say: (line: string) => void;
 }
 
@@ -557,7 +587,7 @@ export interface Admission {
 export async function admit(o: AdmitOptions): Promise<Admission> {
   if (!hasFlock()) return pidLock(o.lockDir, o.say);
   const every = Number(process.env['CALLBOARD_TEST_CHECK_MS']) || CHECK_MS;
-  const rules = { ...machineRules(), capSet: o.slots !== null };
+  const rules = { ...machineRules(), capSet: o.slots !== null, e2eRuns: o.e2eRuns };
   const { footprint, runs: learnedFrom } = project(history(o.lockDir), o.cost);
   const asked = Date.now();
   // A ticket marks this run's place in line until it is admitted, held like
@@ -610,13 +640,14 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
         writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint, e2e: o.e2e }));
         let mine = await hold(file, false);
-        const slots = mine && o.e2e ? await holdSlots(o.lockDir) : [];
+        const ours = new Set(others.filter((x) => x.e2e !== false && x.pid > 0).map((x) => x.pid));
+        const slots = mine && o.e2e ? await holdSlots(o.lockDir, ours) : [];
         if (mine && !slots) {
           // An older runner took its slot since the runs were read: wait for it.
           mine.release();
           rmSync(file, { force: true });
           mine = null;
-          v = { ...v, ok: false, reasons: [...v.reasons, 'another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)'] };
+          v = { ...v, ok: false, reasons: [...v.reasons, OLDER_RUNNER] };
         }
         if (mine) {
           leaveLine(); // its run lock is held, so it is never in neither

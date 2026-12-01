@@ -6,12 +6,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { added, before, capFor, DEFAULT, gone, high, judge, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
+import { added, before, capFor, DEFAULT, e2eLimit, gone, high, judge, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
 const idle: Usage = { cores: 16, cpu: 0.5, disk: 2, device: 'nvme0n1', available: 24 * GiB, pressure: 0 };
-const rules: Rules = { cap: 2, capSet: false, maxPressure: 20, minAvailable: 4 * GiB };
+const rules: Rules = { cap: 2, capSet: false, e2eRuns: 2, maxPressure: 20, minAvailable: 4 * GiB };
 const suite: Footprint = { cpu: 6, memory: 1.5 * GiB, disk: 10 };
 const running = (agoMs: number, footprint = suite): Run => ({ pid: 1, started: NOW - agoMs, footprint });
 const settled = [running(5 * 60_000)];
@@ -152,15 +152,48 @@ test('first come, first served: a run waits while an earlier one waits, even on 
   assert.equal(before({ pid: 9, arrived: 2 }, { pid: 1, arrived: 2 }), false);
 });
 
-test('one run with end-to-end files at a time; unit-only runs start beside anything', () => {
+test('two runs with end-to-end files at once by default; a third waits; unit-only runs start beside anything', () => {
   const unitOnly = { ...running(60_000), e2e: false };
   const full = { ...running(60_000), e2e: true };
-  const v = judge(idle, [full], suite, rules, NOW, 0, true);
+  const roomy = { ...rules, cap: 8 }; // so only the end-to-end limit can hold a run
+  assert.equal(judge(idle, [full], suite, roomy, NOW, 0, true).ok, true, 'a second beside one');
+  const third = judge(idle, [full, full], suite, roomy, NOW, 0, true);
+  assert.equal(third.ok, false, 'a third waits');
+  assert.deepEqual(third.reasons, ['2 runs are in their end-to-end tests (at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)']);
+  assert.equal(judge(idle, [full, running(60_000)], suite, roomy, NOW, 0, true).ok, false, 'a run of unknown kind counts as end-to-end');
+  assert.equal(judge(idle, [full, unitOnly], suite, roomy, NOW, 0, true).ok, true, 'a unit-only run does not count');
+  assert.equal(judge(idle, [full, full], suite, roomy, NOW, 0, false).ok, true, 'a unit-only run beside two full ones');
+  assert.equal(judge(idle, [full, full, full], suite, { ...roomy, e2eRuns: 3 }, NOW, 0, true).ok, false, 'three at the limit of three');
+});
+
+test('CALLBOARD_TEST_E2E_RUNS=1 restores one run with end-to-end files at a time', () => {
+  const full = { ...running(60_000), e2e: true };
+  const one = { ...rules, cap: 8, e2eRuns: 1 };
+  const v = judge(idle, [full], suite, one, NOW, 0, true);
   assert.equal(v.ok, false);
-  assert.deepEqual(v.reasons, ['another run is in its end-to-end tests (one run with end-to-end tests at a time: they fail on timing when two overlap)']);
-  assert.equal(judge(idle, [running(60_000)], suite, rules, NOW, 0, true).ok, false, 'a run of unknown kind counts as end-to-end');
-  assert.equal(judge(idle, [unitOnly], suite, rules, NOW, 0, true).ok, true, 'beside a unit-only run');
-  assert.equal(judge(idle, [full], suite, rules, NOW, 0, false).ok, true, 'a unit-only run beside a full one');
+  assert.deepEqual(v.reasons, ['1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)']);
+  assert.equal(judge(idle, [{ ...full, e2e: false }], suite, one, NOW, 0, true).ok, true, 'beside a unit-only run');
+  assert.equal(judge(idle, [], suite, one, NOW, 0, true).ok, true, 'alone');
+  assert.equal(e2eLimit(1, 1), v.reasons[0]);
+});
+
+test('the machine still holds a second run with end-to-end files', () => {
+  const full = [{ ...running(5 * 60_000), e2e: true }];
+  const roomy = { ...rules, cap: 8 };
+  const second = (u: Partial<Usage>, r: Rules = roomy, ahead = 0) => judge({ ...idle, ...u }, full, suite, r, NOW, ahead, true);
+  assert.equal(second({}).ok, true, 'room for it');
+  const cpu = second({ cpu: 7 });
+  assert.equal(cpu.ok, false, '7 + 6 passes 12.8');
+  assert.equal(cpu.cpuHolds, true);
+  assert.match(second({ disk: 75 }).reasons.join(), /^disk nvme0n1 busy 75%/);
+  assert.match(second({ available: 5 * GiB }).reasons.join(), /resources\.min-available/);
+  assert.match(second({ pressure: 25 }).reasons.join(), /resources\.max-pressure/);
+  assert.deepEqual(second({}, { ...roomy, cap: 1 }).reasons, ['at most 1 at once on 16 cores (set CALLBOARD_TEST_SLOTS to change it)']);
+  assert.match(second({}, roomy, 1).reasons.join(), /1 earlier run waiting first/);
+  for (const v of [cpu, second({ disk: 75 }), second({ available: 5 * GiB }), second({ pressure: 25 }), second({}, { ...roomy, cap: 1 }), second({}, roomy, 1)]) assert.equal(v.ok, false);
+  // A second that just started counts toward the projection.
+  assert.equal(judge(idle, [{ ...running(5_000), e2e: true }], suite, roomy, NOW, 0, true).ok, true, '0.5 + 6 + 6 is within 12.8');
+  assert.equal(judge(idle, [{ ...running(5_000), e2e: true }, { ...running(5_000), e2e: false }], suite, roomy, NOW, 0, true).ok, false, '0.5 + 6 + 6 + 6 passes 12.8');
 });
 
 test('a locked ticket without a pid holds nobody; an unlocked one is a dead waiter, swept', async (t) => {
