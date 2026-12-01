@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [43]
 ---
 
 # Only your pull requests, and those you review, in the repositories view
