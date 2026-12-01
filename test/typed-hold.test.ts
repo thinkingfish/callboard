@@ -280,3 +280,23 @@ test('another Codex thread of the session neither holds nor moves the main threa
   assert.ok(hold(c).typed_at);
   assert.equal(all(c.db, "SELECT 1 FROM events WHERE kind = 'prompts-rejudged'").length, 0);
 });
+
+test('a hold that fails to commit takes the turn\'s event and the thread\'s place with it, so the next turn holds', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  // The hold's write fails after the event and the cursor are written.
+  run(c.db, `CREATE TRIGGER fail_hold BEFORE UPDATE OF typed_at ON participants WHEN NEW.typed_at IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'simulated failure placing the hold'); END`);
+  notify([BRIEF, ASKED]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  assert.equal(all(c.db, "SELECT 1 FROM hook_events WHERE harness = 'codex'").length, 0, 'the event is rolled back with the hold');
+  assert.equal(all(c.db, 'SELECT 1 FROM prompt_cursors').length, 0, 'and so is the cursor');
+  assert.equal(sent.length, 0, 'no turn end was recorded, so nothing is pasted');
+  run(c.db, 'DROP TRIGGER fail_hold');
+  // The next turn carries the typed message again, unjudged: it holds.
+  notify([BRIEF, ASKED, '[callboard shadow relay]\nReview request ...']);
+  tick(c);
+  assert.ok(hold(c).typed_at, 'the typed message holds on the next turn');
+  assert.equal(sent.length, 0);
+});

@@ -154,6 +154,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
+  // The event, the thread's cursor, and the hold commit together: a cursor
+  // moved past a typed message whose hold was lost would never hold again.
+  // A crash leaves the spool entry to replay whole.
   const r = tx(c.db, () => {
     const r = run(
       c.db,
@@ -170,15 +173,15 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
                  ON CONFLICT(launch_id, session_id) DO UPDATE SET judged = excluded.judged, head = excluded.head`,
         launch!.id, session, thread.cursor.judged, thread.cursor.head);
     }
+    if (r.changes && thread?.rejudged) {
+      const p = q.participant(c.db, launch!.participant_id);
+      logEvent(c.db, 'prompts-rejudged', `${p?.agent_name ?? launch!.participant_id} (launch L${launch!.id}): Codex reported ${thread.rejudged.now} input messages for thread ${session}, `
+        + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
+        { task: p?.task_id ?? null, participant: launch!.participant_id });
+    }
+    if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
     return r;
   });
-  if (r.changes && thread?.rejudged) {
-    const p = q.participant(c.db, launch!.participant_id);
-    logEvent(c.db, 'prompts-rejudged', `${p?.agent_name ?? launch!.participant_id} (launch L${launch!.id}): Codex reported ${thread.rejudged.now} input messages for thread ${session}, `
-      + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
-      { task: p?.task_id ?? null, participant: launch!.participant_id });
-  }
-  if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
 }

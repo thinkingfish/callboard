@@ -83,8 +83,13 @@ untagged message in the thread made each later turn typed.
   hash. Ingest (`turnPrompts` in `src/engine.ts`) takes the messages past
   the cursor when the reported thread still begins with the judged ones
   (`unjudgedFrom`), and combines only those into the stored event's
-  `nonces`, `typed`, and `internal`. The event and the cursor are written
-  in one transaction, so a re-ingested spool entry moves nothing.
+  `nonces`, `typed`, and `internal`. The event, the cursor, the typed hold,
+  and the re-judge event commit in one transaction. A cursor moved past a
+  typed message whose hold was lost would never hold again, so a crash
+  between them must leave the spool entry to replay whole, and a failure
+  rolls back the cursor so the next turn judges the message again. (Review
+  round 1 found the hold written after the transaction at 36dc5b4; the
+  reviewer reproduced the lost hold with a failing trigger.)
 - **Re-judging.** A thread reported shorter than judged, or whose message
   at the cursor hashes differently (resumed or compacted), is judged
   whole once more, with a `prompts-rejudged` event naming the counts. A
@@ -115,7 +120,9 @@ hook command): a message typed in turn 1 holds once and turns 2 and 3
 carrying it place no hold (this test fails with the cursor disabled); a
 message typed in turn 3 holds; a shorter and a different thread are judged
 again with the event logged; another thread neither holds nor moves the
-main thread's cursor. `test/harness.test.ts` covers `judgeThread` and
+main thread's cursor; a hold that fails to commit rolls back the event
+and the cursor, and the next turn holds (this test fails at 36dc5b4).
+`test/harness.test.ts` covers `judgeThread` and
 `unjudgedFrom`. `npm run check` passed (380 unit, 126 end-to-end tests).
 `npm run sim -- --seeds 150` (measured): 0 failed; 49 typed prompts and
 49 holds; seeds 29, 67, and 76 stalled, as they do on `main` at 7ba97ba.
