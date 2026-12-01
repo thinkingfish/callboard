@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -106,7 +106,26 @@ takes the tick lock.
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `repo-prs-mine`, which merges it. The review converged
+at round 3 (codex-reviewer, commit `2c98eb2`), after one finding in round
+1: a cut section linked only the search GitHub cut, so an older pull
+request found only by the other search was neither shown nor linked
+(fixed in `2c98eb2`). Against the criteria:
+
+1. Met. The repositories view, the pane alone after `o`, and the search
+   results show "yours" and "to review" and no other pull requests
+   (`test/console-page.test.ts`, `test/e2e-console.test.ts`).
+2. Met. Every `gh pr list` the console ran in the end-to-end test carried
+   `--author @me` or one of the two review searches.
+3. Met. The end-to-end and board tests cover each case: once under yours,
+   once across both review searches, the cut and its links, and an error
+   in one section with the other shown.
+4. Not fully met. `npm run typecheck` passed. In the full `npm test` at
+   `f8f685d`, one test failed: the `test/e2e-close.test.ts` failure under
+   Evidence, which reproduces on `main` and is unrelated to this change.
+   The files this change touches passed at `2c98eb2`, but the full suite
+   was not rerun there. Fixing the close test is in the developer's
+   ideas.
 
 ## Deferred or Reopen Items
 
