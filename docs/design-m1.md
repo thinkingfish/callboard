@@ -427,13 +427,34 @@ showed "the author is working" with no session running.
   task or all. A loop (each waiting for the other) is refused. Status
   shows "queued after callboard.16" or "planned after callboard.16, not
   started", with each done task's state in parentheses.
-- **`[ready]`.** When every task a queued or planned task waits for is
-  done, attention raises `[ready]`: the task can start now, with
-  `callboard start <task>`, or `callboard plan` first when it has no plan.
-  This is the one point where the developer is needed, so notify-command
-  pushes it. A task that waits for nothing raises none; it starts when the
-  developer chooses. Callboard never starts a task by itself; an
-  auto-start preference can come later.
+- **`[ready]`.** A queued or planned task that is not held and has
+  nothing left to wait for is `[ready]`: it waits for no task, or every
+  task it waits for is done. Attention raises `[ready]`: the task can
+  start now, with `callboard start <task>`, or `callboard plan` first
+  when it has no plan, by the developer or by a delegate with the
+  `ready` kind. Status and the console's stage say `ready`, as in
+  "queued, ready". Callboard never starts a task by itself; automatic
+  dispatch under a session cap is a separate idea. notify-command
+  pushes a `[ready]` that came from a wait ending, and not one for a
+  task that waits for nothing, since the developer's own `task add` or
+  `task unhold` raised it; that one is pushed only if a delegate holding
+  it goes stale and it comes back to the developer.
+
+  Until 2026-11-30 a task that waited for nothing raised no `[ready]`:
+  starting new work was the developer's decision, and only `--after` let
+  a delegate start a task. Since the ideas table (callboard.44), that
+  decision is made when an idea becomes a task, so a task is
+  shovel-ready work, and one with no waits waits for nothing
+  (callboard.51, decided by Yao on 2026-11-30).
+- **Held.** `callboard task add … --hold` adds a task held back, and
+  `callboard task hold <task>` and `task unhold <task>` set and clear
+  the hold before any session of it starts (`tasks.held_at`). A held
+  task is not `[ready]`; status and the console show it as held
+  ("queued, held"), with `callboard task unhold <task>` on its `Start`
+  line. A delegate's `plan` and `start` of a held task are refused,
+  naming the hold. Holding is the developer's alone: `task` is no
+  delegation's action. The developer may still start a held task, and
+  that start ends the hold.
 - **Done.** A task waited for is done when it is closed (any outcome), or
   when its work is merged into its base as the repository's refs show it:
   the branch tip (or, with the branch gone, the commit of its newest
@@ -527,10 +548,17 @@ repository opens a dialog:
 
 The form refuses a missing initiative, client, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs
-`task add` (the brief on stdin) and `plan`, and shows the plan as `plan`
-prints it. Then *Start now* runs `start`, so a launch waits as `[waiting:
-memory]` while memory is short; *Queue* leaves the task planned, with its
-`--after`; *Discard* runs `task discard`. Esc at that step is Queue.
+`task add --hold` (the brief on stdin) and `plan`, and shows the plan as
+`plan` prints it. The task is added held so that no delegate with `ready`
+plans or starts it while the developer reads the plan. Then *Start now*
+runs `start`, so a launch waits as `[waiting: memory]` while memory is
+short, and the start ends the hold; *Queue* runs `task unhold`, leaving
+the task planned, with its `--after`, and `[ready]` once it has nothing
+left to wait for; *Hold* runs nothing more, so it stays held until the
+developer releases it (`:unhold`); *Discard* runs `task discard`. Esc at
+that step is Queue: the dialog closes at once, and a task the release
+fails for stays held, which the message line says. `:hold` and `:unhold` hold back or release any task
+that has not started.
 
 **Quiet repositories and search.** A repository with no open task and
 no running session folds into one `N quiet repositories` pane at the
@@ -1029,7 +1057,7 @@ Each kind names the items it covers and the actions it allows:
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
-| `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]`, subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
+| `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
 
@@ -1624,7 +1652,8 @@ move focus between panes:
 - *Workstreams*: one pane per initiative. `Enter` zooms to its tasks, and
   `Enter` again to a task's sessions (author and reviewer, or the worker)
   and its thread, side by side. A queued or planned task is listed
-  dimmed, with its stage ("queued after callboard.16"), and its task
+  dimmed, with its stage ("queued after callboard.16", "queued, ready",
+  or "queued, held"), and its task
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item of the developer's, idle turns

@@ -99,7 +99,8 @@ text. Change it here, not in a harness-specific copy.
   `src/core/usage.ts` holds its pure rules (token classes, the price
   table, a task's phases, grouping).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
-  ID) and the changes to a task before it starts (brief, title, discard);
+  ID) and the changes to a task before it starts (brief, title, hold,
+  discard);
   `src/reposearch.ts` is the console's repository search;
   `src/core/views.ts` is the console's view order, which text names
   through `viewKey`.

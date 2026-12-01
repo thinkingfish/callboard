@@ -1,6 +1,7 @@
 // Queued and planned tasks in the views, against a real repository: the
 // console's task states, a started task missing its reviewer still holding,
-// and [ready] once the task waited for has merged into its base.
+// [ready] at once for a task that waits for nothing and once the task waited
+// for has merged into its base, and a task the developer holds back.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -13,6 +14,7 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { addAfter, mergedInto } from '../src/queue.ts';
+import { setHeld } from '../src/tasks.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
@@ -88,7 +90,51 @@ test('once the task waited for merges into its base, the waiting task is [ready]
   assert.equal(ready.action, 'callboard start cb.17');
   // The workstreams view keeps it dimmed; [ready] is the attention view's.
   const t = boardTask('cb.17');
-  assert.deepEqual([t.state, t.stage, t.start], ['planned', 'planned after cb.16 (merged into main), not started', 'ready: callboard start cb.17']);
+  assert.deepEqual([t.state, t.stage, t.start], ['planned', 'planned after cb.16 (merged into main), ready, not started', 'ready: callboard start cb.17']);
+});
+
+test('a task that waits for nothing is [ready] as soon as it is added', () => {
+  task('cb.40', 'shovel-ready');
+  const ready = attention(c).find((i) => i.task === 'cb.40')!;
+  assert.equal(ready.kind, 'ready');
+  assert.equal(ready.text, 'Task cb.40 "title cb.40" can start now: nothing to wait for. It is queued, with no roles planned; Callboard does not start it by itself.');
+  assert.equal(ready.action, 'callboard plan cb.40, then callboard start cb.40');
+  assert.equal(ready.at, q.task(db, 'cb.40')!.created_at);
+  const t = boardTask('cb.40');
+  assert.deepEqual([t.state, t.stage, t.start], ['queued', 'queued, ready', 'ready: callboard plan cb.40, then callboard start cb.40']);
+  assert.match(statusText(c), /cb\.40[\s\S]*Stage {3}queued, ready\n[\s\S]*Start {3}ready: callboard plan cb\.40, then callboard start cb\.40/);
+});
+
+test('a held task is not [ready] until the developer releases it, and shows as held', () => {
+  task('cb.41', 'kept-back');
+  assert.equal(setHeld(db, 'cb.41', true), 'cb.41 is held: it is not [ready], and a delegate does not start it, until you release it with callboard task unhold cb.41');
+  assert.deepEqual(itemsFor('cb.41'), []);
+  const t = boardTask('cb.41');
+  assert.deepEqual([t.state, t.stage], ['queued', 'queued, held']);
+  assert.equal(t.start, 'held until you release it (callboard task unhold cb.41). A delegate does not start a held task. To start it now: callboard plan cb.41, then callboard start cb.41');
+  assert.equal(setHeld(db, 'cb.41', true), 'cb.41 is already held');
+  // Held and waiting: both are said, and releasing it leaves the wait.
+  addAfter(db, 'cb.41', 'cb.16');
+  assert.equal(boardTask('cb.41').stage, 'queued after cb.16 (merged into main), held');
+  task('cb.42', 'held-and-waiting');
+  task('cb.43', 'still-open');
+  addAfter(db, 'cb.42', 'cb.43');
+  setHeld(db, 'cb.42', true);
+  assert.match(boardTask('cb.42').start!, /^held until you release it \(callboard task unhold cb\.42\); it also waits for cb\.43 to close or merge\./);
+  assert.equal(setHeld(db, 'cb.42', false), 'cb.42 is released; it still waits for cb.43 to close or merge, then it is [ready]');
+  assert.deepEqual(itemsFor('cb.42'), []);
+
+  assert.equal(setHeld(db, 'cb.41', false), 'cb.41 is released and [ready]');
+  assert.deepEqual(itemsFor('cb.41'), ['ready']);
+  assert.equal(setHeld(db, 'cb.41', false), 'cb.41 is not held');
+  assert.equal(boardTask('cb.41').stage, 'queued after cb.16 (merged into main), ready');
+});
+
+test('a hold is refused once a session has started, and for a closed task', () => {
+  assert.throws(() => setHeld(db, 'cb.16', true), /cb\.16 cannot be held: cb\.16\.author has started \(L\d+ confirmed\)\. A hold only keeps a task from starting/);
+  task('cb.44', 'closed-early');
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'cb.44'", now());
+  assert.throws(() => setHeld(db, 'cb.44', true), /cb\.44 is closed \(abandoned\)/);
 });
 
 test('a started task missing its reviewer still holds', () => {
