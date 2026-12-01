@@ -85,9 +85,14 @@ text. Change it here, not in a harness-specific copy.
   agent's proposals; `src/core/ideas.ts` holds the pure rules for showing
   them (shown status, progress, blocker text, the list's order).
 - `src/agents.ts` holds the agents view's data: what the watcher reads
-  from sessions' transcripts and rollouts, the status line's quota
+  from sessions' transcripts (subagents' too) and rollouts, including each
+  response's tokens by class (`usage_calls`), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree.
+- `src/usage.ts` is `callboard usage` and the agents view's usage pane:
+  use and estimated cost by task, role, model, phase, and the rest;
+  `src/core/usage.ts` holds its pure rules (token classes, the price
+  table, a task's phases, grouping).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, discard);
   `src/reposearch.ts` is the console's repository search;

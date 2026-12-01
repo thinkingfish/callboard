@@ -37,6 +37,8 @@ import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
 import { ideaView } from './ideas.ts';
+import { usageReport } from './usage.ts';
+import { DIMENSIONS, PERIODS, type Dimension, type Period, parseWhen } from './core/usage.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
@@ -689,6 +691,26 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const detail = shadowDetail(c, id, u.searchParams.get('all') === '1');
       if (!detail) throw new HttpError(404, `${id} has no predictions`);
       sendJson(res, 200, { ok: true, shadow: detail });
+      return;
+    }
+    if (route === 'GET /api/usage') {
+      // The agents view's usage pane: use and estimated cost by up to two dimensions, over a range, per day or week.
+      const by = u.searchParams.getAll('by');
+      if (!by.length || by.length > 2 || by.some((d) => !(DIMENSIONS as readonly string[]).includes(d)) || new Set(by).size !== by.length) {
+        throw new HttpError(400, `by: one or two of ${DIMENSIONS.join(', ')}`);
+      }
+      const per = u.searchParams.get('per');
+      if (per !== null && !(PERIODS as readonly string[]).includes(per)) throw new HttpError(400, `per: ${PERIODS.join(' or ')}`);
+      const since = u.searchParams.get('since');
+      let from: number | null = null;
+      try {
+        from = since && since !== 'all' ? parseWhen(since, nowMs()) : null;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      // A --client console reads only that client's sessions.
+      const report = usageReport(db, { by: by as Dimension[], per: per as Period | null, since: from, client: o.client ?? null });
+      sendJson(res, 200, { ok: true, usage: report });
       return;
     }
     if (route === 'GET /api/idea') {

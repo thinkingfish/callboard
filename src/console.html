@@ -269,7 +269,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q).</td></tr>
       <tr><td><span class="vk" data-view="shadow">:6</span> :shadow</td><td>Callboard's predictions waiting for your judgment, one task at a time: only those made while delivery was off, and tasks whose workstream has delivery off come first. Enter on a task lists its predictions in order, each with what happened next and a suggested mark. :shadow all (or A) includes predictions made while delivery was on.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:7</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td><span class="vk" data-view="agents">:7</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used and their estimated cost, grouped as :usage chooses. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td>:usage [by=D[,D]] [since=1d|7d|30d|all] [per=day|week|none]</td><td>In agents, group the usage pane: by one or two of task, initiative, client, role, agent, profile, harness, model, template, phase, and subagent, over the last day, week, month, or everything recorded, and per day or week. It shows each group's share of the estimated cost, the cost, its calls and tokens, and each token class's share of the cost. Costs are estimates from list prices, not a bill; callboard config show lists the prices. :usage alone goes back to by task over the last 7 days.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3. Tab completes.</td></tr>
@@ -320,6 +321,8 @@ const S = {
   shAll: false,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
   ag: { sort: 'task', all: false, f: {} },
+  /** The agents view's usage pane (:usage): one or two dimensions to group by, how far back, and per day or week. */
+  use: { by: ['task'], since: '7d', per: null },
   /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
   ideas: { pick: null, f: {}, all: false },
 };
@@ -1958,10 +1961,103 @@ function profilePane(p) {
   };
 }
 
+// The usage pane reads /api/usage: what the sessions used and roughly cost,
+// grouped as :usage chose. It reads again when the choice changes, and at
+// most every 30 s while the agents view is open, as often as the watcher
+// reads the sessions' files.
+const USE_DIMS = ['task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent'];
+const USE_SINCE = ['1d', '7d', '30d', 'all'];
+const USE_EVERY_MS = 30_000;
+/** The latest report: the choice it was read for (as a key), when, and the report or why it could not be read. */
+let USE = null;
+let useBusy = false;
+
+const useKey = () => JSON.stringify(S.use);
+
+/** Reads the usage for the pane's choice. background: only when the choice changed or the last read is 30 s old. */
+function loadUsage(background) {
+  if (useBusy) return;
+  const key = useKey();
+  if (background && USE && USE.key === key && Date.now() - USE.read < USE_EVERY_MS) return;
+  useBusy = true;
+  const qs = [...S.use.by.map((d) => `by=${encodeURIComponent(d)}`), `since=${encodeURIComponent(S.use.since)}`, ...(S.use.per ? [`per=${S.use.per}`] : [])].join('&');
+  getJson(`/api/usage?${qs}`).then((j) => {
+    useBusy = false;
+    USE = j.ok ? { key, read: Date.now(), error: null, report: j.usage } : { key, read: Date.now(), error: j.error, report: null };
+    // The choice changed while this was read: read again for the new one.
+    if (useKey() !== key) return loadUsage(false);
+    if (S.mode !== 'agents') return;
+    if (holds($('panes'))) heldBoard = true;
+    else renderPanes();
+  });
+}
+
+const useChoiceText = () => `by ${S.use.by.join(', then ')}${S.use.per ? ` per ${S.use.per}` : ''} · ${S.use.since === 'all' ? 'everything recorded' : `last ${S.use.since}`}`;
+const usd = (x) => (x === 0 ? '$0' : x < 0.0001 ? '<$0.0001' : x < 1 ? `$${x.toPrecision(2).replace(/0+$/, '').replace(/\.$/, '')}` : `$${x.toFixed(2)}`);
+const sharePct = (x) => (x === null || x === undefined ? '—' : x > 0 && x < 0.005 ? '<1%' : `${Math.round(x * 100)}%`);
+const useCost = (r) => (r.cost > 0 ? `~${usd(r.cost)}` : r.unpriced > 0 ? 'no price' : '$0');
+
+function usagePane() {
+  loadUsage(true);
+  const R = USE && USE.key === useKey() ? USE.report : null;
+  const label = (r) => {
+    const k = r.keys[r.keys.length - 1];
+    return R.per === 'week' && r.keys.length === 1 ? `week of ${k}` : k;
+  };
+  const tr = (r, name, depth) => h('tr', null,
+    h('td', { class: 'wrap' }, h('span', { style: `padding-left:${2 * Math.max(0, depth - 1)}ch` }, name)),
+    h('td', null, meter(r.share === null ? null : r.share * 100, r.share === null ? 'nothing in this row has a price' : `${sharePct(r.share)} of the estimated cost`), ` ${sharePct(r.share)}`),
+    h('td', { title: r.unpriced ? `${fmtTokens(r.unpriced)} tokens with no price are left out of this estimate` : 'an estimate from list prices, not a bill' }, useCost(r)),
+    h('td', null, String(r.calls)),
+    h('td', null, fmtTokens(r.tokens)),
+    h('td', { class: 'wrap dim' }, r.classes));
+  return {
+    key: 'agents:usage', kind: 'thread', minCol: 110, title: 'usage and estimated cost',
+    tag: useChoiceText(),
+    body: () => [
+      !R ? h('div', { class: USE && USE.error ? 'bad' : 'dim' }, USE && USE.key === useKey() && USE.error ? `Cannot read the usage: ${USE.error}` : 'Reading the usage…')
+        : !R.total.calls ? h('div', { class: 'dim' }, R.readAt ? `No calls recorded ${S.use.since === 'all' ? 'yet' : `in the last ${S.use.since}`}.` : 'No calls recorded yet: they show once callboard watch has read the sessions\' transcripts and rollouts.')
+          : h('table', { class: 'agents' },
+            h('tr', null, ...['', 'share', 'est. cost', 'calls', 'tokens', 'cost by token class'].map((x) => h('th', null, x))),
+            tr(R.total, 'total', 0),
+            ...R.rows.map((r) => tr(r, label(r), r.keys.length))),
+      sep(),
+      h('div', { class: 'hold' }, 'Costs are estimates from list prices per token class, not a bill. callboard config show lists the prices; callboard config set price changes one.'),
+      R && R.noPrice.length ? h('div', { class: 'dim' }, `No price for ${R.noPrice.join(', ')}: their tokens show, with no cost.`) : '',
+      h('div', { class: 'dim' }, `:usage by=D[,D] since=${USE_SINCE.join('|')} per=day|week|none · D: ${USE_DIMS.join(', ')}. Subagents count with their session.`),
+    ],
+    act: () => say(`:usage by=D[,D] since=${USE_SINCE.join('|')} per=day|week|none groups the usage; D is one of ${USE_DIMS.join(', ')}`, 'fx'),
+  };
+}
+
+/** :usage by=D[,D] since=7d per=day|week|none: how the usage pane groups; alone, back to by task over the last 7 days. */
+function usageChoose(args) {
+  const next = args.length ? { ...S.use } : { by: ['task'], since: '7d', per: null };
+  for (const a of args) {
+    const m = /^(by|since|per)=(.+)$/.exec(a);
+    if (!m) return say('E475: :usage takes by=D[,D] since=… per=…; alone, it goes back to by task over the last 7d', 'bad');
+    if (m[1] === 'by') {
+      const by = m[2].split(',');
+      if (by.length > 2 || by.some((d) => !USE_DIMS.includes(d)) || new Set(by).size !== by.length) return say(`E475: by is one or two of ${USE_DIMS.join(', ')}, as by=task or by=phase,role`, 'bad');
+      next.by = by;
+    } else if (m[1] === 'since') {
+      if (!USE_SINCE.includes(m[2]) && !/^\d+[hdw]$/.test(m[2])) return say(`E475: since is ${USE_SINCE.join(', ')}, or a number of hours, days, or weeks (12h, 2w)`, 'bad');
+      next.since = m[2];
+    } else {
+      if (!['day', 'week', 'none'].includes(m[2])) return say('E475: per is day, week, or none', 'bad');
+      next.per = m[2] === 'none' ? null : m[2];
+    }
+  }
+  S.use = next;
+  S.mode = 'agents'; S.level = 0; S.only = false; S.focus = 1;
+  loadUsage(false);
+  return say(`usage ${useChoiceText()}`, 'dim');
+}
+
 function agentsPanes() {
   if (!B.agents) return [];
   const f = S.ag.f.profile;
-  return [agentsSessionsPane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane)];
+  return [agentsSessionsPane(), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane)];
 }
 
 /** :sort KEY. */
@@ -2263,7 +2359,7 @@ function renderTabs() {
   const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
-    S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; profiles and their quotas`] :
+    S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; usage ${useChoiceText()}; profiles and their quotas`] :
     S.mode === 'shadow' ? [`shadow: predictions to judge, by task, ${S.shAll ? 'whatever the delivery when made (A: only delivery off)' : 'made while delivery was off'}`, S.level === 1 ? S.sh.task : null] :
     S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? S.task : null] :
     ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? S.task : null];
@@ -3167,7 +3263,7 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'agents', 'ag', 'sort', 'filter', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'shadow', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan', 'ideas', 'queue'];
 
 function focusedPane() {
@@ -3225,6 +3321,7 @@ function names(head) {
   if (head === 'layout') return LAYOUT_RULES;
   if (head === 'sort') return AG_SORTS;
   if (head === 'agents' || head === 'ag') return ['all'];
+  if (head === 'usage') return [...USE_DIMS.map((d) => `by=${d}`), ...USE_SINCE.map((x) => `since=${x}`), 'per=day', 'per=week', 'per=none'];
   if (head === 'filter' && S.mode === 'ideas') {
     return [...IDEA_STATUS_FILTERS.map((x) => `status=${x}`), ...IDEA_BLOCKERS.map((x) => `blocker=${x}`), ...new Set((B.ideas || []).flatMap((x) => x.labels).map((l) => `label=${l}`))];
   }
@@ -3317,6 +3414,8 @@ function runCommand(line) {
     }
     case 'sort':
       return agentsSort(args[0] || '');
+    case 'usage':
+      return usageChoose(args);
     case 'filter':
       return S.mode === 'ideas' ? ideasFilter(args) : agentsFilter(args);
     case 'ideas': {

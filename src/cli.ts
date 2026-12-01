@@ -30,11 +30,13 @@ import { WRONG_REASONS, answerHelp, card as reviewCard, mark as markPrediction, 
 import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineCommand } from './agents.ts';
+import { prices, priceText, pricesText, setPrice, unsetPrice, usageReport, usageText } from './usage.ts';
+import { type Dimension, type Period, DIMENSIONS, PERIODS, parsePrice, parseWhen, priceFor } from './core/usage.ts';
 import { viewKey } from './core/views.ts';
 import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
-import { agentClient, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
 import { parseTrack, skillOfTool } from './core/docs.ts';
@@ -105,6 +107,11 @@ Setup
                                         as its last argument; '' turns it off
   config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
   config set close-grace <seconds>      how long close waits for a session to exit after /exit (default 15)
+  config set price <model> [input=$] [cache-read=$] [cache-write=$] [cache-write-1h=$] [output=$] [reasoning=$]
+                                        what callboard usage estimates a model's cost at, in dollars per
+                                        million tokens; it replaces the model's whole entry (a class left
+                                        out has no price). <model> also covers IDs that add a -suffix
+  config unset price <model>            back to the published list price, or none
   config show
 
 Sessions
@@ -245,6 +252,13 @@ Views
                                         each session Callboard launched: harness, model, effort, profile,
                                         state, tokens in context, age, and memory; and each profile's quota
                                         windows with Callboard's share. --all adds ended sessions
+  usage [--by task|initiative|client|role|agent|profile|harness|model|template|phase|subagent]...
+        [--per day|week] [--since WHEN] [--until WHEN] [--client C] [--json]
+                                        what Callboard's sessions used and roughly cost: share, estimated
+                                        cost, calls, tokens, and each token class's share of the cost.
+                                        --by twice groups in two levels (default: task); subagents count
+                                        with their session. WHEN: a date, a time, or how long ago (7d, 12h).
+                                        Costs are estimates from list prices (config show lists them)
   console [--port N] [--client C] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
                                         repositories (where n starts a new task and / searches), ideas,
@@ -773,6 +787,7 @@ export const LANES: Record<string, LaneEntry> = {
   signal: DEV,
   status: READ,
   agents: READ,
+  usage: READ,
   console: DEV,
   attention: READ,
   probe: DEV,
@@ -1926,6 +1941,22 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`${name ? `sessions start on tmux server ${name} (tmux -L ${name})` : 'sessions start on your default tmux server'}${overridden}`);
         return;
       }
+      if (sub === 'set' && key === 'price' && value) {
+        try {
+          const price = parsePrice(rest.slice(3));
+          setPrice(db, value, price);
+          say(`callboard usage estimates ${value} at ${priceText(price)}`);
+        } catch (e) {
+          die(`config set price: ${(e as Error).message}`);
+        }
+        return;
+      }
+      if (sub === 'unset' && key === 'price' && value) {
+        if (!unsetPrice(db, value)) die(`no price of yours for ${value}: config show lists the prices`);
+        const back = priceFor(prices(db), value);
+        say(back ? `${value} is estimated at ${back.model}'s ${back.source}: ${priceText(back.price)}` : `${value} has no price: callboard usage shows its tokens with no cost`);
+        return;
+      }
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
@@ -1935,9 +1966,10 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`close-grace ${closeGrace(db)}s`);
         say(`tmux-server ${c.adapter.server || '(default)'}`);
         say(`home ${callboardHome()}`);
+        for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -2396,6 +2428,29 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!(AGENT_SORTS as string[]).includes(sort)) die(`--sort takes ${AGENT_SORTS.join(', ')}`);
       if (a.values.state !== undefined && !(AGENT_STATES as string[]).includes(a.values.state)) die(`--state takes ${AGENT_STATES.join(', ')}`);
       say(agentsText(c, { client: a.values.client, all: a.values.all, task: a.values.task, state: a.values.state, profile: a.values.profile, sort: sort as AgentSort }));
+      return;
+    }
+    case 'usage': {
+      const a = args(rest, { by: { type: 'string', multiple: true }, per: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, client: { type: 'string' }, json: { type: 'boolean' } });
+      const own = agentClient(db);
+      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's usage; run callboard usage without --client");
+      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+      const by = a.values.by ?? ['task'];
+      for (const d of by) if (!(DIMENSIONS as readonly string[]).includes(d)) die(`--by takes ${DIMENSIONS.join(', ')}`);
+      if (by.length > 2) die('--by takes at most two levels');
+      if (new Set(by).size !== by.length) die(`--by ${by[0]} is named twice`);
+      const per = a.values.per;
+      if (per !== undefined && !(PERIODS as readonly string[]).includes(per)) die(`--per takes ${PERIODS.join(' or ')}`);
+      let since: number | null = null;
+      let until: number | null = null;
+      try {
+        if (a.values.since !== undefined) since = parseWhen(a.values.since, nowMs());
+        if (a.values.until !== undefined) until = parseWhen(a.values.until, nowMs());
+      } catch (e) {
+        die((e as Error).message);
+      }
+      const report = usageReport(db, { by: by as Dimension[], per: (per ?? null) as Period | null, since, until, client: viewOf(db, a.values.client).client });
+      say(a.values.json ? JSON.stringify(report, null, 2) : usageText(report));
       return;
     }
     case 'probe': {

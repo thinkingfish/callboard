@@ -171,15 +171,31 @@ test('with --client, nothing about another client reaches the page', async (t) =
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'hush-branch', '--title', 'Hush title');
   e.cb('plan', 'hush.1', '--template', 'fakepair');
   e.cb('ask', '--task', 'hush.1', '--as', 'fake-author', 'Hush question?');
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
   tick(e);
+  // A call by each client's author, as the watcher keeps them (written directly here).
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [n, task, model] of [[901, 'demo.1', 'claude-opus-5-5'], [902, 'hush.1', 'hush-model']] as const) {
+    db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'r', '2026-11-30T10:00:00.000Z')").run(n, `${task}.author`);
+    db.prepare("INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, output) VALUES (?, ?, '/t.jsonl', 1, '2026-11-30T10:00:00.000Z', ?, 1000, 10)").run(`k${n}`, n, model);
+  }
+  db.close();
 
   const all = await startConsole(e, 'console');
+  const usage = JSON.parse((await http(all, 'GET', '/api/usage?by=client&by=model&since=all')).body) as { usage: { estimate: boolean; rows: { keys: string[] }[] } };
+  assert.equal(usage.usage.estimate, true);
+  assert.deepEqual(usage.usage.rows.map((r) => r.keys), [['acme'], ['acme', 'claude-opus-5-5'], ['globex'], ['globex', 'hush-model']], 'every client\'s usage without --client');
+  assert.equal((await http(all, 'GET', '/api/usage?by=size')).status, 400);
+  assert.equal((await http(all, 'GET', '/api/usage?by=task&since=yesterday')).status, 400);
   const everything = (await http(all, 'GET', '/api/board')).body;
   assert.match(everything, /hush\.1/, 'without --client the console shows every client');
 
   const c = await startConsole(e, 'console', '--client', 'acme');
   const board = (await http(c, 'GET', '/api/board')).body;
   for (const secret of ['hush', 'Hush', 'globex']) assert.ok(!board.includes(secret), `the board names ${secret}`);
+  const mine = (await http(c, 'GET', '/api/usage?by=task&by=model&since=all')).body;
+  assert.match(mine, /demo\.1/);
+  for (const secret of ['hush', 'globex']) assert.ok(!mine.includes(secret), `the usage names ${secret}`);
   const sse = subscribe(c);
   const pushed = await sse.until((b) => b.streams.length > 0, 'a first board');
   sse.close();
