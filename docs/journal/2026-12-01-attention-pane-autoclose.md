@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [51]
 ---
 
 # Close an answered conversation by itself; delegated items as a banner
