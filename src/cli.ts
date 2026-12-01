@@ -2486,7 +2486,12 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (exporting) {
         if (a.values.csv === a.values.json) die('usage: usage export --csv|--json [--turns] [--where D=V]… [--since WHEN] [--until WHEN] [--client C]');
         const what = a.values.turns ? 'turns' : 'calls';
-        const recs = usageExport(db, query, what);
+        let recs: ReturnType<typeof usageExport> = [];
+        try {
+          recs = usageExport(db, query, what);
+        } catch (e) {
+          die((e as Error).message);
+        }
         say(a.values.csv ? toCsv(what === 'turns' ? EXPORT_TURN_COLUMNS : EXPORT_CALL_COLUMNS, recs) : JSON.stringify(recs, null, 2));
         return;
       }

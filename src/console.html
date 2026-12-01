@@ -1792,11 +1792,15 @@ const useLabel = (d, v) => (d === 'week' && v !== 'other' ? `week of ${v}` : v);
 /** The report's lines, total first, as the pane draws them and the cursor moves over them. */
 const useLines = (R) => [{ row: R.total, name: 'total', depth: 0 }, ...R.rows.map((r) => ({ row: r, name: useLabel(R.by[r.keys.length - 1], r.keys[r.keys.length - 1]), depth: r.keys.length }))];
 
-/** The filters a cell adds: its row's values, and its column's unless it is the total; "other" is no one value, so it adds none. */
+/**
+ * The filters a cell adds: its row's values, and its column's unless it is
+ * the total. Null when the row or the column is "other", which is several
+ * values: dropping it would widen the slice to values the cell leaves out.
+ */
 function cellFilters(R, line, col) {
   const out = line.row.keys.map((v, i) => [R.by[i], [v]]);
   if (R.cols && col < R.colKeys.length) out.push([R.cols, [R.colKeys[col]]]);
-  return out.filter(([, vs]) => vs[0] !== 'other');
+  return out.some(([, vs]) => vs[0] === 'other') ? null : out;
 }
 
 /** Drills into a cell: its values become filters, one step that Esc or - backs out. */
@@ -1806,7 +1810,8 @@ function usageDrill(r, c) {
   const line = useLines(R)[r];
   if (!line) return;
   const step = cellFilters(R, line, c);
-  if (!step.length) return say(line.row.keys.length || (R.cols && c < R.colKeys.length) ? '"other" is several values: :usage top=none shows them, to drill into one' : 'the total is the whole slice already: drill into a row or a column', 'dim');
+  if (!step) return say('"other" is several values: :usage top=none shows them, to drill into one', 'dim');
+  if (!step.length) return say('the total is the whole slice already: drill into a row or a column', 'dim');
   S.use.steps = [...S.use.steps, step];
   S.use.cur = { r: 0, c: 0 };
   S.mode = 'agents'; S.level = 1; S.focus = 0; S.only = false;
@@ -1868,7 +1873,7 @@ function usagePane() {
           : h('table', { class: 'agents pivot' }, h('tr', null, ...heads.map((x) => h('th', null, x))), ...lines.map((l, i) => (R.cols ? across(l, i) : flat(l, i)))),
       sep(),
       m === 'coverage'
-        ? h('div', { class: 'hold' }, 'Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call is left out. callboard usage --list-missing <skill> lists where it was skipped.')
+        ? h('div', { class: 'hold' }, 'Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out. callboard usage --list-missing <skill> lists where it was skipped.')
         : h('div', { class: 'hold' }, 'Costs are estimates from list prices per token class, not a bill. callboard config show lists the prices; callboard config set price changes one.'),
       R && R.perSkill ? h('div', { class: 'dim' }, 'A turn\'s calls count under each skill invoked in it, so the skills add up to more than the total.') : '',
       R && R.noPrice.length ? h('div', { class: 'dim' }, `No price for ${R.noPrice.join(', ')}: their tokens show, with no cost.`) : '',

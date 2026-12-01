@@ -2083,6 +2083,9 @@ the queries in `src/usage.ts`.
 - *Turns.* A turn is one participant's work from the prompt that
   started it (its launch, or a handoff: first-review, findings,
   re-review, catch-up, answer, journal, pr-body, …) until the next one.
+  A handoff's turn starts when its delivery started (`sending_at`): a
+  delivery recovered after Callboard stopped is stamped sent only when it
+  is recovered, after the session may have worked on it.
   It is labeled with its task, role, the phase when it started, the
   prompt, and its round: the round it wrote, else the one its prompt
   names. The first round, submission, or report in it says what ended it.

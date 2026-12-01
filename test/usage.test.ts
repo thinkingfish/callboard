@@ -468,11 +468,12 @@ test('a launch older than a week is read once, a few a pass, so a report covers 
  * reviewer's as MCP calls in its rollout (one not a skill, one failed).
  */
 function withTurns(w: World): void {
-  const handoff = (to: string, kind: string, round: number | null, at: string) =>
+  const handoff = (to: string, kind: string, round: number | null, at: string, sent = at) =>
     run(w.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at, sending_at, sent_at) VALUES ('a.1', ?, ?, ?, 'b', ?, 0, 'PROMPT TEXT', 'sent', ?, ?, ?)",
-      `${kind}:${at}`, kind, to, round, at, at, at);
+      `${kind}:${at}`, kind, to, round, at, at, sent);
   handoff('a.1.reviewer', 'first-review', null, '2026-11-30T10:11:00.000Z');
-  handoff('a.1.author', 'findings', 2, '2026-11-30T10:39:00.000Z');
+  // Callboard stopped mid-delivery, and recovered it as sent at 10:52: the session was working on it from 10:39.
+  handoff('a.1.author', 'findings', 2, '2026-11-30T10:39:00.000Z', '2026-11-30T10:52:00.000Z');
   handoff('a.1.reviewer', 're-review', null, '2026-11-30T10:46:00.000Z');
   handoff('a.1.author', 'journal', null, '2026-11-30T11:01:00.000Z');
   handoff('a.1.reviewer', 'catch-up', null, '2026-11-30T11:31:00.000Z');
@@ -481,6 +482,12 @@ function withTurns(w: World): void {
   recordObservedSkill(w.db, 'a.1.author', 1, 'pr-guide', 'h-skill-2', '2026-11-30T10:55:00.000Z');
   const mcp = (at: string, id: string, server: string, tool: string, status = 'completed') => line({ timestamp: at, type: 'event_msg',
     payload: { type: 'item_completed', item: { type: 'McpToolCall', id, server, tool, arguments: { q: 'ARGUMENT TEXT' }, status, result: { content: [{ type: 'text', text: 'RESULT TEXT' }] } } } });
+  // A session whose hook recorded a skill and whose transcript has not been read: no call, one skill.
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at, template) VALUES ('a.2', 'a', '/r/a', 'b2', '2026-11-30T09:00:00.000Z', 'pair')");
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, adapter_ref, harness_session)
+    VALUES ('a.2.author', 'a.2', 'author', 'claude', '/w', 'claude-author', ?, 'running', 'idle', 'ref-a2', 's-2')`, w.dir);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (4, 'a.2.author', 'confirmed', 'ref-a2', 's-2', '2026-11-30T11:40:00.000Z', '2026-11-30T11:40:00.000Z')");
+  recordObservedSkill(w.db, 'a.2.author', 4, 'engineering-journal', 'h-skill-3', '2026-11-30T11:41:00.000Z');
   appendFileSync(w.rollout, [mcp('2026-11-30T10:36:00.000Z', 'call_1', 'skills', 'review-exchange'), mcp('2026-11-30T10:36:30.000Z', 'call_2', 'skills', 'vault_search'),
     mcp('2026-11-30T10:47:00.000Z', 'call_3', 'skills', 'review-exchange', 'failed')].join(''));
 }
@@ -503,7 +510,9 @@ test('turns: built from launches and handoffs, ended by rounds and submissions; 
     ['a.1.reviewer#2', 'first-review', 'review 1', '2', 'round 2', ['review-exchange'], 1],
     ['a.1.author#2', 'findings', 'review 1', '3', 'round 3', ['pr-guide'], 1],
     ['a.1.reviewer#3', 're-review', 'review 2', '4', 'round 4', [], 1],
-  ], 'the reviewer\'s launch turn, the journal turn, and the catch-up made no call');
+    ['a.2.author#1', 'launch', 'implementation', 'none', null, ['engineering-journal'], 0],
+  ], 'the reviewer\'s launch turn, the journal turn, and the catch-up made no call; a.2\'s author invoked a skill with no call read yet');
+  // msg_t (10:50) came after the findings were being delivered (10:39), before they were recovered as sent (10:52).
   const msgT = calls.find((c) => c.key === 'claude:msg_t')!;
   assert.deepEqual([msgT.attrs.turn, msgT.attrs.prompt, msgT.attrs.round, msgT.skills], ['a.1.author#2', 'findings', '3', ['pr-guide']]);
 
@@ -512,9 +521,10 @@ test('turns: built from launches and handoffs, ended by rounds and submissions; 
   const at = (...k: string[]) => cov.rows.find((r) => JSON.stringify(r.keys) === JSON.stringify(k))!;
   assert.deepEqual(at('reviewer').cells.map((c) => [c.hits, c.turns]), [[0, 2], [0, 2], [1, 2]]);
   assert.deepEqual(at('author', 'review 1').cells.map((c) => c.coverage), [0, 1, 0]);
+  assert.deepEqual(at('author', 'implementation').cells.map((c) => [c.hits, c.turns]), [[2, 2], [0, 2], [0, 2]], 'a.2\'s turn counts, with its skill');
   const text = usageText(cov);
   assert.match(text, /^Skill coverage · everything recorded · client acme · by role, then phase · across skill\nOf the turns in each group, the share that invoked the skill/);
-  assert.match(text, /\n {2}author +50% \(1\/2\) +50% \(1\/2\) +0% \(0\/2\) +100% \(2\/2\)\n/);
+  assert.match(text, /\n {2}author +67% \(2\/3\) +33% \(1\/3\) +0% \(0\/3\) +100% \(3\/3\)\n/);
   assert.match(text, /\n {4}review 2 +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\)\n/);
   assert.match(text, /A total over skills is the share of turns that invoked any of them\./);
 
@@ -559,6 +569,10 @@ test('the report across a column: token class across, filters, each measure; and
   assert.doesNotMatch(csv + JSON.stringify(usageExport(w.db, {}, 'turns')), /TEXT/, 'no prompt, argument, or result text');
   const tr = usageExport(w.db, { client: 'acme' }, 'turns');
   assert.deepEqual(Object.keys(tr[0]!), [...EXPORT_TURN_COLUMNS]);
-  assert.deepEqual(tr.map((x) => [x['turn'], x['skills'], x['calls']]), [['a.1.author#1', 'engineering-journal', 3], ['a.1.reviewer#2', 'review-exchange', 1], ['a.1.author#2', 'pr-guide', 1], ['a.1.reviewer#3', '', 1]]);
+  assert.deepEqual(tr.map((x) => [x['turn'], x['skills'], x['calls']]),
+    [['a.1.author#1', 'engineering-journal', 3], ['a.1.reviewer#2', 'review-exchange', 1], ['a.1.author#2', 'pr-guide', 1], ['a.1.reviewer#3', '', 1], ['a.2.author#1', 'engineering-journal', 0]]);
+  for (const d of ['model', 'subagent', 'class']) {
+    assert.throws(() => usageExport(w.db, { where: { [d]: ['x'] } }, 'turns'), new RegExp(`a turn has no ${d}: leave model, subagent, class out of the filters`));
+  }
   assert.equal(toCsv(['a'], [{ a: 'x,"y"' }]), 'a\n"x,""y"""');
 });

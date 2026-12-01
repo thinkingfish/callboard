@@ -48,7 +48,7 @@ test('a worker that stops with a question in its chat is listed within minutes, 
   advance(e, 2.5 * 60_000);
   const att = e.cb('attention');
   assert.match(att, /\[stopped\] Ops · ops\.1/);
-  assert.match(att, /worker fake-worker \(fake, profile [^)]+\) stopped on its turn at [\d:]+ after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
+  assert.match(att, /worker fake-worker \(fake, profile [^)]+\) stopped on its turn at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
   assert.ok(att.includes(`capture-pane -p -J -S -80 -t '=${worker().adapter_ref}:'`), att);
 
   // say is a delegate's: refused from the developer's shell without --as, and without own-holds.

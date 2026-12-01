@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Slice usage, cost, and skill invocations by any attributes, as a pivot
@@ -161,13 +161,34 @@ export each took under a second. Its Codex reviewers showed 0% coverage
 because the running watcher predates this change and has not read their
 rollouts' MCP calls; a watcher with `USAGE_VERSION` 3 reads them again.
 
+Review round 1 (codex-reviewer, on 341b89f) found four gaps, all fixed:
+
+- A handoff's turn started at `COALESCE(sent_at, sending_at)`. A delivery
+  that Callboard recovered after stopping mid-send is stamped `sent_at`
+  at recovery, so the session's work between the send and the recovery
+  fell in the turn before. Turns now start at `sending_at`, as the
+  engine's own delivered event does. The fixture's findings handoff is now
+  sent at 10:39 and recovered at 10:52, with a reply at 10:50.
+- A participant with no call in range was skipped before its skill uses
+  were read, so a turn whose skill the hook recorded but whose transcript
+  was not yet read was left out, against the pivot's own rule (only a turn
+  with neither calls nor skills is left out).
+- A console drill into a cell under an "other" row, or in an "other"
+  column, dropped the fold and widened the slice: under a folded task,
+  `model=x` alone also covers the top task. Such a drill is now refused,
+  with the hint to show every value (`:usage top=none`).
+- `usage export --turns` let `model`, `subagent`, and `class` filters pass
+  every turn; turns have none of them, so such a filter is now refused.
+
 The agent lane gate puts `--client <own>` before a command's arguments,
 so `usage export` takes `export` from the positionals, not the first
 argument; the first revision did, and failed for an agent.
 
 `test/e2e-agents.test.ts` matched the `[stopped]` item's time with `\S+`;
 the test moves the clock 32 minutes on, so from 23:28 local the time
-carries its date and the match failed. It now accepts the date.
+carries its date and the match failed. It now accepts the date, as does
+the same match in `test/e2e-say.test.ts`, which failed the same way at
+23:57.
 
 ## Derived Documents
 

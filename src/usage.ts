@@ -114,8 +114,9 @@ function spansOf(db: DB, p: PartRow): TurnSpan[] {
   const starts: TurnStart[] = [
     ...all<{ requested_at: string; started_at: string | null }>(db, 'SELECT requested_at, started_at FROM launches WHERE participant_id = ?', p.id)
       .map((l) => ({ at: ms(l.started_at ?? l.requested_at), prompt: 'launch', round: null })),
+    // When delivery started: a delivery recovered after a crash is stamped sent when it was recovered, after the session may have worked on it.
     ...all<{ kind: string; round: number | null; at: string | null }>(db,
-      "SELECT kind, round, COALESCE(sent_at, sending_at) AS at FROM handoffs WHERE to_participant = ? AND status IN ('sent', 'uncertain')", p.id)
+      "SELECT kind, round, COALESCE(sending_at, sent_at) AS at FROM handoffs WHERE to_participant = ? AND status IN ('sent', 'uncertain')", p.id)
       .map((h) => ({ at: ms(h.at), prompt: h.kind, round: h.round })),
   ].filter((x) => Number.isFinite(x.at));
   const ends: TurnEnd[] = [
@@ -170,9 +171,11 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
   const calls: Call[] = [];
   const turns: Turn[] = [];
   for (const p of parts) {
-    // A participant with no call in range has no turn that did work in it.
-    const mine = byPart.get(p.id);
-    if (!mine) continue;
+    const mine = byPart.get(p.id) ?? [];
+    const uses = all<{ skill: string; at: string }>(db, "SELECT skill, at FROM skill_uses WHERE participant_id = ? AND how = 'observed'", p.id);
+    // A participant with no call and no skill in range has no turn that did work in it. A skill with no call
+    // still counts: its hook was recorded, and its transcript not (yet) read.
+    if (!mine.length && !uses.some((u) => ms(u.at) >= since)) continue;
     const spans = spansOf(db, p);
     const t = q.task(db, p.task_id) as TaskRow | undefined;
     const base = {
@@ -182,7 +185,7 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
     };
     const marks = phasesOf(p.task_id);
     const skills: Set<string>[] = spans.map(() => new Set());
-    for (const u of all<{ skill: string; at: string }>(db, "SELECT skill, at FROM skill_uses WHERE participant_id = ? AND how = 'observed'", p.id)) {
+    for (const u of uses) {
       const i = spanAt(spans, ms(u.at));
       if (i >= 0) skills[i]!.add(u.skill);
     }
@@ -376,7 +379,7 @@ export function usageText(r: UsageReport): string {
     ...(Object.keys(r.where).length ? [`where ${whereText(r.where)}`] : []), ...(r.top ? [`top ${r.top}`] : [])];
   out.push(parts.join(' · '));
   if (m === 'cost') out.push('Costs are estimates from list prices per token class, not a bill: callboard config show lists the prices, and callboard config set price changes one.');
-  else if (m === 'coverage') out.push('Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call is left out.');
+  else if (m === 'coverage') out.push('Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out.');
   const empty = m === 'coverage' ? !r.total.turns : !r.total.calls;
   if (empty) {
     out.push('');
@@ -463,11 +466,13 @@ export function usageExport(db: DB, o: UsageQuery, what: 'calls' | 'turns'): Rec
   const has = (vals: string[], d: Dimension) => !where[d] || vals.some((v) => where[d]!.includes(v));
   const out: Record<string, string | number | null>[] = [];
   if (what === 'turns') {
+    const callOnly = (Object.keys(where) as Dimension[]).find((d) => CALL_ONLY.includes(d));
+    if (callOnly) throw new Error(`a turn has no ${callOnly}: leave ${CALL_ONLY.join(', ')} out of the filters of an export of turns`);
     for (const t of turns) {
       if (!t.calls && !t.skills.length) continue;
       const a = t.attrs as Record<string, string>;
       const vals = (d: Dimension): string[] => d === 'day' || d === 'week' ? [periodOf(t.at, d)] : d === 'skill' ? (t.skills.length ? t.skills : [NONE]) : [a[d] || NONE];
-      if (!(Object.keys(where) as Dimension[]).every((d) => CALL_ONLY.includes(d) || has(vals(d), d))) continue;
+      if (!(Object.keys(where) as Dimension[]).every((d) => has(vals(d), d))) continue;
       out.push({ at: new Date(t.at).toISOString(), turn: t.id, task: a['task']!, initiative: a['initiative']!, client: a['client']!, role: a['role']!, agent: a['agent']!,
         profile: a['profile']!, harness: a['harness']!, template: a['template']!, phase: a['phase']!, prompt: a['prompt']!, round: a['round']!, ended: t.ended,
         skills: t.skills.join(';'), day: periodOf(t.at, 'day'), week: periodOf(t.at, 'week'), calls: t.calls });

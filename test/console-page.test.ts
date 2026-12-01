@@ -1614,6 +1614,22 @@ test('the usage pane as a pivot: a column across, Enter zooms in, the cursor dri
   assert.equal(p.sent.length, 0);
 });
 
+test('a drill never widens the slice: a cell under an "other" row, or in an "other" column, is several values and is not drilled into', () => {
+  const p = withBoard();
+  const R = { by: ['task', 'model'], cols: 'class', colKeys: ['input', 'other'] };
+  const line = (keys: string[]) => JSON.stringify({ row: { keys } });
+  const filters = (keys: string[], col: number) => p.run(`JSON.stringify(cellFilters(${JSON.stringify(R)}, ${line(keys)}, ${col}))`);
+  assert.equal(filters(['a.1', 'opus'], 0), '[["task",["a.1"]],["model",["opus"]],["class",["input"]]]');
+  assert.equal(filters(['a.1', 'opus'], 2), '[["task",["a.1"]],["model",["opus"]]]', 'the total column adds no column filter');
+  assert.equal(filters(['other', 'opus'], 0), 'null', 'under a folded task: model=opus alone would add the top task');
+  assert.equal(filters(['a.1', 'opus'], 1), 'null', 'an "other" column: the row alone would add every class');
+  assert.equal(filters([], 2), '[]', 'the total');
+  p.run(`USE = { key: useKey(), read: Date.now(), error: null, report: ${JSON.stringify({ ...PIVOT, by: ['task'], rows: [usageRow(['other'], 0.1, 0.6, { cells: [cell(1, 0.1), cell(1, 0)] })] })} };`);
+  p.run('usageDrill(1, 0);');
+  assert.match(String(p.run('S.msg')), /"other" is several values: :usage top=none shows them/);
+  assert.equal(p.run('S.use.steps.length'), 0);
+});
+
 test('a session pane says when an idle session waits on background work', () => {
   const p = withBoard();
   p.run("B.tasks[0].sessions[0].background = 'waiting on background work: npm run check, 3m 10s';");
