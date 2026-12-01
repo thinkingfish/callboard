@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [52]
 ---
 
 # Judge only the new prompts of each Codex turn
