@@ -38,7 +38,7 @@ export function isReportOutcome(s: string): s is ReportOutcome {
  * the developer sent it back to; null while the developer has not decided.
  */
 export interface DocsBlock {
-  kind: 'text-only' | 'skills';
+  kind: 'behavior-change' | 'skills';
   subject: string;
   reason: string;
   detail: string;
@@ -340,7 +340,7 @@ export function predict(input: PredictInput): Prediction {
           round: last,
           submission: null,
           docs: back,
-          reason: `the developer sent back ${back.map((b) => (b.kind === 'text-only' ? `the code changes in ${short(b.subject)}` : `${b.subject.replace(':', ' ')}, which misses a skill`)).join(' and ')}`,
+          reason: `the developer sent back ${back.map((b) => (b.kind === 'behavior-change' ? `the behavior changes in ${short(b.subject)}` : `${b.subject.replace(':', ' ')}, which misses a skill`)).join(' and ')}`,
         } as Turn;
       }
       return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };

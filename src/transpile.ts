@@ -1,4 +1,4 @@
-// Run by the text-only check in a child process: transpiles each pair of
+// Run by the behavior-change check in a child process: transpiles each pair of
 // file versions with comments removed, using the typescript package of the
 // repository named on the command line, and prints whether each pair's
 // output is identical. Input on stdin: [{ name, before, after }]; output: [boolean].

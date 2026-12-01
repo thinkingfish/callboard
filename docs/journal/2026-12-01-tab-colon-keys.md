@@ -4,18 +4,26 @@ opened: 2026-12-01
 updated: 2026-12-01
 ---
 
-# Label the console's tabs :1, :2, … and open dialogs' drafts rendered
+# Label the console's tabs :1, :2, …, open dialogs' drafts rendered, and rename the docs text-only check
 
 ## Goal
 
-Two console changes the developer asked for on 2026-12-01 (Callboard
-task `callboard.61`):
+Changes the developer asked for on 2026-12-01 (Callboard task
+`callboard.61`):
 
 - Each tab showed its number ("1 workstreams"), but pressing `1` does
   not open it; `:1` does. The developer: "show the tab as :1, :2, :3,
   instead of 1, 2, 3 to make the command more intuitive."
 - Dialogs opened a draft document in its text box. The developer: "open
   the popup with any kind of draft in preview mode, not edit mode."
+- Added later the same day, through the lead: `callboard verdict <task>
+  text-only accept|return` read as "accept that it is text only", the
+  opposite of what it does. The check catches a docs task changing
+  behavior (code, configuration, build). Rename it `behavior-change
+  accept|reject`, keeping the old form as an alias. And an acceptance
+  must carry forward: the check judges the whole branch at every new
+  head, so the developer accepted the same files again for each revision
+  of callboard.56 (c943d69, then 108cf64).
 
 The entry follows the single-PR lifecycle.
 
@@ -24,7 +32,11 @@ The entry follows the single-PR lifecycle.
 From the task brief, written before the work. It ships when the tabs
 read `:1 workstreams` through `:6 agents`, every other view number shown
 for typing reads the same way, dialogs open drafts rendered with `i` to
-edit, and `npm run check` passes.
+edit, and `npm run check` passes. For the rename: the new verb accepts
+and rejects, the alias works and names the new form, stored rows stay
+readable, and after an acceptance a docs-only commit and a commit to an
+accepted file raise no item, while a new code file raises one listing
+only it.
 
 ## Scope
 
@@ -32,7 +44,10 @@ In: the tab labels; the `:7` error's view list; every dialog that opens a
 draft document (the PR-body approval dialog, a queued task's brief, an
 idea's edit form, and the new-task form's brief when it starts from one);
 the dialogs' help lines and the `?` help; the page tests; the design
-docs (`docs/design-m1.md`, `docs/design.html`).
+docs (`docs/design-m1.md`, `docs/design.html`). For the rename: the CLI
+verb and its alias, the attention item, the console's `:verdict` and
+help, the stored rows, and acceptance by file (`src/docs.ts`,
+`src/view.ts`, `src/cli.ts`, `src/console.ts`, `src/db.ts`).
 
 Out: the reply boxes (a question's answer, the PR dialog's comment, an
 idea's answer), which are for writing and keep opening on the text box.
@@ -42,7 +57,7 @@ keeps its old labels. The CLI shows no view number, so it is unchanged.
 
 ## Design and Implementation
 
-All in `src/console.html`.
+The tabs and dialogs are all in `src/console.html`.
 
 - **Tabs.** `tabLabel` returns the view's key from `viewKey` (the same
   `:N` the help and every message use) apart from the label, and
@@ -66,6 +81,30 @@ All in `src/console.html`.
   the new-task form gain `p`; the idea edit form gains `i`, `p`, and `e`
   for its brief once Esc leaves a text box. Each help line says the draft
   opens rendered and which key edits it.
+- **The rename.** The check, its stored kind, the attention item
+  (`[behavior-change]`), and every text name behavior change. `verdict
+  <task> behavior-change accept|reject` decides it; `reject` is stored as
+  `return`, as `skills return` is, so decisions keep one vocabulary.
+  `text-only accept|return` runs as before and first prints `text-only is
+  now behavior-change; next time run: callboard verdict <task>
+  behavior-change accept|reject`. The console's `:verdict` takes both.
+  `openDb` renames stored rows (`renameTextOnly` in `src/db.ts`): the
+  checks and decisions, the `notified` keys already pushed, `take_backs`
+  item keys, and docs-return handoff and relay triggers, so nothing is
+  checked, pushed, or sent again under the new name.
+- **Acceptance by file.** A failed check now stores its files
+  (`docs_checks.problems`, JSON, one entry per file with the lines
+  attention shows). `decisionOf` accepts a check the developer did not
+  decide when every file it lists is in the set of files the developer
+  accepted on any commit of the task. Otherwise attention and the
+  docs-return prompt list only the files outside that set, and say how
+  many accepted ones they leave out. A row stored before `problems`
+  existed has its files read from its detail. This replaces the
+  exact-change carry-over (a hash of every changed line, `identity`, no
+  longer written): that version also caught a later change inside an
+  accepted file, such as code commented out by a new comment opener,
+  which file coverage gives up. The developer asked that a commit
+  touching an accepted file raise no item.
 
 ## Evidence
 
@@ -77,6 +116,17 @@ brief opening rendered, `i`, `p`, and the kept draft's note; the idea
 edit form and the new-task form from an idea opening their brief
 rendered, with `i` and `p`; the new-task form with no brief opening on
 the text box.
+
+`test/e2e-docs.test.ts`: the new item text and action; `behavior-change
+accept` clearing the item; `behavior-change reject` and the alias
+`text-only return` reaching the send-back path, the alias naming the new
+form; `behavior-change return` refused. `test/docs.test.ts`: after an
+acceptance, a docs-only commit and a commit to accepted files are
+covered, a new code file brings the item back listing only it (with the
+count left out), and rejecting it sends only that file back; an
+acceptance stored before files were recorded still carries forward.
+`test/migration.test.ts`: `openDb` renames the stored checks, decisions,
+pushed keys, taken-back items, and handoff triggers, twice over.
 
 ## Outcome
 

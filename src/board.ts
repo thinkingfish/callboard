@@ -531,7 +531,7 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
       return { command: `cap ${i.task} `, run: null };
-    case 'text-only':
+    case 'behavior-change':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };
     default:

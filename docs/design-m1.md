@@ -1104,7 +1104,7 @@ sweep finds belong to no client, so they stay the developer's.
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
 `delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
-`text-only|skills accept|return`; `docs helped` and `docs readers`;
+`behavior-change accept|reject` and `skills accept|return`; `docs helped` and `docs readers`;
 `private-name dismiss`; `pr seen`; `delegate add|rm`; and another
 client's work, since every delegation
 names one client. Each is
@@ -2561,7 +2561,7 @@ read is the final judgment.
   `comments`, `diagram`, `page`, `journal`, `pr-body`) with a default skill,
   and `when`: `always`, or the situation in words. Your `skills.<work>`
   preference replaces the default. `docs` makes the template's tasks docs
-  tasks: they name readers and get the text-only check. A template saved
+  tasks: they name readers and get the behavior-change check. A template saved
   without these fields behaves as before. `template set docs ...` changes
   harnesses and keeps the built-in charter, labels, and skills.
 - **Readers.** A docs task names each reader and goal in your words, for
@@ -2617,7 +2617,9 @@ read is the final judgment.
   `[skills]`, and it holds the editor's convergence while it is in the
   exchange under way. `status`, `docs show`, and the console's task view
   show each round's observed and declared skills.
-- **The text-only check** applies when the target is a code repository
+- **The behavior-change check** (called text-only before callboard.61)
+  catches a docs task changing what software does: code, configuration,
+  or build. It applies when the target is a code repository
   (it has a source file whose comment syntax Callboard knows, at the
   merge base or at the commit, so removing the last source file cannot
   switch the check off), on the diff from the task base's merge base to
@@ -2634,18 +2636,31 @@ read is the final judgment.
   removed decides instead, in a child process so the repository's code
   never runs inside Callboard; a change to a type alone passes that
   comparison, as the rule says. Anything else, including a new, deleted,
-  or renamed source file with code in it, raises `[text-only]` listing the
-  hunks that touch code, and the editor cannot converge past it.
-- **Your decisions.** `callboard verdict <task> text-only accept` and
+  or renamed source file with code in it, raises `[behavior-change]`
+  ("demo.1 changes behavior (code or configuration) in commit …, which a
+  docs task normally doesn't") listing each file and the hunks that touch
+  code, and the editor cannot converge past it.
+- **Your decisions.** `callboard verdict <task> behavior-change accept` and
   `verdict <task> skills accept` record that you accept what attention
-  lists; an acceptance carries over to a later commit only when its
-  changes are exactly the same (each changed source file's code with
-  comments removed, at the merge base and at the commit, and the blobs of
-  every other changed file, hashed; so a comment edit or moved docs keep
-  it, and a new comment opener that hides code does not). `... return [--note TEXT]` sends it back, and
-  is available once the editor has converged, because before that nobody
-  waits on it: the code changes go to the author to revert and submit
-  again, a missed skill to the role that missed it. The prediction for a
+  lists. An acceptance of behavior changes carries forward by file: the
+  check judges the whole branch at each new commit, and a later commit is
+  covered while every file it lists is one you accepted changes in on an
+  earlier commit of the task, however that file changed since (the
+  check's files are stored with it, `docs_checks.problems`; a row stored
+  before that has them read from its detail). A file outside that set
+  brings the item back, listing only the new files and how many accepted
+  ones it leaves out. Before callboard.61 an acceptance carried over only
+  to exactly the same changes, which asked the developer to accept again
+  at every revision; covering files gives up noticing a later change
+  inside an accepted file, such as code commented out by a new comment
+  opener. `behavior-change reject [--note TEXT]` (`skills return` for a
+  missed skill) sends it back, and is available once the editor has
+  converged, because before that nobody waits on it: the behavior changes
+  go to the author to revert and submit again, a missed skill to the
+  role that missed it. `text-only accept|return`, the old name, still
+  works and prints the new form. The rename moved the stored kind, the
+  attention keys already pushed or taken back, and docs-return handoff
+  triggers to `behavior-change` when the database opens. The prediction for a
   held convergence is `waiting-on-yao` with `docs-check`; a sent-back
   check is that role's turn, with a `docs-return` handoff.
 - **Tracked worktrees stay untouched.** At each submission Callboard

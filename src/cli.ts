@@ -108,7 +108,7 @@ Setup
                                         a solo template: one worker does a chore, with no review
   template list                         every template with its roles (built in: pair, solo, docs)
                                         docs: Codex writes, Claude edits (shown as the editor), with the
-                                        writing and diagram skills and the text-only check
+                                        writing and diagram skills and the behavior-change check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
@@ -228,10 +228,14 @@ Decisions
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
-  verdict <task> text-only|skills accept|return [--note TEXT]
-                                        a docs task's [text-only] code changes or [skills] misses: accept them
-                                        (recorded; they stop holding the editor's convergence), or, once the
-                                        editor converges, send them back to be fixed
+  verdict <task> behavior-change accept|reject [--note TEXT]
+                                        a docs task that changes behavior (code or configuration), which a
+                                        docs task normally doesn't: accept the change (recorded; it stops
+                                        holding the editor's convergence), or, once the editor converges,
+                                        reject it, and the author reverts it (text-only accept|return still works)
+  verdict <task> skills accept|return [--note TEXT]
+                                        a docs task's [skills] misses: accept them, or, once the editor
+                                        converges, send them back to be fixed
   cap <task> [<n>]                      the reviewer-round cap in effect for a task and where it comes from;
                                         with n, set this task's own cap, which overrides review.max-rounds
                                         (default ${DEFAULT_MAX_ROUNDS}; set with callboard pref set review.max-rounds <n>)
@@ -2400,16 +2404,24 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'verdict': {
-      if (rest[1] === 'text-only' || rest[1] === 'skills') {
+      if (rest[1] === 'behavior-change' || rest[1] === 'skills' || rest[1] === 'text-only') {
         const a = args(rest, { note: { type: 'string' } });
-        const [task, kind, decision, ...extra] = a.positionals;
+        const [task, given, said, ...extra] = a.positionals;
+        // text-only accept|return is the old name of behavior-change accept|reject: it still works, and says the new form.
+        const old = given === 'text-only';
+        const kind = old ? 'behavior-change' : given as 'behavior-change' | 'skills';
+        const verbs = kind === 'behavior-change' && !old ? ['accept', 'reject'] : ['accept', 'return'];
         const t = q.task(db, task ?? '');
-        if (!task || (decision !== 'accept' && decision !== 'return') || extra.length) die('usage: verdict <task> text-only|skills accept|return [--note TEXT]');
+        if (!task || !verbs.includes(said ?? '') || extra.length) {
+          die(old ? 'usage: verdict <task> behavior-change accept|reject [--note TEXT] (text-only accept|return is its old name)' : `usage: verdict <task> ${kind} ${verbs.join('|')} [--note TEXT]`);
+        }
         if (!t) die(`no task ${task}`);
         if (t.closed_at) die(`${t.id} is closed (${t.outcome}); reopen it first: callboard reopen ${t.id}`);
+        const decision = said === 'accept' ? 'accept' : 'return';
+        if (old) say(`text-only is now behavior-change; next time run: callboard verdict ${t.id} behavior-change ${decision === 'accept' ? 'accept' : 'reject'}`);
         try {
           const snap = taskSnapshot(c, t);
-          for (const l of decideDocs(db, t, kind as 'text-only' | 'skills', decision, a.values.note?.trim() || null, snap)) say(l);
+          for (const l of decideDocs(db, t, kind, decision, a.values.note?.trim() || null, snap)) say(l);
         } catch (e) {
           die((e as Error).message);
         }
@@ -2417,7 +2429,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       const [task, n, v] = rest;
       const t = q.task(db, task ?? '');
-      if (!task || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> text-only|skills accept|return [--note TEXT]');
+      if (!task || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> behavior-change accept|reject | verdict <task> skills accept|return [--note TEXT]');
       if (!t) die(`no task ${task}`);
       // A round that carries its own verdict ignores yours: say so rather than record it.
       let own: { verdict: string; agent: string; written: string } | null = null;

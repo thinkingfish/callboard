@@ -498,9 +498,10 @@ CREATE TABLE IF NOT EXISTS skill_uses (
   UNIQUE (participant_id, source, skill)
 );
 
--- A docs task's checks, cached by what they checked. kind is text-only
--- (subject: a commit), scope (subject: S<id>), or skills (subject: S<id> or
--- round:<n>). detail is what failed, as attention shows it.
+-- A docs task's checks, cached by what they checked. kind is behavior-change
+-- (subject: a commit; called text-only before), scope (subject: S<id>), or
+-- skills (subject: S<id> or round:<n>). detail is what failed, as attention
+-- shows it.
 CREATE TABLE IF NOT EXISTS docs_checks (
   task_id TEXT NOT NULL REFERENCES tasks(id),
   kind    TEXT NOT NULL,
@@ -508,12 +509,13 @@ CREATE TABLE IF NOT EXISTS docs_checks (
   ok      INTEGER NOT NULL,
   detail  TEXT NOT NULL,
   at      TEXT NOT NULL,
-  identity TEXT,                     -- a failed text-only check's changes in full, hashed
+  identity TEXT,                     -- no longer written: an acceptance now covers files (problems)
+  problems TEXT,                     -- a failed behavior-change check's files, as JSON [{path, text}]
   PRIMARY KEY (task_id, kind, subject)
 );
 
 -- The developer's decision on a failed check (callboard verdict <task>
--- text-only|skills accept|return).
+-- behavior-change accept|reject, stored as accept|return, or skills accept|return).
 CREATE TABLE IF NOT EXISTS docs_decisions (
   task_id  TEXT NOT NULL REFERENCES tasks(id),
   kind     TEXT NOT NULL,
@@ -814,6 +816,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'handoffs', 'received_at', 'TEXT');
   addColumn(db, 'handoffs', 'receipt', 'TEXT');
   addColumn(db, 'docs_checks', 'identity', 'TEXT');
+  addColumn(db, 'docs_checks', 'problems', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
   addColumn(db, 'predictions', 'delivery', 'INTEGER');
@@ -822,11 +825,33 @@ export function openDb(path: string): DB {
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
+  renameTextOnly(db);
   // Convergences seen before Callboard prompted authors after them were followed up by hand.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
   return db;
+}
+
+/**
+ * The docs check once called text-only is now behavior-change: its stored
+ * checks and decisions, the attention keys already pushed or taken back, and
+ * the triggers of handoffs it caused carry the new name, so nothing is
+ * checked, pushed, or sent again under it. Where a row under the new name
+ * exists already (another process renamed it first), the old row is dropped.
+ */
+function renameTextOnly(db: DB): void {
+  for (const t of ['docs_checks', 'docs_decisions']) {
+    db.exec(`UPDATE OR IGNORE ${t} SET kind = 'behavior-change' WHERE kind = 'text-only'`);
+    db.exec(`DELETE FROM ${t} WHERE kind = 'text-only'`);
+  }
+  db.exec("UPDATE OR IGNORE notified SET key = 'behavior-change:' || substr(key, 11), kind = 'behavior-change' WHERE key LIKE 'text-only:%'");
+  db.exec("DELETE FROM notified WHERE key LIKE 'text-only:%'");
+  db.exec("UPDATE take_backs SET item_key = 'behavior-change:' || substr(item_key, 11) WHERE item_key LIKE 'text-only:%'");
+  // A handoff row may be referenced elsewhere: one left by a conflict stays, under a trigger nothing makes any more.
+  for (const t of ['handoffs', 'relays']) {
+    db.exec(`UPDATE OR IGNORE ${t} SET trigger_key = replace(trigger_key, 'text-only:', 'behavior-change:') WHERE trigger_key LIKE 'docs-return:%text-only:%'`);
+  }
 }
 
 /**

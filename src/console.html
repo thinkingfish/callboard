@@ -293,7 +293,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
       <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
-      <tr><td>:verdict [TASK] text-only|skills accept|return</td><td>A docs task's failed check: let it pass, or send it back once the editor converges.</td></tr>
+      <tr><td>:verdict [TASK] behavior-change accept|reject</td><td>A docs task that changes behavior (code or configuration), which a docs task normally doesn't: accept the change, or reject it once the editor converges, and the author reverts it.</td></tr>
+      <tr><td>:verdict [TASK] skills accept|return</td><td>A docs task's round that misses a skill its role always uses: let it pass, or send it back once the editor converges.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Set this task's reviewer-round cap; it overrides review.max-rounds.</td></tr>
       <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go; or you have read a round that changed after Callboard first read it ([round-changed]).</td></tr>
       <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
@@ -3553,7 +3554,7 @@ function runCommand(line) {
     case 'verdict': {
       const a = args.length === 3 ? args : [focusedTask(), ...args];
       if (!a[0]) return need('task');
-      if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings, or :verdict [task] text-only|skills accept|return', 'bad');
+      if (a.length !== 3) return say('E471: :verdict [task] <round> converged|findings, or :verdict [task] behavior-change accept|reject, or :verdict [task] skills accept|return', 'bad');
       return runAction('verdict', a);
     }
     case 'cap': {
