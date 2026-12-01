@@ -19,7 +19,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template,
 } from './launch.ts';
-import { ackVia, attention, reportState, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
@@ -218,8 +218,11 @@ Decisions
                                         [converged], [finished], or [no-go] item, and a [round-changed] item
                                         once you have read the round. --all: every converged or finished task
                                         not yet acknowledged
+  ack <task> --report R<n>              the same, only if R<n> is still the task's latest report (the
+                                        console's report dialog sends it, so a newer report is not acked unread)
   close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
+  close <task> --report R<n> [--force]  the same, only if R<n> is still the task's latest report
   close --all [--client C] [--initiative I] [--yes] [--force]
                                         every converged or finished open task: lists what it would close,
                                         then asks; with no terminal it needs --yes
@@ -349,6 +352,13 @@ Loop
   watch [--interval S] [--console [--port N] [--client C] [--new-token]]
                                         reconcile continuously; --console also serves the console
 `;
+
+/** The report --report names, as R2 or 2; dies on anything else. */
+function reportRef(ref: string): number {
+  const n = /^R?(\d+)$/.exec(ref)?.[1];
+  if (!n) die(`--report takes a report such as R2, not ${ref}`);
+  return Number(n);
+}
 
 /**
  * Shows text through the developer's pager: $PAGER, else less -R. less
@@ -2286,8 +2296,14 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'ack': {
       // Acknowledges the converged round or the finished report, not the task: a later one is news again.
-      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' } });
-      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack --all [--client C] [--initiative I]');
+      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, report: { type: 'string' } });
+      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack <task> --report R<n> | ack --all [--client C] [--initiative I]');
+      // Bound to the report the developer read: refused if another one is the task's news now.
+      if (a.values.report !== undefined) {
+        if (ids.length !== 1) die('--report goes with one task: ack <task> --report R<n>');
+        const stale = staleReport(db, ids[0]!, reportRef(a.values.report));
+        if (stale) die(`${stale}; nothing acknowledged`);
+      }
       // The reminder that a later convergence is listed again goes with a single ack, not on every line.
       const several = a.values.all || ids.length > 1;
       const ack = (id: string, end: Ending) => {
@@ -2376,9 +2392,15 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'close': {
       const a = args(rest, {
         abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' },
-        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' },
+        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' }, report: { type: 'string' },
       });
-      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
+      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close <task> --report R<n> [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
+      // Bound to the report the developer read: refused if another one is the task's news now.
+      if (a.values.report !== undefined) {
+        if (ids.length !== 1 || a.values.abandon) die('--report goes with one finished task: close <task> --report R<n>');
+        const stale = staleReport(db, ids[0]!, reportRef(a.values.report));
+        if (stale) die(`${stale}; nothing closed`);
+      }
       if (a.values.reason !== undefined && !a.values.abandon) die('--reason goes with --abandon');
       if (a.values.abandon && a.values.all) die('close --all closes only converged or finished tasks; close any other task by itself with --abandon --reason');
       if (a.values.abandon && ids.length > 1) die('--abandon closes one task at a time; name one task');

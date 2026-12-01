@@ -2095,7 +2095,7 @@ test('a on a [finished] item opens the report rendered, with its header; Acknowl
   assert.equal(button(p, 'Acknowledge')!.disabled, false);
   button(p, 'Acknowledge')!.fire('click');
   await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'ack', args: ['solo.1'] });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'ack', args: ['solo.1', '--report=R2'] }, 'bound to the report read');
   assert.equal(dialog(p).hidden, true);
   assert.equal(p.run('DLG'), null);
 });
@@ -2105,7 +2105,7 @@ test('Close the task runs callboard close; a refusal keeps the dialog open with 
   p.run("key('a');");
   button(p, 'Close the task')!.fire('click');
   await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'close', args: ['solo.1'] });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'close', args: ['solo.1', '--report=R2'] });
   assert.equal(dialog(p).hidden, false);
   assert.match(dialog(p).all().find((e) => e.className === 'err bad')!.text, /still working/);
   button(p, 'Cancel')!.fire('click');
@@ -2130,6 +2130,35 @@ test("the report's row in the task's timeline opens the dialog, and a on the thr
   assert.equal(p.run('DLG.rep.id'), 2);
   assert.deepEqual([button(p, 'Acknowledge')!.disabled, button(p, 'Close the task')!.disabled], [true, false]);
   assert.match(dialog(p).text, /acknowledged at 14:10 by callboard ack/);
+});
+
+test('a board refresh while the dialog is open: acknowledged elsewhere leaves Close; a later report, a reopen, or a close leaves neither, and says why', () => {
+  const p = withReport();
+  p.run("key('a');");
+  const buttons = () => [button(p, 'Acknowledge')!.disabled, button(p, 'Close the task')!.disabled];
+  const stale = () => dialog(p).all().find((e) => e.className === 'hold')!.text;
+  const refresh = (reports: ReturnType<typeof reportView>[] | null) => p.run(`applyBoard(${JSON.stringify({
+    ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: reports ? ['solo.1'] : [] }], tasks: reports ? [soloTask(reports)] : [], attention: [],
+  })});`);
+  assert.deepEqual(buttons(), [false, false]);
+  // Acknowledged in a terminal: the state says so, and only Close is left.
+  refresh([reportView(2, { acked: true, state: 'acknowledged at 14:10 by callboard ack' })]);
+  assert.match(dialog(p).text, /acknowledged at 14:10 by callboard ack/);
+  assert.deepEqual(buttons(), [true, false]);
+  assert.equal(stale(), '');
+  // The task reopened and its worker sent R3: R2 is not what either button would act on.
+  refresh([reportView(2, { superseded: true, state: 'superseded when the task reopened at 14:20' }), reportView(3)]);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /^R3 came after this report: read it before you acknowledge or close/);
+  // Reopened, no new report yet.
+  refresh([reportView(2, { superseded: true, state: 'superseded when the task reopened at 14:20' })]);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /reopened since: its worker is working again/);
+  // Closed somewhere else.
+  refresh(null);
+  assert.deepEqual(buttons(), [true, true]);
+  assert.match(stale(), /solo\.1 is not open any more/);
+  assert.equal(p.sent.length, 0);
 });
 
 test('a report the board cut short says how to read all of it', () => {

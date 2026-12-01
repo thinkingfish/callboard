@@ -137,7 +137,13 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(e.cbRaw({}, 'close', task, '--abandon', '--reason', 'x').out, /ops\.1 finished \(report R1\); close it without --abandon/);
   await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   const worktree = part(e, `${task}.worker`).worktree;
-  const out = e.cb('close', task);
+  // Bound to a report (as the console's dialog binds it): refused for one that is not the task's latest, and nothing changes.
+  const wrong = e.cbRaw({}, 'ack', task, '--report', 'R2');
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.out, /ops\.1 has no report R2; nothing acknowledged/);
+  assert.match(e.cbRaw({}, 'close', task, '--report', 'R2').out, /ops\.1 has no report R2; nothing closed/);
+  assert.match(e.cb('report', 'show', task), /not acknowledged yet/);
+  const out = e.cb('close', task, '--report', 'R1');
   assert.match(out, /ops\.1 closed as finished \(report R1 acknowledged\)/);
   assert.match(out, /ops\.1\.worker \(fake-worker, fake, [^)]*\): \/exit typed; SessionEnd hook/);
   assert.match(out, new RegExp(`worktree ${worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
@@ -171,7 +177,7 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   await e.tickUntil("the task's next step to be finished", () => lastNext(e, task) === 'finished');
   assert.deepEqual(rows<{ kind: string; status: string }>(e, 'SELECT kind, status FROM handoffs').map((h) => `${h.kind} ${h.status}`), ['answer sent']);
   assert.match(e.cb('attention'), /\[finished\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" finished: fake-worker signalled done after 1 question to you\. Report R1: Installed into ~\/\.local\/bin as you said\./);
-  assert.match(e.cb('ack', task), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
+  assert.match(e.cb('ack', task, '--report', 'R1'), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
   assert.match(e.cb('ack', task), /report R1 was already acknowledged at \d\d:\d\d by callboard ack/);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);

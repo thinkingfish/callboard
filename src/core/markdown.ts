@@ -267,12 +267,13 @@ export function parseMarkdown(text: string): MdBlock[] {
 
 // ---------------------------------------------------------------- the terminal
 
-/** A run of text and how it shows: bold, dim, or italic. */
+/** A run of text and how it shows: bold, dim, or italic; k for code, whose spaces are kept as written. */
 interface Piece {
   s: string;
   b?: boolean;
   d?: boolean;
   i?: boolean;
+  k?: boolean;
 }
 export type Look = Omit<Piece, 's'>;
 
@@ -315,7 +316,7 @@ function pieces(xs: MdInline[], look: Look): Piece[] {
   for (const x of xs) {
     if (x.t === 'text') out.push({ s: x.s, ...look });
     else if (x.t === 'br') out.push({ s: '\n', ...look });
-    else if (x.t === 'code') out.push({ s: x.s, ...look, d: true });
+    else if (x.t === 'code') out.push({ s: x.s, ...look, d: true, k: true });
     else if (x.t === 'strong') out.push(...pieces(x.c, { ...look, b: true }));
     else if (x.t === 'em') out.push(...pieces(x.c, { ...look, i: true }));
     else {
@@ -327,12 +328,21 @@ function pieces(xs: MdInline[], look: Look): Piece[] {
   return out;
 }
 
-/** Pieces wrapped at spaces to lines of at most width columns; a word longer than that is cut, and a line break starts a line. */
+/**
+ * Pieces wrapped at spaces to lines of at most width columns; a word longer
+ * than that is cut, and a line break starts a line. Code is never broken at
+ * its spaces, nor are they squeezed: a code span is part of one word, and is
+ * cut only when it is wider than a line.
+ */
 function wrap(ps: Piece[], width: number): Piece[][] {
-  // Words: runs of non-space characters, each a list of pieces; null for a line break.
+  // Words: runs of non-space characters (and code), each a list of pieces; null for a line break.
   const words: (Piece[] | null)[] = [];
   let word: Piece[] = [];
   for (const p of ps) {
+    if (p.k) {
+      if (p.s) word.push(p);
+      continue;
+    }
     for (const part of p.s.split(/(\s+)/)) {
       if (!part) continue;
       if (/^\s/.test(part)) {

@@ -141,6 +141,8 @@ class HttpError extends Error {
 
 /** An argument the CLI command takes: a value that must match, and a description for the error. */
 const ID = /^[\w.-]+$/;
+/** --report=R<n>: an ack or close bound to the report the developer read. */
+const REPORT_FLAG = /^--report=R\d+$/;
 
 /**
  * The developer actions the console runs, each as the CLI command of the same
@@ -219,9 +221,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return { argv: ['cap', task, n!], target: { kind: 'task', id: task } };
   },
   ack: (a) => {
-    const [task] = a;
-    if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :ack <task>');
-    return { argv: ['ack', task], target: { kind: 'task', id: task } };
+    const [task, report] = a;
+    // The report dialog names the report it shows, so a later one is not acknowledged unread.
+    if (!task || !ID.test(task) || a.length > 2 || (report !== undefined && !REPORT_FLAG.test(report))) throw new HttpError(400, 'usage: :ack <task>');
+    return { argv: ['ack', task, ...(report ? [report] : [])], target: { kind: 'task', id: task } };
   },
   // Taking a delegated item back, by its task or, when the task has more than one, by the item's key.
   take: (a) => {
@@ -381,7 +384,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   close: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');
-    for (const f of flags) if (!/^--(force|abandon)$/.test(f) && !/^--reason=./s.test(f)) throw new HttpError(400, `close does not take ${f} here`);
+    for (const f of flags) if (!/^--(force|abandon)$/.test(f) && !/^--reason=./s.test(f) && !REPORT_FLAG.test(f)) throw new HttpError(400, `close does not take ${f} here`);
     return { argv: ['close', task, ...flags], target: { kind: 'task', id: task } };
   },
 };

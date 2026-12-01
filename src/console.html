@@ -2539,16 +2539,35 @@ function openReport(rep) {
   const ack = h('button', { type: 'button', class: 'primary', onclick: () => run('ack') }, 'Acknowledge');
   const close = h('button', { type: 'button', class: rep.acked ? 'primary' : '', onclick: () => run('close') }, 'Close the task');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  // Why this report is not the one to act on any more, once a board refresh says so.
+  const staleEl = h('div', { class: 'hold' });
+  const stateEl = h('span');
   const sync = () => {
-    ack.disabled = d.busy || rep.acked || rep.superseded;
-    close.disabled = d.busy || rep.superseded;
+    ack.disabled = d.busy || rep.acked || rep.superseded || !!d.stale;
+    close.disabled = d.busy || rep.superseded || !!d.stale;
+  };
+  // A board refresh: where the report stands now, and whether a later report, a reopen, or a close came since.
+  d.refresh = () => {
+    if (d.busy) return;
+    const t = task(rep.task);
+    const reports = t ? t.thread.filter((r) => r.report).map((r) => r.report) : [];
+    const now = reports.find((r) => r.id === rep.id);
+    const latest = reports.length ? reports[reports.length - 1] : null;
+    if (now) Object.assign(rep, { state: now.state, acked: now.acked, superseded: now.superseded });
+    d.stale = !t ? `${rep.task} is not open any more.`
+      : latest && latest.id !== rep.id ? `R${latest.id} came after this report: read it before you acknowledge or close (a on its item).`
+      : rep.superseded ? `${rep.task} reopened since: its worker is working again.` : '';
+    stateEl.textContent = rep.state;
+    staleEl.textContent = d.stale;
+    sync();
   };
   async function run(cmd) {
     if (d.busy) return;
     d.busy = true;
     err.textContent = '';
     sync();
-    const r = await runAction(cmd, [rep.task]);
+    // Bound to this report: Callboard refuses if another one is the task's news by now.
+    const r = await runAction(cmd, [rep.task, `--report=R${rep.id}`]);
     d.busy = false;
     if (DLG !== d) return;
     if (!r || !r.ok) {
@@ -2568,7 +2587,8 @@ function openReport(rep) {
     row('worker', rep.worker, 'dim'),
     row('outcome', nogo ? 'no-go: the worker could not do the chore' : 'done', nogo ? 'bad' : 'go'),
     row('when', rep.when, 'dim'),
-    row('state', rep.state, rep.acked || rep.superseded ? 'dim' : 'hold'),
+    row('state', stateEl, rep.acked || rep.superseded ? 'dim' : 'hold'),
+    staleEl,
     body,
     rep.cut ? h('div', { class: 'hold' }, `The report goes on for ${rep.cut} more characters. To read all of it, run: callboard report show ${rep.task}`) : '',
     err,
@@ -2579,7 +2599,7 @@ function openReport(rep) {
         : `Acknowledge records that you read it, and the item leaves attention; the task stays open. Close the task ends its session and removes its worktree, and acknowledges the report too. `,
       'Esc or Cancel closes this and changes nothing. In a terminal: ', `callboard report show ${rep.task}`, '.'));
   showDialog(d);
-  sync();
+  d.refresh();
   body.focus();
   return d;
 }
@@ -3815,6 +3835,8 @@ function applyBoard(board) {
   if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+  // The report in the report dialog was acknowledged, superseded, or followed by another somewhere else.
+  if (DLG && DLG.kind === 'report') DLG.refresh();
   // The idea in the answer dialog was answered, edited, or dropped somewhere else.
   if (DLG && DLG.kind === 'idea-answer' && !DLG.busy) {
     const now = ideaById(DLG.x.id);

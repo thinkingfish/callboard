@@ -24,6 +24,16 @@ test('headings are bold, emphasis italic, and code spans dim; every line turns i
   assert.deepEqual(plain('## Done here\n\n**b** *i* `c`'), ['Done here', '', 'b i c']);
 });
 
+test('a code span keeps its spaces as written, and moves to the next line whole rather than break at them', () => {
+  assert.deepEqual(plain("Run `printf 'a  b'` to print two spaces."), ["Run printf 'a  b' to print two spaces."]);
+  // Styled and nested: code in bold keeps its spaces too.
+  assert.deepEqual(plain("**run `x   y` now**"), ['run x   y now']);
+  assert.deepEqual(plain('see `a  b  c`, then go', 14), ['see a  b  c,', 'then go']);
+  assert.deepEqual(plain('then `printf "a  b"` here', 14), ['then', 'printf "a  b"', 'here']);
+  // Wider than a line: cut, its spaces still as written.
+  assert.deepEqual(plain('`aa  bb  cc  dd  ee`', 10), ['aa  bb  cc', '  dd  ee']);
+});
+
 test('lists show their bullets and numbers, nested lists indent, and a wrapped item lines up under its text', () => {
   assert.deepEqual(plain('- one\n- two\n  - nested\n- [x] done\n- [ ] open'), ['• one', '• two', '  ◦ nested', '• ☑ done', '• ☐ open']);
   assert.deepEqual(plain('3. third\n4. fourth item, long enough to wrap', 20), ['3. third', '4. fourth item, long', '   enough to wrap']);

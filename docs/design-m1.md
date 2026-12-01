@@ -689,13 +689,19 @@ no bridge, and no thread.
   it is acknowledged; the report rendered as Markdown; and Acknowledge
   (`callboard ack`), Close the task (`callboard close`), and Cancel. A
   superseded report offers neither button, since both act on the task's
-  latest report; an acknowledged one offers Close only. The board
+  latest report; an acknowledged one offers Close only. The buttons run
+  `ack <task> --report R<n>` and `close <task> --report R<n>`, which
+  refuse unless R<n> is still the task's latest report and the task has
+  not reopened since, so a report that came while the dialog was open is
+  never acknowledged unread; a board refresh also disables the buttons
+  and says why. The board
   carries at most 64 KiB of a report and says when it cut one. In a
   terminal, `report show` renders the report with `terminalLines`
   (`src/core/markdown.ts`): headings bold, bullets and numbers, block
   quotes behind a bar, code and rules dim, links as their text and then
   the URL, and paragraphs wrapped to the terminal's width, each source
-  line break kept as the console keeps it. Output taller than the
+  line break kept as the console keeps it, and code spans with their
+  spaces as written. Output taller than the
   terminal goes through `$PAGER`, else `less -R` (`LESS=R` when `LESS`
   is unset). Piped, or with `--raw`, it prints the Markdown as written
   between two rules, as before, so scripts and agents keep the source.

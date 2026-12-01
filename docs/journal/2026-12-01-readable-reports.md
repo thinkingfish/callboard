@@ -104,27 +104,47 @@ terminal, which isn't exactly accessible to users."
   dialog open with the error. `a` on the item opens it, as does a click
   on any `R<n>` row in the timeline, or `a` on the timeline (its latest
   report that is not superseded).
+- Bound to the report read (review round 1, finding 1). `ack` and
+  `close` acted on the task's current ending, so a dialog left open on
+  R2 while the task reopened and sent R3 would acknowledge, or close
+  against, R3 unread. Both commands now take `--report R<n>`, which
+  `staleReport` (`src/view.ts`) refuses unless R<n> is the task's latest
+  report and the task has not reopened since; the console's `ack` and
+  `close` actions accept `--report=R<n>`, and the dialog sends it. On
+  each board refresh the dialog updates the report's state and, when a
+  later report, a reopen, or a close came, disables both buttons and
+  says why.
+- Code keeps its spaces (review round 1, finding 2). Wrapping rebuilt
+  every gap between words as one space, so `` `printf 'a  b'` `` lost a
+  space. A code span's piece is now marked to keep its text: it joins
+  the word it sits in whole, so it moves to the next line rather than
+  break at its spaces, and is cut only when wider than a line.
 - Attention text (`finishedItem` in `src/view.ts`): "read it in the
   console, where a on this [finished] item opens it with Acknowledge and
   Close the task; or in a terminal: callboard report show …, then
   callboard ack … or callboard close …".
 
 Tests: `test/markdown.test.ts` (each construct, wrapping, styles and
-their resets, the tree and its `safe` flag); `test/console-page.test.ts`
-(the dialog from attention and from the timeline, its header and
-rendered report, Acknowledge and Close sending `ack` and `close`, a
-refusal, a superseded and an acknowledged report, a cut report);
-`test/board.test.ts` (the report view on the item and the rows, and the
-action text); `test/e2e-solo.test.ts` (`--raw` equals the piped output,
+their resets, code spans' spaces, the tree and its `safe` flag);
+`test/console-page.test.ts` (the dialog from attention and from the
+timeline, its header and rendered report, Acknowledge and Close sending
+`ack` and `close` bound to the report, a refusal, a superseded and an
+acknowledged report, a board refresh that acknowledges, supersedes,
+follows, or closes the report under an open dialog, a cut report);
+`test/board.test.ts` (the report view on the item and the rows, the
+action text, and `staleReport`); `test/e2e-console.test.ts` (the
+actions pass `--report=R<n>` to the CLI and refuse other flags);
+`test/e2e-solo.test.ts` (`ack` and `close` refuse a report that is not
+the task's, and `close --report R1` closes; `--raw` equals the piped output,
 and `report show` in a 60-column tmux pane: rendered and wrapped without
 a pager when it fits, through `$PAGER` with its style escapes when the
 pane is eight lines tall).
 
 ## Outcome
 
-Open: implemented; awaiting review. `npm run check` passes on the
-first submitted revision (typecheck; 357 unit and 122 end-to-end tests;
-the run left nothing behind).
+Open: in review. `npm run check` passed on the first submitted
+revision (typecheck; 357 unit and 122 end-to-end tests; the run left
+nothing behind). Review round 1 found two problems, both fixed above.
 
 ## Deferred or Reopen Items
 
@@ -135,4 +155,5 @@ the run left nothing behind).
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry.
+- `engineering-journal` — opened and updated this entry.
+- `review-exchange` — answered review round 1.

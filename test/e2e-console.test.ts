@@ -158,6 +158,14 @@ test('every request needs the token and this host; a state change from a foreign
   assert.equal(submit.status, 400);
   assert.match(submit.error!, /does not run "submit"/);
 
+  // ack and close take the report the dialog shows (--report=R<n>), which the CLI checks; nothing else.
+  const bound = await action(c, 'ack', ['demo.1', '--report=R7']);
+  assert.equal(bound.ok, false);
+  assert.match(bound.output ?? bound.error ?? '', /demo\.1 has no report R7; nothing acknowledged/);
+  for (const [cmd, args] of [['ack', ['demo.1', '--force']], ['ack', ['demo.1', '--report=7']], ['close', ['demo.1', '--report=R1; rm']]] as const) {
+    assert.equal((await action(c, cmd, [...args])).status, 400, `${cmd} ${args.join(' ')} is refused`);
+  }
+
   // The console reads; it never takes the tick lock, so a tick runs beside it.
   assert.equal(existsSync(join(e.home, 'tick.lock')), false);
   tick(e);

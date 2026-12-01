@@ -398,6 +398,20 @@ export function reportState(r: ReportRow): string {
 }
 
 /**
+ * Why an ack or close bound to report R<n> (--report, as the console's
+ * report dialog sends it) must not act: R<n> is not the task's report, a
+ * later report came, or the task reopened since. Null when R<n> is still
+ * the report the task ended with.
+ */
+export function staleReport(db: DB, task: string, n: number): string | null {
+  const latest = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', task);
+  if (!latest || !one(db, 'SELECT 1 FROM reports WHERE task_id = ? AND id = ?', task, n)) return `${task} has no report R${n}`;
+  if (latest.id !== n) return `report R${n} is not ${task}'s latest: R${latest.id} came after it; read R${latest.id} first (callboard report show ${task})`;
+  if (latest.superseded_at) return `report R${n} was superseded when ${task} reopened at ${clock(latest.superseded_at)}; its worker is working again`;
+  return null;
+}
+
+/**
  * News that a solo task's worker signalled done, until the developer
  * acknowledges that report: [finished] for the outcome done, [no-go] when
  * the worker could not do the chore. The text ends with the report's first
