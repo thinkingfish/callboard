@@ -1046,6 +1046,51 @@ test('a conversation stays while you are typing in it, while it holds a draft, a
   assert.equal(r.run('S.msg'), 'Q7 answered and released: back to attention');
 });
 
+test('each message sent keeps the conversation until its own hold shows, after an earlier hold and release too', async () => {
+  const p = await answerQ7({ fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, detail: 'sent' }) }) });
+  // Typed into, then released with a follow-up drafted: the draft keeps it.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  p.run("drafts['demo.1.author'] = 'and the retries?';");
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  // The draft sent: a board before the new hold keeps it, though a hold was seen before.
+  p.run("sendTyped(task('demo.1').sessions[0], { value: drafts['demo.1.author'] }, 'the release button');");
+  await settle();
+  await settle();
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8']);
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true))});`);
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false))});`);
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'att:decision:Q8']);
+});
+
+test('focus stays on the pane you were on when the same board closes a conversation and drops another item', async () => {
+  const q9 = prItem(9, 'plain');
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [...QBOARD.attention, q9] })}; runCommand(':attention'); S.focus = 1; render();`);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  p.run('S.focus = 2; render();');
+  assert.deepEqual(paneKeys(p), ['att:converged:demo.2:3', 'convo:Q7', 'att:decision:Q8', 'att:decision:Q9']);
+  // One board drops the converged item, has Q7's answer, and no hold: focus stays on Q8.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(false, [QBOARD.attention[2], q9]))});`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q8', 'att:decision:Q9']);
+  assert.equal(p.run('S.focus'), 0);
+  assert.equal(p.run('S.msg'), 'Q7 answered: back to attention');
+
+  // Focused on the conversation, with the item after it dropped too: focus goes to the first pane still shown after it.
+  const r = loadPage();
+  r.run(`B = ${JSON.stringify({ ...QBOARD, attention: [...QBOARD.attention, q9] })}; runCommand(':attention'); S.focus = 1; render();`);
+  r.run("key('a');");
+  button(r, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(r.run('S.focus'), 1);
+  r.run(`applyBoard(${JSON.stringify(answeredBoard(false, [QBOARD.attention[0], q9]))});`);
+  assert.deepEqual(paneKeys(r), ['att:converged:demo.2:3', 'att:decision:Q9']);
+  assert.equal(r.run('S.focus'), 1);
+});
+
 test('a conversation that closes by itself leaves focus on the pane you are on', async () => {
   const p = await answerQ7();
   p.run("S.focus = 2; render();");

@@ -1928,9 +1928,10 @@ empty file, and one over 64 KiB.
   (released, or never typed into), unless the developer is typing to it:
   its input has focus or holds a draft. A message sent from the pane
   keeps it until the board shows the hold that message makes, and then
-  until the release. Closing it this way focuses the item that followed
-  it, or the list's top when it was focused (otherwise focus stays on
-  its pane), and the status line says "Q7 answered and released: back
+  until the release; each message waits for its own hold. Closing it
+  this way keeps focus on the pane the developer was on; when that pane
+  is gone, focus goes to the first pane after it that is still shown, or
+  the list's top. The status line says "Q7 answered and released: back
   to attention". The developer closes it by hand at any time with `-` or
   Backspace (Esc first, from the input box); it also goes when the
   developer leaves the attention view, or when the task's stage changes

@@ -2143,6 +2143,7 @@ function renderPanes() {
   renderDelegatedBar();
   const ps = panesNow();
   S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
+  shownKeys = ps.map((p) => p.key);
   const root = $('panes');
   // Keep what the developer is doing across a re-render: scroll positions and the input in use.
   // A pane scrolled to the end stays at the end, so a live screen keeps showing its newest line.
@@ -2391,7 +2392,7 @@ async function sendTyped(s, input, note) {
       input.value = '';
       drafts[s.id] = '';
       // The hold this message makes reaches the board later: until then its conversation stays.
-      for (const c of convos) if (c.participant === s.id) c.sent = true;
+      for (const c of convos) if (c.participant === s.id) c.awaiting = true;
       say(note ? `sent to ${s.agent} as your own message. Callboard won't type into ${s.id} until you hand it back: ${note}.` : r.detail, 'hold');
       pollScreens();
     } else say(`E: ${r.error || r.detail}`, 'bad');
@@ -3114,7 +3115,7 @@ function startConvo(item, at, did) {
   if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
-  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null, held: false, sent: false });
+  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
   say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
@@ -3138,6 +3139,9 @@ function attentionOut() {
   say(`closed the conversation with ${c.participant} (Q${c.qid}); back to the list`);
 }
 
+/** The keys of the panes last drawn, in order: what S.focus counts in, whatever board came since. */
+let shownKeys = [];
+
 /** Whether you are typing to this session: its box has focus or holds a draft. */
 function typingTo(participant) {
   const a = document.activeElement;
@@ -3147,37 +3151,34 @@ function typingTo(participant) {
 /**
  * On a board update in the attention view: closes each conversation whose
  * question is answered (its item gone) and whose session holds nothing you
- * typed, released or never held, unless you are typing to it. A message you
- * sent there keeps it open until the board shows the hold it makes, and then
- * until you release it. Focus stays on the pane it was on; on a closed
- * conversation, it goes to the item that followed it, or the list's top.
+ * typed, released or never held, unless you are typing to it. Each message
+ * you send there keeps it open until the board shows the hold it makes (a
+ * hold seen before does not count), and then until you release it. Focus
+ * stays on the pane you were on, counted in the panes last drawn, not the
+ * new board's; when that pane is gone (a closed conversation, or an item the
+ * board dropped), it goes to the first pane after it that is still shown, or
+ * the list's top.
  */
 function closeFinishedConvos() {
   if (S.mode !== 'attention' || !B || !convos.length) return;
-  const before = panesNow();
-  const was = before[S.focus] ? before[S.focus].key : null;
   const closed = [];
   for (const c of [...convos]) {
     const t = task(c.task);
     const s = t ? t.sessions.find((x) => x.id === c.participant) : null;
-    if (s && s.typed) { c.held = true; continue; }
+    if (s && s.typed) { c.held = true; c.awaiting = false; continue; }
     if (B.attention.some((i) => i.key === c.key)) continue;
-    if (c.sent && !c.held && s) continue;
+    if (c.awaiting && s) continue;
     if (typingTo(c.participant)) continue;
     closed.push(c);
     convos.splice(convos.indexOf(c), 1);
   }
   if (!closed.length) return;
-  const ps = panesNow();
-  const mine = closed.find((c) => `convo:Q${c.qid}` === was);
-  if (mine) {
-    // The item that followed it now has its place; past the end, the list's top.
-    const at = before.findIndex((p) => p.key === was);
-    const next = before.slice(at + 1).find((p) => ps.some((x) => x.key === p.key));
-    S.focus = next ? ps.findIndex((x) => x.key === next.key) : 0;
-    S.only = false;
-  } else if (was) focusKey(was);
-  S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
+  const ps = panesNow().map((p) => p.key);
+  const at = Math.min(S.focus, shownKeys.length - 1);
+  const was = shownKeys[at];
+  const next = [was, ...shownKeys.slice(at + 1)].find((k) => ps.includes(k));
+  S.focus = next ? ps.indexOf(next) : 0;
+  if (closed.some((c) => `convo:Q${c.qid}` === was)) S.only = false;
   say(closed.map((c) => `Q${c.qid} answered${c.held ? ' and released' : ''}`).join(', ') + ': back to attention', 'go');
 }
 

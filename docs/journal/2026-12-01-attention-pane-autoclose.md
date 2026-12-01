@@ -66,12 +66,21 @@ the page needs.
   and its draft, but the hold the message makes reaches the board only
   when the session's hook reports the prompt. Without a guard, a board in
   between would close the pane just after the developer followed up.
-  `sendTyped` marks the conversation `sent`; it then stays until a board
-  shows the hold, and after that until the release. A session that is no
-  longer the task's closes regardless.
-- **Focus.** When the closing conversation had focus, focus goes to the
-  first pane after it that is still shown, else the top, and `o` turns
-  off. When another pane had focus, focus stays on that pane's key.
+  `sendTyped` marks the conversation `awaiting`; it then stays until a
+  board shows the hold, which clears the mark, and after that until the
+  release. The mark is per send: review round 1 found that the first
+  version used the historical `held` flag, so a send after an earlier
+  hold and release closed on the next board. A session that is no longer
+  the task's closes regardless.
+- **Focus.** `S.focus` counts in the panes last drawn, which
+  `renderPanes` keeps as `shownKeys`; by the time the check runs, `B` is
+  already the new board, whose order can differ. Focus stays on the
+  focused pane's key when it is still shown; when it is gone (the closing
+  conversation, or an item the same board dropped), it goes to the first
+  pane after it in `shownKeys` that is still shown, else the top. `o`
+  turns off when the focused conversation closed. Review round 1 found
+  that the first version read the focused key from the new board's order,
+  so a board that also dropped an earlier item moved focus one pane on.
 - **Message.** "Q7 answered and released: back to attention" when the
   page saw a hold on the session; "Q7 answered: back to attention" when
   it never did.
@@ -86,8 +95,8 @@ the page needs.
 
 ## Evidence
 
-`node --test test/console-page.test.ts`: 70 tests pass, including three
-new ones (closes after answer and release, and when never held; stays
+`node --test test/console-page.test.ts`: 72 tests pass, including five
+new ones (two from review round 1, each failing on c38304c) (closes after answer and release, and when never held; stays
 while focused, drafted, or sent-but-not-yet-held; focus stays on another
 pane) and the rewritten delegated test. Two earlier conversation tests now
 hold the session or keep a draft, since without one the conversation
