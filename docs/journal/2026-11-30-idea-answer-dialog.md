@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -109,43 +109,60 @@ build more of an answer-or-drop type of popup, similar to PR body review."
 
 ## Outcome
 
-Open: in review. Review round 1 (codex-reviewer, 814861e) found that the
-dialog kept an answer against a question changed since it opened, and
-that `idea answer --queue` added the task before checking the answer's
-size; both are fixed as described above. Round 3 found that the
-question check and the write were still in separate transactions; fixed
-as described above. Before the first submission, `npm run check` passed
-typecheck, 119 of 119 end-to-end tests, and 329 of 330 unit tests; the
-failure, "a run waits while the disk is busy, and starts when it eases"
-in `test/runner.test.ts` (a 30 s wait, in the test runner's admission
-code this branch does not touch), passed 15 of 15 when its file ran
-alone.
+Shipped on branch `idea-answer-dialog`, which merges this entry. Review
+converged at round 5 (codex-reviewer, commit fd58bfe), after findings in
+rounds 1 and 3.
 
-After the round 1 fixes, `npm run check` passed typecheck, 330 of 330
-unit tests, and 118 of 119 end-to-end tests. The failure, in
-`test/e2e-agents.test.ts`, depends on the time of day: run at 23:33, the
-test's clock, advanced 32 minutes, crossed midnight, so `clock()` in
-`src/view.ts` printed the date before the time, which the test's pattern
-(`at \S+ after`) refuses. It fails the same way alone; this branch does
-not touch either file, and it is proposed as an idea.
+Against the criteria:
 
-Tests for the criteria: `test/console-page.test.ts` (the dialog opens
-only for an open idea that needs you, `a` still accepts a proposal,
-Answer, Answer and queue into the prefilled form linked to the idea, Drop
-needs a reason, a refusal keeps the dialog open, drafts survive Esc and
-Cancel, the written brief rendered with tasks and earlier answers, the
-pane's answers, the tab's count, a change elsewhere noticed);
-`test/e2e-ideas.test.ts` (the CLI command, `--queue`, a refused task add
-leaving the idea as it was, `--answer-file -`, the agent lane, and the
-console action kept to `--client`); `test/ideas.test.ts` (the store's
-rules, the history, and an upgraded database). After round 1, they also
-cover a stale question refused by the page, the CLI, and the console
-action, and an oversized answer refused before `--queue` adds a task.
+1. The dialog: met. `a` opens it only on an open idea whose blocker is a
+   decision, with the question as its heading, the idea's title, source,
+   first discussed day, labels, tasks so far, earlier answers, and brief
+   (rendered, or the document's path), and Answer, Answer and queue, Drop,
+   and Cancel. Drafts survive Esc and Cancel; `i` and `c` return to the
+   box; `a` still accepts a proposed idea. `test/console-page.test.ts`.
+2. Answers kept: met. `idea_answers` keeps each answer with its time and
+   the question it answered; the pane and `idea show` list them.
+   `test/ideas.test.ts`, `test/e2e-ideas.test.ts`.
+3. CLI parity: met. `callboard idea answer I<n> "<text>" | --answer-file F
+   [--question Q] [--queue ...]`; `idea drop` gained only `--question`,
+   which it ignores unless given. `test/e2e-ideas.test.ts`.
+4. The tab's count: met. "(1 proposed · 2 need you)"; `:filter
+   blocker=decision` unchanged. `test/console-page.test.ts`.
+5. No dialog for other blockers: met. An idea waiting on a task, an idea,
+   or something outside gets the key hint instead; the CLI refuses it.
+6. Tests and lanes: met, with one end-to-end failure outside this change.
+   The console refuses another client's idea (404), and an agent cannot
+   run `idea answer`. At fd58bfe, `npm run check` passed typecheck, 331 of
+   331 unit tests, and 118 of 119 end-to-end tests. The failure, in
+   `test/e2e-agents.test.ts`, depends on the time of day: run before
+   midnight (23:33 and 23:46), the test's clock, advanced 32 minutes,
+   crossed midnight, so `clock()` in `src/view.ts` printed the date before
+   the time, which the test's pattern (`at \S+ after`) refuses. It failed
+   the same way alone; this branch touches neither file. Earlier, at
+   814861e, the one failure was a 30 s wait in `test/runner.test.ts`,
+   which passed 15 of 15 alone.
+
+Review round 1 found that the dialog kept an answer against a question
+changed since it opened, and that `idea answer --queue` added the task
+before checking the answer's size. Round 3 found that the question check
+and the write were in separate transactions. Each is fixed as described
+under Design and Implementation, with a test: the page, the CLI, and the
+console action refuse a stale question; an oversized answer adds no
+task; and a change from a second connection between the read and the
+write is refused (that test fails against 65baa6c).
 
 ## Deferred or Reopen Items
 
-None yet.
+- Answer and queue starts the new task's brief from the idea's brief, as
+  `q` does; the answer is not added to it. The developer can add it in the
+  form. Reopen if authors queued this way miss the decision.
+- A proposed idea is accepted before it is answered, as before it is
+  queued.
+- The time-of-day failure in `test/e2e-agents.test.ts` is proposed as an
+  idea from this task.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry, opened.
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — answering review rounds 1 and 3.
