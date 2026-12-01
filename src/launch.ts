@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
 import type { Ctx } from './engine.ts';
+import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -26,7 +27,10 @@ export interface RoleSpec {
   permission: string;
 }
 
-export type Role = 'author' | 'reviewer' | 'worker';
+/** The roles a template plans. */
+export type TemplateRole = 'author' | 'reviewer' | 'worker';
+/** Every participant's role: a template's, or the client's standing advisor (src/advisor.ts), which no template plans. */
+export type Role = TemplateRole | 'advisor';
 
 /**
  * A template declares its roles. A pair template has an author and a
@@ -54,9 +58,9 @@ export interface Template {
 
 export type Shape = 'pair' | 'solo';
 
-export const SHAPE_ROLES: Record<Shape, Role[]> = { pair: ['author', 'reviewer'], solo: ['worker'] };
+export const SHAPE_ROLES: Record<Shape, TemplateRole[]> = { pair: ['author', 'reviewer'], solo: ['worker'] };
 
-const ROLES: Role[] = ['author', 'reviewer', 'worker'];
+const ROLES: TemplateRole[] = ['author', 'reviewer', 'worker'];
 
 export const BUILTIN_TEMPLATES: Record<string, Template> = {
   pair: {
@@ -206,13 +210,13 @@ export function checkProfile(db: DB, p: ParticipantRow): ProfileCheck {
 export interface PlanOpts {
   template?: string;
   swap?: boolean;
-  models?: Partial<Record<Role, string>>;
-  permissions?: Partial<Record<Role, string>>;
-  harness?: Partial<Record<Role, HarnessName>>;
-  context?: Partial<Record<Role, string[]>>;
+  models?: Partial<Record<TemplateRole, string>>;
+  permissions?: Partial<Record<TemplateRole, string>>;
+  harness?: Partial<Record<TemplateRole, HarnessName>>;
+  context?: Partial<Record<TemplateRole, string[]>>;
   authorWorktree?: string;
   /** Plan only these roles; the others are left as they are, or absent. */
-  roles?: Role[];
+  roles?: TemplateRole[];
 }
 
 /** Creates or updates planned participants. Starts zero sessions. */
@@ -229,11 +233,12 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
   for (const r of o.roles ?? []) {
     if (!shapeRoles.includes(r)) throw new Error(`template ${name} has no ${r}; its roles: ${shapeRoles.join(', ')}`);
   }
-  const roles: Partial<Record<Role, RoleSpec>> = o.swap
+  const roles: Partial<Record<TemplateRole, RoleSpec>> = o.swap
     ? { author: { ...t.reviewer! }, reviewer: { ...t.author! } }
     : Object.fromEntries(shapeRoles.map((r) => [r, { ...t[r]! }]));
   // Participants of the other shape: replaced while none has a session (or a report), refused after.
-  const others = q.participantsOf(db, task.id).filter((p) => !shapeRoles.includes(p.role));
+  // The advisor's participant is never a template's: it lives in a task of its own.
+  const others = q.participantsOf(db, task.id).filter((p) => p.role !== 'advisor' && !shapeRoles.includes(p.role));
   const started = others.filter((p) => p.status === 'external' || q.latestLaunch(db, p.id) || one(db, 'SELECT 1 FROM reports WHERE by_participant = ?', p.id));
   if (started.length) {
     throw new Error(`${task.id} already has ${started.map((p) => `${p.id} (${p.status})`).join(', ')}, which a ${shape} template has no role for; ` +
@@ -443,6 +448,10 @@ export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: 
   }
   for (const p of parts) {
     if (roles && !roles.includes(p.role)) continue;
+    if (p.role === 'advisor') {
+      out.push({ participant: p.id, launch: null, outcome: 'the advisor starts when a briefing is due; to start it now: callboard advisor restart' });
+      continue;
+    }
     if (p.status === 'external') out.push({ participant: p.id, launch: null, outcome: roles ? EXTERNAL : 'kept existing external participant' });
     else if (p.status !== 'planned' && !waitOf(db, p.id)) out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
     else out.push(launchParticipant(db, adapter, p, { via: 'start', ...o }));
@@ -501,8 +510,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     logEvent(db, 'launch-blocked', `${p.role}: ${readers}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, launch: null, outcome: `blocked: ${readers}` };
   }
+  // The advisor's directory is its own, or a checkout its briefing already made (src/advisor.ts).
+  const advisor = p.role === 'advisor';
   try {
-    prepareWorktree(db, task, p);
+    if (advisor) mkdirSync(p.worktree, { recursive: true });
+    else prepareWorktree(db, task, p);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }
@@ -514,7 +526,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
-  const text = briefing(tctx, partCtx(p));
+  const text = advisor ? advisorLaunchText(db, p) : briefing(tctx, partCtx(p));
+  const root = advisor ? advisorRoot(p) : repoRoot(task.repo);
   // A briefing too long for the command line goes in a file the first prompt names.
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
   // Record intent before asking the adapter, so a restart can reconcile. A
@@ -529,8 +542,9 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       const file = inline ? null : briefingFile(r.lastId);
       const cmd = buildLaunch({
         launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
-        worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
+        worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
         briefing: text, briefingFile: file, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
+        writableDirs: advisor ? advisorDirs(db, p) : [],
       });
       const problem = adapter.commandProblem(ref, cmd);
       if (problem) throw new Refused(problem);

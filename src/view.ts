@@ -25,6 +25,7 @@ import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
+import { briefingLine, briefingOf } from './advisor.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -125,7 +126,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
   const procs = lazyProcs(() => c.adapter.sessions());
-  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? '' : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
+  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle != 'advisor'" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
@@ -395,10 +396,14 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const docs = isDocsTask(c.db, t);
   const readers = docs ? readersOf(c.db, t.id) : [];
   const ask = docs ? ` Read it as ${readers.length === 1 ? 'its reader' : 'each of its readers'} (${readers.join('; ')}): did it help?` : '';
+  // The advisor's briefing on this convergence, once one is due.
+  const b = briefingOf(c.db, t.id, round.n);
+  const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  const read = b?.status === 'written' && !b.read_at ? `read your briefing: callboard briefing show ${t.id}; then ` : '';
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen,
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}`,
-    action: docs ? `record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `callboard ack ${t.id}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}${briefed}`,
+    action: docs ? `${read}record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `${read}callboard ack ${t.id}`,
   };
 }
 

@@ -25,6 +25,7 @@ import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './deve
 import { Rng } from './rng.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
 import { type CliResult, type Paths, SimClock, enterWorld, gitEnvAt, gitIn, makePaths, openWorldDb, removePaths, runCli, type Caller } from './world.ts';
+import { advisorIds } from '../../src/advisor.ts';
 
 export interface RunConfig {
   seed: number;
@@ -80,8 +81,8 @@ export function configFor(seed: number): RunConfig {
 export type Ev =
   | { k: 'tick' }
   | { k: 'jump'; ms: number }
-  | { k: 'actor'; who: Role }
-  | { k: 'hook'; who: Role; ev: string }
+  | { k: 'actor'; who: Who }
+  | { k: 'hook'; who: Who; ev: string }
   | { k: 'dev'; a: DevAct };
 
 /** One logged event, with the events that happened while Callboard waited inside it: [pause index, events]. */
@@ -195,7 +196,9 @@ class SimGh {
   }
 }
 
-const ROLES: Role[] = ['author', 'reviewer'];
+/** The sessions that act: the task's author and reviewer, and its client's advisor, which briefs once the task converges. */
+type Who = Role | 'advisor';
+const ROLES: Who[] = ['author', 'reviewer', 'advisor'];
 
 export class World implements RuntimeHost, ActorHost {
   readonly cfg: RunConfig;
@@ -274,8 +277,8 @@ export class World implements RuntimeHost, ActorHost {
   }
 
   spawn(ref: string, launchId: number, cmd: LaunchCommand): Actor {
-    const role = (cmd.env['CALLBOARD_PARTICIPANT'] ?? '').split('.').pop() as Role;
-    const a = new Actor(this, ref, launchId, cmd, role === 'reviewer' ? this.cfg.reviewer.mis : this.cfg.author.mis);
+    const role = (cmd.env['CALLBOARD_PARTICIPANT'] ?? '').split('.').pop() as Who;
+    const a = new Actor(this, ref, launchId, cmd, role === 'reviewer' ? this.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : this.cfg.author.mis);
     this.actors.push(a);
     return a;
   }
@@ -421,8 +424,8 @@ export class World implements RuntimeHost, ActorHost {
     return this.actors.some((a) => a.received.has(h));
   }
 
-  actorOf(role: Role): Actor | undefined {
-    const launch = q.latestLaunch(this.db, `${this.taskId}.${role}`);
+  actorOf(role: Who): Actor | undefined {
+    const launch = q.latestLaunch(this.db, role === 'advisor' ? advisorIds('acme').participant : `${this.taskId}.${role}`);
     return launch ? this.actors.find((a) => a.launchId === launch.id) : undefined;
   }
 
@@ -450,7 +453,7 @@ export class World implements RuntimeHost, ActorHost {
     return out;
   }
 
-  private inflightEvents(who: Role): string[] {
+  private inflightEvents(who: Who): string[] {
     const evs = this.actors.filter((a) => a.caller.participant.endsWith(`.${who}`)).flatMap((a) => a.inflight.map((h) => h.event));
     return [...new Set(evs)];
   }

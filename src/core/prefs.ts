@@ -27,7 +27,14 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
   'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
+  advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a client or an initiative: callboard pref set [--client <client> | --initiative <id>] advisor off' },
+  'advisor.harness': { layers: ['global', 'client'], why: "each client has one advisor, run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
+  'advisor.model': { layers: ['global', 'client'], why: 'each client has one advisor: callboard pref set [--client <client>] advisor.model <model>' },
 };
+
+export const ADVISOR_SWITCH = ['on', 'off'] as const;
+/** The harnesses an advisor may run on; the client's binding for it gives the profile. */
+export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
 
 /** Longest list of private names, and longest name. */
 const NAMES_LIMIT = 50;
@@ -161,6 +168,32 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: 'temp directories at least this large are listed for cleanup in attention',
     default: '500MiB',
     check: (v) => formatBytes(parseBytes('resources.cleanup-size', v)).replace(' ', ''),
+  },
+  {
+    key: 'advisor',
+    help: "on: the client's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
+    default: 'on',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_SWITCH as readonly string[]).includes(s)) throw new Error(`advisor is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'advisor.harness',
+    help: "the harness the client's advisor runs on, under the client's profile for it",
+    default: 'codex',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_HARNESSES as readonly string[]).includes(s)) throw new Error(`advisor.harness is ${ADVISOR_HARNESSES.join(', ')}, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'advisor.model',
+    help: "the model the client's advisor uses; unset, its profile's default",
+    default: null,
+    check: (v) => plainText('advisor.model', v, { multiline: false, limit: 100 }),
   },
   {
     key: 'repos.roots',

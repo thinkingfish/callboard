@@ -34,6 +34,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
+import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestMemory } from './advisor.ts';
 
 export interface Ctx {
   db: DB;
@@ -71,6 +72,10 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'pr') ingestPr(c, data);
       else if (kind === 'idea') ingestIdea(c, data);
+      else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
+      else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
+      else if (kind === 'briefing') ingestBriefing(c, data);
+      else if (kind === 'advisor-memory') ingestMemory(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -80,7 +85,7 @@ export function ingestSpool(c: Ctx): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -1081,6 +1086,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     // The PR's head as last polled: a converged commit that does not descend from it was rebased.
     const force = !!pr.head_oid && !isAncestor(task.repo, pr.head_oid, round.commit);
     if (fresh) createFollowUp(c, task, key, 'push', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'push', pr: { number: pr.number, url: pr.url, force } }));
+    // Every convergence is briefed; with a PR open the push, which the developer already approved, does not wait for it.
+    if (fresh) briefingGate(c, task, round);
     if (pr.state === 'OPEN' && pr.head_oid === round.commit) {
       const failing = failingChecks(pr);
       if (pr.checks === 'failing' && failing.length) {
@@ -1102,8 +1109,11 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     createFollowUp(c, task, key, 'journal', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries }));
     return current;
   }
+  // The developer is briefed before the body is drafted: the prompt waits for the advisor, and says when it could not brief.
+  const briefing = briefingGate(c, task, round);
+  if (briefing === 'wait') return current;
   createFollowUp(c, task, key, 'pr-body', author, n, round.commit, (id) => P.convergedPrompt(t, {
-    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch),
+    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
   }));
   return current;
 }
@@ -1151,6 +1161,9 @@ export function signalSince(db: DB, target: ParticipantRow, since: string | null
     UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at >= ?2
     UNION ALL SELECT 'PR #' || number, recorded_at FROM prs WHERE recorded_by = ?1 AND recorded_at >= ?2
     UNION ALL SELECT 'derivation D' || id, at FROM derivations WHERE by_participant = ?1 AND at >= ?2
+    UNION ALL SELECT 'advisor question A' || id, asked_at FROM advisor_questions WHERE asked_by = ?1 AND asked_at >= ?2
+    UNION ALL SELECT 'answer to A' || id, answered_at FROM advisor_questions WHERE answered_by = ?1 AND answered_at >= ?2
+    UNION ALL SELECT 'briefing B' || b.id, b.written_at FROM briefings b JOIN launches l ON l.id = b.launch_id WHERE l.participant_id = ?1 AND b.written_at >= ?2
     ORDER BY at LIMIT 1`, target.id, since);
   return found?.what ?? null;
 }
@@ -1233,7 +1246,7 @@ export function receiptOverdue(db: DB, h: HandoffRow): boolean {
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
-    if (h.kind === 'answer' || FOLLOW_UPS.has(h.kind)) continue;
+    if (h.kind === 'answer' || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind)) continue;
     const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
     if (acted) {
       run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
@@ -1259,7 +1272,8 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
   for (const h of pending) {
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
-    if (FOLLOW_UPS.has(h.kind) ? !followUps.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
+    // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them.
+    if (ADVISOR_KINDS.has(h.kind) ? false : FOLLOW_UPS.has(h.kind) ? !followUps.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;
@@ -1277,7 +1291,8 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     }
     // A preference set since the session last heard from Callboard reaches it here, and only here.
     // deliverable() checked that the latest launch is the confirmed one we type into.
-    const prefs = prefsDue(c.db, task, target);
+    // The advisor works for the developer across the client's tasks: no task's preferences reach it.
+    const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
     const into = q.latestLaunch(c.db, target.id)!;
     const sendingAt = now();
     run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
@@ -1320,6 +1335,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
+  ensureAdvisorHandoffs(c, task, snap.rounds.length);
   deliverPending(c, task, snap.prediction, followUps);
 }
 
@@ -1347,7 +1363,7 @@ export function tick(c: Ctx): void {
   // Memory: a launch that waits starts once memory is available; the sweep
   // lists what Callboard does not track; usage reads what sessions appended
   // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

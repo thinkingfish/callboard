@@ -19,6 +19,7 @@ import type { LaunchCommand } from '../../src/adapters/types.ts';
 import type { Round } from '../../src/core/thread.ts';
 import type { Rng } from './rng.ts';
 import type { Caller, CliResult, SimClock } from './world.ts';
+import { SECTIONS } from '../../src/core/advisor.ts';
 
 export type HarnessKind = 'claude' | 'codex';
 export type Role = 'author' | 'reviewer';
@@ -91,6 +92,8 @@ type Step =
   | { a: 'push' }
   | { a: 'open-pr' }
   | { a: 'say'; text: string }
+  /** The advisor writes its briefing, every section, and submits it. */
+  | { a: 'brief'; task: string; file: string }
   | { a: 'stop' }
   | { a: 'exit' };
 
@@ -352,6 +355,12 @@ export class Actor {
         this.log.push(`● pushed ${head.slice(0, 7)}`);
         return;
       }
+      case 'brief': {
+        writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
+        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file]);
+        this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
+        return;
+      }
       case 'open-pr': {
         const url = this.host.ghCreate(this.branch, this.host.git(this.cwd, ['rev-parse', 'HEAD']));
         const r = this.cli(['pr', '--task', this.task, '--url', url]);
@@ -431,6 +440,9 @@ export class Actor {
 
   /** What the agent does with a prompt, as steps. */
   private plan(text: string): Step[] {
+    // A client's advisor: each session briefs on one converged task, and that is all it does here.
+    const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write it to (\S+), outside the checkout/.exec(text);
+    if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }];
     const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);
     if (me) {
       this.role = me[1] as Role;

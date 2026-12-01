@@ -16,7 +16,7 @@ import { deliverable, describePrediction, eventState, handoffText, prefsReceived
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
-  type Role, type Template,
+  type Role, type Template, type TemplateRole,
 } from './launch.ts';
 import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
@@ -51,6 +51,8 @@ import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch,
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
+import { ADVISOR_LIFECYCLE, advisorSignalProblem, memoryText, restartAdvisor, showBriefing, skipBriefing, statusLines } from './advisor.ts';
+import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, sectionOf } from './core/advisor.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -197,6 +199,24 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         progress), blocker, and labels. Done and dropped ones only with
                                         --all or --status
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
+
+Advisor (one standing session per client that briefs you on each converged pair task before its PR body is drafted)
+  briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
+                                        It is yours alone, kept while the task is open and deleted when it closes
+  briefing skip <task>                  go on without it: the author drafts the PR body now
+  advisor status [--client C]           its harness, session, memory, and the briefings on open tasks
+  advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with what
+                                        prompted it. You never edit it: tell the advisor in its session, and it changes it
+  advisor restart [--client C]          end its session and start a fresh one with its notes (and the briefing in progress)
+  Settings: callboard pref set [--client C | --initiative I] advisor on|off (default on);
+            callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M.
+            It runs under the client's profile for that harness.
+  Run by the advisor and authors:
+  advisor ask --task T --section S "<question>"    the advisor asks the task's author, for one briefing section
+  advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
+  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"
+  advisor forget N<n> --because "<why>" [--task T]  the advisor changes its own notes; each change is logged
+  briefing submit --task T --file F     the advisor's briefing, with its fixed sections
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
@@ -362,7 +382,7 @@ function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: str
   }
 }
 
-function roleOpt(r: string | undefined): Role[] | undefined {
+function roleOpt(r: string | undefined): TemplateRole[] | undefined {
   if (r === undefined) return undefined;
   if (r !== 'author' && r !== 'reviewer' && r !== 'worker') die(`--role must be author, reviewer, or worker, not ${r}`);
   return [r];
@@ -830,6 +850,10 @@ export const LANES: Record<string, LaneEntry> = {
   journal: { lane: 'read', scope: 'none' },
   // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
+  // The advisor's status and memory are its client's to read; ask, remember, and forget are the advisor's signals, answer the author's.
+  advisor: { subs: { status: READ, memory: READ, ask: SIGNAL, answer: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
+  // A briefing is the developer's to read; only the advisor submits one.
+  briefing: { subs: { submit: SIGNAL }, other: DEV },
 };
 
 /** The signals that name a task, which must be the session's own. */
@@ -989,7 +1013,11 @@ export function laneGate(argv: string[]): string[] {
     }
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
-    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose');
+    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer');
+    // The advisor's own task is only where its session lives: what it cannot settle goes in the briefing.
+    if (taskSignal && caller.participant.endsWith('.advisor')) {
+      refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the advisor sends no task signals. What you cannot settle goes in the briefing's section for it; questions for the author go through callboard advisor ask`);
+    }
     if (taskSignal && flagValues(argv, 'task').some((t) => t !== caller.task)) {
       refuseAgent(caller, argv, 'signal', `${argv[0]}: a session sends signals only for its own task, ${caller.task}; run it again with --task ${caller.task}. Work on another task is the developer's to arrange: raise it with callboard ask --task ${caller.task} "<what you need>"`);
     }
@@ -1460,6 +1488,89 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   return id;
 }
 
+/**
+ * advisor ask, answer, remember, forget, and briefing submit: checked here
+ * first (a session that is not its client's advisor is refused at once),
+ * then written to the spool, where ingest checks them again.
+ */
+function advisorSignal(argv: string[]): void {
+  const [cmd, sub, ...rest] = argv as [string, string, ...string[]];
+  const participant = process.env['CALLBOARD_PARTICIPANT'] || null;
+  const words = `${cmd} ${sub}`;
+  const a = args(rest, {
+    task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
+    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' },
+  });
+  const v = a.values;
+  const text = (): string => {
+    if (v.file === undefined) return a.positionals.join(' ').trim();
+    try {
+      return readFileSync(v.file, 'utf8').trim();
+    } catch (e) {
+      die(`cannot read ${v.file}: ${(e as Error).message}`);
+    }
+  };
+  const advisorOnly = (task: string | null) => {
+    if (!participant) die(`${words}: only a client's advisor runs this. To change what the advisor remembers, tell it in its session; it changes its notes itself`);
+    let rdb: DB;
+    try {
+      rdb = openDbReadOnly(dbPath());
+    } catch {
+      return; // Ingest checks it.
+    }
+    const problem = advisorSignalProblem(rdb, participant, task);
+    const caller = resolveCaller();
+    if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
+  };
+  const base = { participant, as: v.as ?? null, at: now() };
+  if (cmd === 'briefing') {
+    if (!v.task || v.file === undefined) die('usage: briefing submit --task T --file F');
+    advisorOnly(v.task);
+    const body = text();
+    const missing = missingSections(body);
+    if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${SECTIONS.map((x) => x.title).join('; ')}`);
+    if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
+    writeSpool('briefing', { ...base, task: v.task, text: body });
+    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read. Now update your notes, then end your turn.\n`);
+    return;
+  }
+  if (sub === 'ask') {
+    const q0 = text();
+    if (!v.task || !v.section || !q0) die(`usage: advisor ask --task T --section ${SECTIONS.map((x) => x.key).join('|')} "<question>"`);
+    if (!sectionOf(v.section)) die(`--section is one of ${SECTIONS.map((x) => x.key).join(', ')}`);
+    if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
+    advisorOnly(v.task);
+    writeSpool('advisor-ask', { ...base, task: v.task, section: v.section, text: q0 });
+    process.stdout.write(`question for ${v.task}'s author queued; Callboard delivers it, and the answer arrives here. End your turn now.\n`);
+    return;
+  }
+  if (sub === 'answer') {
+    const ans = text();
+    if (!v.task || !v.question || !ans) die('usage: advisor answer --task T --question A<n> ("<answer>" | --file F)');
+    if (ans.length > ANSWER_LIMIT) die(`the answer is ${ans.length} characters; the limit is ${ANSWER_LIMIT}. Shorten it.`);
+    writeSpool('advisor-answer', { ...base, task: v.task, question: v.question, text: ans });
+    process.stdout.write(`answer to ${v.question} queued; Callboard delivers it to the advisor. End your turn: answering changes nothing in the task.\n`);
+    return;
+  }
+  if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the briefing on a task, or the developer's own words`);
+  if (sub === 'forget') {
+    const note = a.positionals[0];
+    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--task T]');
+    advisorOnly(v.task ?? null);
+    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null });
+    process.stdout.write(`removing ${note} from your notes; Callboard logs it with why\n`);
+    return;
+  }
+  const note = text();
+  if (!v.kind || !v.topic || !note) die(`usage: advisor remember --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"`);
+  if (!isMemoryKind(v.kind)) die(`--kind is one of ${MEMORY_KINDS.join(', ')}`);
+  if (note.length > NOTE_LIMIT) die(`the note is ${note.length} characters; the limit is ${NOTE_LIMIT}: one distilled fact about the developer or the project, never a change's details`);
+  advisorOnly(v.task ?? null);
+  // note_kind: the spool's own kind field names the signal.
+  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null });
+  process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} to your memory; Callboard logs it with why\n`);
+}
+
 export function main(argv: string[], given: CliIo = {}): void {
   io = given;
   acting = null;
@@ -1629,6 +1740,11 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
+  // The advisor's signals, and an author's answer to it: through the spool, like every signal.
+  if ((cmd === 'advisor' && ['ask', 'answer', 'remember', 'forget'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
+    return advisorSignal(argv);
+  }
+
   const db = io.db ?? openDb(dbPath());
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
@@ -1688,6 +1804,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`scope for derived tasks: ${sc.length ? sc.join(', ') : 'only the initiative repos'} (change with: callboard initiative scope ${id} add|rm ...)`);
         return;
       }
+      // The advisor's own initiative is Callboard's: it is never archived, reopened, or given progress or scope.
+      if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a client's advisor, not your work; see it with callboard advisor status`);
       if (sub === 'archive') {
         if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
@@ -2125,6 +2243,42 @@ export function main(argv: string[], given: CliIo = {}): void {
       const r = retryParticipant(db, c.adapter, a.positionals[0] ?? '', { force: a.values.force, by: requester() });
       say(`${r.participant}: ${r.outcome}`);
       if (acting) logDelegated(db, acting, `retry of ${r.participant} (${r.outcome})`, q.participant(db, r.participant)?.task_id ?? null, r.participant);
+      return;
+    }
+    case 'advisor': {
+      const [sub] = rest;
+      const a = args(rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' } });
+      const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+      if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
+      const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
+      if (sub === 'status') {
+        const shown = a.values.client ? [a.values.client] : clients;
+        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        say(shown.map((cl) => statusLines(c, cl).join('\n')).join('\n\n'));
+        return;
+      }
+      if (sub === 'memory') {
+        say(memoryText(db, pick('advisor memory'), !!a.values.log));
+        return;
+      }
+      if (sub === 'restart') {
+        try {
+          say(restartAdvisor(c, pick('advisor restart')));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      die('usage: advisor status|memory|restart [--client C] (memory: [--log]); the advisor runs advisor ask, remember, and forget, and an author advisor answer');
+    }
+    case 'briefing': {
+      const [sub, task] = rest;
+      if (!task || !['show', 'skip'].includes(sub ?? '')) die('usage: briefing show <task> | briefing skip <task>');
+      try {
+        say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'] }) : skipBriefing(db, task));
+      } catch (e) {
+        die((e as Error).message);
+      }
       return;
     }
     case 'resources': {

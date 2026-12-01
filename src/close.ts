@@ -19,6 +19,7 @@ import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
+import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -64,6 +65,9 @@ function sessionState(c: Ctx, l: Launched): 'gone' | 'foreign' | 'dead' | 'live'
  */
 export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const out: string[] = [];
+  if (q.initiative(c.db, task.initiative_id)?.lifecycle === ADVISOR_LIFECYCLE) {
+    return [`${task.id} holds a client's advisor, which is never closed; to end its session and start a fresh one: callboard advisor restart`];
+  }
   if (!task.closed_at) {
     let p: Prediction | null = null;
     try {
@@ -421,6 +425,8 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   }
   // A docs task's read-only worktrees of its tracked repositories go once their session has ended.
   for (const id of endedIds) lines.push(...removeTracked(c.db, task, q.participant(c.db, id)!));
+  // The task's briefings are the developer's only while it is open; the advisor's checkout and case go with them.
+  lines.push(...briefingsOnClose(c, task));
   if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
   return { refused: [], lines, leftRunning };
 }

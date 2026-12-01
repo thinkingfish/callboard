@@ -4,7 +4,7 @@
 // Pure: no I/O.
 import { SKILL_WORK, valueOf, type Effective, type SkillWork } from './prefs.ts';
 
-export type Role = 'author' | 'reviewer' | 'worker';
+export type Role = 'author' | 'reviewer' | 'worker' | 'advisor';
 
 /**
  * One skill a role uses. when is 'always', or the situation in which the

@@ -24,7 +24,8 @@
 // Per-role behaviour lives in the profile directory, so the launch command is
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
-//                       (<role> is author, reviewer, or a solo task's worker)
+//                       (<role> is author, reviewer, a solo task's worker, or
+//                       a client's advisor)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
@@ -77,7 +78,7 @@ if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
 }
-const role = /You are the (author|reviewer|worker)/.exec(briefing)?.[1] ?? 'unknown';
+const role = /You are the (author|reviewer|worker|advisor)/.exec(briefing)?.[1] ?? 'unknown';
 const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
 if (existsSync(roleFile('fail'))) {
   process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
@@ -121,7 +122,11 @@ type Action =
   /** A reply's usage, written to the transcript as Claude Code writes an assistant message (with no text). */
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
   /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
-  | { background: string };
+  | { background: string }
+  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, ...); a failure is an error marker. */
+  | { cb: string[] }
+  /** Writes a file (placeholders filled in its path and text). */
+  | { write: { file: string; text: string } };
 
 const events = join(profile, 'events', `${role}-${sessionId}.log`);
 mkdirSync(dirname(events), { recursive: true });
@@ -140,7 +145,8 @@ function mark(event: string, detail = ''): void {
 
 const rules: Rule[] = existsSync(roleFile('script.json')) ? (JSON.parse(readFileSync(roleFile('script.json'), 'utf8')) as Rule[]) : [];
 let agentName = '';
-let taskId = process.env['CALLBOARD_TASK'] ?? '';
+// The advisor's session lives in a task of its own; the task it briefs is the one its briefing names.
+let taskId = role === 'advisor' ? '' : process.env['CALLBOARD_TASK'] ?? '';
 let branch = '';
 
 /**
@@ -191,7 +197,10 @@ function sh(cmd: string, args: string[]): string {
 function sub(s: string, round: number | null, prompt = ''): string {
   return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId)
     .replaceAll('{taskn}', taskId.split('.').pop() ?? '')
-    .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '');
+    .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '')
+    // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
+    .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{draft}', /Write it to (\S+), outside the checkout/.exec(briefing)?.[1] ?? '');
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {
@@ -297,6 +306,14 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const child = spawn('sh', ['-c', `${x.background}; true`], { stdio: 'ignore' });
       backgroundKids.push(child);
       log.push(`$ ${x.background} (in the background)`);
+    } else if ('cb' in x) {
+      const args = x.cb.map((v) => sub(v, replyRound, prompt));
+      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
+      mark('cb', args.slice(0, 2).join(' '));
+    } else if ('write' in x) {
+      const file = sub(x.write.file, replyRound, prompt);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, sub(x.write.text, replyRound, prompt));
     } else if ('notify' in x) {
       if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
       hook('UserPromptSubmit', { prompt: x.notify });

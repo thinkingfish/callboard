@@ -66,7 +66,8 @@ export interface DerivationRow {
 export interface ParticipantRow {
   id: string;
   task_id: string;
-  role: 'author' | 'reviewer' | 'worker';
+  /** advisor: the client's standing advisor (src/advisor.ts), in a task of its own. */
+  role: 'author' | 'reviewer' | 'worker' | 'advisor';
   harness: 'claude' | 'codex' | 'fake';
   model: string;
   permission_mode: string;
@@ -119,9 +120,9 @@ export function requesterOf(r: { requested_by: string | null; requested_agent: s
   return null;
 }
 
-/** "the developer", "claude-lead under delegation (ready)", or "Callboard (a derived task)". */
+/** "the developer", "claude-lead under delegation (ready)", or "Callboard (a derived task, or a briefing)". */
 export function requesterText(r: Requester): string {
-  return r.by === 'developer' ? 'the developer' : r.by === 'delegate' ? `${r.agent} under delegation (ready)` : 'Callboard (a derived task)';
+  return r.by === 'developer' ? 'the developer' : r.by === 'delegate' ? `${r.agent} under delegation (ready)` : 'Callboard (a derived task, or a briefing)';
 }
 
 export interface WaitRow {

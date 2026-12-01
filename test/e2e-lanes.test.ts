@@ -126,6 +126,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['usage', '--rows', 'client,task', '--cols', 'model', '--measure', 'tokens', '--json'], ['usage', '--rows', 'model', '--where', 'harness=fake,claude'],
     ['usage', 'export', '--csv'], ['usage', 'export', '--json', '--turns'], ['usage', '--list-missing', 'pr-guide'],
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
+    ['advisor', 'status'], ['advisor', 'memory'], ['advisor', 'memory', '--log', '--client', 'iop'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -150,7 +151,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     assert.match(got.out, new RegExp(`no idea ${r[2]} for client iop; callboard idea list shows them`));
   }
   assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--client', 'customer').out, /you can read only your own client's ideas \(client iop\); leave out --client/);
-  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
+  for (const r of [['idea', 'list', '--client', 'customer'], ['status', '--client', 'customer'], ['attention', '--client', 'customer'], ['derive', 'list', '--client', 'nosuch'], ['delegated', '--client', 'customer'], ['agents', '--client', 'customer'], ['usage', '--client', 'customer'], ['advisor', 'status', '--client', 'customer'], ['advisor', 'memory', '--client', 'customer'], ['status', '--client', 'iop', '--client', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -270,6 +271,7 @@ const DEVELOPER: string[][] = [
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
   ['idea', 'done', 'I999'],
+  ['advisor', 'restart', '--client', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {
