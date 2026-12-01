@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [50]
 ---
 
 # Read a solo task's report rendered, in the console and the terminal
@@ -182,3 +183,4 @@ Against the criteria:
 
 - `engineering-journal` — opened, updated, and closed this entry.
 - `review-exchange` — answered review rounds 1 and 3.
+- `pr-guide` — drafted the PR body.
