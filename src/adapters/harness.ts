@@ -34,6 +34,13 @@ export interface LaunchSpec {
   callboardHome: string;
   /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
   tmpDir: string;
+  /**
+   * Directories outside the worktree the session reads and writes without
+   * asking: the advisor's case, where it also drafts its briefing. Codex
+   * adds each with --add-dir; Claude Code gets Read and Edit rules for it
+   * (not --add-dir, which asks the developer to trust the directory).
+   */
+  writableDirs?: string[];
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -134,7 +141,11 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // A briefing file is outside the worktree, where Claude Code asks before
     // reading; this launch may read that one file, and nothing else, without asking.
     // (// starts an absolute path in a permission rule.)
-    const permissions = spec.briefingFile ? { permissions: { allow: [`Read(/${resolve(spec.briefingFile)})`] } } : {};
+    const allow = [
+      ...(spec.briefingFile ? [`Read(/${resolve(spec.briefingFile)})`] : []),
+      ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
+    ];
+    const permissions = allow.length ? { permissions: { allow } } : {};
     const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
@@ -151,6 +162,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `projects={${JSON.stringify(spec.repoRoot)}={trust_level="trusted"}}`,
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
+      ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.permissionMode) argv.push(...codexPermission(spec.permissionMode));

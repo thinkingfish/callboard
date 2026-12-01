@@ -123,7 +123,7 @@ export interface CaseCtx {
   checkout: string;
   /** The directory with case.md, diff.patch, and thread.md. */
   caseDir: string;
-  /** Where the advisor writes its briefing before submitting it: outside the checkout. */
+  /** Where the advisor writes its briefing before submitting it: in the case's directory, outside the checkout. */
   draft: string;
 }
 
@@ -216,7 +216,7 @@ export function advisorBriefing(a: AdvisorCtx): string {
     SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\n${SOURCE_LABELS}\n` +
     `Its length follows what the developer already knows, from your notes: brief where they know the ground, deeper where it is new to them.\n` +
-    `Write it to ${k.draft}, outside the checkout, and submit it:\n` +
+    `Write it to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it:\n` +
     `  callboard briefing submit --task ${k.taskId} --file ${k.draft}\n` +
     `\nThen update your notes with what this briefing taught you about the developer or the project:\n` +
     memoryCommands(a, k.taskId) +

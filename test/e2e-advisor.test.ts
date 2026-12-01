@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentDid, basicInitiative, openGate, rows, setup, type Env } from './helpers.ts';
+import { agentDid, basicInitiative, fakeGh, openGate, rows, setup, type Env } from './helpers.ts';
 import { writeSpool } from '../src/spool.ts';
 
 const BRIEFING = [
@@ -85,6 +85,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(e.cb('attention'), /The advisor is writing your briefing \(since [^)]*; it asked the author 1 question\)\. To go on without it: callboard briefing skip demo\.1/);
 
   openGate(prof, 'brief');
+  // It drafts in the case's directory, which its launch may write and close removes.
+  await e.tickUntil('the draft in the case', () => existsSync(join(caseDir, 'briefing.md')));
   await e.tickUntil('the PR-body prompt sent', () => prBody(e, task)?.status === 'sent');
   const b = briefing(e, task)!;
   assert.equal(b.status, 'written');
@@ -113,7 +115,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.equal(after.text, null);
   assert.ok(after.deleted_at && after.read_at);
   assert.ok(!existsSync(b0.checkout!), 'the checkout is removed');
-  assert.ok(!existsSync(caseDir), 'the case is removed');
+  assert.ok(!existsSync(caseDir), 'the case is removed, with the draft in it');
+  assert.ok(!existsSync(join(e.home, 'advisors', 'acme', `briefing-${task}.md`)), 'no draft is left in the advisor\'s own directory');
   assert.match(e.cbRaw({}, 'briefing', 'show', task).out, /deleted when the task closed/);
   assert.deepEqual(advisorLaunches(e).map((l) => l.status), ['ended']);
 });
@@ -141,7 +144,8 @@ test('one advisor serves every briefing of its client, each in a fresh session t
     e.cb('plan', task, '--template', 'fakepair');
     e.cb('start', task);
   }
-  await e.tickUntil('both PR-body prompts sent', () => prBody(e, one)?.status === 'sent' && prBody(e, two)?.status === 'sent');
+  await e.tickUntil('both PR-body prompts sent and both briefings\' notes in', () => prBody(e, one)?.status === 'sent' && prBody(e, two)?.status === 'sent'
+    && rows(e, 'SELECT 1 FROM advisor_memory_log').length === 2);
 
   // One advisor participant, launched once per briefing: the first session ended for the second briefing.
   assert.deepEqual(rows<{ id: string }>(e, "SELECT id FROM participants WHERE role = 'advisor'").map((p) => p.id), ['advisor-acme.advisor']);
@@ -210,4 +214,42 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   assert.match(e.cb('advisor', 'memory', '--client', 'acme'), /The project:\n- N1 \[lanes\] Each client is a lane of its own\.\n?$/);
   assert.match(e.cb('advisor', 'memory', '--client', 'beta'), /No notes yet/);
   assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex\n  cannot start: client beta has no codex profile binding/);
+});
+
+test('a convergence with a PR open is briefed too, without holding the push; one that changed only the journal needs no briefing', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const prof = profiles(e);
+  // After the first briefing the author opens the PR and submits a code fix; after that converges, a journal-only change.
+  writeFileSync(join(prof, 'author.script.json'), JSON.stringify([
+    { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
+    { match: 'draft the PR body', do: [{ push: true }, { pr: 'https://github.com/acme/demo/pull/7' }, { commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
+    { match: 'the reviewed commits now go to it', do: [{ push: true }, { commit: { file: 'docs/journal/2026-12-01-demo.md', text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Name PR #7 in the journal entry' } }, { submit: { inputs: [] } }] },
+    { match: 'the reviewed commits now go to it', do: [{ push: true }] },
+  ]));
+  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|review', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  gh.pr(7, { head: '@refs/remotes/origin/feat/demo', checks: 'pending' });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+
+  const all = () => rows<{ round: number; status: string; reason: string | null; commit_sha: string }>(e, 'SELECT round, status, reason, commit_sha FROM briefings ORDER BY round');
+  const pushes = () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'push' AND status = 'sent'").length;
+  await e.tickUntil('two pushes sent and the journal-only convergence decided', () => pushes() === 2 && all().at(-1)?.status === 'unchanged');
+  const bs = all();
+  const fix = e.git('rev-parse', 'feat/demo~1');
+  const last = bs.at(-1)!;
+  const before = bs.at(-2)!;
+  // Every convergence before the journal-only one was briefed, the code fix made after the PR opened included.
+  assert.deepEqual(bs.slice(0, -1).map((b) => b.status), bs.slice(0, -1).map(() => 'written'));
+  assert.equal(before.commit_sha, fix, 'the fix after the PR opened is briefed');
+  assert.equal(last.commit_sha, e.git('rev-parse', 'feat/demo'));
+  assert.equal(last.reason, `only the engineering journal changed since the briefing on round ${before.round}`);
+  assert.equal(advisorLaunches(e).length, bs.length - 1, 'a fresh session for each briefing, none for the journal-only one');
+  // The developer reads the briefing that stands, and the converged item says why there is no new one.
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 "Task of demo", round ${before.round} `));
+  assert.match(e.cb('attention'), /No new briefing: only the engineering journal changed since the briefing on round \d+; that one stands: callboard briefing show demo\.1\./);
 });

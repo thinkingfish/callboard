@@ -36,7 +36,7 @@ export interface BriefingRow {
   round: number;
   commit_sha: string;
   client: string;
-  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off';
+  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off' | 'unchanged';
   reason: string | null;
   advisor: string | null;
   launch_id: number | null;
@@ -183,9 +183,11 @@ export function briefingGate(c: Ctx, task: TaskRow, round: { n: number; commit: 
   if (!b) {
     const client = clientOfTask(c.db, task.id)!;
     const on = advisorOn(c.db, task);
+    const same = on ? journalOnlySince(c.db, task, round.commit) : null;
+    const [status, reason] = !on ? ['off', 'the advisor is turned off for this work'] : same ? ['unchanged', same] : ['queued', null];
     run(c.db, 'INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      task.id, round.n, round.commit, client, on ? 'queued' : 'off', on ? null : 'the advisor is turned off for this work', now());
-    logEvent(c.db, on ? 'briefing-queued' : 'briefing-off', on ? `briefing due on round ${round.n} (${round.commit.slice(0, 10)})` : `no briefing on round ${round.n}: the advisor is off`, { task: task.id });
+      task.id, round.n, round.commit, client, status, reason, now());
+    logEvent(c.db, `briefing-${status}`, `${status === 'queued' ? 'briefing due' : 'no briefing'} on round ${round.n} (${round.commit.slice(0, 10)})${reason ? `: ${reason}` : ''}`, { task: task.id });
     b = briefingOf(c.db, task.id, round.n)!;
   }
   if (b.status === 'queued' || b.status === 'briefing') {
@@ -195,10 +197,29 @@ export function briefingGate(c: Ctx, task: TaskRow, round: { n: number; commit: 
   return noteOf(b);
 }
 
+/**
+ * Why a convergence needs no briefing of its own: everything it changed
+ * since the task's last written briefing is in the engineering journal,
+ * such as the PR number added after the PR opened. Null when there is no
+ * earlier briefing, or anything else changed.
+ */
+function journalOnlySince(db: DB, task: TaskRow, commit: string): string | null {
+  const prev = one<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' ORDER BY round DESC LIMIT 1", task.id);
+  if (!prev) return null;
+  let files: string[];
+  try {
+    files = git(task.repo, ['diff', '--name-only', prev.commit_sha, commit]).split('\n').filter(Boolean);
+  } catch {
+    return null;
+  }
+  if (!files.every((f) => f.startsWith('docs/journal/'))) return null;
+  return `only the engineering journal changed since the briefing on round ${prev.round}${files.length ? '' : ' (nothing changed)'}`;
+}
+
 /** A briefing's state as the author's prompt tells it, or 'wait' while it is coming. */
 export function noteOf(b: BriefingRow): BriefingNote | 'wait' {
   if (b.status === 'written') return { kind: 'ready', collaborators: b.text ? sectionText(b.text, 'collaborators') : null };
-  if (b.status === 'failed' || b.status === 'off') return { kind: 'none', reason: b.reason ?? b.status };
+  if (b.status === 'failed' || b.status === 'off' || b.status === 'unchanged') return { kind: 'none', reason: b.reason ?? b.status };
   return 'wait';
 }
 
@@ -455,11 +476,26 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
       taskId: task.id, title: task.title, initiative: ini.name, goal: ini.goal, branch: task.branch, base: task.base,
       round: b.round, commit: b.commit_sha, author: parts.find((x) => x.role === 'author')?.agent_name ?? 'the author',
       reviewer: round?.agent ?? parts.find((x) => x.role === 'reviewer')?.agent_name ?? 'the reviewer',
-      checkout: b.checkout, caseDir: b.case_dir, draft: join(advisorHome(client), `briefing-${task.id}.md`),
+      checkout: b.checkout, caseDir: b.case_dir, draft: draftPath(b.case_dir),
     };
   }
   mkdirSync(advisorHome(client), { recursive: true });
   return advisorBriefing({ client, agentName: p.agent_name, worktree: p.worktree, memory: notesOf(db, client), case: k });
+}
+
+/**
+ * Where the advisor drafts a briefing: in its case, which its launch may
+ * write (advisorDirs) and close removes, so the draft goes with the
+ * briefing.
+ */
+export function draftPath(caseDir: string): string {
+  return join(caseDir, 'briefing.md');
+}
+
+/** The directories outside its checkout an advisor's launch reads and writes: the case of the briefing it starts for. */
+export function advisorDirs(db: DB, p: ParticipantRow): string[] {
+  const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
+  return b?.case_dir ? [b.case_dir] : [];
 }
 
 /** The working directory a launch of the advisor trusts as its repository root. */
@@ -669,6 +705,7 @@ export function briefingLine(db: DB, b: BriefingRow): string {
     case 'briefing': return `the advisor is writing your briefing (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'queued': return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'off': return 'no briefing: the advisor is off for this work';
+    case 'unchanged': return `no new briefing: ${b.reason ?? 'nothing changed'}; that one stands: callboard briefing show ${b.task_id}`;
     default: return `no briefing: ${b.reason ?? 'it failed'}`;
   }
 }
@@ -677,8 +714,12 @@ export function briefingLine(db: DB, b: BriefingRow): string {
 export function showBriefing(db: DB, taskId: string, opts: { developer: boolean }): string {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
-  const b = latestBriefing(db, taskId);
-  if (!b) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges`);
+  const latest = latestBriefing(db, taskId);
+  if (!latest) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges`);
+  // A convergence that changed only the journal has no briefing of its own: the one before it stands.
+  const b = latest.status === 'unchanged'
+    ? one<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' ORDER BY round DESC LIMIT 1", taskId) ?? latest
+    : latest;
   if (b.deleted_at) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
   if (b.status !== 'written' || !b.text) return `${taskId}: ${briefingLine(db, b)}`;
   if (opts.developer && !b.read_at) {

@@ -1084,6 +1084,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     // The PR's head as last polled: a converged commit that does not descend from it was rebased.
     const force = !!pr.head_oid && !isAncestor(task.repo, pr.head_oid, round.commit);
     if (fresh) createFollowUp(c, task, key, 'push', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'push', pr: { number: pr.number, url: pr.url, force } }));
+    // Every convergence is briefed; with a PR open the push, which the developer already approved, does not wait for it.
+    if (fresh) briefingGate(c, task, round);
     if (pr.state === 'OPEN' && pr.head_oid === round.commit) {
       const failing = failingChecks(pr);
       if (pr.checks === 'failing' && failing.length) {

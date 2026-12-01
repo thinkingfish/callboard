@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
 import type { Ctx } from './engine.ts';
-import { advisorLaunchText, advisorRoot } from './advisor.ts';
+import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -544,6 +544,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
         worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
         briefing: text, briefingFile: file, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
+        writableDirs: advisor ? advisorDirs(db, p) : [],
       });
       const problem = adapter.commandProblem(ref, cmd);
       if (problem) throw new Refused(problem);

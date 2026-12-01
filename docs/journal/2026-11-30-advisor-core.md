@@ -102,7 +102,13 @@ questions and answers, the journal entries the branch changes),
 `diff.patch` (from the fork point), and `thread.md` under
 `<home>/cases/<task>/`, and checks the converged commit out detached at
 `.callboard-worktrees/<branch>-advisor`, which is the session's working
-directory, so it can run the tests there.
+directory, so it can run the tests there. The advisor drafts its briefing
+in the case's directory, which its launch may write (Codex `--add-dir`;
+Claude Code `Read` and `Edit` rules, since its `--add-dir` asks the
+developer to trust the directory) and which close removes, so no copy of
+the briefing outlives the task. (Review round 1: the first draft path was
+in the advisor's own directory, which a Codex workspace-write sandbox does
+not let it write, and which close left behind.)
 
 **The flow.** `briefingGate`, called where the PR-body follow-up was
 created, records the briefing as due and moves the client's advisor
@@ -110,7 +116,13 @@ along (`driveAdvisor`): one briefing at a time per client, in order. The
 PR-body prompt is created only once the briefing is written, failed, or
 off, and carries `briefingLines`: the collaborators section quoted, or why
 there is none. A client without a profile for the advisor's harness fails
-the briefing at once, before anything is created.
+the briefing at once, before anything is created. A convergence with a PR
+already open (a fix, a rebase) is briefed too, without holding the push,
+which the developer approved with the body (review round 1). Judgment
+call: a convergence whose only changes since the last written briefing
+are under `docs/journal/`, such as the PR number added after the PR
+opened, gets no briefing of its own; it is recorded as `unchanged` with
+that reason, and `briefing show` shows the one that stands.
 
 **Questions.** `advisor ask` and `advisor answer` are signals; each
 question becomes a handoff to the author (`advisor-question`) and each
