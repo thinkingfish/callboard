@@ -193,6 +193,21 @@ for a test slot would turn stale after idle-after and raise `[stopped]`,
 the callboard.50 false alarm, and the same command under Codex, seen only
 in the tree, would not.
 
+After the review converged, `main` gained callboard.64 (PR #52): Codex
+reports a thread's whole message history at each turn end, and ingest now
+judges only the messages past a per-launch, per-thread cursor
+(`prompt_cursors`). Merged into this branch, the two compose: a subagent's
+turn end still carries its own thread ID, so `ownThread` drops it, and
+the subagent's thread gets a cursor of its own. Before confirmation, the
+session's first turn end still carries the launch nonce, since it is the
+first judgment of that thread, and its later turn ends, whose stored
+nonces are now only the new messages', count because their thread
+reported the nonce. Not verified: a subagent spawned with its parent's
+history (a `fork_turns` other than `none`, not seen in the rollouts read)
+might report the briefing, and so the launch nonce, in its first turn;
+before confirmation its turn end would then count as the session's. After
+confirmation the thread ID decides either way.
+
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
 unmatched ends (`ended`), and `pendingWork` drops work any of the
@@ -237,7 +252,15 @@ dispute; rounds 4 and 6 fixed the later two. All five criteria hold:
    state.
 
 `npm run check` passed on `2f3c7b4`: 387 unit tests, 126 end-to-end
-tests, and the leftover check (measured).
+tests, and the leftover check (measured). After merging `main` at
+`d950433` (PR #52), it passed again: 394 unit tests, 126 end-to-end tests,
+and the leftover check (measured); 60 simulator seeds, none failed. One
+earlier full run after the merge failed one end-to-end close test
+(`/exit` not reaching a fake session within 120 s), and a rerun of that
+file alone failed a second close test the same way, both while other test
+runs loaded the machine (load average 7 to 9). The file then passed three
+times in a row on this branch and twice on `main`. Taken as timing under
+load, not shown to be so.
 
 ## Derived Documents
 
