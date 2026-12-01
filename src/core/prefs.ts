@@ -1,7 +1,7 @@
 // Developer preferences: the one list of keys, how each value is checked,
 // how layers resolve, and the "Developer preferences" text agents receive.
 // Adding a key is a change to PREF_KEYS, so it goes through review.
-import { checkLaneEnv, checkLanePaths, maskLaneEnv } from './lanes.ts';
+import { checkLaneEnv, checkLanePaths, checkScratchRoot, maskLaneEnv } from './lanes.ts';
 
 /** Kinds of work a skills.<work> preference names a skill for, with the words briefings use. */
 export const SKILL_WORK = {
@@ -35,6 +35,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one client goes in its lanes.paths: callboard pref set --client <client> lanes.paths <path>' },
   'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
   'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
+  'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
@@ -238,6 +239,12 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: "variables only this client's lane gets, NAME=value one per line; shown by name only. Set only with --client",
     default: null,
     check: (v) => checkLaneEnv(v),
+  },
+  {
+    key: 'lanes.scratch',
+    help: "the directory, on disk, under which each laned session gets its /tmp and home directory, removed when the session ends; unset, /var/tmp/callboard-<uid>. Set only globally",
+    default: null,
+    check: (v) => checkScratchRoot(v),
   },
 ];
 

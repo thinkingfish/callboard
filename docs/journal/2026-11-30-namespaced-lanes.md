@@ -163,6 +163,28 @@ in `test/e2e-namespace.test.ts` has it brief from inside the lane. Its
 read commands (`advisor status`, `memory`) say the views are not
 available there, as for any session in a lane.
 
+Scratch on disk (2026-12-01, added to the brief by the developer through
+the lead after review converged): "for `/tmp`, I'm more worried about
+running out of ram. Any reason we cannot just namespace under the actual
+`/tmp` and mount a subdirectory per-lane?" A lane's `/tmp` and `$HOME`
+had been tmpfs mounts with no size, so each could take half of RAM, and
+Callboard could not attribute that memory: tmpfs pages are not in a
+session's resident memory, and the gate reads only the watcher's own
+mounts. Each laned session now gets
+`<root>/lanes/<client>/<tmux session>/{tmp,home}`, bound at `/tmp` and
+`$HOME`. The root is `/var/tmp/callboard-<uid>`, or the global
+`lanes.scratch`; it is not under `/tmp`, which is a tmpfs on some
+distributions. Every level is 0700, and each must be a directory the
+developer owns, not a link, because `/var/tmp` is writable by every user.
+The launch records the directory as its `temp_dir` and makes it just
+before tmux starts the session. Each pass removes this home's scratch
+whose session is no longer alive, and the sweep does the same under
+roots recorded earlier. `lanes run` gets its own, named for its process.
+The root is not bound into any lane, and `pref set lanes.scratch`
+refuses one inside a path lanes see. The developer's question also
+suggested a subdirectory of the actual `/tmp`. That was not used: on a
+system whose `/tmp` is a tmpfs it would still use RAM.
+
 Choices the brief left open:
 
 - **`callboard lanes run`** was added beyond the brief's list. The
@@ -203,6 +225,17 @@ Against the decision criteria:
   skipped), with the nine tests of `test/e2e-namespace.test.ts` running,
   not skipped, on the developer's machine; they skip, saying why, where
   bwrap cannot make a namespace. Met.
+
+After scratch moved to disk, `npm run check` passed again (exit 0; 381,
+139, and 1 tests in its three groups, none failed or skipped), with the
+13 tests of `test/e2e-namespace.test.ts` running. A first run had one
+failure: `test/migration.test.ts` read 17 untracked schema fixtures that
+`generate.ts origin/main` had written into this worktree, from main's
+newer schema. I did not run it. With them moved out, the file passed.
+The test of scratch removal first failed because `tmux display-message
+-p` prints nothing for a session that does not exist, so the adapter's
+`inspect` returned an empty record with `alive` true. The removal now
+also requires a non-empty session tag (`sessionAlive` in `src/gate.ts`).
 
 Lanes are on for no real client; turning one on is the developer's step,
 with the hand checks listed under Evidence as not yet done.

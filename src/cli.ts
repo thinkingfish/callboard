@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
-import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText } from './lanes.ts';
+import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, removeScratch, scratchProblem } from './lanes.ts';
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
@@ -2328,9 +2328,18 @@ export function main(argv: string[], given: CliIo = {}): void {
         const bw = bwrapStatus();
         if ('problem' in bw) die(bw.problem);
         const cwd = resolve(expandHome(a.values.cwd ?? process.cwd()));
-        const lane = laneFor(db, client);
+        const scratchWhy = scratchProblem(db, client);
+        if (scratchWhy) die(scratchWhy);
+        // Its scratch is named for this process, so a pass that runs meanwhile leaves it while the run lasts.
+        const lane = laneFor(db, client, { session: `${homeTagOf(callboardHome())}run-${process.pid}` });
         const launch = inLane(lane, { argv: cmd, env: {}, unset: [], cwd }, bw.path);
-        const r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd, stdio: 'inherit' });
+        makeScratch(lane.scratch);
+        let r: ReturnType<typeof spawnSync>;
+        try {
+          r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd, stdio: 'inherit' });
+        } finally {
+          removeScratch(lane.scratch);
+        }
         if (r.error) die(`lanes run: ${r.error.message}`);
         process.exitCode = r.status ?? 1;
         return;

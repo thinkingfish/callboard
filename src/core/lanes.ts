@@ -2,10 +2,12 @@
 // preferences read, and the bwrap command that makes the lane. Pure:
 // src/lanes.ts gathers the paths from the database and the filesystem.
 //
-// A lane denies by default. Its home directory is an empty tmpfs, /tmp is a
-// private tmpfs, /proc is new, and only the binds below are visible, each at
-// the same location it has outside, so worktree paths, git metadata, and
-// transcript paths mean the same thing on both sides.
+// A lane denies by default. Its home directory and /tmp start empty, each a
+// directory of the session's own scratch on disk (not a tmpfs, which would
+// hold what a session writes in memory, unseen), /proc is new, and only the
+// binds below are visible, each at the same location it has outside, so
+// worktree paths, git metadata, and transcript paths mean the same thing on
+// both sides.
 
 export type BindMode = 'ro' | 'rw';
 
@@ -45,15 +47,22 @@ export const LANE_SHELL = 'exec env -i TERM="${TERM:-xterm-256color}" "$0" "$@"'
 /** The flags every lane starts with, before its mounts. */
 export const LANE_FLAGS = ['--unshare-pid', '--unshare-ipc', '--die-with-parent'];
 
-/** The bwrap command, without the shell that keeps TERM: what plan and lanes show print. */
-export function bwrapArgs(binds: readonly Bind[], home: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
+/** The directories of a session's scratch: its /tmp and its home directory. */
+export const SCRATCH_DIRS = { tmp: 'tmp', home: 'home' } as const;
+
+/**
+ * The bwrap command, without the shell that keeps TERM: what plan and lanes
+ * show print. `scratch` is the session's scratch directory, whose tmp and
+ * home become the lane's /tmp and home directory.
+ */
+export function bwrapArgs(binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
   const out = [...LANE_FLAGS];
   const system = binds.filter((b) => b.source === 'system');
   for (const b of system) {
     if (b.link !== undefined) out.push('--symlink', b.link, b.path);
     else out.push(b.optional ? '--ro-bind-try' : '--ro-bind', b.path, b.path);
   }
-  out.push('--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', home);
+  out.push('--dev', '/dev', '--proc', '/proc', '--bind', `${scratch}/${SCRATCH_DIRS.tmp}`, '/tmp', '--bind', `${scratch}/${SCRATCH_DIRS.home}`, home);
   for (const b of normalizeBinds(binds.filter((x) => x.source !== 'system'))) {
     if (b.link !== undefined) {
       out.push('--symlink', b.link, b.at ?? b.path);
@@ -68,8 +77,8 @@ export function bwrapArgs(binds: readonly Bind[], home: string, env: Record<stri
 }
 
 /** The argv a session's pane runs: the shell that keeps TERM, then bwrap. */
-export function laneArgv(bwrap: string, binds: readonly Bind[], home: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
-  return ['sh', '-c', LANE_SHELL, bwrap, ...bwrapArgs(binds, home, env, cwd, argv)];
+export function laneArgv(bwrap: string, binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
+  return ['sh', '-c', LANE_SHELL, bwrap, ...bwrapArgs(binds, home, scratch, env, cwd, argv)];
 }
 
 const strip = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
@@ -127,6 +136,15 @@ export function parseLanePaths(value: string): LanePath[] {
 
 export function formatLanePaths(paths: readonly LanePath[]): string {
   return paths.map((p) => (p.mode === 'rw' ? `${p.path}:rw` : p.path)).join('\n');
+}
+
+/** lanes.scratch's form: one absolute path, or one under ~; where it lies is checked against the database when it is set. */
+export function checkScratchRoot(value: string): string {
+  const v = value.trim();
+  if (!v) throw new Error('lanes.scratch is one directory, such as /var/tmp/callboard-scratch; to go back to the default, use callboard pref unset lanes.scratch');
+  if (!/^(~(\/|$)|\/)/.test(v)) throw new Error(`lanes.scratch: ${v} is not an absolute path or one under ~`);
+  if (/[\u0000-\u001f\u007f,]/.test(v)) throw new Error(`lanes.scratch: ${JSON.stringify(v)} names more than one directory or contains control characters; it is one directory`);
+  return v;
 }
 
 /** Variables a lane sets itself: lanes.env may not name them. */

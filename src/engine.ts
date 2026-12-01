@@ -22,7 +22,7 @@ import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
-import { recordPass, sweep, trackMemory } from './gate.ts';
+import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
@@ -1392,10 +1392,11 @@ export function tick(c: Ctx): void {
       }
     }
   }
-  // Memory: a launch that waits starts once memory is available; the sweep
-  // lists what Callboard does not track; usage reads what sessions appended
+  // Memory: a launch that waits starts once memory is available; a laned
+  // session's scratch goes once it has ended; the sweep lists what Callboard
+  // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

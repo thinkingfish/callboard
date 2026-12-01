@@ -7,13 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
 import { readStatus } from '../src/agents.ts';
-import { AUTHOR_STD, REVIEWER_STD, ROOT, rows, serverSocket, setup, type Cleanup, type Env } from './helpers.ts';
+import { advance, AUTHOR_STD, cbAsync, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -48,8 +48,14 @@ function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');
+  // Each lane's scratch goes under the test's directory, not /var/tmp.
+  e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
   return { e, custRepo, custProfile, iopProfile };
 }
+
+/** Where the test's lanes keep their scratch, by client and session. */
+const scratchLanes = (e: Env) => join(realpathSync(join(e.dir, 'scratch')), 'lanes');
+const mode = (p: string) => statSync(p).mode & 0o777;
 
 /** Runs a shell script in a client's lane with callboard lanes run; its output, and whether it exited 0. */
 function inLane(e: Env, client: string, cwd: string, script: string, extra: Record<string, string> = {}): { ok: boolean; out: string } {
@@ -85,7 +91,7 @@ test('nothing leaks: a customer lane reads none of the database, iop\'s reposito
     check('tmux-var', 'test -n "$TMUX"'),
     check('marker-var', 'env | grep LANE_LEAK_MARKER'),
     check('vault-var', 'test -n "$IOP_VAULT_PATH"'),
-    // Writes outside the binds land in the lane's own tmpfs, never outside.
+    // Writes outside the binds land in the lane's own scratch, never outside.
     `echo x > "$HOME/${probe}" && echo "wrote home probe"`,
     check('iop-write', `touch '${join(e.repo, 'from-customer')}'`),
     // What the lane does see: its own repository, read-only outside its worktrees, and its spool.
@@ -123,6 +129,61 @@ function authorWorktree(e: Env, custRepo: string): string {
   execFileSync('git', ['worktree', 'add', '-q', wt, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
   return wt;
 }
+
+test('a lane\'s /tmp and home are its session\'s own directory on disk, mode 0700, that no other lane sees; the host\'s /tmp is hidden; it goes when the run ends', { skip: noBwrap }, async (t) => {
+  const { e, custRepo } = twoClients(t);
+  // The run waits for this file, in customer's toolchain cache, which its lane writes and the test can reach.
+  const gate = join(e.home, 'lanes', 'customer', 'cache', 'go');
+  const script = `echo t > /tmp/probe && echo h > "$HOME/probe" && echo "tmp entries: $(ls -A /tmp | tr '\\n' ' ')" && while [ ! -e '${gate}' ]; do sleep 0.05; done`;
+  const running = cbAsync(e, 'lanes', 'run', 'customer', '--cwd', custRepo, '--', 'sh', '-c', script);
+  const name = await waitFor('the run\'s scratch', () => {
+    try {
+      return readdirSync(join(scratchLanes(e), 'customer')).find((n) => n.startsWith(`${e.tag}run-`));
+    } catch {
+      return undefined;
+    }
+  });
+  const scratch = join(scratchLanes(e), 'customer', name);
+  await waitFor('the lane\'s writes', () => existsSync(join(scratch, 'home', 'probe')));
+  // What the lane wrote to /tmp and its home is on disk, in the run's own directory.
+  assert.equal(readFileSync(join(scratch, 'tmp', 'probe'), 'utf8'), 't\n');
+  assert.equal(readFileSync(join(scratch, 'home', 'probe'), 'utf8'), 'h\n');
+  for (const d of [scratch, join(scratch, 'tmp'), join(scratch, 'home'), join(scratchLanes(e), 'customer'), scratchLanes(e)]) assert.equal(mode(d), 0o700, d);
+  // Another client's lane, and another session of the same client, see neither it nor where it lies.
+  const hidden = `if ls '${scratch}' >/dev/null 2>&1 || ls '${scratchLanes(e)}' >/dev/null 2>&1; then echo SEEN; else echo hidden; fi; cat /tmp/probe 2>/dev/null || echo "own /tmp"`;
+  for (const [client, cwd] of [['iop', e.repo], ['customer', custRepo]] as const) {
+    const r = inLane(e, client, cwd, hidden);
+    assert.ok(r.ok, r.out);
+    assert.match(r.out, /^hidden$/m, `${client}: ${r.out}`);
+    assert.match(r.out, /^own \/tmp$/m, `${client}: ${r.out}`);
+  }
+  writeFileSync(gate, '');
+  const r = await running;
+  assert.equal(r.status, 0, r.out);
+  // Its /tmp held only what it wrote, and the mount point bwrap made for a bind under /tmp (this test's directory):
+  // nothing of the host's /tmp, the tmux socket's directory among it.
+  const entries = /tmp entries: (.*)/.exec(r.out)![1]!.trim().split(' ').sort();
+  assert.deepEqual(entries, ['probe', ...(e.dir.startsWith('/tmp/') ? [e.dir.split('/')[2]!] : [])].sort(), r.out);
+  assert.equal(existsSync(scratch), false, 'the run\'s scratch goes when it ends');
+});
+
+test('lanes.scratch refuses a directory lanes see: a system directory, a repository, a shared path, or one holding your home', (t) => {
+  const { e, custRepo } = twoClients(t);
+  const refused = (dir: string, why: RegExp) => {
+    const r = e.cbRaw({}, 'pref', 'set', 'lanes.scratch', dir);
+    assert.notEqual(r.status, 0, `${dir}: ${r.out}`);
+    assert.match(r.out, why, dir);
+  };
+  refused('/usr/local/scratch', /system directory every lane sees/);
+  refused(join(custRepo, 'scratch'), /inside client customer's repository/);
+  refused(join(e.home, 'scratch'), /inside Callboard's home/);
+  refused('/home', /holds it/);
+  const shared = join(e.dir, 'shared');
+  mkdirSync(shared);
+  e.cb('pref', 'set', 'lanes.shared', shared);
+  refused(join(shared, 'scratch'), /inside a path every lane sees \(lanes\.shared\)/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--client', 'customer', 'lanes.scratch', join(e.dir, 'x')).out, /set only on a global layer/);
+});
 
 test('git and the review bridge work in a lane: commits with the repository\'s identity in its worktree, notes in .git/review-feedback, and a PR body beside it', { skip: noBwrap }, (t) => {
   const { e, custRepo } = twoClients(t);
@@ -184,8 +245,8 @@ test('a lane cannot plant what git runs outside it: hooks, config, commondir, a 
   assert.equal(existsSync(stolen), false);
 });
 
-test('the exchange runs to convergence with both sessions in the customer lane', { skip: noBwrap }, async (t) => {
-  const { e, custProfile } = twoClients(t);
+test('the exchange runs to convergence with both sessions in the customer lane, each with its scratch on disk, removed when it ends', { skip: noBwrap }, async (t) => {
+  const { e, custProfile, custRepo } = twoClients(t);
   e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const shown = e.cb('plan', 'show', 'custwork.1');
@@ -208,7 +269,16 @@ test('the exchange runs to convergence with both sessions in the customer lane',
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
     assert.match(cmdline, /bwrap\0--unshare-pid/);
     assert.deepEqual(flagsAfterDash(cmdline.split('\0')), previewed);
-    assert.equal(l.temp_dir, null, 'a lane\'s /tmp goes with it');
+    // Its /tmp and home are its own directory on disk, recorded as its temp files, and what it wrote to /tmp is there.
+    assert.equal(l.temp_dir, join(scratchLanes(e), 'customer', l.adapter_ref));
+    assert.equal(mode(l.temp_dir!), 0o700);
+    const tmp = readdirSync(join(l.temp_dir!, 'tmp'), { recursive: true }).map(String);
+    assert.ok(tmp.some((f) => f.endsWith('scratch.bin')), tmp.join(', '));
+    assert.ok(shown.includes(`--bind '${scratchLanes(e)}/customer/<session>/tmp' /tmp`), 'plan shows where the session\'s scratch goes');
+  }
+  // Neither another lane nor the customer lane outside the session sees it.
+  for (const [client, cwd] of [['iop', e.repo], ['customer', custRepo]] as const) {
+    assert.match(inLane(e, client, cwd, `ls '${launches[0]!.temp_dir}' >/dev/null 2>&1 && echo SEEN || echo hidden`).out, /^hidden$/m);
   }
   // Every hook event and signal came through customer's own spool directory.
   // (Callboard's own rows, such as delivered-H<n>, are not from the spool.)
@@ -222,6 +292,27 @@ test('the exchange runs to convergence with both sessions in the customer lane',
   assert.ok(transcripts.some((f) => readFileSync(join(custProfile, 'projects', f), 'utf8').includes("runs in client customer's lane")));
   assert.match(e.cb('status'), /Lane +namespaced: \d+ paths, 0 shared \(callboard lanes show customer\)/);
   assert.match(e.cb('status'), /Lane +off: sessions run as you/);
+
+  // When a session ends, the next pass removes its scratch; a live one keeps its own.
+  const [a, b] = launches as [{ adapter_ref: string; temp_dir: string }, { adapter_ref: string; temp_dir: string }];
+  e.tmux('kill-session', '-t', `=${a.adapter_ref}`);
+  e.cb('tick');
+  assert.equal(existsSync(a.temp_dir), false);
+  assert.equal(existsSync(b.temp_dir), true);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'scratch-removed'")[0]!.detail, /L\d+'s session ended/);
+
+  // The sweep removes what a crash left, even under a root lanes.scratch has since moved from; another home's it leaves.
+  const old = scratchLanes(e);
+  const crashed = join(old, 'customer', `${e.tag}custwork-1-author-L99`);
+  const otherHome = join(old, 'customer', `${e.tag === 'cb0000-' ? 'cb0001-' : 'cb0000-'}custwork-1-author-L1`);
+  for (const d of [crashed, otherHome]) mkdirSync(join(d, 'tmp'), { recursive: true });
+  e.tmux('kill-session', '-t', `=${b.adapter_ref}`);
+  e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch2'));
+  advance(e, 301_000);
+  e.cb('tick');
+  assert.equal(existsSync(b.temp_dir), false);
+  assert.equal(existsSync(crashed), false);
+  assert.equal(existsSync(otherHome), true, 'another home\'s scratch is that home\'s to remove');
 });
 
 test('the advisor briefs from inside the client\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {

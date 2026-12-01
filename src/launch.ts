@@ -18,7 +18,7 @@ import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
-import { bwrapStatus, inLane, laneFor, laneOn, shownCommand } from './lanes.ts';
+import { bwrapStatus, inLane, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
@@ -556,6 +556,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
     }
     bwrap = bw.path;
+    const why = scratchProblem(db, client);
+    if (why) {
+      logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
+    }
   }
   // The advisor's directory is its own, or a checkout its briefing already made (src/advisor.ts).
   const advisor = p.role === 'advisor';
@@ -579,19 +584,21 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
   // Record intent before asking the adapter, so a restart can reconcile. A
   // command tmux could not send is refused here, and nothing is recorded.
-  let made: { launchId: number; cmd: LaunchCommand; file: string | null };
+  let made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null };
   try {
     made = tx(db, () => {
       const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
                          VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
-        // A lane's /tmp is its own, gone when the lane ends, so its temp files need no cleanup.
+        // A lane's temp files are in its scratch, recorded below once the session has its name.
         p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       const writableDirs = advisor ? advisorDirs(db, p) : [];
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
-        ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root] }
-        : { repos: [root] };
+        ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root], session: ref }
+        : { repos: [root], session: ref };
+      // A laned session's /tmp and home: a directory of its own on disk, removed when the session ends.
+      const scratch = laned ? scratchDir(db, client, ref) : null;
       const build = (f: string | null) => {
         const c = buildLaunch({
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
@@ -610,12 +617,12 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         problem = adapter.commandProblem(ref, cmd);
       }
       if (problem) throw new Refused(problem);
-      run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
+      run(db, 'UPDATE launches SET adapter_ref = ?, temp_dir = COALESCE(?, temp_dir) WHERE id = ?', ref, scratch, r.lastId);
       run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       const where = laned ? ` in client ${client}'s lane` : '';
       logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
-      return { launchId: r.lastId, cmd, file };
+      return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
@@ -624,7 +631,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     const briefed = inline && !laned ? '' : ' (the briefing already goes in a file)';
     return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
   }
-  const { launchId, cmd, file } = made;
+  const { launchId, cmd, file, scratch } = made;
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
   let tag: string;
   try {
@@ -632,11 +639,13 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
+    if (scratch) makeScratch(scratch);
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {
     const cause = (e as Error).message.split('\n')[0] ?? 'adapter error';
-    // The session never started, so nothing will read the briefing file.
+    // The session never started, so nothing will read the briefing file or write its scratch.
     if (file) rmSync(file, { force: true });
+    if (scratch) removeScratch(scratch);
     tx(db, () => {
       run(db, "UPDATE launches SET status = 'failed', cause = ?, resolved_at = ? WHERE id = ?", cause, now(), launchId);
       run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", p.id);

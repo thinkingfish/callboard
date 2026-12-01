@@ -902,7 +902,7 @@ and with `--unshare-pid` the lane's process 1 is a copy of bwrap, so the
 pane's environment (the tmux server's, from whichever shell started it)
 would show inside. The nothing-leaks test found this. The tmux server,
 the watcher, the database, and the console stay outside. The lane denies
-by default: `$HOME` is an empty tmpfs, and only the paths below are bound
+by default: `$HOME` starts empty, and only the paths below are bound
 into it, each at the location it has outside, so transcript paths,
 worktree paths, and git metadata mean the same thing on both sides.
 
@@ -910,7 +910,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | --- | --- | --- |
 | `/usr`, `/etc`, `/opt`, `/run/systemd/resolve`; `/bin`, `/sbin`, `/lib*` as the symlinks they are | read-only | the system, its tools, and DNS (`/etc/resolv.conf` points into `/run`) |
 | `/dev`, `/proc` | new (`--dev`, `--proc` with `--unshare-pid`) | `/proc/<pid>/environ`, `cwd`, and `root` of outside processes would reveal other sessions' environments and paths |
-| `/tmp` | a private tmpfs | hides other sessions' files and the tmux socket (`/tmp/tmux-<uid>/`) |
+| `/tmp` and `$HOME` | the session's scratch on disk (below), each empty at start | hides the host's `/tmp` (other sessions' files, the tmux socket in `/tmp/tmux-<uid>/`) and the developer's home |
 | C's repositories (its active initiatives' repos and its open tasks' repos), with their `.git` | read-only | sessions write in their worktrees; anything git or Callboard runs from `.git` stays as the developer left it (below) |
 | in each repository's common `.git`: `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, `review-feedback` (its `bin/` read-only) | read-write | what git writes when a worktree commits or fetches, and the review thread |
 | C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
@@ -956,8 +956,44 @@ its empty home), the lane gets the same link.
   sessions must push gets a credential of its own in its `lanes.paths`,
   set by the developer. Until then, pushes happen from the developer's
   shell, where `push.policy ask` already sends them.
-- **Temp files.** A lane's `/tmp` goes with it, so its launch records no
-  `temp_dir` for close to remove.
+- **Temp files.** A laned session's temp files are in its scratch, which
+  its launch records as its `temp_dir`.
+
+### Scratch on disk
+
+A lane's `/tmp` and `$HOME` were tmpfs mounts at first, with no size, so
+each could grow to half of RAM, and Callboard could neither see nor
+attribute that memory: the gate reads the watcher's own mounts, and a
+session's memory is its process tree's resident memory, which excludes
+tmpfs pages. The developer asked to keep them on disk instead.
+
+- **Where.** Each laned session gets a directory of its own,
+  `<root>/lanes/<C>/<session>`, where `<session>` is its tmux session's
+  name (`cb<home tag>-<task>-<role>-L<launch>`), holding `tmp/` and
+  `home/`, bound with `--bind` at `/tmp` and `$HOME`. The root is
+  `/var/tmp/callboard-<uid>` unless `lanes.scratch` (global only) names
+  another; `/var/tmp`, because `/tmp` is itself a tmpfs on some
+  distributions. Mount points bwrap makes for binds under `$HOME` or
+  `/tmp` land in the scratch too.
+- **Private.** The root, `lanes/`, `lanes/<C>/`, and the session's
+  directories are mode 0700, and each must be a directory the developer
+  owns, not a link: `/var/tmp` is writable by every user, who could
+  otherwise make the root first. A root the developer named keeps its own
+  mode; `lanes/` under it is still 0700. A problem blocks the launch with
+  what to do. No lane binds the root, so no lane sees another session's
+  scratch. `pref set lanes.scratch` refuses a directory inside one that
+  lanes see (a system or tool directory, a shared path, a client's
+  repository, worktree, profile, or `lanes.paths`, Callboard's home) or one
+  holding the home directory, and the launch checks again.
+- **Removed.** Callboard makes the directory just before tmux starts the
+  session and removes it if the start fails. Each pass removes the
+  scratch of this home's sessions that are no longer alive, unless the
+  launch is still being started. The sweep does the same under every root
+  that launches recorded, for a crash or a moved `lanes.scratch`.
+  `close` removes any that remain, like other temp directories. Another
+  home's scratch, told by its tag, is left to that home.
+- **`lanes run`** gets scratch named `cb<home tag>-run-<pid>`, removed
+  when the command exits, or by a later pass once that process is gone.
 
 ### What runs outside the lane
 
@@ -1079,8 +1115,11 @@ visible), and when a profile is one the developer's own sessions use
 outside lanes. `status` shows one `Lane` line per client, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
-or `off: sessions run as you and can read all your files`. The `plan`
-preview prints the bwrap command line, with the harness flags the launch
+or `off: sessions run as you and can read all your files`. `lanes show`
+gives `/tmp` and the home directory as the session's own, from
+`<root>/lanes/<C>/<session>`. The `plan`
+preview prints the bwrap command line, with `<session>` in the scratch
+path, with the harness flags the launch
 sets in a lane and `lanes.env` values as `<from lanes.env>`, and what the
 lane cannot do.
 `callboard lanes run <client> [--cwd DIR] -- <command>` runs a command in
@@ -1155,7 +1194,7 @@ never from the request), and returns the text.
   which win over the profile's. The lane is then the only filesystem
   boundary. Its binds keep writes inside C's worktrees, the parts of
   `.git` git writes, its profiles, spool, caches, and `/tmp`; a write
-  anywhere else lands in the lane's own tmpfs and is gone when it ends.
+  anywhere else lands in the session's scratch and is removed when it ends.
   Unlike workspace-write, it also keeps `.git`'s hooks and config
   read-only (see "What runs outside the lane"). Two other ways were left
   for later: a local AppArmor
@@ -1203,6 +1242,17 @@ why, where it does not:
    `lanes.env` kept out of the log.
 9. **No bubblewrap.** The launch is blocked with the message above, and
    a client whose lane is off still starts.
+10. **Scratch on disk.** A `lanes run` writes `/tmp` and `$HOME`; both
+    land in its directory under the root, every level mode 0700; iop's
+    lane and another Customer lane see neither it nor the root, and each
+    has its own `/tmp`; the lane's `/tmp` holds nothing of the host's; the
+    directory is gone when the run ends. In the exchange (4), each launch
+    records its scratch, the fake agent's temp files are there, a session
+    killed is followed by its scratch's removal on the next pass while
+    the other's stays, and after `lanes.scratch` moves, the sweep removes
+    the old root's ended and crashed scratch but not another home's.
+11. **`lanes.scratch` refusals**: a system directory, a repository,
+    Callboard's home, a shared path, `/home`, and a client layer.
 
 `test/namespace.test.ts` checks the pure parts: mount order, the
 preferences, the refusals, and that inside a lane the harness sandboxes

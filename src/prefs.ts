@@ -4,7 +4,7 @@
 import { logEvent, now, tx, type DB } from './db.ts';
 import { DEFAULT_MAX_ROUNDS, layerLabel, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
 import { all, q, run, type TaskRow } from './store.ts';
-import { lanePathsRefusal } from './lanes.ts';
+import { lanePathsRefusal, scratchExposure } from './lanes.ts';
 
 export interface Scope {
   layer: Layer;
@@ -29,6 +29,10 @@ export function setPref(db: DB, s: Scope, key: string, raw: string): string {
   if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.join(' or ')} layer: ${only.why}`);
   if (key === 'lanes.shared' || key === 'lanes.paths') {
     const why = lanePathsRefusal(db, key, value, s.layer === 'client' ? s.scope : null);
+    if (why) throw new Error(why);
+  }
+  if (key === 'lanes.scratch') {
+    const why = scratchExposure(db, value);
     if (why) throw new Error(why);
   }
   tx(db, () => {

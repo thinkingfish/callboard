@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  type Bind, bwrapArgs, checkLaneEnv, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
+  type Bind, bwrapArgs, checkLaneEnv, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
 } from '../src/core/lanes.ts';
 import { maskedValue, ONLY_ON, prefKey, resolvePrefs, valueOf } from '../src/core/prefs.ts';
 import { buildLaunch, type LaunchSpec } from '../src/adapters/harness.ts';
@@ -38,28 +38,30 @@ test('a read-only bind inside a read-write one stays, mounted after it: a worktr
     { path: '/w/repo', mode: 'ro', source: 'repository' },
   ]);
   assert.deepEqual(n.map((b) => [b.at, b.mode]), [['/w/repo', 'ro'], ['/w/repo/.callboard-worktrees/a', 'rw'], ['/w/repo/.callboard-worktrees/a/.git', 'ro']]);
-  const args = bwrapArgs([{ path: '/real/tools', mode: 'ro', source: 'shared' }, { path: '/home/u/tools', link: '/real/tools', mode: 'ro', source: 'shared' }], '/home/u', {}, '/', ['x']).join(' ');
+  const args = bwrapArgs([{ path: '/real/tools', mode: 'ro', source: 'shared' }, { path: '/home/u/tools', link: '/real/tools', mode: 'ro', source: 'shared' }], '/home/u', '/var/tmp/s', {}, '/', ['x']).join(' ');
   assert.match(args, /--ro-bind \/real\/tools \/real\/tools /);
   assert.match(args, /--symlink \/real\/tools \/home\/u\/tools /);
 });
 
-test('the bwrap command: system first, then a new /dev and /proc, private /tmp and home, then the binds, the variables, and the command', () => {
+test('the bwrap command: system first, then a new /dev and /proc, /tmp and home from the session\'s scratch on disk, then the binds, the variables, and the command', () => {
   const args = bwrapArgs([
     { path: '/usr', mode: 'ro', source: 'system', optional: true },
     { path: '/bin', link: 'usr/bin', mode: 'ro', source: 'system' },
     { path: '/tmp/run/repo', mode: 'rw', source: 'repository', optional: true },
     { path: '/cb/spool/cust', at: '/cb/spool', mode: 'rw', source: 'spool' },
     { path: '/home/u/.cargo/bin', mode: 'ro', source: 'shared', optional: true },
-  ], '/home/u', { B: '2', A: '1' }, '/tmp/run/repo', ['claude', '--x']);
+  ], '/home/u', '/var/tmp/cb/lanes/cust/s1', { B: '2', A: '1' }, '/tmp/run/repo', ['claude', '--x']);
   const s = args.join(' ');
-  assert.ok(s.startsWith('--unshare-pid --unshare-ipc --die-with-parent --ro-bind-try /usr /usr --symlink usr/bin /bin --dev /dev --proc /proc --tmpfs /tmp --tmpfs /home/u '), s);
-  // Binds come after the tmpfs they lie in, or the tmpfs would hide them.
-  assert.ok(s.indexOf('--bind-try /tmp/run/repo /tmp/run/repo') > s.indexOf('--tmpfs /tmp'));
-  assert.ok(s.indexOf('--ro-bind-try /home/u/.cargo/bin') > s.indexOf('--tmpfs /home/u'));
+  assert.ok(s.startsWith('--unshare-pid --unshare-ipc --die-with-parent --ro-bind-try /usr /usr --symlink usr/bin /bin --dev /dev --proc /proc '
+    + '--bind /var/tmp/cb/lanes/cust/s1/tmp /tmp --bind /var/tmp/cb/lanes/cust/s1/home /home/u '), s);
+  assert.doesNotMatch(s, /--tmpfs/, 'nothing a session writes is held in memory');
+  // Binds come after the /tmp and home they lie in, or those would hide them.
+  assert.ok(s.indexOf('--bind-try /tmp/run/repo /tmp/run/repo') > s.indexOf(' /tmp --bind'));
+  assert.ok(s.indexOf('--ro-bind-try /home/u/.cargo/bin') > s.indexOf(' /home/u '));
   // The spool is the client's own directory, bound where the spool is; it must exist, so no -try.
   assert.match(s, / --bind \/cb\/spool\/cust \/cb\/spool /);
   assert.ok(s.endsWith('--setenv A 1 --setenv B 2 --chdir /tmp/run/repo -- claude --x'), s);
-  const argv = laneArgv('/usr/bin/bwrap', [], '/home/u', {}, '/r', ['x']);
+  const argv = laneArgv('/usr/bin/bwrap', [], '/home/u', '/var/tmp/s', {}, '/r', ['x']);
   assert.deepEqual(argv.slice(0, 4), ['sh', '-c', 'exec env -i TERM="${TERM:-xterm-256color}" "$0" "$@"', '/usr/bin/bwrap']);
 });
 
@@ -77,6 +79,14 @@ test('lanes.shared and lanes.paths: absolute paths or ~, read-only unless a clie
   assert.throws(() => checkLanePaths('lanes.shared', '~/notes:rw', { rw: false }), /every lane sees these paths read-only/);
   assert.throws(() => checkLanePaths('lanes.shared', 'relative/dir', { rw: false }), /not an absolute path/);
   assert.throws(() => checkLanePaths('lanes.shared', ' , ', { rw: false }), /one or more paths/);
+});
+
+test('lanes.scratch: one absolute directory, or one under ~', () => {
+  assert.equal(checkScratchRoot(' /mnt/scratch '), '/mnt/scratch');
+  assert.equal(checkScratchRoot('~/scratch'), '~/scratch');
+  assert.throws(() => checkScratchRoot('scratch'), /not an absolute path/);
+  assert.throws(() => checkScratchRoot('/a,/b'), /one directory/);
+  assert.throws(() => checkScratchRoot('  '), /pref unset lanes.scratch/);
 });
 
 test('lanes.env: NAME=value lines; the lane\'s own variables are refused; readers see only the names', () => {
@@ -107,6 +117,8 @@ test('lanes preferences: enabled is per client and off by default; shared is glo
   assert.deepEqual(ONLY_ON['lanes.shared']!.layers, ['global']);
   assert.deepEqual(ONLY_ON['lanes.paths']!.layers, ['client']);
   assert.deepEqual(ONLY_ON['lanes.env']!.layers, ['client']);
+  assert.deepEqual(ONLY_ON['lanes.scratch']!.layers, ['global']);
+  assert.equal(valueOf(resolvePrefs([]), 'lanes.scratch'), null, 'unset, the scratch goes under /var/tmp/callboard-<uid>');
   assert.equal(prefKey('lanes.enabled').check(' on '), 'on');
   assert.throws(() => prefKey('lanes.enabled').check('yes'), /on or off/);
 });

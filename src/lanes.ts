@@ -5,7 +5,7 @@
 // from the database and the filesystem; src/core/lanes.ts turns them into
 // the bwrap command.
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DB } from './db.ts';
@@ -18,7 +18,7 @@ import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { testClock } from './clock.ts';
 import {
   type Bind, type BindMode, type BindSource, bwrapArgs, credentialsNote, LANE_ENV, laneArgv, laneDirName, laneRefusal,
-  normalizeBinds, parseLaneEnv, parseLanePaths, within,
+  normalizeBinds, parseLaneEnv, parseLanePaths, SCRATCH_DIRS, within,
 } from './core/lanes.ts';
 
 export { LANE_ENV } from './core/lanes.ts';
@@ -39,6 +39,110 @@ export function laneCacheDir(client: string, home = callboardHome()): string {
 /** True when the client's sessions start in a lane. */
 export function laneOn(db: DB, client: string): boolean {
   return valueOf(prefsFor(db, { client }), 'lanes.enabled') === 'on';
+}
+
+// ---------------------------------------------------------------- scratch
+
+/**
+ * The directory under which each laned session gets its scratch: its /tmp
+ * and its home directory, on disk, so what a session writes there is disk
+ * Callboard can see and remove, not memory a tmpfs holds unseen.
+ * /var/tmp, not /tmp, which is itself a tmpfs on some distributions.
+ */
+export function scratchRoot(db: DB): string {
+  const named = valueOf(prefsFor(db, {}), 'lanes.scratch');
+  return named ? resolve(expandHome(named)) : join('/var/tmp', `callboard-${process.getuid?.() ?? 0}`);
+}
+
+/** Where the lanes' scratch lies, by client and session, under the root as it really is. */
+export function scratchLanesDir(root: string): string {
+  return join(realPath(root), 'lanes');
+}
+
+/** A session's scratch directory: <root>/lanes/<client>/<session>, where the session is its tmux session's name. */
+export function scratchDir(db: DB, client: string, session: string): string {
+  return join(scratchLanesDir(scratchRoot(db)), laneDirName(client), session);
+}
+
+/**
+ * Checks that a directory of the scratch is the developer's own: a
+ * directory, not a link, that no other user owns. Under /var/tmp, which
+ * every user writes, another user could have made it first, to read a
+ * lane's files or to point Callboard's removal elsewhere. Callboard's own
+ * directories are made, or put back, at mode 0700.
+ */
+function ownDir(p: string, o: { make: boolean; private: boolean }): void {
+  if (o.make) mkdirSync(p, { recursive: true, mode: 0o700 });
+  const st = lstatSync(p);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${p} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}, so a lane's scratch cannot go under it; remove it, or name another directory: callboard pref set lanes.scratch <dir>`);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) throw new Error(`${p} belongs to another user (uid ${st.uid}), so a lane's scratch cannot go under it; remove it, or name another directory: callboard pref set lanes.scratch <dir>`);
+  if (o.private && (st.mode & 0o077) !== 0) chmodSync(p, 0o700);
+}
+
+/** Why no session of the client can have scratch under the root now, or null; makes the root and the client's directory. */
+export function scratchProblem(db: DB, client: string): string | null {
+  const root = scratchRoot(db);
+  try {
+    // The default root is Callboard's own, so private; a root the developer named keeps its mode, and lanes/ under it is private.
+    ownDir(root, { make: true, private: !valueOf(prefsFor(db, {}), 'lanes.scratch') });
+    const lanes = scratchLanesDir(root);
+    ownDir(lanes, { make: true, private: true });
+    ownDir(join(lanes, laneDirName(client)), { make: true, private: true });
+  } catch (e) {
+    return `lane scratch: ${(e as Error).message.split('\n')[0]}`;
+  }
+  return scratchExposure(db, root);
+}
+
+/** Makes a session's scratch, empty, mode 0700: its directory, and in it the lane's /tmp and home. */
+export function makeScratch(dir: string): void {
+  ownDir(dirname(dir), { make: false, private: true });
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { mode: 0o700 });
+  for (const d of Object.values(SCRATCH_DIRS)) mkdirSync(join(dir, d), { mode: 0o700 });
+}
+
+/**
+ * True when the path has the shape of a session's scratch under some root
+ * (<root>/lanes/<client dir>/<session>), the session's name being given:
+ * the only paths Callboard removes as scratch, so a wrong record removes
+ * nothing else.
+ */
+export function isScratchPath(path: string, client: string, session: string): boolean {
+  return basename(path) === session && basename(dirname(path)) === laneDirName(client) && basename(dirname(dirname(path))) === 'lanes';
+}
+
+/** Removes a session's scratch; false when it was not there. */
+export function removeScratch(dir: string): boolean {
+  if (!existsSync(dir)) return false;
+  rmSync(dir, { recursive: true, force: true });
+  return true;
+}
+
+/**
+ * Why a scratch root would let a lane see another session's scratch, or
+ * null: it may not be or lie inside what lanes bind (the system and tool
+ * directories, the shared paths, a client's repositories, worktrees,
+ * profiles, or own paths), nor be or hold the home directory or
+ * Callboard's home.
+ */
+export function scratchExposure(db: DB, rootGiven: string): string | null {
+  const given = resolve(expandHome(rootGiven));
+  const real = realPath(given);
+  for (const p of [given, real]) if (isSystem(p)) return `lanes.scratch: ${p} lies in a system directory every lane sees`;
+  const forbidden = forbiddenFor(db, null);
+  for (const c of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
+    for (const w of clientPaths(db, c.name).worktrees) forbidden.push({ path: w, what: `client ${c.name}'s worktree` });
+    for (const p of parseLanePaths(valueOf(prefsFor(db, { client: c.name }), 'lanes.paths') ?? '')) forbidden.push({ path: realPath(resolve(expandHome(p.path))), what: `a path client ${c.name}'s lane sees (lanes.paths)` });
+  }
+  for (const p of parseLanePaths(valueOf(prefsFor(db, {}), 'lanes.shared') ?? '')) forbidden.push({ path: realPath(resolve(expandHome(p.path))), what: 'a path every lane sees (lanes.shared)' });
+  const home = homedir();
+  for (const t of ['.local/bin', '.cargo/bin', '.config/git']) forbidden.push({ path: join(home, t), what: 'a tool directory every lane sees' });
+  // Holding a forbidden path is fine for the scratch (the lane binds only the session's own directory); lying inside one is not.
+  for (const f of forbidden) if (within(real, f.path) || within(given, f.path)) return `lanes.scratch: ${rootGiven} is inside ${f.what} (${f.path}), so lanes would see one another's scratch`;
+  if (within(home, given) || within(realPath(home), real)) return `lanes.scratch: ${rootGiven} is your home directory or holds it; name a directory of its own`;
+  return null;
 }
 
 // ---------------------------------------------------------------- bubblewrap
@@ -86,6 +190,8 @@ export interface Lane {
   client: string;
   enabled: boolean;
   home: string;
+  /** The session's scratch directory, whose tmp and home are the lane's /tmp and home ("<session>" when there is no session yet). */
+  scratch: string;
   binds: Bind[];
   /** Variables the lane sets, besides a launch's own (its identity and profile). */
   env: Record<string, string>;
@@ -357,6 +463,8 @@ export interface LaneExtra {
   worktrees?: string[];
   /** Other directories the session writes: the advisor's case. */
   writable?: string[];
+  /** The session, by its tmux session's name, whose scratch the lane's /tmp and home are. */
+  session?: string;
 }
 
 /** Everything client C's lane binds and sets, whether or not lanes.enabled is on. */
@@ -465,7 +573,8 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
   }
 
-  return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, binds, env, clientEnv, skipped, warnings };
+  const scratch = scratchDir(db, client, extra.session ?? '<session>');
+  return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, clientEnv, skipped, warnings };
 }
 
 /** Makes the lane's own directories, which bwrap binds and so must exist. */
@@ -486,7 +595,7 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaunchCom
   prepareLane(lane);
   const env: Record<string, string> = { ...lane.env };
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
-  return { argv: laneArgv(bwrap, lane.binds, lane.home, env, cmd.cwd, cmd.argv), env: {}, unset: [], cwd: cmd.cwd };
+  return { argv: laneArgv(bwrap, lane.binds, lane.home, lane.scratch, env, cmd.cwd, cmd.argv), env: {}, unset: [], cwd: cmd.cwd };
 }
 
 /**
@@ -498,7 +607,7 @@ export function shownCommand(lane: Lane, cmd: LaunchCommand, bwrap: string): str
   const env: Record<string, string> = { ...lane.env };
   for (const k of lane.clientEnv) env[k] = '<from lanes.env>';
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
-  const args = bwrapArgs(lane.binds, lane.home, env, cmd.cwd, cmd.argv);
+  const args = bwrapArgs(lane.binds, lane.home, lane.scratch, env, cmd.cwd, cmd.argv);
   return [bwrap, ...args].map(shq).join(' ');
 }
 
@@ -553,8 +662,9 @@ export function lanesShowText(db: DB, client?: string): string {
       const missing = b.link === undefined && b.optional && !existsSync(b.path) ? ' (missing: not bound)' : '';
       out.push(`    ${at.padEnd(width)}  ${what}${from}${missing}`);
     }
-    out.push(`    ${'/tmp'.padEnd(width)}  rw  private, empty at start`);
-    out.push(`    ${lane.home.padEnd(width)}  rw  private, empty at start except for the binds above`);
+    out.push(`    ${'/tmp'.padEnd(width)}  rw  the session's own, empty at start (from ${join(lane.scratch, 'tmp')})`);
+    out.push(`    ${lane.home.padEnd(width)}  rw  the session's own, empty at start except for the binds above (from ${join(lane.scratch, 'home')})`);
+    out.push(`  Scratch: each session's /tmp and home are a directory of its own on disk, mode 0700, under ${dirname(dirname(lane.scratch))}; no other lane sees it, and Callboard removes it when the session ends. To put it elsewhere: callboard pref set lanes.scratch <dir>`);
     out.push('  Read-only: each repository outside the client\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
     out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other clients\' repositories, worktrees, and profiles, and the tmux socket.');
     out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
