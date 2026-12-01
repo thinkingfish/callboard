@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [42]
 ---
 
 # Remove shadow review; Esc goes up a level
