@@ -272,10 +272,16 @@ export function markDone(db: DB, n: number): string {
   return `${ideaId(n)} is done${open.length ? `; its task${open.length === 1 ? '' : 's'} ${open.map((t) => t.id).join(', ')} ${open.length === 1 ? 'is' : 'are'} still open` : ''}`;
 }
 
-/** Drops an idea, with the reason: it is kept, so it is not proposed again. */
-export function dropIdea(db: DB, n: number, reason: string): string {
+/**
+ * Drops an idea, with the reason: it is kept, so it is not proposed again.
+ * With question, only while the idea still asks it: the answer dialog
+ * passes the question it showed.
+ */
+export function dropIdea(db: DB, n: number, reason: string, question?: string): string {
   const row = getIdea(db, n);
   if (!row) throw new Error(`no idea ${ideaId(n)}`);
+  const stale = staleQuestion(row, question);
+  if (stale) throw new Error(stale);
   const why = reason.replace(/\s+/g, ' ').trim();
   if (!why) throw new Error('say why it is dropped: --reason "<text>". The reason is kept, so the idea is not proposed again');
   if (row.status === 'dropped') throw new Error(`${ideaId(n)} is dropped already: ${row.drop_reason}`);
@@ -296,17 +302,40 @@ export function unanswerable(row: IdeaRow): string | null {
 }
 
 /**
- * Answers an idea that needs you: the answer is kept with the question it
- * answered (the blocker's text), and the blocker is cleared.
+ * Why an answer or a drop meant for question is stale, or null when the
+ * idea still asks it (or no question was given): its question changed, or
+ * it was answered, since whoever acts read it.
  */
-export function answerIdea(db: DB, n: number, text: string): string {
-  const row = getIdea(db, n);
-  if (!row) throw new Error(`no idea ${ideaId(n)}`);
-  const why = unanswerable(row);
-  if (why) throw new Error(why);
+export function staleQuestion(row: IdeaRow, question: string | undefined): string | null {
+  if (question === undefined || (row.blocker_kind === 'decision' && row.blocker === question)) return null;
+  const id = ideaId(row.id);
+  const now = row.blocker_kind === 'decision' ? `it asks "${row.blocker}" now` : 'it needs you no longer';
+  return `${id} no longer asks "${question}": ${now}, so nothing was changed. Read it again (callboard idea show ${id}), then act on what it asks now`;
+}
+
+/** The answer as kept: trimmed; an error names what is wrong with it. Checked before idea answer --queue adds the task. */
+export function checkedAnswer(n: number, text: string): string {
   const answer = text.trim();
   if (!answer) throw new Error(`write the answer: callboard idea answer ${ideaId(n)} "<text>"`);
-  if (Buffer.byteLength(answer) > IDEA_NOTE_LIMIT) throw new Error(`the answer is ${Buffer.byteLength(answer)} bytes; keep it to ${IDEA_NOTE_LIMIT}, and put the rest in the brief (callboard idea edit ${ideaId(n)} --brief-file F)`);
+  const bytes = Buffer.byteLength(answer);
+  if (bytes > IDEA_NOTE_LIMIT) throw new Error(`the answer is ${bytes} bytes; keep it to ${IDEA_NOTE_LIMIT}, and put the rest in the brief (callboard idea edit ${ideaId(n)} --brief-file F)`);
+  return answer;
+}
+
+/**
+ * Answers an idea that needs you: the answer is kept with the question it
+ * answered (the blocker's text), and the blocker is cleared. With question,
+ * only while the idea still asks it: the answer dialog passes the question
+ * it showed, so an answer is never kept against another question.
+ */
+export function answerIdea(db: DB, n: number, text: string, question?: string): string {
+  const row = getIdea(db, n);
+  if (!row) throw new Error(`no idea ${ideaId(n)}`);
+  const stale = staleQuestion(row, question);
+  if (stale) throw new Error(stale);
+  const why = unanswerable(row);
+  if (why) throw new Error(why);
+  const answer = checkedAnswer(n, text);
   const at = now();
   tx(db, () => {
     run(db, 'INSERT INTO idea_answers (idea_id, at, question, answer) VALUES (?, ?, ?, ?)', n, at, row.blocker, answer);

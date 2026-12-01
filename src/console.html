@@ -1643,7 +1643,8 @@ function openIdeaAnswer(x) {
   const queueB = button('Answer and queue', '', 'queue');
   const dropB = button('Drop', '', 'drop');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
-  const sync = () => { const off = !!(DLG && DLG.busy) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
+  // Stale: the idea was answered, edited, or dropped elsewhere since the dialog opened (applyBoard marks it).
+  const sync = () => { const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
@@ -1663,7 +1664,7 @@ function openIdeaAnswer(x) {
       `Answer keeps your answer on ${x.id} with the question, which it clears, so ${x.id} needs you no longer (callboard idea answer). ` +
       `Answer and queue then opens the new-task form from ${x.id}, as q does. Drop drops ${x.id} with what you wrote as the reason, kept so nobody proposes it again (callboard idea drop). ` +
       'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer.'));
-  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, keys: (e) => {
+  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, keys: (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); answer.focus(); return true; }
     return false;
   } });
@@ -1674,7 +1675,7 @@ function openIdeaAnswer(x) {
 /** Answer, Answer and queue (how 'queue'), or Drop, with the box's text. */
 async function submitIdeaAnswer(how) {
   const d = DLG;
-  if (!d || d.kind !== 'idea-answer' || d.busy) return;
+  if (!d || d.kind !== 'idea-answer' || d.busy || d.stale) return;
   const text = d.answer.value().trim();
   if (!text) {
     d.err.textContent = how === 'drop' ? `Write why you drop ${d.x.id} first: the reason is kept with it.` : 'Write your answer first.';
@@ -1684,7 +1685,9 @@ async function submitIdeaAnswer(how) {
   d.err.textContent = '';
   d.sync();
   const what = how === 'drop' ? 'callboard idea drop' : 'callboard idea answer';
-  const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`] : ['answer', d.x.id, text]);
+  // The question the dialog shows goes with it: once the idea asks another, Callboard refuses, and the draft stays.
+  const asked = `--question=${d.x.blocker || ''}`;
+  const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`, asked] : ['answer', d.x.id, text, asked]);
   d.busy = false;
   if (DLG !== d) return;
   if (!r || !r.ok) {
@@ -3721,8 +3724,10 @@ function applyBoard(board) {
   // The idea in the answer dialog was answered, edited, or dropped somewhere else.
   if (DLG && DLG.kind === 'idea-answer' && !DLG.busy) {
     const now = ideaById(DLG.x.id);
-    if (!now || !needsYou(now)) DLG.err.textContent = `${DLG.x.id} needs you no longer: it was answered, edited, or dropped somewhere else. Cancel closes this and keeps your draft.`;
-    else if (now.blocker !== DLG.x.blocker) DLG.err.textContent = `${DLG.x.id}'s question changed; it now reads: ${now.blocker}. Cancel closes this and keeps your draft; a opens it again with the new question.`;
+    const was = DLG.stale;
+    if (!now || !needsYou(now)) { DLG.stale = true; DLG.err.textContent = `${DLG.x.id} needs you no longer: it was answered, edited, or dropped somewhere else. Cancel closes this and keeps your draft.`; }
+    else if (now.blocker !== DLG.x.blocker) { DLG.stale = true; DLG.err.textContent = `${DLG.x.id}'s question changed; it now reads: ${now.blocker}. Cancel closes this and keeps your draft; a opens it again with the new question.`; }
+    if (DLG.stale !== was) DLG.sync();
   }
   renderTabs();
   if (holds($('panes'))) heldBoard = true;

@@ -45,7 +45,7 @@ import {
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
-import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
+import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 
@@ -172,12 +172,15 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         add a task from the idea (task add --idea): its title and brief
                                         are the defaults; --initiative is needed when the idea names none.
                                         Run it again for another task
-  idea answer I<n> ("<text>" | --answer-file F) [--queue [--initiative I] [task add options]]
+  idea answer I<n> ("<text>" | --answer-file F) [--question "<text>"] [--queue [--initiative I] [task add options]]
                                         answer an open idea that needs you (blocker kind decision): the
                                         answer is kept with the question, which is cleared. F - reads
-                                        stdin. --queue, last, then adds a task from it, as idea queue does
+                                        stdin. --question: only while it still asks this. --queue, last,
+                                        then adds a task from it, as idea queue does
   idea done I<n>                        you mark it done: closed tasks never do
-  idea drop I<n> --reason "<why>"       dropped ideas are kept with the reason, so they are not proposed again
+  idea drop I<n> --reason "<why>" [--question "<text>"]
+                                        dropped ideas are kept with the reason, so they are not proposed
+                                        again. --question: only while it still asks this
   idea reopen I<n>                      a done or dropped idea is open again
   idea accept I<n>                      a proposed idea (from an agent) becomes yours, open; drop refuses it
   idea list [--client C] [--status S[,S...]] [--label L] [--all]
@@ -1213,11 +1216,11 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       return;
     }
     case 'drop': {
-      const a = args(more, { reason: { type: 'string' } });
+      const a = args(more, { reason: { type: 'string' }, question: { type: 'string' } });
       const [ref, ...extra] = a.positionals;
-      if (!ref || extra.length || a.values.reason === undefined) die('usage: idea drop I<n> --reason "<why>": the reason is kept, so the idea is not proposed again');
+      if (!ref || extra.length || a.values.reason === undefined) die('usage: idea drop I<n> --reason "<why>" [--question "<text>"]: the reason is kept, so the idea is not proposed again');
       const idea = attempt(() => ideaOf(db, ref));
-      say(attempt(() => dropIdea(db, idea.id, a.values.reason!)));
+      say(attempt(() => dropIdea(db, idea.id, a.values.reason!, a.values.question)));
       return;
     }
     case 'list': {
@@ -1258,28 +1261,39 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       return;
     }
     case 'answer': {
-      // idea answer I<n> <text>... | --answer-file F [--queue [task add options]]; after a bare --, every word is the answer's.
+      // idea answer I<n> <text>... | --answer-file F [--question Q] [--queue [task add options]]; after a bare --, every word is the answer's.
       const dash = more.indexOf('--');
       const head = dash < 0 ? more : more.slice(0, dash);
       const qi = head.indexOf('--queue');
       const [ref, ...given] = qi < 0 ? head : head.slice(0, qi);
       const opts = qi < 0 ? null : head.slice(qi + 1);
-      const usage = 'usage: idea answer I<n> "<text>" | --answer-file F [--queue [task add options]]: answers an idea that needs you, and with --queue adds a task from it';
+      const usage = 'usage: idea answer I<n> "<text>" | --answer-file F [--question "<text>"] [--queue [task add options]]: answers an idea that needs you, and with --queue adds a task from it';
       if (!ref) die(usage);
       const files = flagValues(given, 'answer-file');
-      const words = withoutFlag(given, 'answer-file');
+      const asked = flagValues(given, 'question');
+      if (asked.length > 1) die('--question names one question');
+      const question = asked[0];
+      const words = withoutFlag(withoutFlag(given, 'answer-file'), 'question');
       const odd = words.find((w) => w.startsWith('--'));
-      if (odd) die(`${odd}: idea answer takes --answer-file, and --queue after the answer; an answer that starts with a dash goes after --`);
+      if (odd) die(`${odd}: idea answer takes --answer-file and --question, and --queue after the answer; an answer that starts with a dash goes after --`);
       const typed = [...words, ...(dash < 0 ? [] : more.slice(dash + 1))].join(' ');
       if (files.length > 1 || (files.length && typed.trim())) die('give the answer once: as words, or with --answer-file F (- reads stdin)');
       const text = files.length ? readBrief(files[0]!, 'the answer') : typed;
       if (!text.trim()) die(usage);
       const idea = attempt(() => ideaOf(db, ref));
-      const why = unanswerable(idea);
-      if (why) die(why);
-      // The task first: a refused task add leaves the idea as it was, so the same command can run again.
-      if (opts) queueFromIdea(db, idea, opts, `idea answer ${ideaId(idea.id)} "<text>" --queue`, say);
-      say(attempt(() => answerIdea(db, idea.id, text)));
+      // Everything about the answer is checked before the task is added: a refused task add, which
+      // exits, leaves the idea as it was, so the same command can run again.
+      const refused = staleQuestion(idea, question) ?? unanswerable(idea);
+      if (refused) die(refused);
+      attempt(() => checkedAnswer(idea.id, text));
+      const queued = opts ? queueFromIdea(db, idea, opts, `idea answer ${ideaId(idea.id)} "<text>" --queue`, say) : null;
+      try {
+        say(answerIdea(db, idea.id, text, question));
+      } catch (e) {
+        // Changed since the checks above: the task goes too, so nothing is left half done.
+        if (queued) attempt(() => discardTask(db, queued));
+        die(`${(e as Error).message}${queued ? `; ${queued}, added for it, was discarded` : ''}`);
+      }
       return;
     }
     default:
@@ -1287,8 +1301,8 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
   }
 }
 
-/** idea queue, and idea answer --queue: task add --idea in the idea's initiative, or the one --initiative names. how is the command to run again with --initiative. */
-function queueFromIdea(db: DB, idea: IdeaRow, opts: string[], how: string, say: (s: string) => void): void {
+/** idea queue, and idea answer --queue: task add --idea in the idea's initiative, or the one --initiative names; returns the task. how is the command to run again with --initiative. */
+function queueFromIdea(db: DB, idea: IdeaRow, opts: string[], how: string, say: (s: string) => void): string {
   // --initiative names where the task goes; everything else is task add's.
   const named = flagValues(opts, 'initiative');
   if (named.length > 1) die('--initiative names one initiative');
@@ -1298,7 +1312,7 @@ function queueFromIdea(db: DB, idea: IdeaRow, opts: string[], how: string, say: 
     die(`${ideaId(idea.id)} names no initiative, so name the one the task goes in: callboard ${how} --initiative I${inis.length ? ` (client ${idea.client}'s: ${inis.join(', ')})` : ''}`);
   }
   if (opts.some((o) => o === '--idea' || o.startsWith('--idea='))) die(`the task is linked to ${ideaId(idea.id)} already; leave out --idea`);
-  taskAdd(db, ini, [...withoutFlag(opts, 'initiative'), '--idea', ideaId(idea.id)], say);
+  return taskAdd(db, ini, [...withoutFlag(opts, 'initiative'), '--idea', ideaId(idea.id)], say);
 }
 
 /** The arguments without any --name V or --name=V, up to a bare --. */
@@ -1320,7 +1334,7 @@ function withoutFlag(tokens: string[], name: string): string[] {
  * task add <initiative> [options], and idea queue, which adds a task from an
  * idea: a new task, queued until the developer plans and starts it.
  */
-function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void): void {
+function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void): string {
   if (!q.initiative(db, ini)) noInitiative(db, ini);
   const a = args(argv, {
     repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
@@ -1409,6 +1423,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   say(after.length
     ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
     : `${id} is queued; start it when you choose: callboard plan ${id}, then callboard start ${id}`);
+  return id;
 }
 
 export function main(argv: string[], given: CliIo = {}): void {

@@ -164,10 +164,22 @@ test('idea answer keeps the answer with the question and clears it; with --queue
   assert.match(e.cbRaw({}, 'idea', 'answer', 'I1', 'again').out, /I1 waits on nothing, so it has no question for you/);
   assert.match(e.cbRaw({}, 'idea', 'answer', 'I4', 'x').out, /I4 waits on demo\.1, so it has no question for you/);
   assert.match(e.cbRaw({}, 'idea', 'answer', 'I2').out, /usage: idea answer I<n> "<text>" \| --answer-file F/);
-  assert.match(e.cbRaw({}, 'idea', 'answer', 'I2', '--reason', 'x').out, /--reason: idea answer takes --answer-file, and --queue after the answer; an answer that starts with a dash goes after --/);
+  assert.match(e.cbRaw({}, 'idea', 'answer', 'I2', '--reason', 'x').out, /--reason: idea answer takes --answer-file and --question, and --queue after the answer; an answer that starts with a dash goes after --/);
+
+  // --question: only while it still asks that; otherwise nothing changes, and with --queue no task is added.
+  const stale = e.cbRaw({}, 'idea', 'answer', 'I2', 'Fifty', '--question', 'how big a page', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  assert.equal(stale.status, 2);
+  assert.match(stale.out, /I2 no longer asks "how big a page": it asks "how many per page" now, so nothing was changed\. Read it again \(callboard idea show I2\)/);
+  assert.match(e.cbRaw({}, 'idea', 'drop', 'I2', '--reason', 'x', '--question', 'how big a page').out, /I2 no longer asks "how big a page"/);
+  assert.equal(idea(e, 2).status, 'open');
+  // An answer too long for Callboard is refused before the task is added.
+  const long = e.cbIn('x'.repeat(64 * 1024 + 1), {}, 'idea', 'answer', 'I2', '--answer-file', '-', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  assert.equal(long.status, 2);
+  assert.match(long.out, /the answer is 65537 bytes; keep it to 65536/);
+  assert.deepEqual([rows(e, 'SELECT 1 FROM tasks WHERE idea IS NOT NULL').length, answers(2), idea(e, 2).blocker_kind], [0, [], 'decision']);
 
   // --queue: the task, linked, then the answer.
-  const out = e.cb('idea', 'answer', 'I2', 'Fifty', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
+  const out = e.cb('idea', 'answer', 'I2', 'Fifty', '--question', 'how many per page', '--queue', '--branch', 'feat/pages', '--template', 'fakepair');
   assert.match(out, /task demo\.2 added[\s\S]*demo\.2 is linked to idea I2[\s\S]*I2 answered: it needs you no longer/);
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT id, idea, title FROM tasks WHERE idea IS NOT NULL').map((r) => ({ ...r })), [{ id: 'demo.2', idea: 2, title: 'Pages the list' }]);
   assert.deepEqual(answers(2), [['how many per page', 'Fifty']]);
@@ -266,6 +278,16 @@ test('the console shows only its client\'s ideas, reads one with its brief, and 
   assert.equal(await needing(), 0);
   const answered = ((await http(c, 'GET', '/api/board')).json as { ideas: { id: string; blockerKind: string; answers: { question: string; answer: string }[] }[] }).ideas.find((i) => i.id === 'I1')!;
   assert.deepEqual([answered.blockerKind, answered.answers.map((a) => [a.question, a.answer])], ['none', [['which order', '-By status, then\nby age.']]]);
+  // The dialog's question goes with its answer or drop: once the idea asks another, Callboard refuses it.
+  e.cb('idea', 'edit', 'I1', '--blocker-kind', 'decision', '--blocker', 'which colour');
+  for (const args of [['answer', 'I1', 'Blue.', '--question=which order'], ['drop', 'I1', '--reason=not needed', '--question=which order']]) {
+    r = await act(c, 'idea', args);
+    assert.equal(r.json['ok'], false, JSON.stringify(r.json));
+    assert.match(String(r.json['output']), /I1 no longer asks "which order": it asks "which colour" now, so nothing was changed/);
+  }
+  r = await act(c, 'idea', ['answer', 'I1', 'Blue.', '--question=which colour']);
+  assert.equal(r.json['ok'], true, JSON.stringify(r.json));
+  assert.equal(r.json['command'], 'callboard idea answer I1 --answer-file - --question "which colour"');
   r = await act(c, 'idea', ['split', 'I1', 'The table', 'The filters']);
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.equal(rows(e, 'SELECT 1 FROM ideas WHERE parent = 1').length, 2);

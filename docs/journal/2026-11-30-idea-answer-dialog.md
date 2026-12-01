@@ -74,6 +74,16 @@ build more of an answer-or-drop type of popup, similar to PR body review."
   added first and the answer recorded after it, so a refused `task add`
   (which exits) leaves the idea as it was and the same command can run
   again. `idea answer` is the developer's lane (`other: DEV`).
+- The question it answers (review round 1): `idea answer` and `idea drop`
+  take `--question "<text>"` and refuse, changing nothing, once the idea
+  no longer asks it (`staleQuestion` in `src/ideas.ts`). The dialog sends
+  the question it shows, so an answer typed for one question is never
+  kept against another, and a board push that shows the idea answered,
+  edited, or dropped elsewhere disables its three buttons. With
+  `--queue`, every check on the answer (the question, the idea's state,
+  the answer's size, through `checkedAnswer`) runs before the task is
+  added; if answering still fails after that, which only a change between
+  the check and the write could cause, the task is discarded.
 - Console server (`src/console.ts`): the `idea answer` action sends the
   text on stdin (`--answer-file -`), as an edited brief goes, so the
   command line the console echoes stays short. The target check refuses
@@ -93,12 +103,23 @@ build more of an answer-or-drop type of popup, similar to PR body review."
 
 ## Outcome
 
-Open: in review. Before the first submission, `npm run check` passed
+Open: in review. Review round 1 (codex-reviewer, 814861e) found that the
+dialog kept an answer against a question changed since it opened, and
+that `idea answer --queue` added the task before checking the answer's
+size; both are fixed as described above. Before the first submission, `npm run check` passed
 typecheck, 119 of 119 end-to-end tests, and 329 of 330 unit tests; the
 failure, "a run waits while the disk is busy, and starts when it eases"
 in `test/runner.test.ts` (a 30 s wait, in the test runner's admission
 code this branch does not touch), passed 15 of 15 when its file ran
 alone.
+
+After the round 1 fixes, `npm run check` passed typecheck, 330 of 330
+unit tests, and 118 of 119 end-to-end tests. The failure, in
+`test/e2e-agents.test.ts`, depends on the time of day: run at 23:33, the
+test's clock, advanced 32 minutes, crossed midnight, so `clock()` in
+`src/view.ts` printed the date before the time, which the test's pattern
+(`at \S+ after`) refuses. It fails the same way alone; this branch does
+not touch either file, and it is proposed as an idea.
 
 Tests for the criteria: `test/console-page.test.ts` (the dialog opens
 only for an open idea that needs you, `a` still accepts a proposal,
@@ -109,7 +130,9 @@ pane's answers, the tab's count, a change elsewhere noticed);
 `test/e2e-ideas.test.ts` (the CLI command, `--queue`, a refused task add
 leaving the idea as it was, `--answer-file -`, the agent lane, and the
 console action kept to `--client`); `test/ideas.test.ts` (the store's
-rules, the history, and an upgraded database).
+rules, the history, and an upgraded database). After round 1, they also
+cover a stale question refused by the page, the CLI, and the console
+action, and an oversized answer refused before `--queue` adds a task.
 
 ## Deferred or Reopen Items
 

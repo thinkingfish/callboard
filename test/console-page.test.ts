@@ -1780,7 +1780,7 @@ test('a opens the answer dialog only on an open idea that needs you: the questio
 
   button(p, 'Answer')!.fire('click');
   await settle();
-  assert.deepEqual(p.sent, [{ cmd: 'idea', args: ['answer', 'I3', 'One table, with a labels table beside it.'] }]);
+  assert.deepEqual(p.sent, [{ cmd: 'idea', args: ['answer', 'I3', 'One table, with a labels table beside it.', '--question=which table'] }], 'with the question it shows');
   assert.equal(dialog(p).hidden, true);
   assert.equal(p.run('DLG'), null);
   assert.equal(store.data.has('callboard.answer.I3'), false, 'an answer sent leaves no draft');
@@ -1792,7 +1792,7 @@ test('Answer and queue answers, then opens the new-task form from the idea, link
   type(areas(p)[0]!, 'Yes: one table.');
   button(p, 'Answer and queue')!.fire('click');
   await settle(); await settle(); await settle();
-  assert.deepEqual(p.sent[0], { cmd: 'idea', args: ['answer', 'I3', 'Yes: one table.'] });
+  assert.deepEqual(p.sent[0], { cmd: 'idea', args: ['answer', 'I3', 'Yes: one table.', '--question=which table'] });
   assert.equal(p.run('DLG.kind'), 'new');
   assert.match(dialog(p).text, /New task in lib from I3/);
   assert.equal(p.run('DLG.fields.title.value'), 'Keeps ideas in Callboard');
@@ -1812,7 +1812,7 @@ test('Drop needs a reason, which becomes the drop reason; a refusal keeps the di
   p.run("runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve({ ok: false, output: 'I3 is dropped already: x' }); };");
   button(p, 'Drop')!.fire('click');
   await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I3', '--reason=Folded into I4.'] });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I3', '--reason=Folded into I4.', '--question=which table'] });
   assert.equal(dialog(p).hidden, false);
   assert.equal(p.run('DLG.err.textContent'), 'I3 is dropped already: x');
   assert.equal(button(p, 'Drop')!.disabled, false, 'it can be tried again');
@@ -1839,10 +1839,23 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
   p.run('closeDialog(); render();');
   assert.match(p.panes()[1]!.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\./);
-  // Answered somewhere else while the dialog is open: it says so.
+  // Its question changed somewhere else while the dialog is open: it says so, sends nothing, and keeps the draft.
   p.run("key('a');");
+  type(areas(p)[0]!, 'By age.');
+  p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blocker: 'which tab it goes after' } : x)) });");
+  assert.match(String(p.run('DLG.err.textContent')), /^I4's question changed; it now reads: which tab it goes after\. Cancel closes this and keeps your draft/);
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: the dialog's question is stale`);
+  await p.run("submitIdeaAnswer('answer')");
+  await p.run("submitIdeaAnswer('drop')");
+  assert.equal(p.sent.length, 0, 'a stale answer or drop is never sent');
+  button(p, 'Cancel')!.fire('click');
+  p.run("key('a');");
+  assert.match(dialog(p).text, /^I4 · needs you: which tab it goes after/, 'a opens it again with the new question');
+  assert.equal(areas(p)[0]!.value, 'By age.');
+  // Answered somewhere else: the same.
   p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blockerKind: 'none', blocker: null } : x)) });");
   assert.match(String(p.run('DLG.err.textContent')), /^I4 needs you no longer: it was answered, edited, or dropped somewhere else/);
+  assert.equal(button(p, 'Answer')!.disabled, true);
 });
 
 test('a command that needs one more argument keeps the command line open, with the hint under it, where Tab completes', () => {
