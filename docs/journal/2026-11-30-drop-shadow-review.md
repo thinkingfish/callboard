@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
 ---
@@ -135,9 +135,12 @@ that "Tab completes" did not work there: Tab switched views. Two causes:
 
 ## Outcome
 
-Open: implemented on `drop-shadow-tab`, in review. `npm run check`
-passes (measured, 2026-11-30): typecheck clean, 302 unit tests and 116
+Shipped. Branch `drop-shadow-tab` merges it. The implementation is
+commit e607534, which the reviewer (`codex-reviewer`) converged on in
+round 1 with no findings. `npm run check` passes at that commit
+(measured, 2026-11-30): typecheck clean, 302 unit tests and 116
 end-to-end tests passing, 0 failing, and the leftovers check passing.
+Every decision criterion above is met.
 
 The criteria are covered by these tests:
 
