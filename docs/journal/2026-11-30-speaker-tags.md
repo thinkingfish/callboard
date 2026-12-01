@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-11-30
+prs: [41]
 ---
 
 # Tell agents who is talking to them, and flag a stop without a signal
