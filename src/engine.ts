@@ -16,7 +16,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -147,22 +147,59 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   const at = String(d['at'] ?? now());
   const event = String(d['event'] ?? '');
   const session = (d['session_id'] as string) ?? null;
-  const nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
+  let nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
   // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
-  const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
-  const r = run(
-    c.db,
-    'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
-    // internal: some prompt was the harness's own, such as Claude Code's
-    // <task-notification>; it never holds (see judgePrompts). typed: some
-    // prompt carried no tag, so the developer typed it; who spoke last
-    // (src/speakers.ts) reads it.
-    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal: d['internal'] === true, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
-  );
-  if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+  let typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
+  let internal = d['internal'] === true;
+  // A Codex turn's messages: only those past what was judged of the thread are the turn's.
+  const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
+  if (thread) ({ nonces, typed, internal } = thread.turn);
+  // The event, the thread's cursor, and the hold commit together: a cursor
+  // moved past a typed message whose hold was lost would never hold again.
+  // A crash leaves the spool entry to replay whole.
+  const r = tx(c.db, () => {
+    const r = run(
+      c.db,
+      'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
+      // internal: some prompt was the harness's own, such as Claude Code's
+      // <task-notification>; it never holds (see judgePrompts). typed: some
+      // prompt carried no tag, so the developer typed it; who spoke last
+      // (src/speakers.ts) reads it.
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
+    );
+    if (r.changes && thread) {
+      run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(launch_id, session_id) DO UPDATE SET judged = excluded.judged, head = excluded.head`,
+        launch!.id, session, thread.cursor.judged, thread.cursor.head);
+    }
+    if (r.changes && thread?.rejudged) {
+      const p = q.participant(c.db, launch!.participant_id);
+      logEvent(c.db, 'prompts-rejudged', `${p?.agent_name ?? launch!.participant_id} (launch L${launch!.id}): Codex reported ${thread.rejudged.now} input messages for thread ${session}, `
+        + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
+        { task: p?.task_id ?? null, participant: launch!.participant_id });
+    }
+    if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+    return r;
+  });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/**
+ * A Codex turn's own prompts among the thread's input messages, which
+ * Codex reports whole at every turn's end: those past what Callboard has
+ * judged of this launch's thread, or all of them when the thread no longer
+ * begins with those (rejudged). The cursor to keep once the event is stored.
+ */
+function turnPrompts(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[]): { turn: Judgement; cursor: ThreadCursor; rejudged: { was: number; now: number } | null } {
+  const cursor = one<ThreadCursor>(c.db, 'SELECT judged, head FROM prompt_cursors WHERE launch_id = ? AND session_id = ?', launch.id, session);
+  const { from, rejudged } = unjudgedFrom(cursor, messages.map((m) => m.chain));
+  return {
+    turn: combineJudgements(messages.slice(from)),
+    cursor: { judged: messages.length, head: messages.at(-1)?.chain ?? '' },
+    rejudged: rejudged ? { was: cursor!.judged, now: messages.length } : null,
+  };
 }
 
 /**

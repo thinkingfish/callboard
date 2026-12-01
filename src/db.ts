@@ -720,6 +720,18 @@ CREATE TABLE IF NOT EXISTS hook_events (
 
 CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
 
+-- How far into each Codex thread of a launch Callboard has judged the input
+-- messages: Codex's notify reports every user message of the thread at each
+-- turn's end, so only those past this point are the turn's prompts. head is
+-- the chain hash of the last judged message (judgeThread), never its text.
+CREATE TABLE IF NOT EXISTS prompt_cursors (
+  launch_id  INTEGER NOT NULL REFERENCES launches(id),
+  session_id TEXT NOT NULL,
+  judged     INTEGER NOT NULL,
+  head       TEXT NOT NULL,
+  PRIMARY KEY (launch_id, session_id)
+);
+
 -- What the watcher read from a launch's transcript (Claude, fake) or rollout
 -- (Codex), for the agents view: the offset it reached, so the next read
 -- starts there, and the latest reading (src/agents.ts Usage, as JSON): the

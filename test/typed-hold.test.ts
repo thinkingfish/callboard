@@ -11,6 +11,8 @@ import { all, run, one, type ParticipantRow } from '../src/store.ts';
 import { releaseHold, tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
+import { promptsOf } from '../src/speakers.ts';
+import { readSpool } from '../src/spool.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
@@ -176,4 +178,125 @@ test('release lets the next pass deliver; a prompt typed before the release neve
   tick(w.c);
   assert.equal(hold(w.c).typed_at, null);
   assert.equal(w.sent.length, 1);
+});
+
+// Codex's notify reports every user message of the thread so far at each
+// turn's end (observed with Codex 0.172), so a turn's own prompts are the
+// messages past those reported before.
+const BRIEF = '[callboard launch L1]\nYou are the reviewer ...';
+const ASKED = 'what does the retry budget cover?';
+const reviewer = (c: Ctx) => one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!;
+const holdsPlaced = (c: Ctx) => all(c.db, "SELECT 1 FROM events WHERE kind = 'typed'").length;
+const turns = (c: Ctx) => all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'codex' AND session_id = 'thread-1' ORDER BY at, spool_name")
+  .map((r) => JSON.parse(r.payload) as { nonces: string[]; typed: boolean });
+
+test('a message typed once into a Codex thread holds it once; later turns carry it without holding it again', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  notify([BRIEF, ASKED]);
+  const spooled = readSpool().find((e) => e.data['kind'] === 'hook')!;
+  assert.doesNotMatch(JSON.stringify(spooled.data), /retry budget|You are the reviewer/, 'no message text leaves the hook');
+  tick(c);
+  assert.ok(hold(c).typed_at, 'turn 1 holds');
+  assert.equal(sent.length, 0);
+  releaseHold(c.db, reviewer(c));
+  tick(c);
+  assert.equal(sent.length, 1, 'released, the first review is delivered');
+
+  notify([BRIEF, ASKED, sent[0]!]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null, 'turn 2 carries the typed message again and places no hold');
+  assert.equal(promptsOf(c.db, reviewer(c))[0]!.speaker.who, 'callboard', 'Callboard spoke last, not the developer');
+  notify([BRIEF, ASKED, sent[0]!, '[callboard shadow relay]\nReview request ...']);
+  tick(c);
+  assert.equal(hold(c).typed_at, null, 'nor does turn 3');
+  assert.equal(holdsPlaced(c), 1);
+  // Each stored turn keeps only its own prompts' nonces and flags.
+  assert.deepEqual(turns(c), [
+    { nonces: ['[callboard launch L1]'], typed: true, internal: false, notification_type: null, transcript_path: null },
+    { nonces: ['[callboard handoff H1]'], typed: false, internal: false, notification_type: null, transcript_path: null },
+    { nonces: ['[callboard shadow relay]'], typed: false, internal: false, notification_type: null, transcript_path: null },
+  ]);
+});
+
+test('a message typed in a later turn of a Codex thread holds it', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  notify([BRIEF]);
+  tick(c);
+  assert.equal(sent.length, 1);
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  notify([BRIEF, sent[0]!, 'one more question']);
+  tick(c);
+  assert.ok(hold(c).typed_at, 'the message typed in turn 3 holds');
+  assert.equal(holdsPlaced(c), 1);
+});
+
+test('a Codex thread reported shorter or different than judged is judged whole again, and the event log says so', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  notify([BRIEF]);
+  tick(c);
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  // Resumed or compacted: fewer messages than judged, one of them typed.
+  notify(['and after the resume?']);
+  tick(c);
+  assert.ok(hold(c).typed_at, 'the typed message in the shorter thread holds');
+  const shorter = one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE kind = 'prompts-rejudged'")!;
+  assert.match(shorter.detail, /codex-reviewer \(launch L1\): Codex reported 1 input messages for thread thread-1, fewer than the 2 already judged .*judged again/);
+  assert.doesNotMatch(shorter.detail, /resume\?/, 'the event names counts, not text');
+
+  // As long as judged, but not the same messages.
+  const w = world(t);
+  tick(w.c);
+  notify([BRIEF]);
+  tick(w.c);
+  notify([BRIEF, w.sent[0]!]);
+  tick(w.c);
+  notify([BRIEF, 'not what was judged']);
+  tick(w.c);
+  assert.ok(hold(w.c).typed_at);
+  assert.match(one<{ detail: string }>(w.c.db, "SELECT detail FROM events WHERE kind = 'prompts-rejudged'")!.detail, /reported 2 input messages .*not beginning with the 2 already judged/);
+});
+
+test('another Codex thread of the session neither holds nor moves the main thread\'s place', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  notify([BRIEF]);
+  tick(c);
+  assert.equal(sent.length, 1);
+  notify([BRIEF, 'title this conversation'], 'thread-hidden');
+  tick(c);
+  assert.equal(hold(c).typed_at, null, 'the other thread is not the session\'s conversation');
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  notify([BRIEF, sent[0]!, 'a real question']);
+  tick(c);
+  assert.ok(hold(c).typed_at);
+  assert.equal(all(c.db, "SELECT 1 FROM events WHERE kind = 'prompts-rejudged'").length, 0);
+});
+
+test('a hold that fails to commit takes the turn\'s event and the thread\'s place with it, so the next turn holds', (t) => {
+  const { c, sent } = world(t);
+  tick(c);
+  // The hold's write fails after the event and the cursor are written.
+  run(c.db, `CREATE TRIGGER fail_hold BEFORE UPDATE OF typed_at ON participants WHEN NEW.typed_at IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'simulated failure placing the hold'); END`);
+  notify([BRIEF, ASKED]);
+  tick(c);
+  assert.equal(hold(c).typed_at, null);
+  assert.equal(all(c.db, "SELECT 1 FROM hook_events WHERE harness = 'codex'").length, 0, 'the event is rolled back with the hold');
+  assert.equal(all(c.db, 'SELECT 1 FROM prompt_cursors').length, 0, 'and so is the cursor');
+  assert.equal(sent.length, 0, 'no turn end was recorded, so nothing is pasted');
+  run(c.db, 'DROP TRIGGER fail_hold');
+  // The next turn carries the typed message again, unjudged: it holds.
+  notify([BRIEF, ASKED, '[callboard shadow relay]\nReview request ...']);
+  tick(c);
+  assert.ok(hold(c).typed_at, 'the typed message holds on the next turn');
+  assert.equal(sent.length, 0);
 });
