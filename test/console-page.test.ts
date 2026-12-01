@@ -1653,6 +1653,31 @@ test('the ideas view\'s keys run callboard idea: accept, drop with a reason, don
   assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['reopen', 'I1'] });
 });
 
+test('e waits for the idea\'s brief before it opens the edit form, even when a newer read replaces the one it waits on', async () => {
+  const p = withIdeas();
+  await settle(); await settle();
+  // Each read of an idea waits until the test answers it.
+  p.run(`IDEA = null; var gates = []; fetch = (url) => { asked.push(url); const id = new URLSearchParams(url.split('?')[1] || '').get('id');
+    return new Promise((resolve) => gates.push(() => resolve({ json: () => Promise.resolve({ ok: true, idea: { ...B.ideas.find((x) => x.id === id), brief: '# Ideas tab' } }) }))); };`);
+  p.run("S.ideas.pick = 'I4'; key('e');");
+  assert.equal(p.run('DLG'), null, 'no form while the brief is being read');
+  assert.equal(p.run('S.msg'), "reading I4's brief…");
+  // A board push reads it again; the first answer is then stale.
+  const before = p.run('gates.length') as number;
+  p.run('loadIdea(true);');
+  assert.equal(p.run('gates.length'), before + 1);
+  p.run('gates.slice(0, -1).forEach((g) => g());');
+  await settle(); await settle();
+  assert.equal(p.run('DLG'), null, 'a stale answer opens nothing');
+  p.run('gates.at(-1)();');
+  await settle(); await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'idea-edit');
+  assert.equal(p.run('DLG.fields.brief.value()'), '# Ideas tab');
+  p.run("DLG.fields.title.value = 'Shows your ideas';");
+  await p.run('DLG.save()');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['edit', 'I4', '--title=Shows your ideas'] }, 'saved, and the brief is unchanged');
+});
+
 test('q opens the new-task form from the picked idea, prefilled, and adds the task linked to it', async () => {
   const p = withIdeas();
   // I4's initiative uses two repositories: q says which, and :queue names one.

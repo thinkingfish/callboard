@@ -1479,6 +1479,8 @@ const IDEA_FILTERS = ['status', 'blocker', 'label'];
 /** The picked idea as /api/idea last returned it: { id, idea }. */
 let IDEA = null;
 let ideaAsked = 0;
+/** The latest read of the picked idea, which loadIdea's callers wait on. */
+let ideaReading = Promise.resolve();
 
 const ideaById = (id) => (B && B.ideas ? B.ideas.find((x) => x.id === id) || null : null);
 const ideaFilterText = () => Object.entries(S.ideas.f).map(([k, v]) => `${k}=${v}`).join(' ');
@@ -1578,14 +1580,24 @@ function ideaAct(x) {
   return say(x.status === 'open' ? `${x.id}: q queues a task from it, e edits it, L labels it, s splits it into stages, D marks it done, x drops it` : `${x.id} is ${x.status}: R opens it again`, 'fx');
 }
 
-/** Reads the picked idea's brief and tasks. background: a board push, which keeps the view as it is while you select text. */
-async function loadIdea(background) {
+/**
+ * Reads the picked idea's brief and tasks. background: a board push, which
+ * keeps the view as it is while you select text. Resolves when the latest
+ * read has finished, so a caller waiting on a read that a newer one replaced
+ * still waits for the brief.
+ */
+function loadIdea(background) {
   const x = S.mode === 'ideas' ? pickedIdea() : null;
-  if (!x || !x.hasBrief || x.briefPath) return;
-  if (background && IDEA && IDEA.id === x.id && IDEA.at === x.updatedAt) return;
-  const n = ++ideaAsked;
+  if (!x || !x.hasBrief || x.briefPath) return Promise.resolve();
+  if (background && IDEA && IDEA.id === x.id && IDEA.at === x.updatedAt) return Promise.resolve();
+  ideaReading = readIdea(x, background, ++ideaAsked);
+  return ideaReading;
+}
+
+async function readIdea(x, background, n) {
   const j = await getJson(`/api/idea?id=${encodeURIComponent(x.id)}`);
-  if (n !== ideaAsked || S.ideas.pick !== x.id) return;
+  if (n !== ideaAsked) return ideaReading;
+  if (S.ideas.pick !== x.id) return;
   if (!j.ok) { if (!background) { say(`E: cannot read ${x.id}: ${j.error}`, 'bad'); renderCmd(); } return; }
   IDEA = { id: x.id, at: j.idea.updatedAt, idea: j.idea };
   if (holds($('panes'))) heldBoard = true;
@@ -1693,7 +1705,18 @@ function splitIdeaDialog(x) {
     help: `Each line becomes an idea under ${x.id}, with its client, initiative, first discussed day, and source (callboard idea split). ${x.id} then shows its stages' progress.` });
 }
 
-/** e: the idea's title, blocker, source, first discussed day, and brief. */
+/** e: opens the edit form once the idea's brief is read, so Save sends the brief you edited. */
+async function editIdea(x) {
+  if (!x.hasBrief || x.briefPath || (IDEA && IDEA.id === x.id)) return editIdeaDialog(x);
+  say(`reading ${x.id}'s brief…`, 'dim');
+  renderCmd();
+  await loadIdea();
+  // Opened only if you are still on the idea, and nothing else opened meanwhile; a failed read said why.
+  if (!(IDEA && IDEA.id === x.id) || DLG || S.mode !== 'ideas' || S.ideas.pick !== x.id) return;
+  return editIdeaDialog(pickedIdea() || x);
+}
+
+/** The edit form: the idea's title, blocker, source, first discussed day, and brief. */
 function editIdeaDialog(x) {
   const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
   const title = textInput({ 'aria-label': 'Title', value: x.title, placeholder: 'one line: what it does for you' });
@@ -1768,7 +1791,7 @@ function ideasKey(k) {
       return true;
     default:
   }
-  const acts = { q: () => queueIdea(x), e: () => editIdeaDialog(x), L: () => labelIdeaDialog(x), s: () => splitIdeaDialog(x), x: () => dropIdeaDialog(x),
+  const acts = { q: () => queueIdea(x), e: () => editIdea(x), L: () => labelIdeaDialog(x), s: () => splitIdeaDialog(x), x: () => dropIdeaDialog(x),
     D: () => { S.confirm = { text: `Mark ${x.id} done? Closed tasks never do it for you (callboard idea done).`, run: () => runAction('idea', ['done', x.id]) }; },
     R: () => runAction('idea', ['reopen', x.id]),
     a: () => ideaAct(x) };
