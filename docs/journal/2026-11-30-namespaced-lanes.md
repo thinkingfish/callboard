@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
 ---
@@ -173,10 +173,31 @@ Choices the brief left open:
 
 ## Outcome
 
-Open until the review converges. Current result: `npm run check` passes
-on this branch (see the PR), with the six tests of
-`test/e2e-namespace.test.ts` running (not skipped) on the developer's
-machine. Lanes are on for no real client.
+Shipped on branch `each-client-s`, which merges this entry. The review
+exchange converged at round 3 (claude-reviewer, `verdict: converged`) on
+349bd4b, after round 1's five findings were fixed there (see Evidence and
+"After review round 1").
+
+Against the decision criteria:
+
+- With `lanes.enabled` on for a test client, its lane read none of the
+  database, another client's repository, worktree, or profile, `~/.ssh`,
+  `~/.config/gh`, another process's environment, or the tmux socket
+  (`test/e2e-namespace.test.ts`, "nothing leaks"), and since 349bd4b
+  could not plant a hook, config, or git pointer that runs outside it.
+  Met.
+- The exchange ran to convergence with the fake harness, author and
+  reviewer both in the lane. Met.
+- With it off, nothing changes: a client whose lane is off starts as
+  before, bwrap or not (the no-bubblewrap test), and the rest of
+  `npm test` passes. Met.
+- `npm run check` passed at 349bd4b (exit 0, no test failed or
+  skipped), with the nine tests of `test/e2e-namespace.test.ts` running,
+  not skipped, on the developer's machine; they skip, saying why, where
+  bwrap cannot make a namespace. Met.
+
+Lanes are on for no real client; turning one on is the developer's step,
+with the hand checks listed under Evidence as not yet done.
 
 ## Deferred or Reopen Items
 
@@ -199,4 +220,5 @@ machine. Lanes are on for no real client.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — answering review round 1.
