@@ -1,5 +1,5 @@
 // callboard — command-line interface.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
+import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
@@ -18,7 +19,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template,
 } from './launch.ts';
-import { attention, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
 import { REPORT_LIMIT } from './core/prompts.ts';
 import { PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
@@ -318,7 +319,9 @@ Views
                                         the journal keeps no index file
   probe <participant>                   would Callboard deliver to it now? (read-only)
   log <task> [-n N]                     history for a task
-  report show <task>                    the report a solo task's worker signalled done with
+  report show <task> [--raw]            the report a solo task's worker signalled done with: rendered in a
+                                        terminal (through $PAGER, else less -R, when taller than it); as
+                                        written when piped or with --raw
   docs readers <task> --reader TEXT...  who a docs task is for and what each wants to do; replaces the list
   docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
   docs helped <task> yes|partly|no [--note TEXT]
@@ -346,6 +349,17 @@ Loop
   watch [--interval S] [--console [--port N] [--client C] [--new-token]]
                                         reconcile continuously; --console also serves the console
 `;
+
+/**
+ * Shows text through the developer's pager: $PAGER, else less -R. less
+ * shows the style escapes as styles when LESS is unset. False when no
+ * pager could run, so the caller prints the text itself.
+ */
+function page(text: string): boolean {
+  const pager = process.env['PAGER']?.trim() || 'less -R';
+  const r = spawnSync('sh', ['-c', pager], { input: text, stdio: ['pipe', 'inherit', 'inherit'], env: { ...process.env, LESS: process.env['LESS'] ?? 'R' } });
+  return !r.error && r.status !== 126 && r.status !== 127;
+}
 
 function die(msg: string): never {
   process.stderr.write(`callboard: ${msg}\n`);
@@ -627,7 +641,6 @@ function consoleOpts(db: DB, v: { port?: string; client?: string; 'new-token'?: 
 const TERMINAL_PLACEHOLDER = '(answered in the terminal)';
 
 /** Where an "already happened" message says it happened. */
-const ackVia = (via: string | null) => (via === 'close' ? 'by callboard close' : via === 'ack' ? 'by callboard ack' : 'by you');
 
 /**
  * The tasks a multi-task ack or close acts on: the named tasks, in order and
@@ -2647,18 +2660,27 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'report': {
-      const [sub, id] = rest;
-      if (sub !== 'show' || !id) die('usage: report show <task>');
+      const a = args(rest, { raw: { type: 'boolean' } });
+      const [sub, id] = a.positionals;
+      if (sub !== 'show' || !id || a.positionals.length > 2) die('usage: report show <task> [--raw]');
       const t = q.task(db, id);
       if (!t) die(`no task ${id}`);
       const r = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', id);
       if (!r) die(`${id} has no report${isSolo(db, id) ? ': its worker has not signalled done' : '; only a solo task\'s worker reports with callboard done'}`);
       const by = q.participant(db, r.by_participant);
-      const state = r.superseded_at ? `superseded when the task reopened at ${clock(r.superseded_at)}` : r.acked_at ? `acknowledged at ${clock(r.acked_at)} ${ackVia(r.acked_via)}` : 'not acknowledged yet';
-      say(`Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${state}`);
-      say('-----');
-      say(r.text.trimEnd());
-      say('-----');
+      const head = `Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${reportState(r)}`;
+      // Scripts, agents, and --raw get the Markdown as written; a person at a terminal reads it rendered.
+      if (a.values.raw || !process.stdout.isTTY) {
+        say(head);
+        say('-----');
+        say(r.text.trimEnd());
+        say('-----');
+        return;
+      }
+      const width = process.stdout.columns || 80;
+      const color = !process.env['NO_COLOR'];
+      const lines = [...textLines(head, width, color, { d: true }), textLines('─'.repeat(width), width, color, { d: true })[0]!, '', ...terminalLines(r.text, width, color)];
+      if (lines.length < (process.stdout.rows || 24) || !page(lines.join('\n') + '\n')) for (const l of lines) say(l);
       return;
     }
     case 'log': {

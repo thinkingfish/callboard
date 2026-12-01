@@ -11,9 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
-import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q } from './store.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionItem, ago, attention, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
@@ -97,8 +97,32 @@ export interface ThreadRow {
   text: string;
   tone: Tone;
   at: string | null;
-  /** A round's or report's text, shown on request. */
+  /** A round's text, shown on request. */
   body?: string;
+  /** A report, which the console opens in its report dialog. */
+  report?: ReportView;
+}
+
+/** A solo task's report as the console's report dialog shows it. */
+export interface ReportView {
+  id: number;
+  task: string;
+  /** The task's title, or its branch when it has none. */
+  title: string;
+  /** The worker's agent name. */
+  worker: string;
+  outcome: 'done' | 'no-go';
+  at: string;
+  /** When it was reported, as the CLI prints it. */
+  when: string;
+  /** Where it stands, as report show prints it: not acknowledged yet, acknowledged (when, by what), or superseded. */
+  state: string;
+  acked: boolean;
+  superseded: boolean;
+  /** The report's Markdown, cut at REPORT_LIMIT characters. */
+  text: string;
+  /** How many characters were cut; 0 when it is whole. */
+  cut: number;
 }
 
 export interface TaskView {
@@ -163,6 +187,8 @@ export interface AttentionView extends AttentionItem {
   idle: boolean;
   act: ConsoleAct;
   question: QuestionView | null;
+  /** For a [finished] or [no-go] item, the report it is news of. */
+  report: ReportView | null;
   /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
   delegatedLabel: string | null;
   /** For an item a delegate holds: the delegate's latest status notes on its task, newest first. */
@@ -357,6 +383,26 @@ function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questio
 const BODY_LIMIT = 16 * 1024;
 const clip = (s: string) => (s.length > BODY_LIMIT ? `${s.slice(0, BODY_LIMIT)}\n[… ${s.length - BODY_LIMIT} more characters]` : s);
 
+/** How much of a report the board carries; report show prints all of it. */
+const REPORT_LIMIT = 64 * 1024;
+
+export function reportView(c: Ctx, t: TaskRow, r: ReportRow): ReportView {
+  const by = q.participant(c.db, r.by_participant);
+  return {
+    id: r.id, task: t.id, title: t.title || t.branch, worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
+    at: r.at, when: clock(r.at), state: reportState(r), acked: !!r.acked_at, superseded: !!r.superseded_at,
+    text: r.text.slice(0, REPORT_LIMIT), cut: Math.max(0, r.text.length - REPORT_LIMIT),
+  };
+}
+
+/** The report a [finished] or [no-go] item is news of: its key ends in R<id>. */
+function itemReport(c: Ctx, i: AttentionItem): ReportView | null {
+  const m = i.kind === 'finished' || i.kind === 'no-go' ? /:R(\d+)$/.exec(i.key) : null;
+  const r = m ? q.report(c.db, Number(m[1])) : undefined;
+  const t = r ? q.task(c.db, r.task_id) : undefined;
+  return r && t ? reportView(c, t, r) : null;
+}
+
 /** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
 function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
   const rows: ThreadRow[] = [];
@@ -383,12 +429,11 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
     rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at });
   }
-  for (const r of all<{ id: number; text: string; at: string; acked_at: string | null; superseded_at: string | null; outcome: string }>(c.db,
-    'SELECT id, text, at, acked_at, superseded_at, outcome FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
     const nogo = r.outcome === 'no-go';
     const tone: Tone = r.superseded_at ? 'dim' : nogo ? 'bad' : 'go';
-    rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, body: clip(r.text) });
+    rows.push({ label: `R${r.id}`, text: `${nogo ? 'no-go report' : 'report'} from the worker (${state})`, tone, at: r.at, report: reportView(c, t, r) });
   }
   for (const n of notesOf(c.db, t.id)) rows.push({ label: 'note', text: `${n.agent}: ${n.text}`, tone: 'dim', at: n.at });
   for (const e of all<{ at: string; detail: string }>(c.db, "SELECT at, detail FROM events WHERE task_id = ? AND kind = 'delegated' ORDER BY id", t.id)) {
@@ -513,7 +558,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs):
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
   const view = (i: AttentionItem, idle: boolean): AttentionView => ({
-    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), delegatedLabel: yoursLabel(i),
+    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), report: itemReport(c, i), delegatedLabel: yoursLabel(i),
     notes: isHeld(i) && i.task !== '-'
       ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
       : [],

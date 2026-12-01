@@ -194,6 +194,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
 /* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
+.dialog .report { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; margin-top: 8px; }
+.dialog .report:focus-visible { outline: 1px solid var(--focus); }
 .dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
 
 @media (max-width: 700px) {
@@ -237,7 +239,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
@@ -378,251 +380,56 @@ const sep = () => h('hr', { class: 'sep' });
 const heading = (t) => h('div', { class: 'h' }, t);
 
 // ---------------------------------------------------------------- markdown
-// MD.render(text) draws a document (a PR body) as Markdown: headings, lists,
-// code, tables, quotes, and links that open in a new tab. Every piece of the
-// document becomes a text node; the only markup is the elements built here.
-// A link is one only when its target is http(s) or mailto; any other target
-// stays visible as text. Every search is bounded, so no input takes long.
+// MD.render(text) draws a document (a PR body, a brief, a report) as
+// Markdown: headings, lists, code, tables, quotes, and links that open in a
+// new tab. parseMarkdown (src/core/markdown.ts, put in here by the console)
+// reads the text, as it does for the terminal's `callboard report show`;
+// this draws its tree. Every piece of the document becomes a text node; the
+// only markup is the elements built here. A link is one only when its
+// target is http(s) or mailto; any other target stays visible as text.
+
+/* @markdown: the console puts parseMarkdown here */
 
 const MD = (() => {
-  const SAFE = /^(https?:\/\/|mailto:)[^\s<>"']+$/i;
-  const MAX_DEPTH = 8;
-  const MAX_URL = 2048;
-  const MAX_LABEL = 1000;
-  const LIST = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
-  const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-  const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
-  const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-  const QUOTE = /^ {0,3}> ?(.*)$/;
-  const TABLE_SEP = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/;
-  const blank = (l) => /^\s*$/.test(l);
-
   function link(href, kids) {
     return h('a', { href, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, kids);
   }
 
-  /** Inline text: code spans, emphasis, links, autolinks, and backslash escapes. */
-  function inline(src, depth) {
-    const out = [];
-    let text = '';
-    const flush = () => { if (text) { out.push(text); text = ''; } };
-    // A closer looked for and not found is not there from that point on either: remember it.
-    const none = {};
-    const find = (s, from) => {
-      if (none[s] !== undefined && none[s] <= from) return -1;
-      const i = src.indexOf(s, from);
-      if (i < 0) none[s] = from;
-      return i;
-    };
-    let i = 0;
-    while (i < src.length) {
-      const c = src[i];
-      if (c === '\\' && i + 1 < src.length && /[!-/:-@[-`{-~]/.test(src[i + 1])) { text += src[i + 1]; i += 2; continue; }
-      if (c === '\n') { flush(); out.push(h('br')); i++; continue; }
-      if (c === '`') {
-        let n = 1;
-        while (src[i + n] === '`') n++;
-        const fence = '`'.repeat(n);
-        const end = find(fence, i + n);
-        if (end > 0) {
-          flush();
-          out.push(h('code', null, src.slice(i + n, end).replace(/\n/g, ' ')));
-          i = end + n;
-          continue;
-        }
-        text += fence;
-        i += n;
-        continue;
+  function inline(xs) {
+    return xs.map((x) => {
+      switch (x.t) {
+        case 'text': return x.s;
+        case 'br': return h('br');
+        case 'code': return h('code', null, x.s);
+        case 'strong': return h('strong', null, inline(x.c));
+        case 'em': return h('em', null, inline(x.c));
+        // A target that is not http(s) or mailto is shown, not followed.
+        default: return x.safe ? link(x.href, inline(x.c)) : h('span', null, inline(x.c), h('span', { class: 'dim' }, ` (${x.href})`));
       }
-      if (depth < MAX_DEPTH && (c === '*' || c === '_')) {
-        const strong = src[i + 1] === c;
-        const mark = strong ? c + c : c;
-        const after = src[i + mark.length];
-        // _ inside a word (snake_case) is a letter, not emphasis.
-        const wordy = c === '_' && i > 0 && /\w/.test(src[i - 1]);
-        if (after && !/\s/.test(after) && !wordy) {
-          const end = find(mark, i + mark.length);
-          if (end > i + mark.length && !/\s/.test(src[end - 1])) {
-            flush();
-            out.push(h(strong ? 'strong' : 'em', null, inline(src.slice(i + mark.length, end), depth + 1)));
-            i = end + mark.length;
-            continue;
-          }
-        }
-        text += mark;
-        i += mark.length;
-        continue;
-      }
-      if (c === '[' || (c === '!' && src[i + 1] === '[')) {
-        const image = c === '!';
-        const open = image ? i + 1 : i;
-        const close = closing(src, open);
-        if (close > 0 && src[close + 1] === '(') {
-          const at = src.slice(close + 2, close + 3 + MAX_URL).indexOf(')');
-          const end = at < 0 ? -1 : close + 2 + at;
-          const url = end > 0 ? src.slice(close + 2, end).trim() : null;
-          if (url !== null && !/\s/.test(url)) {
-            flush();
-            const label = src.slice(open + 1, close);
-            const kids = image ? [`image: ${label || url}`] : depth < MAX_DEPTH ? inline(label, depth + 1) : [label];
-            // A target that is not http(s) or mailto is shown, not followed.
-            out.push(SAFE.test(url) ? link(url, kids) : h('span', null, kids, h('span', { class: 'dim' }, ` (${url})`)));
-            i = end + 1;
-            continue;
-          }
-        }
-        text += c;
-        i++;
-        continue;
-      }
-      if (c === '<') {
-        const at = src.slice(i + 1, i + 2 + MAX_URL).indexOf('>');
-        const end = at < 0 ? -1 : i + 1 + at;
-        const url = end > 0 ? src.slice(i + 1, end) : '';
-        if (SAFE.test(url)) { flush(); out.push(link(url, url)); i = end + 1; continue; }
-        text += c;
-        i++;
-        continue;
-      }
-      if ((c === 'h' || c === 'H') && (i === 0 || !/\w/.test(src[i - 1])) && /^https?:\/\//i.test(src.slice(i, i + 8))) {
-        const m = /^https?:\/\/[^\s<>"'`]{1,2048}/i.exec(src.slice(i, i + 2100));
-        if (m) {
-          // Trailing punctuation ends the sentence, not the URL.
-          const url = m[0].replace(/[.,;:!?)\]]+$/, '');
-          flush();
-          out.push(link(url, url));
-          i += url.length;
-          continue;
-        }
-      }
-      text += c;
-      i++;
-    }
-    flush();
-    return out;
+    });
   }
 
-  /** The ] that closes the [ at i, counting nesting, within a bounded distance; -1 if none. */
-  function closing(src, i) {
-    let depth = 0;
-    const stop = Math.min(src.length, i + MAX_LABEL);
-    for (let j = i; j < stop; j++) {
-      const c = src[j];
-      if (c === '\\') { j++; continue; }
-      if (c === '[') depth++;
-      else if (c === ']' && --depth === 0) return j;
-      else if (c === '\n' && src[j + 1] === '\n') return -1;
-    }
-    return -1;
-  }
-
-  const cells = (line) => {
-    let l = line.trim();
-    if (l.startsWith('|')) l = l.slice(1);
-    if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
-    const out = [];
-    let cur = '';
-    for (let i = 0; i < l.length; i++) {
-      if (l[i] === '\\' && l[i + 1] === '|') { cur += '|'; i++; } else if (l[i] === '|') { out.push(cur.trim()); cur = ''; } else cur += l[i];
-    }
-    out.push(cur.trim());
-    return out;
-  };
-
-  const startsBlock = (l) => FENCE.test(l) || HEADING.test(l) || RULE.test(l) || QUOTE.test(l) || LIST.test(l);
-
-  function blocks(lines, depth) {
-    const out = [];
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      if (blank(line)) { i++; continue; }
-      if (depth >= MAX_DEPTH) {
-        out.push(h('pre', null, lines.slice(i).join('\n')));
-        break;
+  function blocks(bs) {
+    return bs.map((b) => {
+      switch (b.t) {
+        case 'p': return h('p', null, inline(b.c));
+        case 'h': return h(`h${b.level}`, null, inline(b.c));
+        case 'hr': return h('hr');
+        case 'code': return h('pre', null, h('code', null, b.s));
+        case 'raw': return h('pre', null, b.s);
+        case 'quote': return h('blockquote', null, blocks(b.c));
+        case 'list': return h(b.ordered ? 'ol' : 'ul', b.ordered && b.start !== 1 ? { start: String(b.start) } : null, b.items.map((item) => h('li', null, blocks(item))));
+        default: return h('table', null,
+          h('thead', null, h('tr', null, b.head.map((c) => h('th', null, inline(c))))),
+          h('tbody', null, b.rows.map((r) => h('tr', null, r.map((c) => h('td', null, inline(c)))))));
       }
-      let m;
-      if ((m = FENCE.exec(line))) {
-        const mark = m[1];
-        const body = [];
-        i++;
-        while (i < lines.length && !(new RegExp(`^ {0,3}${mark[0] === '`' ? '`' : '~'}{${mark.length},}\\s*$`).test(lines[i]))) body.push(lines[i++]);
-        i++;
-        out.push(h('pre', null, h('code', null, body.join('\n'))));
-        continue;
-      }
-      if ((m = HEADING.exec(line))) {
-        out.push(h(`h${m[1].length}`, null, inline(m[2] || '', depth)));
-        i++;
-        continue;
-      }
-      if (RULE.test(line)) { out.push(h('hr')); i++; continue; }
-      if (QUOTE.test(line)) {
-        const body = [];
-        while (i < lines.length && !blank(lines[i])) {
-          const q = QUOTE.exec(lines[i]);
-          body.push(q ? q[1] : lines[i]);
-          i++;
-        }
-        out.push(h('blockquote', null, blocks(body, depth + 1)));
-        continue;
-      }
-      if ((m = LIST.exec(line))) {
-        const indent = m[1].length;
-        const ordered = /\d/.test(m[2]);
-        const items = [];
-        while (i < lines.length) {
-          const it = LIST.exec(lines[i]);
-          if (!it || it[1].length !== indent || /\d/.test(it[2]) !== ordered) break;
-          const inner = indent + it[2].length + Math.max(1, Math.min(it[3].length, 4));
-          const body = [it[4]];
-          i++;
-          while (i < lines.length) {
-            const l = lines[i];
-            const lead = /^ */.exec(l)[0].length;
-            if (blank(l)) {
-              let k = i;
-              while (k < lines.length && blank(lines[k])) k++;
-              if (k < lines.length && /^ */.exec(lines[k])[0].length > indent) { while (i < k) { body.push(''); i++; } continue; }
-              break;
-            }
-            if (lead > indent) { body.push(l.slice(Math.min(lead, inner))); i++; continue; }
-            if (startsBlock(l)) break;
-            body.push(l); // A lazy continuation of the item's paragraph.
-            i++;
-          }
-          items.push(body);
-        }
-        out.push(h(ordered ? 'ol' : 'ul', ordered && Number(m[2].slice(0, -1)) !== 1 ? { start: String(Number(m[2].slice(0, -1))) } : null,
-          items.map((body) => {
-            // A task list item's box starts its first line.
-            const task = /^\[([ xX])\] (.*)$/.exec(body[0]);
-            if (task) body = [`${task[1] === ' ' ? '☐' : '☑'} ${task[2]}`, ...body.slice(1)];
-            return h('li', null, blocks(body, depth + 1));
-          })));
-        continue;
-      }
-      if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
-        const head = cells(line);
-        const rowsOut = [];
-        i += 2;
-        while (i < lines.length && !blank(lines[i]) && lines[i].includes('|')) rowsOut.push(cells(lines[i++]));
-        out.push(h('table', null,
-          h('thead', null, h('tr', null, head.map((c) => h('th', null, inline(c, depth))))),
-          h('tbody', null, rowsOut.map((r) => h('tr', null, head.map((_, k) => h('td', null, inline(r[k] || '', depth))))))));
-        continue;
-      }
-      const para = [];
-      while (i < lines.length && !blank(lines[i]) && (para.length === 0 || !startsBlock(lines[i]))) para.push(lines[i++].trim());
-      out.push(h('p', null, inline(para.join('\n'), depth)));
-    }
-    return out;
+    });
   }
 
   // Each call builds new elements: one element can sit in only one pane, so
   // two questions with the same body each need their own.
   function render(text) {
-    return h('div', { class: 'md' }, blocks(String(text || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0));
+    return h('div', { class: 'md' }, blocks(parseMarkdown(text)));
   }
   return { render };
 })();
@@ -924,6 +731,9 @@ function sessionPane(t, s, releaseHow) {
 }
 
 function threadPane(t) {
+  // The task's latest report, which a opens; a superseded one only by its row.
+  const reports = t.thread.filter((r) => r.report && !r.report.superseded);
+  const latest = reports.length ? reports[reports.length - 1].report : null;
   return {
     key: `thread:${t.id}`, kind: 'thread', title: `thread · ${t.branch}`, tag: t.stage,
     body: () => [
@@ -932,14 +742,20 @@ function threadPane(t) {
       sep(),
       t.thread.length ? t.thread.map((r) => {
         const k = `${t.id}:${r.label}`;
+        // A report opens in its dialog; a round's text unfolds under its row.
+        if (r.report) {
+          return h('div', { class: 'row clickable', title: 'Read the report', onclick: (e) => { e.stopPropagation(); if (!selecting()) openReport(r.report); } },
+            h('span', { class: `k ${r.tone}` }, r.label), h('span', { class: 'v' }, r.text, h('span', { class: 'dim' }, ' ⧉')));
+        }
         const line = h('div', { class: `row${r.body ? ' clickable' : ''}`, onclick: r.body ? (e) => { e.stopPropagation(); if (selecting()) return; if (expanded.has(k)) expanded.delete(k); else expanded.add(k); renderPanes(); } : null },
           h('span', { class: `k ${r.tone}` }, r.label), h('span', { class: 'v' }, r.text, r.body ? h('span', { class: 'dim' }, expanded.has(k) ? ' ▾' : ' ▸') : ''));
         return r.body && expanded.has(k) ? [line, h('div', { class: 'body' }, h('pre', null, r.body))] : line;
       }) : h('div', { class: 'dim' }, t.error || 'nothing yet: no submission, round, or question'),
       sep(),
+      latest ? h('div', { class: 'fx' }, `a opens report R${latest.id}; a click opens any report`) : '',
       h('div', { class: 'dim' }, t.peek),
     ],
-    act: () => show(`the whole thread: ${t.peek}`, t.peek),
+    act: () => (latest ? openReport(latest) : show(`the whole thread: ${t.peek}`, t.peek)),
   };
 }
 
@@ -1074,12 +890,12 @@ function attentionPane(i) {
       delegateRow(i),
       h('div', { class: 'v' }, i.text),
       sep(),
-      qn ? row('act', 'a → answer it', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
+      qn ? row('act', 'a → answer it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
       tail(),
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
-    act: () => (qn ? openDialog(i) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    act: () => (qn ? openDialog(i) : i.report ? openReport(i.report) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
   };
 }
 
@@ -2706,6 +2522,66 @@ function openDialog(item) {
   } });
   sync();
   (body || comment).focus();
+}
+
+/**
+ * A solo task's report, rendered: the task, the worker, the outcome, when it
+ * came, and whether you acknowledged it; then the report itself, and
+ * Acknowledge (callboard ack), Close the task (callboard close), and Cancel.
+ * Opened by a on a [finished] or [no-go] item, and from the report's row in
+ * the task's timeline. A superseded report (the task reopened since) offers
+ * neither: acknowledging or closing is about the task's latest report.
+ */
+function openReport(rep) {
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const nogo = rep.outcome === 'no-go';
+  const d = { kind: 'report', rep, el: null, err, keep: () => {}, busy: false };
+  const ack = h('button', { type: 'button', class: 'primary', onclick: () => run('ack') }, 'Acknowledge');
+  const close = h('button', { type: 'button', class: rep.acked ? 'primary' : '', onclick: () => run('close') }, 'Close the task');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  const sync = () => {
+    ack.disabled = d.busy || rep.acked || rep.superseded;
+    close.disabled = d.busy || rep.superseded;
+  };
+  async function run(cmd) {
+    if (d.busy) return;
+    d.busy = true;
+    err.textContent = '';
+    sync();
+    const r = await runAction(cmd, [rep.task]);
+    d.busy = false;
+    if (DLG !== d) return;
+    if (!r || !r.ok) {
+      err.textContent = r ? r.error || r.output || `callboard ${cmd} failed` : `callboard ${cmd} failed`;
+      sync();
+      return;
+    }
+    DLG = null;
+    $('dialog').hidden = true;
+    $('dialog').replaceChildren();
+    render();
+  }
+  const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The text of report R${rep.id}` }, MD.render(rep.text));
+  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Report R${rep.id} on ${rep.task}`, tabindex: '-1' },
+    h('h2', null, `R${rep.id} · ${nogo ? 'no-go report' : 'report'} on ${rep.task}`),
+    row('task', `${rep.task} "${rep.title}"`, 'dim'),
+    row('worker', rep.worker, 'dim'),
+    row('outcome', nogo ? 'no-go: the worker could not do the chore' : 'done', nogo ? 'bad' : 'go'),
+    row('when', rep.when, 'dim'),
+    row('state', rep.state, rep.acked || rep.superseded ? 'dim' : 'hold'),
+    body,
+    rep.cut ? h('div', { class: 'hold' }, `The report goes on for ${rep.cut} more characters. To read all of it, run: callboard report show ${rep.task}`) : '',
+    err,
+    h('div', { class: 'buttons' }, ack, close, cancel),
+    h('div', { class: 'help-line' },
+      rep.superseded
+        ? `${rep.task} reopened after this report, so its worker went on working: acknowledge or close it from its latest report. `
+        : `Acknowledge records that you read it, and the item leaves attention; the task stays open. Close the task ends its session and removes its worktree, and acknowledges the report too. `,
+      'Esc or Cancel closes this and changes nothing. In a terminal: ', `callboard report show ${rep.task}`, '.'));
+  showDialog(d);
+  sync();
+  body.focus();
+  return d;
 }
 
 function closeDialog() {

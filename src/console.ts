@@ -45,6 +45,7 @@ import { cleanupFinding } from './delegate.ts';
 import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
+import { parseMarkdown } from './core/markdown.ts';
 import { codeDiff } from './codediff.ts';
 import type { Round } from './core/thread.ts';
 
@@ -52,16 +53,21 @@ export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
 /** Where the page's script takes the shared pane geometry (src/core/layout.ts) and its views (src/core/views.ts). */
 const LAYOUT_MARK = '/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */';
+/** Where the page's script takes the Markdown parser (src/core/markdown.ts), which the terminal's report show uses too. */
+const MARKDOWN_MARK = '/* @markdown: the console puts parseMarkdown here */';
 
 /**
  * The page as served, before its script nonce: console.html with the pane
- * geometry function put in. The function is its own source, as Node runs it
- * with the types stripped, so the page and the tmux board share one rule.
+ * geometry function and the Markdown parser put in. Each function is its
+ * own source, as Node runs it with the types stripped, so the page and the
+ * tmux board share one layout rule, and the page and the terminal one
+ * Markdown reader.
  */
 export function pageSource(): string {
   const page = readFileSync(PAGE_PATH, 'utf8');
   if (!page.includes(LAYOUT_MARK)) throw new Error(`${PAGE_PATH} has lost its layout mark`);
-  return page.replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
+  if (!page.includes(MARKDOWN_MARK)) throw new Error(`${PAGE_PATH} has lost its markdown mark`);
+  return page.replace(MARKDOWN_MARK, () => parseMarkdown.toString()).replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
     `/** The views, numbered in this order on the tabs and by :1, :2, and so on (src/core/views.ts). */\nconst VIEWS = ${JSON.stringify(CONSOLE_VIEWS)};`);
 }
 

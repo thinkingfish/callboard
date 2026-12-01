@@ -245,6 +245,14 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.equal(item.kind, 'no-go');
   assert.match(item.text, /is a no-go: fake-worker could not do the chore\. Report R2: Could not build: cargo fails\.$/);
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
+  // The console's report dialog: the item and the timeline row carry the report, whole, with where it stands.
+  assert.deepEqual({ ...item.report!, when: '', at: '' }, {
+    id: 2, task: 'two.1', title: two.title, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
+    state: 'not acknowledged yet', acked: false, superseded: false, text: 'Could not build: cargo fails.\nMechanism: E0433.', cut: 0,
+  });
+  assert.deepEqual(two.thread.map((r) => [r.report!.id, r.report!.superseded, r.report!.state.split(' at ')[0]]), [[1, true, 'superseded when the task reopened'], [2, false, 'not acknowledged yet']]);
+  assert.equal(two.thread[1]!.body, undefined, 'the dialog shows the report, not the row');
+  assert.match(item.action, /^read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show two\.1/);
 });
 
 test('a workstream with no open task and nothing that needs you is quiet, with its closed tasks and last activity', () => {
