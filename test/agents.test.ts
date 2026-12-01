@@ -6,8 +6,9 @@ import { appendFileSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, wri
 import { join } from 'node:path';
 import {
   agentsText, agentsView, assumedWindow, claudeLine, codexLine, collectUsage, filterRows, newUsage, profileDefaults, readAppended, statusRecord, statuslineCommand,
-  profileName, tokens, type Usage,
+  profileName, tokens, type CallRecord, type OnCall, type Usage,
 } from '../src/agents.ts';
+import { sumTokens } from '../src/core/usage.ts';
 import { backgroundOf, backgroundText, commandOf, shellScript } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
 import { useClockSource } from '../src/clock.ts';
@@ -19,40 +20,59 @@ import { ROOT, tempDir } from './helpers.ts';
 
 const FIX = join(ROOT, 'test', 'fixtures', 'agents');
 
-function readAll(file: string, line: (u: Usage, l: string) => void): Usage {
+function readAll(file: string, line: (u: Usage, l: string, onCall: OnCall) => void): { u: Usage; calls: CallRecord[] } {
   const u = newUsage();
-  readAppended(file, 0, (l) => line(u, l));
-  return u;
+  const calls: CallRecord[] = [];
+  readAppended(file, 0, (l) => line(u, l, (c) => calls.push(c)));
+  return { u, calls };
 }
 
-test('a Claude transcript gives the latest context, the model and effort, and every message counted once', () => {
-  const u = readAll(join(FIX, 'claude-transcript.jsonl'), claudeLine);
+/** Each call's ID, time, and every token it used. */
+const brief = (calls: CallRecord[]) => calls.map((c) => [c.id, c.at, sumTokens(c.tokens)]);
+
+test('a Claude transcript gives the latest context, the model and effort, and a call for each line of a message', () => {
+  const { u, calls } = readAll(join(FIX, 'claude-transcript.jsonl'), claudeLine);
   assert.equal(u.context, 5 + 40000 + 2000, 'input, cache read, and cache creation of the latest message');
-  assert.equal(u.total, (2 + 30000 + 1000 + 250) + (500 + 100) + (5 + 40000 + 2000 + 300), 'a message written twice counts once, at its last usage; a subagent\'s counts');
   assert.equal(u.model, 'claude-opus-5-5', 'a synthetic message leaves the model as it was');
   assert.equal(u.effort, 'xhigh');
   assert.equal(u.at, '2026-11-30T10:12:00.000Z');
-  const bucket = (iso: string) => u.buckets[String(Date.parse(iso))];
-  assert.equal(bucket('2026-11-30T10:00:00Z'), 31252);
-  assert.equal(bucket('2026-11-30T10:05:00Z'), 600);
-  assert.equal(bucket('2026-11-30T10:10:00Z'), 42305);
-  assert.doesNotMatch(JSON.stringify(u), /TEXT/, 'no prompt or response text is kept');
+  // A message written twice gives two calls with its ID, which usage_calls keeps as one; no call for a synthetic message.
+  assert.deepEqual(brief(calls), [
+    ['claude:msg_1', '2026-11-30T10:00:05.000Z', 2 + 30000 + 1000 + 10], ['claude:msg_1', '2026-11-30T10:00:05.000Z', 2 + 30000 + 1000 + 250],
+    ['claude:msg_s', '2026-11-30T10:07:00.000Z', 500 + 100], ['claude:msg_2', '2026-11-30T10:12:00.000Z', 5 + 40000 + 2000 + 300],
+  ]);
+  assert.deepEqual(calls.map((c) => c.main), [true, true, false, true], 'a sidechain line is a subagent\'s');
+  assert.doesNotMatch(JSON.stringify([u, calls]), /TEXT/, 'no prompt or response text is kept');
 });
 
-test('a Codex rollout gives the context window, the cumulative tokens, the effort, and each limit\'s latest windows', () => {
-  const u = readAll(join(FIX, 'codex-rollout.jsonl'), codexLine);
+test('a Codex rollout gives the context window, a call for each count with new tokens, the effort, and each limit\'s latest windows', () => {
+  const { u, calls } = readAll(join(FIX, 'codex-rollout.jsonl'), codexLine);
   assert.equal(u.model, 'gpt-6-astra');
   assert.equal(u.effort, 'high', 'the latest turn_context');
   assert.equal(u.context, 44000);
   assert.equal(u.window, 258400);
-  assert.equal(u.total, 65000);
-  assert.equal(u.buckets[String(Date.parse('2026-11-30T08:00:00Z'))], 20500);
-  assert.equal(u.buckets[String(Date.parse('2026-11-30T08:05:00Z'))], 44500);
+  // The second count names only its total: what it adds is input.
+  assert.deepEqual(brief(calls), [['codex:1', '2026-11-30T08:01:00.000Z', 20500], ['codex:2', '2026-11-30T08:09:00.000Z', 44500]]);
+  assert.equal(calls[1]!.tokens.input, 44500);
   assert.deepEqual(Object.keys(u.limits).sort(), ['codex', 'codex_bengalfox']);
   assert.deepEqual(u.limits['codex']!.windows.map((w) => [w.label, w.usedPct, w.minutes]), [['5-hour', 11, 300], ['weekly', 31, 10080]]);
   assert.equal(u.limits['codex']!.windows[0]!.resetsAt, new Date(1796040000 * 1000).toISOString());
   assert.deepEqual(u.limits['codex_bengalfox']!.windows.map((w) => [w.label, w.usedPct]), [['GPT-6-Astra-Max weekly', 4]], 'a model-specific limit, named');
-  assert.doesNotMatch(JSON.stringify(u), /TEXT/);
+  assert.doesNotMatch(JSON.stringify([u, calls]), /TEXT/);
+});
+
+test('a Codex count that starts again (a resumed thread) is a new call, even at a total seen before; a repeated count is none', (t) => {
+  const f = join(tempDir(t), 'rollout.jsonl');
+  const count = (at: string, input: number) => `${JSON.stringify({ timestamp: at, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, total_tokens: input } } } })}\n`;
+  writeFileSync(f, count('2026-11-30T08:00:00.000Z', 100) + count('2026-11-30T08:01:00.000Z', 200) + count('2026-11-30T08:01:30.000Z', 200));
+  const u = newUsage();
+  const calls: CallRecord[] = [];
+  const off = readAppended(f, 0, (l) => codexLine(u, l, (c) => calls.push(c)));
+  appendFileSync(f, count('2026-11-30T08:02:00.000Z', 100));
+  readAppended(f, off, (l) => codexLine(JSON.parse(JSON.stringify(u)) as Usage, l, (c) => calls.push(c)));
+  assert.deepEqual(brief(calls), [['codex:1', '2026-11-30T08:00:00.000Z', 100], ['codex:2', '2026-11-30T08:01:00.000Z', 100], ['codex:3', '2026-11-30T08:02:00.000Z', 100]],
+    'read on from the kept state, as the watcher does');
+  assert.deepEqual(brief(readAll(f, codexLine).calls), brief(calls), 'read again from the start: the same calls');
 });
 
 test('reading resumes where it stopped, and a line still being written waits for the next read', (t) => {
@@ -62,14 +82,15 @@ test('reading resumes where it stopped, and a line still being written waits for
   writeFileSync(f, `${a}\n${b!.slice(0, 40)}`);
   const u = newUsage();
   const seen: string[] = [];
-  let off = readAppended(f, 0, (l) => { seen.push(l); claudeLine(u, l); }, 16);
+  const calls: CallRecord[] = [];
+  let off = readAppended(f, 0, (l) => { seen.push(l); claudeLine(u, l, (c) => calls.push(c)); }, 16);
   assert.equal(seen.length, 1, 'only the complete line');
   appendFileSync(f, `${b!.slice(40)}\n`);
-  off = readAppended(f, off, (l) => { seen.push(l); claudeLine(u, l); }, 16);
+  off = readAppended(f, off, (l) => { seen.push(l); claudeLine(u, l, (c) => calls.push(c)); }, 16);
   assert.equal(seen.length, 2);
   assert.equal(seen[1], b);
   assert.equal(off, readFileSync(f).length);
-  assert.equal(u.total, 600 + 42305);
+  assert.deepEqual(calls.map((c) => sumTokens(c.tokens)), [600, 42305]);
 });
 
 test('the status line input gives the rate limits, the context window, and the effort, and nothing else', () => {

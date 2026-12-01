@@ -621,10 +621,10 @@ CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
 
 -- What the watcher read from a launch's transcript (Claude, fake) or rollout
 -- (Codex), for the agents view: the offset it reached, so the next read
--- starts there, and the counts (src/agents.ts Usage, as JSON): the model,
--- the effort, tokens in context, tokens used by 5-minute bucket, and Codex's
--- rate limits. Never any prompt or response text. A subagent's transcript
--- has a row of its own. The calls read are kept in usage_calls.
+-- starts there, and the latest reading (src/agents.ts Usage, as JSON): the
+-- model, the effort, tokens in context, and Codex's rate limits. Never any
+-- prompt or response text. A subagent's transcript has a row of its own.
+-- The tokens used are kept per response, in usage_calls.
 CREATE TABLE IF NOT EXISTS session_usage (
   launch_id INTEGER NOT NULL REFERENCES launches(id),
   path      TEXT NOT NULL,
@@ -638,7 +638,7 @@ CREATE TABLE IF NOT EXISTS session_usage (
 -- Each model response a launch's sessions made, for callboard usage: its
 -- tokens by class (src/core/usage.ts), its model, and when. key is the
 -- response's own ID (Claude: the message ID, else the request ID; Codex: the
--- rollout and its cumulative count), so a response written to several lines
+-- rollout and which of its token counts it is), so a response written to several lines
 -- or files counts once: each count is the largest any line gave, and the
 -- response belongs to the file with its earliest line, a main session's on
 -- a tie. main is 0 for a subagent's response: a line of its own transcript,

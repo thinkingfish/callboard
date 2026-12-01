@@ -71,7 +71,11 @@ export interface Limits {
   windows: QuotaWindow[];
 }
 
-/** What Callboard keeps from a transcript or rollout: counts, the model, and the effort. */
+/**
+ * What Callboard keeps from a transcript or rollout: the latest reading
+ * (model, effort, context) and Codex's limits. The tokens used are kept per
+ * response in usage_calls, where a response in several files counts once.
+ */
 export interface Usage {
   model: string | null;
   effort: string | null;
@@ -81,18 +85,14 @@ export interface Usage {
   window: number | null;
   /** When the latest reading was made. */
   at: string | null;
-  /** Tokens used so far: input (cached or not) and output, over every request. */
-  total: number;
-  /** total, by BUCKET_MS bucket (its start, in epoch ms). */
-  buckets: Record<string, number>;
   /** Codex: the latest rate-limit report for each limit. */
   limits: Record<string, Limits>;
-  /** Claude: the latest message counted, so its repeated entries (one per content block) count once. */
-  last: { id: string; tokens: number; bucket: string | null } | null;
   /** Codex: the cumulative total at the latest token_count. */
   prevTotal: number;
   /** Codex: the cumulative total by class at the latest token_count. */
   prevTokens?: Tokens;
+  /** Codex: how many token counts with new tokens the rollout has had, each one call. */
+  counts?: number;
   /** The reading's version: a row read by an earlier version is read again from the start. */
   v?: number;
 }
@@ -101,12 +101,12 @@ export interface Usage {
 export const USAGE_VERSION = 2;
 
 export function newUsage(): Usage {
-  return { model: null, effort: null, context: null, window: null, at: null, total: 0, buckets: {}, limits: {}, last: null, prevTotal: 0, v: USAGE_VERSION };
+  return { model: null, effort: null, context: null, window: null, at: null, limits: {}, prevTotal: 0, counts: 0, v: USAGE_VERSION };
 }
 
 /** One model response, as a transcript or rollout line gives it: its own ID when it has one, its model, and its tokens by class. */
 export interface CallRecord {
-  /** The response's ID (Claude) or the rollout's cumulative count (Codex); null when the line names none. */
+  /** The response's ID (Claude) or which token count of the rollout it is (Codex); null when the line names none. */
   id: string | null;
   at: string | null;
   model: string;
@@ -123,11 +123,6 @@ const str = (x: unknown): string | null => (typeof x === 'string' && x !== '' ? 
 function bucketOf(at: string | null): string | null {
   const ms = at ? Date.parse(at) : NaN;
   return Number.isFinite(ms) ? String(Math.floor(ms / BUCKET_MS) * BUCKET_MS) : null;
-}
-
-function addTokens(u: Usage, bucket: string | null, n: number): void {
-  u.total += n;
-  if (bucket !== null) u.buckets[bucket] = (u.buckets[bucket] ?? 0) + n;
 }
 
 /**
@@ -147,17 +142,9 @@ export function claudeLine(u: Usage, line: string, onCall?: OnCall, main = true)
   if (d['type'] !== 'assistant' || !m || typeof m['usage'] !== 'object' || !m['usage']) return;
   const us = m['usage'] as Record<string, unknown>;
   const inContext = num(us['input_tokens']) + num(us['cache_read_input_tokens']) + num(us['cache_creation_input_tokens']);
-  const tokens = inContext + num(us['output_tokens']);
   const at = str(d['timestamp']);
-  const bucket = bucketOf(at);
+  // The same message is written once per content block, each with its usage so far: usage_calls keeps it once, keyed by its ID.
   const id = str(m['id']) ?? str(d['requestId']) ?? null;
-  // The same message is written once per content block, each with its usage so far: count it once, at its latest.
-  if (id && u.last && u.last.id === id) {
-    u.total -= u.last.tokens;
-    if (u.last.bucket !== null) u.buckets[u.last.bucket] = (u.buckets[u.last.bucket] ?? 0) - u.last.tokens;
-  }
-  addTokens(u, bucket, tokens);
-  u.last = id ? { id, tokens, bucket } : null;
   const model = str(m['model']);
   if (onCall && model !== '<synthetic>') {
     // A sidechain line in a session's own transcript (Claude Code before subagents had files of their own) is a subagent's.
@@ -231,14 +218,18 @@ export function codexLine(u: Usage, line: string, onCall?: OnCall): void {
     // A total below the last one is a new count (a resumed thread): all of it is new.
     const reset = total < u.prevTotal;
     const added = reset ? total : total - u.prevTotal;
-    addTokens(u, bucketOf(at), added);
     u.prevTotal = total;
     const classes = codexTokens(cumulative);
-    if (added > 0 && onCall) {
+    if (added > 0) {
       const prev = reset ? noTokens() : u.prevTokens ?? noTokens();
-      const t = noTokens();
-      for (const k of CLASSES) t[k] = Math.max(0, classes[k] - prev[k]);
-      if (sumTokens(t) > 0) onCall({ id: `codex:${total}`, at, model: u.model ?? 'unknown', tokens: t, main: true });
+      let t = noTokens();
+      for (const k of CLASSES) t[k] = classes[k] - prev[k];
+      // Classes that do not add up to the new total (a count that names only total_tokens) leave it all as input.
+      if (CLASSES.some((k) => t[k] < 0) || sumTokens(t) !== added) t = { ...noTokens(), input: added };
+      // Each count with new tokens is one call, named by its place in the rollout: the same on every read, and
+      // distinct after a reset, however the totals repeat. A repeated count (a rate-limit update) adds nothing.
+      u.counts = (u.counts ?? 0) + 1;
+      onCall?.({ id: `codex:${u.counts}`, at, model: u.model ?? 'unknown', tokens: t, main: true });
     }
     u.prevTokens = classes;
     const last = info['last_token_usage'] as Record<string, unknown> | undefined;
@@ -282,12 +273,6 @@ export function readAppended(path: string, offset: number, onLine: (line: string
   } finally {
     closeSync(fd);
   }
-}
-
-/** Drops buckets older than a week and a day. */
-function prune(u: Usage): void {
-  const cut = nowMs() - KEEP_MS;
-  for (const k of Object.keys(u.buckets)) if (Number(k) < cut) delete u.buckets[k];
 }
 
 interface UsageRow {
@@ -415,7 +400,6 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
   const onCall = (x: CallRecord) => calls.push(x);
   const line = p.harness === 'codex' ? (s: string) => codexLine(u, s, onCall) : (s: string) => claudeLine(u, s, onCall, main);
   const offset = st.size > from ? readAppended(path, from, line) : from;
-  prune(u);
   tx(db, () => {
     const at = nowIso();
     for (const x of calls) {
@@ -435,15 +419,30 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
   });
 }
 
-/** A launch's usage over all its files: the latest reading, and every file's tokens. */
-export function launchUsage(db: DB, launchId: number): Usage | null {
+/** A launch's usage: its latest reading, and the tokens its calls used. */
+export interface LaunchUsage extends Usage {
+  /** Tokens used so far, every class, over every call the launch made (its subagents' too), each counted once. */
+  total: number;
+  /** total, by BUCKET_MS bucket (its start, in epoch ms), for the last week and a day. */
+  buckets: Record<string, number>;
+}
+
+/**
+ * A launch's usage over all its files: the latest reading (a subagent's file
+ * makes none), and the tokens from usage_calls, so the agents view, the
+ * quota panes, and callboard usage count each response once and alike.
+ */
+export function launchUsage(db: DB, launchId: number): LaunchUsage | null {
   const rows = all<UsageRow>(db, 'SELECT * FROM session_usage WHERE launch_id = ?', launchId);
   if (!rows.length) return null;
   const us = rows.map((r) => JSON.parse(r.state) as Usage).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
-  const out = { ...us.at(-1)!, total: 0, buckets: {} as Record<string, number> };
-  for (const u of us) {
-    out.total += u.total;
-    for (const [k, v] of Object.entries(u.buckets)) out.buckets[k] = (out.buckets[k] ?? 0) + v;
+  const out: LaunchUsage = { ...us.at(-1)!, total: 0, buckets: {} };
+  const cut = nowMs() - KEEP_MS;
+  for (const c of all<{ at: string; n: number }>(db,
+    'SELECT at, input + cache_read + cache_write + cache_write_1h + output + reasoning AS n FROM usage_calls WHERE launch_id = ?', launchId)) {
+    out.total += c.n;
+    const b = bucketOf(c.at);
+    if (b !== null && Number(b) + BUCKET_MS > cut) out.buckets[b] = (out.buckets[b] ?? 0) + c.n;
   }
   return out;
 }
@@ -853,7 +852,7 @@ export function profileViews(c: Ctx, client?: string | null, rows?: AgentRow[]):
   const out: ProfileView[] = [];
   for (const e of profiles.values()) {
     const mine = launches.filter((l) => l.harness === e.harness && resolve(l.profile) === e.path);
-    const usages = mine.map((l) => ({ task: l.task_id, u: launchUsage(c.db, l.id) })).filter((x): x is { task: string; u: Usage } => !!x.u);
+    const usages = mine.map((l) => ({ task: l.task_id, u: launchUsage(c.db, l.id) })).filter((x): x is { task: string; u: LaunchUsage } => !!x.u);
     // The provider's latest report: Codex's from the rollouts, Claude's from the status line.
     let report: Limits | null = null;
     let source: string;

@@ -112,12 +112,23 @@ response seen twice, in any order, counts once. Rows from the earlier
 version (no `v` in their state) are read again from the start; launches
 older than the eight-day window are read once, five per pass, behind a
 cursor in `settings`. `callboard usage` and the console read only the
-table.
+table. The agents view's "tokens used" and the quota panes' shares are
+added up from the same table (`launchUsage`); `session_usage` keeps only
+the latest reading (model, effort, context, Codex's limits). In the first
+revision each file still kept its own total, so a response in both a
+session's transcript and its subagent's counted twice there while the
+report counted it once (review round 1: 75,443 against 75,293 tokens on
+the test fixture).
 
 **Classes.** `claudeTokens` and `codexTokens` (`src/core/usage.ts`) split
 usage into six disjoint classes, so their sum is every token used. Codex's
 calls are deltas of its cumulative count, each at the model of the latest
-`turn_context`. A sidechain line in a session's own transcript counts as a
+`turn_context`, and each is keyed by its place among the rollout's counts
+with new tokens. The first revision keyed it by the cumulative total, so a
+resumed thread whose count started again and reached a total seen before
+merged into the earlier call (review round 1: counts 100, 200, 100 gave
+200 tokens, not 300). A count whose classes do not add up to its new
+total (one naming only `total_tokens`) is counted as input. A sidechain line in a session's own transcript counts as a
 subagent's, with the subagent's 5-minute default, so the older layout and
 the newer one agree on its classes.
 

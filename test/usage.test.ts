@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { collectUsage } from '../src/agents.ts';
+import { collectUsage, launchUsage } from '../src/agents.ts';
 import { useClockSource } from '../src/clock.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { all, run } from '../src/store.ts';
@@ -311,6 +311,37 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   assert.equal(unsetPrice(w.db, 'gpt-6-astra-mini'), true);
   assert.equal(unsetPrice(w.db, 'gpt-6-astra-mini'), false);
   assert.deepEqual(usageReport(w.db, { by: ['model'], client: 'acme' }).noPrice, ['gpt-6-astra-mini']);
+});
+
+test('the agents view and the quota panes count each response once, as the report does', (t) => {
+  const w = world(t);
+  collectUsage(w.c);
+  const byRole = usageReport(w.db, { by: ['role'], client: 'acme' }).rows;
+  for (const [launch, role] of [[1, 'author'], [2, 'reviewer']] as const) {
+    const u = launchUsage(w.db, launch)!;
+    assert.equal(u.total, byRole.find((r) => r.keys[0] === role)!.tokens, `launch ${launch}'s total`);
+    assert.equal(Object.values(u.buckets).reduce((s, n) => s + n, 0), u.total, `launch ${launch}'s buckets`);
+  }
+  // msg_x and msg_t are in both of the author's files: once each.
+  assert.equal(launchUsage(w.db, 1)!.total, 31252 + 720 + 43305 + 16);
+  assert.equal(launchUsage(w.db, 1)!.context, 7 + 0 + 0, 'the context is the session\'s own latest reply\'s, never a subagent\'s');
+});
+
+test('a Codex count that starts again is a new call, on the watcher\'s next read and on a read from the start', (t) => {
+  const w = world(t);
+  collectUsage(w.c);
+  const reviewer = () => usageReport(w.db, { by: ['role'], client: 'acme' }).rows.find((r) => r.keys[0] === 'reviewer')!;
+  assert.deepEqual([reviewer().calls, reviewer().tokens], [2, 51000]);
+  // The thread resumes with a new count, which reaches 20600 again: a total the first count had.
+  appendFileSync(w.rollout, count('2026-11-30T11:40:00.000Z', { input_tokens: 20000, cached_input_tokens: 15000, output_tokens: 600, reasoning_output_tokens: 100, total_tokens: 20600 }));
+  w.setNow('2026-11-30T12:00:31Z');
+  collectUsage(w.c);
+  assert.deepEqual([reviewer().calls, reviewer().tokens], [3, 71600]);
+  run(w.db, "UPDATE session_usage SET state = json_remove(state, '$.v')");
+  w.setNow('2026-11-30T12:01:02Z');
+  collectUsage(w.c);
+  assert.deepEqual([reviewer().calls, reviewer().tokens], [3, 71600], 'read again from the start: the same three');
+  assert.equal(launchUsage(w.db, 2)!.total, 71600);
 });
 
 test('a launch older than a week is read once, a few a pass, so a report covers it', (t) => {

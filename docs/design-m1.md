@@ -1962,8 +1962,9 @@ only counts, never prompt or response text:
   transcript a hook named (`transcript_path`), checked to be under the
   session's profile. The tokens in context are the latest assistant
   message's input, cache read, and cache creation tokens. A message written
-  once per content block counts once; a subagent's messages count toward
-  tokens used, not toward context.
+  once per content block counts once, as does one in both a session's and
+  its subagent's transcript; a subagent's messages count toward tokens
+  used, not toward context.
 - Codex: the rollout under `CODEX_HOME/sessions` for the session's thread.
   Its latest `token_count` gives the tokens in context
   (`last_token_usage`), the window (`model_context_window`), and the
@@ -1971,8 +1972,9 @@ only counts, never prompt or response text:
 
 The watcher reads them: each pass reads what was appended to each file
 since the offset it last reached, at most every 30 s per file, and keeps
-the counts in `session_usage` (tokens by five-minute bucket, kept for eight
-days, so a window's share can be added up). A long transcript is therefore
+the latest reading in `session_usage` and each response's tokens in
+`usage_calls` (see Usage and estimated cost), from which the tokens used
+and a window's share are added up. A long transcript is therefore
 read once, as it grows, and the console and the CLI read only the table.
 State comes from the hooks, as everywhere else, so it is live in the
 console; the counts are at most 30 s behind while the watcher runs.
@@ -2035,7 +2037,11 @@ the queries in `src/usage.ts`.
   response is keyed by its message ID (else its request ID), so one
   written to several lines or files counts once, each count at the largest
   value any line gave, and belongs to the file with its earliest line (a
-  session's own response wins a tie). A reading kept before calls were
+  session's own response wins a tie). A Codex call is keyed by its place
+  among the rollout's counts with new tokens, so a resumed thread whose
+  count starts again makes new calls, and a reread makes the same ones.
+  The agents view's tokens used and the quota panes' shares are added up
+  from the same calls, so every view counts a response once. A reading kept before calls were
   kept is read again from the start, and launches older than a week are
   read once, five a pass.
 - *Subagents.* Beside each Claude transcript `<dir>/<id>.jsonl`, the
@@ -2566,8 +2572,8 @@ SQLite holds:
   the developer took back (`take_backs`)
 - each change to a round the developer acknowledged (`round_change_acks`)
 - for each launch's transcript or rollout, the offset the watcher read to
-  and the counts it found (`session_usage`): model, effort, tokens in
-  context, tokens used by five-minute bucket, and Codex's rate limits; each
+  and the latest reading (`session_usage`): model, effort, tokens in
+  context, and Codex's rate limits; each
   response's tokens by class, model, and time (`usage_calls`), and each
   subagent transcript's type and description (`usage_subagents`); and,
   as files under `<home>/status/`, the figures each Claude session's status
