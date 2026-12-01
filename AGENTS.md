@@ -106,7 +106,8 @@ text. Change it here, not in a harness-specific copy.
   one memory. It briefs the developer on each converged pair task before
   the PR body is drafted, answers the developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
-  a PR body the developer edited before the approval goes. It holds the
+  a PR body the developer edited before the approval goes. `advisorHold`
+  names the advisor that has taken in a task, for the attention dialogs. It holds the
   briefings, the questions and checks and the session serving each, the
   advisor's questions to authors, its memory and the memory's log, and the
   case each session reads; `src/core/advisor.ts` holds its prompt text, the

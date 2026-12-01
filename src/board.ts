@@ -28,7 +28,7 @@ import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
-import { type CheckRow, type ConsultRow, briefingLine, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, latestBriefing, questionsOf } from './advisor.ts';
 import { SECTIONS, parseFindings } from './core/advisor.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
@@ -163,6 +163,8 @@ export interface TaskView {
   pr: { summary: string; url: string } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
+  /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
+  advisor: AdvisorHold | null;
   error: string | null;
 }
 
@@ -528,6 +530,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t.id),
     briefing: briefingView(c, t.id),
+    advisor: advisorHold(c.db, t.id),
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {

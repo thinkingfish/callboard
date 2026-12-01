@@ -2296,6 +2296,70 @@ test('a report shows the advisor beside it, and its pane lists your questions ab
   assert.equal(p.run("DLG.keys({ key: 'i', preventDefault() {} })"), true);
 });
 
+const HOLD = {
+  advisor: 'fake-advisor', live: true, item: 'briefing:demo.1',
+  read: ['your briefing B3 on round 2, which it wrote', 'the case at round 2, commit abcdef1234: the brief, the diff, the review thread, your questions and answers on the task, and its reports'],
+};
+
+test('a question whose task an advisor has taken in: its pane says so, and its dialog shows which advisor holds it, what it read, and how to ask it', async () => {
+  const p = loadPage();
+  const board = (advisor: unknown) => JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), advisor }, taskView('demo.2')], advice: NO_ADVICE });
+  p.run(`B = ${board(HOLD)}; runCommand(':attention'); S.focus = 2; render();`);
+  assert.match(p.panes()[2]!.text, /advisorfake-advisor has taken in demo\.1: a, then ask it beside your answer/);
+  p.run("key('a');");
+  const d = dialog(p);
+  assert.ok(d.children[0]!.className.includes('wide'));
+  assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'holds itfake-advisor, on demo.1 now: your question goes to it'));
+  assert.deepEqual(d.all().filter((e) => e.tagName === 'UL' && e.className === 'read').flatMap((e) => e.children.map((x) => x.text)), HOLD.read);
+  assert.ok(d.all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult briefing:demo.1 "<question>"'));
+  // Your answer, and beside it the panel for that advisor.
+  const [answer, ask] = areas(p);
+  assert.equal(answer!.attrs['data-ask'], undefined);
+  assert.equal(ask!.attrs['data-ask'], 'briefing:demo.1');
+  type(ask!, 'Did the author test the retry cap?');
+  button(p, 'Ask')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['consult', 'briefing:demo.1', '--question=Did the author test the retry cap?'] });
+  // A board refresh: the session moved on, so the next question goes to a fresh one.
+  p.run(`applyBoard(${board({ ...HOLD, live: false })});`);
+  assert.ok(dialog(p).all().some((e) => e.className === 'row' && e.text === 'holds itfake-advisor; its session has moved on, so your question goes to a fresh advisor session, which reads the same case and the notes'));
+});
+
+test('a question whose task no advisor has taken in: neither its pane nor its dialog says anything of the advisor, and opening it asks nothing', async () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), advisor: null }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 2; render();`);
+  assert.doesNotMatch(p.panes()[2]!.text, /advisor/);
+  p.run("key('a');");
+  await settle();
+  const d = dialog(p);
+  assert.equal(d.children[0]!.className.includes('wide'), false);
+  assert.doesNotMatch(d.text, /advisor/);
+  assert.equal(areas(p).length, 1);
+  assert.deepEqual(p.sent, [], 'opening the dialog starts nothing');
+});
+
+test("a report and a PR body whose task an advisor has taken in show it above the panel; without one, only the panel", () => {
+  const holdOf = (p: Page) => dialog(p).all().find((e) => e.className === 'hold-block')!;
+  // A report: solo.1 has an advisor that answered a question of yours on it.
+  const r = withReport();
+  r.run(`B.tasks[0].advisor = ${JSON.stringify({ ...HOLD, live: false, item: 'brief:solo.1', read: ['your 1 question to it on this task (C4), all answered'] })}; render();`);
+  assert.match(r.panes()[0]!.text, /fake-advisor has taken in solo\.1: a, then ask it beside the report/);
+  r.run("key('a');");
+  assert.equal(holdOf(r).hidden, false);
+  assert.match(holdOf(r).text, /it readyour 1 question to it on this task \(C4\), all answered/);
+  assert.ok(holdOf(r).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult report:R2 "<question>"'));
+  const bare = withReport();
+  bare.run("key('a');");
+  assert.equal(holdOf(bare).hidden, true);
+  assert.equal(holdOf(bare).text, '');
+  assert.equal(areas(bare)[0]!.attrs['data-ask'], 'report:R2', 'the panel stays, as beside every report');
+  // A PR body: the advisor that briefed demo.1, above your briefing.
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  assert.match(dialog(p).text, /the advisor on this taskholds itfake-advisor, on demo\.1 now.*your briefinground 2/);
+  assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
+});
+
 test("b in ideas asks the advisor about the picked idea; its pane lists what you asked", async () => {
   const p = withIdeas();
   await settle();

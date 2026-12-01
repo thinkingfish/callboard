@@ -1451,6 +1451,58 @@ export function consultsText(db: DB, ref: string): string {
   }).join('\n\n');
 }
 
+/**
+ * Which advisor has taken in a task, for the dialogs that open from its
+ * attention items: the session serving it now, else the one that wrote (or
+ * is writing) its briefing, else the one that last answered you or checked
+ * a body on it. Null when no advisor has taken it in: no briefing written
+ * or in progress, and no question or check of yours on it that a session
+ * took.
+ */
+export interface AdvisorHold {
+  /** The session's Callboard name. */
+  advisor: string;
+  /** Whether that session runs and still serves this task: your question goes to it. */
+  live: boolean;
+  /** What it has read of the task, one line each. */
+  read: string[];
+  /** The item a question asked from an attention dialog is about: the briefing once written, else the brief. */
+  item: string;
+}
+
+export function advisorHold(db: DB, taskId: string): AdvisorHold | null {
+  const b = latestBriefing(db, taskId);
+  const briefed = b && !b.deleted_at && (b.status === 'written' || b.status === 'briefing') && b.advisor ? b : undefined;
+  const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE task_id = ? ORDER BY assigned_at DESC LIMIT 1', taskId);
+  const latest = s ? q.latestLaunch(db, s.participant) : undefined;
+  const live = !!s && !!latest && LIVE.includes(latest.status) && s.launch_id === latest.id;
+  const consults = all<ConsultRow>(db, 'SELECT * FROM advisor_consults WHERE task_id = ? AND deleted_at IS NULL AND advisor IS NOT NULL ORDER BY id', taskId);
+  const checks = all<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE task_id = ? AND advisor IS NOT NULL ORDER BY id', taskId);
+  const lastTalk = [...consults.map((x) => ({ at: x.asked_at, advisor: x.advisor! })), ...checks.map((k) => ({ at: k.requested_at, advisor: k.advisor! }))]
+    .sort((x, y) => (x.at < y.at ? -1 : 1)).pop();
+  const holder = live ? s!.participant : briefed?.advisor ?? lastTalk?.advisor;
+  if (!holder) return null;
+  const p = q.participant(db, holder);
+  const read: string[] = [];
+  if (briefed) {
+    read.push(briefed.status === 'written'
+      ? `your briefing B${briefed.id} on round ${briefed.round}, which it wrote${briefed.advisor === holder ? '' : ` (${q.participant(db, briefed.advisor!)?.agent_name ?? 'another session'} wrote it)`}`
+      : `the change at round ${briefed.round}, for your briefing B${briefed.id}, which it is writing`);
+  }
+  const at = live && s!.commit_sha ? { commit: s!.commit_sha, round: s!.round ?? 0 } : briefed ? { commit: briefed.commit_sha, round: briefed.round } : null;
+  if (at) {
+    read.push(`the case at ${at.round ? `round ${at.round}, ` : ''}commit ${at.commit.slice(0, 10)}: the brief, the diff, the review thread, your questions and answers on the task, and its reports`);
+  }
+  const answered = consults.filter((x) => x.status === 'answered').length;
+  if (consults.length) read.push(`your ${plural(consults.length, 'question')} to it on this task (${consults.map((x) => `C${x.id}`).join(', ')}), ${answered === consults.length ? 'all answered' : `${answered} answered`}`);
+  if (checks.length) read.push(`your edited PR ${checks.length === 1 ? 'body' : 'bodies'}, which it checked (${checks.map((k) => `K${k.id}`).join(', ')})`);
+  read.push("its notes on you and the project, which every advisor session reads");
+  return {
+    advisor: p?.agent_name ?? holder, live, read,
+    item: briefed?.status === 'written' ? `briefing:${taskId}` : `brief:${taskId}`,
+  };
+}
+
 /** The latest check of a PR-body question's body. */
 export function checkOf(db: DB, questionId: number): CheckRow | undefined {
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE question_id = ? ORDER BY id DESC LIMIT 1', questionId);

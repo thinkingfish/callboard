@@ -53,7 +53,13 @@ Written after the work started, from the brief and the developer's answers:
    never overwrite each other.
 7. A briefing waiting on a busy or held author does not block the others,
    and one waiting too long is flagged to the developer.
-8. Tests for each, following the console's tests; `npm run check` passes.
+8. A dialog opened from an attention item (a question, the PR-body
+   dialog, a report) whose task an advisor has already taken in (a briefing
+   written or in progress, or a question or check of the developer's that a
+   session took) shows which advisor holds it, what it has read, and how to
+   ask it, with the panel at hand; with none, it says nothing of the
+   advisor and starts nothing. Added by the developer during the work.
+9. Tests for each, following the console's tests; `npm run check` passes.
 
 ## Scope
 
@@ -151,6 +157,22 @@ the idea answer dialog and the `b` dialog for an idea, and a task's brief
 it. `:memory` reads `GET /api/memory`. Opening the briefing records the
 first read (`briefing read`). A dialog that shows two columns falls to one
 below 1000 pixels.
+
+**The advisor on attention dialogs.** `advisorHold` (in `src/advisor.ts`,
+on the board as each task's `advisor`) names the session that holds a task:
+the one serving it now, else the one that wrote or is writing its briefing,
+else the one that last took a question or check of the developer's on it.
+It lists what that session has read (the briefing, the case at its round
+and commit, the developer's questions to it, the bodies it checked, the
+notes) and the item a question from the dialog is about: the briefing once
+written, else the brief. A session that has moved on still holds the task
+in this sense, and the dialog says a question goes to a fresh session,
+which reads the same case. `advisorHoldBlock` shows it in the question
+dialog (beside the answer, with the panel, only when held), the PR-body
+dialog, and the report dialog; the attention pane gets one line. Judgment
+call: the PR-body and report dialogs keep their panel when no advisor holds
+the task, since criterion 1 puts the panel beside them; only the "holds
+it" block is left out.
 
 ## Outcome
 
