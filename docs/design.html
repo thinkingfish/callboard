@@ -308,7 +308,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <text class="tl" x="678" y="240">open question (callboard ask)</text>
         <text class="tl" x="678" y="261">reviewer round without a verdict</text>
         <text class="tl" x="678" y="282">round signed by the wrong agent</text>
-        <text class="tl" x="678" y="303">5 reviewer rounds, no convergence</text>
+        <text class="tl" x="678" y="303">10 reviewer rounds, no convergence</text>
         <text class="tl" x="678" y="324">started task missing a role</text>
         <text class="tl" x="678" y="345">author round after convergence</text>
 
@@ -345,7 +345,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <tr><td>Open question</td><td><code>callboard answer Q&lt;n&gt; "…"</code> delivers your answer to the asker. <code>callboard answered Q&lt;n&gt;</code> records that you replied in its terminal.</td></tr>
           <tr><td>No verdict</td><td><code>callboard verdict &lt;task&gt; &lt;round&gt; converged|findings</code>. Callboard never reads the round's prose to guess.</td></tr>
           <tr><td>Signature mismatch</td><td>The round's <code>agent</code> or <code>role</code> does not match the assignment, including a name that belongs to the other role. Fix the assignment or the round.</td></tr>
-          <tr><td>Round cap</td><td><code>callboard cap &lt;task&gt; &lt;n&gt;</code>. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
+          <tr><td>Round cap</td><td>10 reviewer rounds without convergence by default, set with <code>callboard pref set review.max-rounds &lt;n&gt;</code> on any layer; <code>callboard cap &lt;task&gt; &lt;n&gt;</code> sets one task's own cap. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
           <tr><td>Missing role</td><td>A task that has started lacks a role it needs, such as a submission with no reviewer. <code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere. A task that has not started is queued or planned, not held.</td></tr>
           <tr><td>After convergence</td><td>A new <code>callboard submit</code> from the author.</td></tr>
         </tbody>

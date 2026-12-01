@@ -34,6 +34,9 @@ const NAMES_LIMIT = 50;
 const NAME_LIMIT = 100;
 
 export const NOTES_LIMIT = 1000;
+
+/** review.max-rounds when no layer sets it: reviewer rounds without convergence before Callboard holds a task. */
+export const DEFAULT_MAX_ROUNDS = 10;
 const VALUE_LIMIT = 500;
 
 export interface PrefKey {
@@ -108,6 +111,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
         plainText('privacy.names', n, { multiline: false, limit: NAME_LIMIT });
       }
       return [...new Set(names)].join('\n');
+    },
+  },
+  {
+    key: 'review.max-rounds',
+    help: 'reviewer rounds without convergence after which Callboard holds a task and asks you; callboard cap <task> <n> overrides it for one task',
+    default: String(DEFAULT_MAX_ROUNDS),
+    check: (v) => {
+      const s = v.trim();
+      if (!/^[1-9]\d{0,3}$/.test(s)) throw new Error(`review.max-rounds is a whole number of reviewer rounds, at least 1, not "${v}"`);
+      return s;
     },
   },
   {
@@ -224,14 +237,20 @@ export function layerLabel(layer: Layer, scope: string): string {
  */
 export function resolvePrefs(rows: readonly PrefRow[]): Effective[] {
   return PREF_KEYS.map((k) => {
-    let best: PrefRow | undefined;
-    for (const r of rows) {
-      if (r.key !== k.key) continue;
-      if (!best || LAYERS.indexOf(r.layer) >= LAYERS.indexOf(best.layer)) best = r;
-    }
+    const best = winningRow(rows, k.key);
     if (best) return { key: k.key, value: best.value, from: layerLabel(best.layer, best.scope) };
     return { key: k.key, value: k.default, from: k.default === null ? null : 'default' };
   });
+}
+
+/** The row that sets a key on the most specific layer among those given, or none. */
+export function winningRow(rows: readonly PrefRow[], key: string): PrefRow | undefined {
+  let best: PrefRow | undefined;
+  for (const r of rows) {
+    if (r.key !== key) continue;
+    if (!best || LAYERS.indexOf(r.layer) >= LAYERS.indexOf(best.layer)) best = r;
+  }
+  return best;
 }
 
 export function valueOf(eff: readonly Effective[], key: string): string | null {
