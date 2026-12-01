@@ -1,6 +1,7 @@
 // Developer preferences: the one list of keys, how each value is checked,
 // how layers resolve, and the "Developer preferences" text agents receive.
 // Adding a key is a change to PREF_KEYS, so it goes through review.
+import { checkLaneEnv, checkLanePaths, maskLaneEnv } from './lanes.ts';
 
 /** Kinds of work a skills.<work> preference names a skill for, with the words briefings use. */
 export const SKILL_WORK = {
@@ -27,6 +28,10 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
   'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
+  'lanes.enabled': { layers: ['client'], why: 'each client has its own lane: callboard pref set --client <client> lanes.enabled on' },
+  'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one client goes in its lanes.paths: callboard pref set --client <client> lanes.paths <path>' },
+  'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
+  'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
 };
 
 /** Longest list of private names, and longest name. */
@@ -160,6 +165,34 @@ export const PREF_KEYS: readonly PrefKey[] = [
       return roots.join(',');
     },
   },
+  {
+    key: 'lanes.enabled',
+    help: "on: the client's sessions run in a bubblewrap lane that sees only its own repositories, worktrees, profiles, and the shared paths (callboard lanes show). Set only with --client",
+    default: 'off',
+    check: (v) => {
+      const s = v.trim();
+      if (s !== 'on' && s !== 'off') throw new Error(`lanes.enabled is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'lanes.shared',
+    help: 'paths every lane sees read-only, one per line or comma-separated, such as open-source tools and toolchains. Set only globally',
+    default: null,
+    check: (v) => checkLanePaths('lanes.shared', v, { rw: false }),
+  },
+  {
+    key: 'lanes.paths',
+    help: "paths only this client's lane sees, read-only unless one ends in :rw, such as a credential of the client's own. Set only with --client",
+    default: null,
+    check: (v) => checkLanePaths('lanes.paths', v, { rw: true }),
+  },
+  {
+    key: 'lanes.env',
+    help: "variables only this client's lane gets, NAME=value one per line; shown by name only. Set only with --client",
+    default: null,
+    check: (v) => checkLaneEnv(v),
+  },
 ];
 
 const UNITS: Record<string, number> = {
@@ -243,8 +276,9 @@ export function privateNames(eff: readonly Effective[]): string[] {
   return (valueOf(eff, 'privacy.names') ?? '').split('\n').filter(Boolean);
 }
 
-/** How a preference's value is shown where its readers may not see it: privacy.names only as a count. */
+/** How a preference's value is shown where its readers may not see it: privacy.names only as a count, lanes.env by its names. */
 export function maskedValue(key: string, value: string): string {
+  if (key === 'lanes.env') return maskLaneEnv(value);
   if (key !== 'privacy.names') return value;
   const n = value.split('\n').filter(Boolean).length;
   return `${n} name${n === 1 ? '' : 's'} (shown only in callboard pref show with no scope)`;

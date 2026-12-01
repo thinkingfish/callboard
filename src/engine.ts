@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
+import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
@@ -59,9 +60,11 @@ export function receiptTimeout(db: DB): number {
 // ---------------------------------------------------------------- spool
 
 export function ingestSpool(c: Ctx): void {
-  for (const { name, data } of readSpool()) {
+  const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
+  for (const { name, data, lane } of readSpool()) {
     const kind = String(data['kind'] ?? '');
     try {
+      if (lane !== undefined) ownClientOnly(c, lanes.get(lane), lane, kind, data);
       if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
       if (kind === 'refused') ingestRefused(c, data);
       else if (kind === 'hook') ingestHook(c, name, data);
@@ -93,6 +96,34 @@ function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
   // An unknown participant is the kind's own check to report.
   if (p && p.task_id !== String(d['task'] ?? '')) {
     throw new Error(`${kind} for ${String(d['task'] ?? '')} came from ${p.id}, a session of task ${p.task_id}; a session sends signals only for its own task`);
+  }
+}
+
+/**
+ * A signal from a lane's spool directory names only that lane's client: its
+ * task, its participant, and the launch a hook reports. A session in a lane
+ * can write nowhere else in the spool, so the directory says which client
+ * sent it, whatever the entry claims. Throws, so the signal is rejected.
+ */
+function ownClientOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
+  if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no client`);
+  const clientOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
+  const other = (what: string) => new Error(`a ${kind} signal from client ${client}'s lane names ${what}, which is not client ${client}'s; a lane sends signals only for its own client`);
+  const task = d['task'];
+  if (typeof task === 'string' && task) {
+    const owner = clientOfTask(task);
+    if (owner !== undefined && owner !== client) throw other(`task ${task}`);
+  }
+  const pid = d['participant'];
+  if (typeof pid === 'string' && pid) {
+    const p = q.participant(c.db, pid);
+    if (p && clientOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
+  }
+  for (const key of ['launch', 'session_launch']) {
+    const id = Number(d[key]);
+    if (!d[key] || !Number.isInteger(id)) continue;
+    const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
+    if (l && clientOfTask(l.task_id) !== client) throw other(`launch L${id}`);
   }
 }
 

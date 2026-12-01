@@ -257,7 +257,7 @@ const DEVELOPER: string[][] = [
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
-  ['idea', 'done', 'I999'],
+  ['idea', 'done', 'I999'], ['lanes', 'show', 'iop'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

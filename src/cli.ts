@@ -1,11 +1,12 @@
 // callboard — command-line interface.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText } from './lanes.ts';
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
@@ -294,6 +295,16 @@ Views
   shadow relayed <task> <trigger>       you pasted it; clears that turn's [relay] item in attention
   shadow report [task] [--client C]     every prediction's tally and the wrong ones, whatever
                                         the delivery when it was made
+
+Lanes (namespaced: a client's sessions see only that client's files)
+  lanes show [<client>]                 every path a client's lane binds, with its mode and source, the
+                                        names of the variables it sets, and what it cannot do. A lane is on
+                                        for a client with: callboard pref set --client C lanes.enabled on
+                                        lanes.shared (global: read-only in every lane), lanes.paths and
+                                        lanes.env (per client) add to it. Needs bubblewrap (bwrap)
+  lanes run <client> [--cwd DIR] -- <command> [args...]
+                                        run a command in the client's lane, in this terminal, to see what
+                                        its sessions would see
 
 Resources
   resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
@@ -809,7 +820,12 @@ export const LANES: Record<string, LaneEntry> = {
   journal: { lane: 'read', scope: 'none' },
   // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
+  // Every client's lane: what it binds is the developer's to see, and to try.
+  lanes: DEV,
 };
+
+/** Commands that open no database, so they run in a namespaced lane besides the signals. */
+const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
 const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
@@ -946,12 +962,29 @@ function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): ne
  */
 export function laneGate(argv: string[]): string[] {
   const caller = resolveCaller();
-  if (caller.kind === 'developer') return delegateGate(argv);
+  const inLane = process.env[LANE_ENV];
+  if (caller.kind === 'developer' && inLane === undefined) return delegateGate(argv);
   const found = laneOf(argv);
   // A command with no lane is unknown, or new and not yet classed: it never runs for an agent.
   if (!found) die(`unknown command "${argv[0]}"; run callboard help`);
   const { spec, words } = found;
   const shown = commandWords(argv);
+  if (inLane !== undefined) {
+    // In a namespaced lane the database is absent: only signals, which go through the client's spool, and commands that need no database run.
+    if (spec.lane !== 'signal' && !NO_DATABASE.includes(laneCommand(argv[0]))) {
+      const task = caller.kind === 'agent' ? caller.task : '<task>';
+      if (spec.lane === 'developer') {
+        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead`;
+        if (caller.kind === 'agent') refuseAgent(caller, argv, 'developer', plain);
+        die(plain);
+      }
+      die(argv[0] === 'private-check'
+        ? `private-check: this session runs in client ${inLane}'s lane, which cannot reach Callboard's database, where the private names are. Before a push, ask the developer to run it: callboard ask --task ${task} "<what you are about to push>"`
+        : `${shown}: Callboard's views are not available in this session: it runs in client ${inLane}'s lane, which cannot reach Callboard's database. Your prompts carry what you need; callboard submit, ask, done, and derive work as usual`);
+    }
+    if (caller.kind === 'developer') return argv;
+  }
+  if (caller.kind === 'developer') return delegateGate(argv);
   if (spec.lane === 'developer') return agentDelegateGate(caller, argv, shown);
   if (spec.lane === 'signal') {
     if (argv[0] === 'hook') {
@@ -1820,6 +1853,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         } catch (e) {
           die((e as Error).message);
         }
+        if (key.startsWith('lanes.')) {
+          say(`New sessions start ${key === 'lanes.enabled' ? 'in the lane, or out of it, as now set' : 'in a lane with the change'}; a session already running keeps the lane it started in until it is relaunched.`);
+          say(`What the lane binds now: callboard lanes show${scope.layer === 'client' ? ` ${scope.scope}` : ''}`);
+          return;
+        }
         say('New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
         return;
       }
@@ -1848,7 +1886,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       // privacy.names is shown only in the developer's unscoped view.
       const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
       for (const e of eff) {
-        const [first, ...cont] = (e.value === null ? '-' : unscoped ? e.value : maskedValue(e.key, e.value)).split('\n');
+        // lanes.env may hold tokens: its values are shown only to the developer, for one client.
+        const raw = unscoped || (e.key === 'lanes.env' && scope.layer === 'client' && !process.env['CALLBOARD_PARTICIPANT']);
+        const [first, ...cont] = (e.value === null ? '-' : raw ? e.value : maskedValue(e.key, e.value)).split('\n');
         say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
@@ -2020,6 +2060,35 @@ export function main(argv: string[], given: CliIo = {}): void {
       say(`${r.participant}: ${r.outcome}`);
       if (acting) logDelegated(db, acting, `retry of ${r.participant} (${r.outcome})`, q.participant(db, r.participant)?.task_id ?? null, r.participant);
       return;
+    }
+    case 'lanes': {
+      const [sub, ...more] = rest;
+      if (sub === 'show') {
+        const [client, extra] = more;
+        if (extra !== undefined) die('usage: lanes show [<client>]');
+        if (client !== undefined && !q.client(db, client)) die(`no client ${client}`);
+        say(lanesShowText(db, client));
+        return;
+      }
+      if (sub === 'run') {
+        // As the developer, in a terminal: what the client's sessions would see. Its exit status is the command's.
+        const dash = more.indexOf('--');
+        const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
+        const [client] = a.positionals;
+        const cmd = dash < 0 ? [] : more.slice(dash + 1);
+        if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <client> [--cwd DIR] -- <command> [args...]');
+        if (!q.client(db, client)) die(`no client ${client}`);
+        const bw = bwrapStatus();
+        if ('problem' in bw) die(bw.problem);
+        const cwd = resolve(expandHome(a.values.cwd ?? process.cwd()));
+        const lane = laneFor(db, client);
+        const launch = inLane(lane, { argv: cmd, env: {}, unset: [], cwd }, bw.path);
+        const r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd, stdio: 'inherit' });
+        if (r.error) die(`lanes run: ${r.error.message}`);
+        process.exitCode = r.status ?? 1;
+        return;
+      }
+      die('usage: lanes show [<client>] | lanes run <client> [--cwd DIR] -- <command> [args...]');
     }
     case 'resources': {
       const a = args(rest, { client: { type: 'string' } });

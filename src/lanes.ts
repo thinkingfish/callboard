@@ -1,0 +1,386 @@
+// Namespaced lanes (see "Namespaced lanes" in docs/design-m1.md): each
+// client's sessions run in a bubblewrap lane that binds only that client's
+// repositories, worktrees, profiles, and spool, plus the system, the tools,
+// and the developer's shared paths. This module gathers a client's binds
+// from the database and the filesystem; src/core/lanes.ts turns them into
+// the bwrap command.
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { DB } from './db.ts';
+import type { LaunchCommand } from './adapters/types.ts';
+import { TMUX_SERVER_ENV } from './adapters/tmux.ts';
+import { all, q } from './store.ts';
+import { prefsFor } from './prefs.ts';
+import { valueOf } from './core/prefs.ts';
+import { callboardBin, callboardHome, expandHome } from './paths.ts';
+import { testClock } from './clock.ts';
+import {
+  type Bind, type BindMode, type BindSource, bwrapArgs, credentialsNote, LANE_ENV, laneArgv, laneDirName, laneRefusal,
+  normalizeBinds, parseLaneEnv, parseLanePaths, within,
+} from './core/lanes.ts';
+
+export { LANE_ENV } from './core/lanes.ts';
+
+/** Where a client's lane keeps what it writes outside its repositories: the spool, the status line's figures, and toolchain caches. */
+export function laneSpoolDir(client: string, home = callboardHome()): string {
+  return join(home, 'spool', laneDirName(client));
+}
+
+export function laneStatusDir(client: string, home = callboardHome()): string {
+  return join(home, 'status', laneDirName(client));
+}
+
+export function laneCacheDir(client: string, home = callboardHome()): string {
+  return join(home, 'lanes', laneDirName(client), 'cache');
+}
+
+/** True when the client's sessions start in a lane. */
+export function laneOn(db: DB, client: string): boolean {
+  return valueOf(prefsFor(db, { client }), 'lanes.enabled') === 'on';
+}
+
+// ---------------------------------------------------------------- bubblewrap
+
+let probed: { key: string; r: { path: string } | { problem: string } } | null = null;
+
+/** An executable on PATH, or null. */
+function onPath(name: string, path = process.env['PATH'] ?? ''): string | null {
+  for (const dir of path.split(':').filter(Boolean)) {
+    const p = join(dir, name);
+    try {
+      accessSync(p, constants.X_OK);
+      return p;
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
+}
+
+/**
+ * bwrap, found at run time (CALLBOARD_BWRAP names another), and whether it
+ * can make a namespace here: AppArmor or a container can forbid it. Probed
+ * once per process.
+ */
+export function bwrapStatus(): { path: string } | { problem: string } {
+  const named = process.env['CALLBOARD_BWRAP'];
+  const key = `${named ?? ''}\0${process.env['PATH'] ?? ''}`;
+  if (probed?.key === key) return probed.r;
+  const path = named || onPath('bwrap');
+  let r: { path: string } | { problem: string };
+  if (!path || !existsSync(path)) {
+    r = { problem: `bubblewrap is not installed${named ? ` (CALLBOARD_BWRAP names ${named}, which does not exist)` : ' (no bwrap on PATH)'}; install it (on Ubuntu: sudo apt install bubblewrap)` };
+  } else {
+    const t = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-pid', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf8', timeout: 10_000 });
+    r = t.status === 0 ? { path } : { problem: `${path} cannot make a namespace on this machine: ${(t.stderr || t.error?.message || `exit ${t.status}`).trim().split('\n')[0]}` };
+  }
+  probed = { key, r };
+  return r;
+}
+
+// ---------------------------------------------------------------- what a lane binds
+
+export interface Lane {
+  client: string;
+  enabled: boolean;
+  home: string;
+  binds: Bind[];
+  /** Variables the lane sets, besides a launch's own (its identity and profile). */
+  env: Record<string, string>;
+  /** The names lanes.env sets. */
+  clientEnv: string[];
+  /** Paths named in lanes.shared or lanes.paths that the lane leaves out, and why. */
+  skipped: { path: string; why: string }[];
+  /** What the developer should know: a repository or profile another client shares. */
+  warnings: string[];
+}
+
+/** System directories every lane sees read-only; on a merged-/usr system, /bin and /lib are symlinks and stay so. */
+const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/run/systemd/resolve'];
+
+function systemBinds(): Bind[] {
+  const out: Bind[] = [];
+  for (const p of SYSTEM) {
+    try {
+      const st = lstatSync(p);
+      out.push(st.isSymbolicLink() ? { path: p, link: readlinkSync(p), mode: 'ro', source: 'system' } : { path: p, mode: 'ro', source: 'system', optional: true });
+    } catch {
+      /* not on this system */
+    }
+  }
+  return out;
+}
+
+const isSystem = (p: string) => SYSTEM.some((s) => within(p, s));
+
+/**
+ * Where a tool on PATH is installed, when that is outside the system
+ * directories: Claude Code's ~/.local/bin/claude is a symlink into
+ * ~/.local/share/claude/versions, Codex's into its release directory. The
+ * directory holding the real file, or that directory's parent when it is a
+ * bin directory, so a package's other files come along.
+ */
+function toolDirs(name: string): string[] {
+  const found = onPath(name);
+  if (!found) return [];
+  const out = isSystem(found) ? [] : [dirname(found)];
+  try {
+    const real = realpathSync(found);
+    if (!isSystem(real)) out.push(basename(dirname(real)) === 'bin' ? dirname(dirname(real)) : dirname(real));
+  } catch {
+    /* a dangling link: nothing more to bind */
+  }
+  return out;
+}
+
+/** A client's repositories, profiles, and each kind of path another lane must not see. */
+interface ClientPaths {
+  repos: string[];
+  worktrees: string[];
+  tracked: string[];
+  profiles: { path: string; harness: string }[];
+}
+
+function clientPaths(db: DB, client: string): ClientPaths {
+  const inis = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active'", client).map((i) => i.id);
+  const repos = new Set<string>();
+  const worktrees = new Set<string>();
+  const tracked = new Set<string>();
+  for (const id of inis) {
+    for (const r of all<{ path: string }>(db, 'SELECT path FROM repos WHERE initiative_id = ?', id)) repos.add(resolve(expandHome(r.path)));
+    for (const t of all<{ id: string; repo: string }>(db, 'SELECT id, repo FROM tasks WHERE initiative_id = ? AND closed_at IS NULL', id)) {
+      repos.add(resolve(expandHome(t.repo)));
+      for (const p of q.participantsOf(db, t.id)) if (p.worktree && p.status !== 'external') worktrees.add(resolve(p.worktree));
+      for (const x of all<{ repo: string }>(db, 'SELECT repo FROM tracked WHERE task_id = ?', t.id)) tracked.add(resolve(x.repo));
+    }
+  }
+  const c = q.client(db, client);
+  const profiles: ClientPaths['profiles'] = [];
+  for (const [harness, raw] of [['claude', c?.claude_profile], ['codex', c?.codex_profile], ['fake', c?.fake_profile]] as const) {
+    if (raw) profiles.push({ path: resolve(expandHome(raw)), harness });
+  }
+  return { repos: [...repos], worktrees: [...worktrees], tracked: [...tracked], profiles };
+}
+
+/** What no lane of `client` may bind: Callboard's home, and every other client's repositories and profiles. */
+function forbiddenFor(db: DB, client: string | null): { path: string; what: string }[] {
+  const out = [{ path: resolve(callboardHome()), what: "Callboard's home, which holds the database" }];
+  for (const c of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
+    if (c.name === client) continue;
+    const p = clientPaths(db, c.name);
+    for (const r of p.repos) out.push({ path: r, what: `client ${c.name}'s repository` });
+    for (const pr of p.profiles) out.push({ path: pr.path, what: `client ${c.name}'s ${pr.harness} profile` });
+  }
+  return out;
+}
+
+/**
+ * Why a lanes.shared (client null) or lanes.paths (for one client) value is
+ * refused, or null. A shared path may not be or hold the home directory,
+ * Callboard's home, or any client's repository or profile; a client's path
+ * may not be or hold the home directory, Callboard's home, or another
+ * client's.
+ */
+export function lanePathsRefusal(db: DB, key: 'lanes.shared' | 'lanes.paths', value: string, client: string | null): string | null {
+  const forbidden = forbiddenFor(db, key === 'lanes.shared' ? null : client);
+  for (const p of parseLanePaths(value)) {
+    const why = laneRefusal(resolve(expandHome(p.path)), { home: homedir(), forbidden });
+    if (why) return `${key}: ${why}${key === 'lanes.shared' ? '; a path for one client goes in its lanes.paths' : ''}`;
+  }
+  return null;
+}
+
+/** The Callboard checkout's files a lane needs to run callboard: never the whole checkout, whose .callboard-worktrees hold other tasks. */
+function callboardBinds(fake: boolean): Bind[] {
+  const root = resolve(callboardBin(), '..', '..');
+  const files = ['bin', 'src', 'package.json', ...(fake ? [join('test', 'fake-agent.ts')] : [])];
+  return files.map((f) => ({ path: join(root, f), mode: 'ro' as BindMode, source: 'callboard' as BindSource, optional: true }));
+}
+
+export interface LaneExtra {
+  /** A launch's briefing file, which its session reads. */
+  briefingFile?: string | null;
+  /** Repositories to bind besides the client's recorded ones: the one being launched, resolved to its root. */
+  repos?: string[];
+}
+
+/** Everything client C's lane binds and sets, whether or not lanes.enabled is on. */
+export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
+  const home = homedir();
+  const cbHome = resolve(callboardHome());
+  const eff = prefsFor(db, { client });
+  const mine = clientPaths(db, client);
+  const binds: Bind[] = systemBinds();
+  const add = (path: string, mode: BindMode, source: BindSource, o: Partial<Bind> = {}) => binds.push({ path, mode, source, optional: true, ...o });
+
+  // Tools: the developer's bin directories and git configuration, and where the harnesses and node really live.
+  for (const p of ['.local/bin', '.cargo/bin', '.gitconfig', '.config/git']) add(join(home, p), 'ro', 'tool');
+  const harnesses = mine.profiles.map((p) => p.harness).filter((h) => h !== 'fake');
+  for (const name of ['node', 'git', ...harnesses]) for (const d of toolDirs(name)) add(d, 'ro', 'tool');
+  binds.push(...callboardBinds(mine.profiles.some((p) => p.harness === 'fake')));
+
+  for (const r of new Set([...mine.repos, ...(extra.repos ?? []).map((r) => resolve(r))])) add(r, 'rw', 'repository');
+  for (const w of mine.worktrees) add(w, 'rw', 'worktree');
+  for (const t of mine.tracked) add(t, 'ro', 'tracked');
+  for (const p of mine.profiles) {
+    add(p.path, 'rw', 'profile');
+    // Claude Code's default profile keeps its settings beside the directory, in ~/.claude.json.
+    if (p.harness === 'claude' && p.path === join(home, '.claude')) add(join(home, '.claude.json'), 'rw', 'profile');
+  }
+
+  const skipped: Lane['skipped'] = [];
+  const shared = valueOf(eff, 'lanes.shared');
+  if (shared) {
+    const forbidden = forbiddenFor(db, null);
+    for (const p of parseLanePaths(shared)) {
+      const path = resolve(expandHome(p.path));
+      const why = laneRefusal(path, { home, forbidden });
+      if (why) skipped.push({ path, why });
+      else add(path, 'ro', 'shared');
+    }
+  }
+  const own = valueOf(eff, 'lanes.paths');
+  if (own) {
+    const forbidden = forbiddenFor(db, client);
+    for (const p of parseLanePaths(own)) {
+      const path = resolve(expandHome(p.path));
+      const why = laneRefusal(path, { home, forbidden });
+      if (why) skipped.push({ path, why });
+      else add(path, p.mode, 'client');
+    }
+  }
+
+  // The lane's own directories under Callboard's home, each bound where a session outside a lane would write.
+  binds.push({ path: laneSpoolDir(client, cbHome), at: join(cbHome, 'spool'), mode: 'rw', source: 'spool' });
+  binds.push({ path: laneStatusDir(client, cbHome), at: join(cbHome, 'status'), mode: 'rw', source: 'status' });
+  const cache = laneCacheDir(client, cbHome);
+  binds.push({ path: cache, mode: 'rw', source: 'cache' });
+  if (extra.briefingFile) binds.push({ path: resolve(extra.briefingFile), mode: 'ro', source: 'briefing' });
+  const clock = testClock();
+  if (clock) binds.push({ path: clock, mode: 'ro', source: 'clock' });
+
+  const env: Record<string, string> = {
+    HOME: home,
+    PATH: `${resolve(callboardBin(), '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
+    TMPDIR: '/tmp',
+    CALLBOARD_HOME: cbHome,
+    [LANE_ENV]: client,
+    // Toolchains write their caches here: shared read-only, ~/.cargo and ~/.npm cannot take them.
+    CARGO_HOME: join(cache, 'cargo'),
+    npm_config_cache: join(cache, 'npm'),
+    XDG_CACHE_HOME: join(cache, 'xdg'),
+  };
+  for (const k of ['LANG', 'LC_ALL', 'LC_CTYPE', 'USER', 'LOGNAME', 'SHELL', 'COLORTERM']) {
+    const v = process.env[k];
+    if (v) env[k] = v;
+  }
+  const clientEnv: string[] = [];
+  for (const [k, v] of parseLaneEnv(valueOf(eff, 'lanes.env') ?? '')) {
+    env[k] = v.startsWith('~/') || v === '~' ? expandHome(v) : v;
+    clientEnv.push(k);
+  }
+  if (clock) env['CALLBOARD_TEST_CLOCK'] = clock;
+
+  const warnings: string[] = [];
+  for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
+    const other = clientPaths(db, c.name);
+    for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds client ${c.name}'s work: this lane sees its worktrees there`);
+    for (const p of mine.profiles) if (other.profiles.some((o) => o.path === p.path)) warnings.push(`profile ${p.path} is also client ${c.name}'s: this lane sees its transcripts and logins`);
+    for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
+  }
+
+  return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, binds, env, clientEnv, skipped, warnings };
+}
+
+/** Makes the lane's own directories, which bwrap binds and so must exist. */
+function prepareLane(lane: Lane): void {
+  for (const b of lane.binds) if (b.source === 'spool' || b.source === 'status' || b.source === 'cache') mkdirSync(b.path, { recursive: true });
+}
+
+/**
+ * The launch command run inside client C's lane. The lane's variables come
+ * first, then the launch's own (its identity, profile, and test clock);
+ * TMPDIR is the lane's private /tmp, and the tmux server is not named,
+ * since its socket is not there.
+ */
+export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaunchCommand {
+  prepareLane(lane);
+  const env: Record<string, string> = { ...lane.env };
+  for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
+  return { argv: laneArgv(bwrap, lane.binds, lane.home, env, cmd.cwd, cmd.argv), env: {}, unset: [], cwd: cmd.cwd };
+}
+
+/** The bwrap command as plan and lanes show print it: one line, quoted where a shell would need it. */
+export function shownCommand(lane: Lane, cmd: LaunchCommand, bwrap: string): string {
+  const env: Record<string, string> = { ...lane.env };
+  for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
+  const args = bwrapArgs(lane.binds, lane.home, env, cmd.cwd, cmd.argv);
+  return [bwrap, ...args].map(shq).join(' ');
+}
+
+function shq(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+// ---------------------------------------------------------------- views
+
+const SOURCE_WORDS: Record<BindSource, string> = {
+  system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
+  profile: 'profile', shared: 'shared', client: 'client path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
+  briefing: 'briefing', clock: 'test clock',
+};
+
+/** The paths a lane binds that are its client's own or shared, as counted in status. */
+function counts(lane: Lane): { paths: number; shared: number } {
+  const binds = normalizeBinds(lane.binds.filter((b) => b.source !== 'system'));
+  return { paths: binds.filter((b) => b.source !== 'shared').length, shared: binds.filter((b) => b.source === 'shared').length };
+}
+
+/** status's line for one client: whether its sessions run in a lane, and how to see it. */
+export function laneStatusLine(db: DB, client: string): string {
+  const see = `callboard lanes show ${client}`;
+  if (!laneOn(db, client)) return `off: sessions run as you and can read all your files (${see})`;
+  const bw = bwrapStatus();
+  if ('problem' in bw) return `on, but no session can start: ${bw.problem} (${see})`;
+  const n = counts(laneFor(db, client));
+  return `namespaced: ${n.paths} path${n.paths === 1 ? '' : 's'}, ${n.shared} shared (${see})`;
+}
+
+/** callboard lanes show: every path a client's lane binds, with its mode and source, and the names of the variables it sets. */
+export function lanesShowText(db: DB, client?: string): string {
+  const clients = client ? [client] : all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((c) => c.name);
+  if (!clients.length) return 'No clients configured.';
+  const bw = bwrapStatus();
+  const out: string[] = [];
+  for (const c of clients) {
+    const lane = laneFor(db, c);
+    if (out.length) out.push('');
+    out.push(lane.enabled
+      ? `Client ${c}: lane on. Its sessions start in a bubblewrap namespace that sees only what is listed here.`
+      : `Client ${c}: lane off. Its sessions run as you and can read every file you can. To start them in this lane: callboard pref set --client ${c} lanes.enabled on`);
+    if (lane.enabled && 'problem' in bw) out.push(`  BLOCKED: ${bw.problem}. No session of ${c} can start until it is fixed, or the lane is turned off: callboard pref unset --client ${c} lanes.enabled`);
+    out.push('  Binds (mode, source):');
+    const binds = [...lane.binds.filter((b) => b.source === 'system'), ...normalizeBinds(lane.binds.filter((b) => b.source !== 'system'))];
+    const width = Math.max(...binds.map((b) => (b.at ?? b.path).length));
+    for (const b of binds) {
+      const at = b.at ?? b.path;
+      const what = b.link !== undefined ? `link -> ${b.link}` : `${b.mode}  ${SOURCE_WORDS[b.source]}`;
+      const from = b.at && b.at !== b.path ? ` (from ${b.path})` : '';
+      const missing = b.link === undefined && b.optional && !existsSync(b.path) ? ' (missing: not bound)' : '';
+      out.push(`    ${at.padEnd(width)}  ${what}${from}${missing}`);
+    }
+    out.push(`    ${'/tmp'.padEnd(width)}  rw  private, empty at start`);
+    out.push(`    ${lane.home.padEnd(width)}  rw  private, empty at start except for the binds above`);
+    out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other clients\' repositories, worktrees, and profiles, and the tmux socket.');
+    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
+      + `${lane.clientEnv.length ? `; from lanes.env: ${lane.clientEnv.join(', ')}` : ''}. Nothing else from your shell.`);
+    if (!lane.binds.some((b) => b.source === 'client')) out.push(`  Cannot: ${credentialsNote(c)}.`);
+    else out.push('  Credentials: only those in its lanes.paths, above. Without ~/.ssh, ~/.config/gh, or a credential helper among them, its sessions cannot push or open PRs.');
+    out.push('  Inside: callboard submit, ask, done, derive, pr, idea propose, and the harness hooks work; status and the other views do not, nor private-check, nor a delegated action.');
+    for (const s of lane.skipped) out.push(`  Skipped ${s.path}: ${s.why}`);
+    for (const w of lane.warnings) out.push(`  Warning: ${w}`);
+  }
+  return out.join('\n');
+}

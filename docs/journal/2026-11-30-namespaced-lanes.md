@@ -1,0 +1,161 @@
+---
+status: open
+opened: 2026-11-30
+updated: 2026-11-30
+---
+
+# Namespaced lanes: each client's sessions run in a bubblewrap namespace
+
+## Goal
+
+Make client separation hold for agents, not only for well-behaved ones.
+Agent lanes (`2026-11-29-agent-lanes.md`) check Callboard's own commands,
+keyed on environment variables a session can unset; every session runs as
+the same Unix user and can open the database, other clients' worktrees,
+and profiles directly ("The limit" in `docs/design-m1.md`). This is
+Callboard task `callboard.48`, from idea I4. The developer decided on
+2026-11-30: "as for I4, we can use bubblewrap". The design was the
+proposal in `docs/design-m1.md`; this effort built it and turned the
+proposal into a description of what was built ("Namespaced lanes").
+
+## Decision Criteria
+
+From the task brief, written before the work:
+
+- With `lanes.enabled` on for a test client, its sessions run in a
+  bubblewrap lane that cannot read the database, other clients'
+  repositories, worktrees, profiles, credentials, or the tmux socket.
+- The exchange works end to end with the fake harness in a lane.
+- With it off, nothing changes for the client.
+- `npm run check` passes, with an e2e test that runs wherever bwrap works
+  and skips with a clear reason where it does not.
+
+## Scope
+
+Settled by the brief: bubblewrap, one lane per client, deny by default;
+the harnesses' own sandboxes off inside a lane with their approval
+prompts kept (the proposal's option 1); `lanes.enabled` per client, off
+by default; no read socket (reads inside a lane say Callboard's views are
+not available; signals work through the client's spool); no credentials
+bound by default. Out of scope: the AppArmor and one-user-per-client
+options, the read socket, the console's lane display, and turning lanes
+on for any real client, which is the developer's.
+
+## Evidence
+
+- **bwrap works here, nested bwrap does not.** Measured on 2026-11-30 on
+  the developer's machine (kernel 7.0.0-44, bwrap 0.11.1):
+  `callboard lanes run probe -- bwrap --ro-bind / / --dev /dev true`
+  prints "bwrap: No permissions to create a new namespace, likely because
+  the kernel does not allow non-privileged user namespaces" and exits 1,
+  as the proposal measured on 2026-11-29. So the harness sandboxes, which
+  are bubblewrap on Linux, cannot run inside a lane as configured.
+- **DNS needs `/run/systemd/resolve`.** In a first probe lane with only
+  `/usr` and `/etc`, `getent hosts github.com` failed:
+  `/etc/resolv.conf` is a symlink to
+  `../run/systemd/resolve/stub-resolv.conf`. The lane binds that
+  directory read-only; `getent hosts api.anthropic.com` then resolves.
+- **`--clearenv` leaked the launching environment.** The first run of the
+  nothing-leaks test found a marker variable from the launching shell in
+  `/proc/[0-9]*/environ` inside the lane. bwrap's `--clearenv` changes
+  bwrap's environment after it started; the starting environment stays
+  in `/proc/<pid>/environ`, and with `--unshare-pid` the lane's process 1
+  is a fork of bwrap. In a real launch that is the tmux pane's
+  environment, inherited from whichever shell started the tmux server.
+  Fixed by starting bwrap through `env -i` (keeping only `TERM`); the
+  test passes since.
+- **Real harnesses, checked by hand on 2026-11-30** with a throwaway
+  Callboard home and a client bound to the default profiles (`~/.claude`,
+  `~/.codex`), through `callboard lanes run`: `claude --version` printed
+  `2.1.333 (Claude Code)` and `codex --version` printed
+  `codex-cli 0.172.0` (their install directories bound as tools);
+  `claude -p` with `{"sandbox":{"enabled":false}}` answered a prompt and
+  ran one Bash tool call (`ls -a ~`, which listed only the bound paths:
+  `.cargo .claude .claude.json .codex .config .gitconfig .local
+  workspace`); `codex exec -s danger-full-access` answered "OK" (3,291
+  tokens). Both logins worked from the bound profiles. Not checked by
+  hand: an interactive Callboard launch of either harness in a lane (the
+  trust dialog, the hooks reaching the spool, startup confirmation from
+  the transcript or rollout), MCP servers such as skills-mcp, and whether
+  Claude Code's writes to `~/.claude.json`, a single-file bind, all
+  succeed (a write that renames a new file over it would fail with
+  `EBUSY`). These need the first real client turned on, with the
+  developer watching.
+
+## Design and Implementation
+
+`docs/design-m1.md`, "Namespaced lanes (callboard.48)", is the full
+description. In short:
+
+- `src/core/lanes.ts` (pure): the bind list's mount order (parents first;
+  a path named twice bound once, read-write if either asks; a read-only
+  bind inside a read-write one dropped), the bwrap argv, the client's
+  directory name, the `lanes.*` value checks, and the refusal rule for
+  shared and client paths.
+- `src/lanes.ts`: `laneFor` gathers a client's binds from the database
+  (its active initiatives' repos, its open tasks' repos, worktrees, and
+  tracked repos, its profiles) and the filesystem (system directories,
+  tools and where the harnesses really live, the Callboard files a hook
+  needs), plus `lanes.shared`, `lanes.paths`, the spool, status, and cache
+  directories, and the launch's briefing file. `bwrapStatus` finds and
+  probes bwrap once per process. `inLane` wraps a launch command;
+  `lanesShowText` and `laneStatusLine` are the views.
+- `src/launch.ts`: a client with its lane on launches through `inLane`, or
+  is blocked when bwrap cannot run; a briefing that no longer fits inline
+  once the lane's binds lengthen the command goes in a file; the launch
+  records no `temp_dir`; `plan` prints the bwrap command and what the
+  lane cannot do.
+- `src/adapters/harness.ts`: in a lane, Codex gets
+  `-s danger-full-access` with the plan's approval policy, and Claude
+  Code `{"sandbox":{"enabled":false}}` in its flag settings.
+- `src/spool.ts` and `src/engine.ts`: `readSpool` reads each lane's
+  directory under the spool; `ownClientOnly` rejects a signal from a
+  lane's directory that names another client's task, participant, or
+  launch, or that sits in a directory of no client.
+- `src/agents.ts`: `readStatus` also reads each lane's status directory.
+- `src/cli.ts`: `laneGate` lets a process with `CALLBOARD_LANE` run only
+  signals, `help`, and `journal`; `lanes show` and `lanes run` are the
+  developer's. `src/prefs.ts` refuses shared and client paths a lane must
+  not see; `src/core/prefs.ts` holds the four keys.
+- `src/core/prompts.ts`: a briefing in a lane ends with "Your lane".
+- `src/view.ts`: one `Lane` line per client in `status`.
+
+Choices the brief left open:
+
+- **`callboard lanes run`** was added beyond the brief's list. The
+  nothing-leaks test needs to run a script in exactly the lane a session
+  gets, and the developer needs the same to check a client by hand before
+  turning its lane on. It is a developer action.
+- **The status line's figures** (`callboard statusline`) would have had
+  nowhere to go: `$CALLBOARD_HOME/status` is absent in a lane. Each lane
+  binds its own directory there, as for the spool.
+- **The briefing says what the lane allows.** Without it, an agent's
+  first sign would be a failed push or a refused `status`.
+- **Only the Callboard files a lane needs are bound**, not the checkout:
+  the checkout's `.callboard-worktrees/` holds other tasks' worktrees.
+- **Warnings, not refusals,** for a repository or profile two clients
+  share: Callboard allows both today, and the developer decides.
+
+## Outcome
+
+Open until the review converges. Current result: `npm run check` passes
+on this branch (see the PR), with the six tests of
+`test/e2e-namespace.test.ts` running (not skipped) on the developer's
+machine. Lanes are on for no real client.
+
+## Deferred or Reopen Items
+
+- **The read socket**, when agents need `status` from a lane (design doc,
+  "Reads without the database").
+- **The console's client header** showing the lane, as the proposal
+  described for `status`.
+- **The first real client in a lane**, with the developer watching: the
+  hand checks listed under Evidence as not yet done.
+- **Pushing from a lane** needs a per-client credential in `lanes.paths`;
+  until then the developer pushes from their shell.
+- **The harness sandboxes inside a lane** (the proposal's options 2 and
+  3), should the lane alone prove too coarse.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

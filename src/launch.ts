@@ -18,6 +18,8 @@ import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
+import { bwrapStatus, inLane, laneFor, laneOn, shownCommand } from './lanes.ts';
+import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 
 export interface RoleSpec {
@@ -328,7 +330,33 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? "'<hook settings>'" : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
+    lines.push(...lanePreview(db, task, cmd));
   }
+  return lines;
+}
+
+/** Why a launch cannot start for want of bubblewrap, and what the developer can do. */
+function laneBlocked(client: string, problem: string): string {
+  return `client ${client}'s sessions start in a lane (lanes.enabled on), but ${problem}. Fix that, or turn the lane off: callboard pref unset --client ${client} lanes.enabled`;
+}
+
+/**
+ * plan's lines for a session that starts in its client's lane: the bwrap
+ * command it runs, and what the lane cannot do. None when the lane is off.
+ */
+function lanePreview(db: DB, task: TaskRow, cmd: LaunchCommand): string[] {
+  const client = q.initiative(db, task.initiative_id)!.client;
+  if (!laneOn(db, client)) return [];
+  const bw = bwrapStatus();
+  if ('problem' in bw) return [`  lane             BLOCKED: ${laneBlocked(client, bw.problem)}`];
+  const lane = laneFor(db, client, { repos: [repoRoot(task.repo)] });
+  const harness = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? '<hook settings>' : a.includes('[callboard launch') ? '<briefing>' : a));
+  const lines = [
+    `  lane             client ${client}'s bubblewrap lane; every path it binds: callboard lanes show ${client}`,
+    `  lane command     ${shownCommand(lane, { ...cmd, argv: harness }, bw.path)}`,
+  ];
+  if (!lane.binds.some((b) => b.source === 'client')) lines.push(`  lane cannot      ${credentialsNote(client)}`);
+  for (const w of lane.warnings) lines.push(`  lane warning     ${w}`);
   return lines;
 }
 
@@ -501,6 +529,18 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     logEvent(db, 'launch-blocked', `${p.role}: ${readers}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, launch: null, outcome: `blocked: ${readers}` };
   }
+  const client = q.initiative(db, task.initiative_id)!.client;
+  const laned = laneOn(db, client);
+  let bwrap = '';
+  if (laned) {
+    const bw = bwrapStatus();
+    if ('problem' in bw) {
+      const why = laneBlocked(client, bw.problem);
+      logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
+    }
+    bwrap = bw.path;
+  }
   try {
     prepareWorktree(db, task, p);
   } catch (e) {
@@ -514,7 +554,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
-  const text = briefing(tctx, partCtx(p));
+  const text = briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p));
   // A briefing too long for the command line goes in a file the first prompt names.
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
   // Record intent before asking the adapter, so a restart can reconcile. A
@@ -524,27 +564,40 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     made = tx(db, () => {
       const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
                          VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
-        p.id, sessionId, renderPrefs(tctx.prefs, tctx), sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
+        // A lane's /tmp is its own, gone when the lane ends, so its temp files need no cleanup.
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
-      const file = inline ? null : briefingFile(r.lastId);
-      const cmd = buildLaunch({
-        launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
-        worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId,
-        briefing: text, briefingFile: file, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp,
-      });
-      const problem = adapter.commandProblem(ref, cmd);
+      const root = repoRoot(task.repo);
+      const build = (f: string | null) => {
+        const c = buildLaunch({
+          launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
+          worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
+          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp, lane: laned,
+        });
+        return laned ? inLane(laneFor(db, client, { briefingFile: f, repos: [root] }), c, bwrap) : c;
+      };
+      let file = inline ? null : briefingFile(r.lastId);
+      let cmd = build(file);
+      let problem = adapter.commandProblem(ref, cmd);
+      // A lane's binds lengthen the command: a briefing that fit inline outside one goes in a file instead.
+      if (problem && laned && !file) {
+        file = briefingFile(r.lastId);
+        cmd = build(file);
+        problem = adapter.commandProblem(ref, cmd);
+      }
       if (problem) throw new Refused(problem);
       run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
       run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
-      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
+      const where = laned ? ` in client ${client}'s lane` : '';
+      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
       return { launchId: r.lastId, cmd, file };
     });
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     const again = p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`;
     logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
-    const briefed = inline ? '' : ' (the briefing already goes in a file)';
+    const briefed = inline && !laned ? '' : ' (the briefing already goes in a file)';
     return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
   }
   const { launchId, cmd, file } = made;

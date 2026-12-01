@@ -34,6 +34,14 @@ export interface LaunchSpec {
   callboardHome: string;
   /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
   tmpDir: string;
+  /**
+   * The session runs in its client's bubblewrap lane (src/lanes.ts). The
+   * harnesses' own sandboxes are bubblewrap too, and a bwrap inside a lane
+   * cannot make a namespace (measured on 2026-11-29: "No permissions to
+   * create a new namespace"), so they are turned off and the lane is the
+   * filesystem boundary; the approval prompts stay.
+   */
+  lane?: boolean;
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -135,7 +143,9 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // reading; this launch may read that one file, and nothing else, without asking.
     // (// starts an absolute path in a permission rule.)
     const permissions = spec.briefingFile ? { permissions: { allow: [`Read(/${resolve(spec.briefingFile)})`] } } : {};
-    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions })];
+    // In a lane, Claude Code's sandbox is off whatever the profile says: flag settings win over the profile's.
+    const sandbox = spec.lane ? { sandbox: { enabled: false } } : {};
+    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
@@ -153,7 +163,8 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '--add-dir', spool,
     ];
     if (spec.model) argv.push('-m', spec.model);
-    if (spec.permissionMode) argv.push(...codexPermission(spec.permissionMode));
+    if (spec.lane) argv.push(...codexInLane(spec.permissionMode));
+    else if (spec.permissionMode) argv.push(...codexPermission(spec.permissionMode));
     argv.push(briefing);
     return { argv, env, unset, cwd: spec.worktree };
   }
@@ -173,6 +184,16 @@ function codexPermission(mode: string): string[] {
   if (sandbox) out.push('-s', sandbox);
   if (approval) out.push('-a', approval);
   return out;
+}
+
+/**
+ * Codex in a lane: no sandbox of its own (its Linux sandbox is bubblewrap,
+ * which cannot nest), and the approval policy the plan names, if any; with
+ * none named, the profile's own applies.
+ */
+function codexInLane(mode: string): string[] {
+  const approval = mode.split('/')[1];
+  return ['-s', 'danger-full-access', ...(approval ? ['-a', approval] : [])];
 }
 
 function shq(s: string): string {

@@ -438,12 +438,27 @@ export function statuslineCommand(launch: string | null, stdin: string): string 
   return r.stdout ?? '';
 }
 
+/**
+ * A launch's status-line figures. A session in a lane writes them in its
+ * client's directory under status/, which is bound where status/ is inside
+ * the lane, so each lane's directory is read too.
+ */
 export function readStatus(launchId: number): StatusRecord | null {
+  const dir = statusDir();
+  let lanes: string[] = [];
   try {
-    return JSON.parse(readFileSync(statusPath(launchId), 'utf8')) as StatusRecord;
+    lanes = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(dir, d.name, `L${launchId}.json`));
   } catch {
-    return null;
+    /* no status yet */
   }
+  for (const path of [statusPath(launchId), ...lanes]) {
+    try {
+      return JSON.parse(readFileSync(path, 'utf8')) as StatusRecord;
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- profile settings

@@ -14,7 +14,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'repos.roots',
+    'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env',
   ]);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);

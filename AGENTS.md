@@ -80,6 +80,10 @@ text. Change it here, not in a harness-specific copy.
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/lanes.ts` gathers what a client's bubblewrap lane binds
+  (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
+  `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
+  preferences.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
   discussed but not yet scheduled, the tasks queued from each, and an
   agent's proposals; `src/core/ideas.ts` holds the pure rules for showing
