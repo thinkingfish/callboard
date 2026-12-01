@@ -2,6 +2,8 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [53]
+beta_skills: [pr-guide]
 ---
 
 # Label the console's tabs :1, :2, …, open dialogs' drafts rendered, and rename the docs text-only check
@@ -190,6 +192,22 @@ exact-change carry-over did. If that is missed in practice, a later
 task could show such changes as a note under the item without holding
 convergence.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — asked to draft PR #53's body; the skill says not to
+  impose a fixed word count, while the developer's standing preference
+  is a body under about 400 words with decisions first. The first draft
+  ran 521 words; it was cut to about 410 by keeping one paragraph per
+  review location and moving the review-round detail to this entry.
+- **Confirmation** — ranking "where to look" by the consequence of a
+  missed defect put the legacy-acceptance code first, ahead of the
+  larger but mechanical console changes, which matched where four of
+  the seven review findings had been (the other three: the forms'
+  focus, the emptied draft, and stale design text).
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — PR #53's body.
