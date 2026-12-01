@@ -1,9 +1,12 @@
 // Tasks that wait their turn. A task is queued while it has no roles planned
 // and nothing has happened on it, and planned while its roles are planned and
 // no session has started. Either may wait for other tasks (task add --after,
-// task after). Once every task it waits for has closed or merged, attention
-// raises [ready]: the one point where the developer is needed. Callboard
-// never starts the task by itself.
+// task after). A task that has not started is [ready] once every task it
+// waits for has closed or merged, and at once when it waits for none: the
+// decision to do the work was made when it became a task. The developer can
+// hold one back (task add --hold, task hold), and a held task is not [ready]
+// until released. A delegate with the ready kind plans and starts a [ready]
+// task; Callboard never starts one by itself.
 import { execFileSync } from 'node:child_process';
 import { type DB, logEvent, now } from './db.ts';
 import { type TaskRow, all, one, q, run } from './store.ts';
@@ -81,7 +84,12 @@ export function waited(db: DB, taskId: string, client?: string): Waited[] {
   });
 }
 
-const names = (ws: Waited[]) => ws.map((w) => w.id).join(', ');
+export const names = (ws: Waited[]) => ws.map((w) => w.id).join(', ');
+
+/** Whether the developer holds a task back: it is not [ready] until released. */
+export function isHeld(t: Pick<TaskRow, 'held_at'>): boolean {
+  return !!t.held_at;
+}
 
 /** The command that starts a task that has not started: plan it first when it has no roles. */
 export function startCommand(taskId: string, p: Prediction): string {
@@ -90,38 +98,52 @@ export function startCommand(taskId: string, p: Prediction): string {
 
 /**
  * What status and the console say about a task that has not started: its
- * stage ("queued after callboard.16") and how it starts. Null for a task that
- * has started.
+ * stage ("queued after callboard.16", "queued, ready", "planned, held, not
+ * started") and how it starts. Null for a task that has started.
  */
 export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: string): { stage: string; start: string } | null {
   if (!isNotStarted(p)) return null;
+  const held = isHeld(q.task(db, taskId) ?? { held_at: null });
   const ws = waited(db, taskId, client);
   const open = ws.filter((w) => !w.done);
   const after = ws.length ? ` after ${ws.map((w) => (w.done ? `${w.id} (${w.done})` : w.id)).join(', ')}` : '';
-  const stage = p.next === 'queued' ? `queued${after}` : `planned${after}, not started`;
+  const mark = held ? ', held' : open.length ? '' : ', ready';
+  const stage = p.next === 'queued' ? `queued${after}${mark}` : `planned${after}${mark}, not started`;
   const cmd = startCommand(taskId, p);
-  const start = open.length
-    ? `waits for ${names(open)} to close or merge; attention then lists it as [ready]. To start it sooner: ${cmd}`
-    : ws.length ? `ready: ${cmd}` : `when you choose: ${cmd}`;
+  const waits = open.length ? `waits for ${names(open)} to close or merge` : '';
+  const start = held
+    ? `held until you release it (callboard task unhold ${taskId})${waits ? `; it also ${waits}` : ''}. A delegate does not start a held task. To start it now: ${cmd}`
+    : open.length ? `${waits}; it is then [ready]. To start it sooner: ${cmd}`
+      : `ready: ${cmd}`;
   return { stage, start };
 }
 
 /**
- * [ready]: a queued or planned task whose waited-for tasks have all closed or
- * merged can start now. A task that waits for nothing raises none: it starts
- * when the developer chooses.
+ * [ready]: a queued or planned task that is not held and has nothing left to
+ * wait for, either because it waits for no task or because every task it
+ * waits for has closed or merged, can start now. A delegate with the ready
+ * kind may plan and start it; Callboard does not start it by itself.
  */
 export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Prediction, client?: string): AttentionItem | null {
-  if (!isNotStarted(p)) return null;
+  if (!isNotStarted(p) || isHeld(t)) return null;
   const ws = waited(db, t.id, client);
-  if (!ws.length || ws.some((w) => !w.done)) return null;
-  const at = ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null;
-  const how = ws.map((w) => `${w.id} ${w.done}`).join(', ');
+  if (ws.some((w) => !w.done)) return null;
+  const at = ws.length ? ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null : t.created_at;
+  const how = ws.length ? ws.map((w) => `${w.id} ${w.done}`).join(', ') : 'nothing to wait for';
   return {
     key: `ready:${t.id}`, kind: 'ready', initiative: t.ini_name, task: t.id, at,
     text: `Task ${t.id} "${t.title || t.branch}" can start now: ${how}. It is ${p.next === 'queued' ? 'queued, with no roles planned' : 'planned, not started'}; Callboard does not start it by itself.`,
     action: startCommand(t.id, p),
+    // Waiting for nothing, it became ready when the developer added or released it: nothing to push.
+    ...(ws.length ? {} : { noPush: true }),
   };
+}
+
+/** Why a task that has not started is not [ready], for a delegate's refusal; null when it is. */
+export function notReadyReason(db: DB, t: TaskRow, client?: string): string | null {
+  if (isHeld(t)) return `${t.id} is held: the developer holds it back until releasing it with callboard task unhold ${t.id}, and a delegate does not start a held task`;
+  const open = waited(db, t.id, client).filter((w) => !w.done);
+  return open.length ? `${t.id} is not [ready]: it waits for ${names(open)} to close or merge` : null;
 }
 
 /** Whether `from` already waits, directly or through others, for `to`. */

@@ -33,7 +33,7 @@ import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineComman
 import { prices, priceText, pricesText, setPrice, unsetPrice, usageReport, usageText } from './usage.ts';
 import { type Dimension, type Period, DIMENSIONS, PERIODS, parsePrice, parseWhen, priceFor } from './core/usage.ts';
 import { viewKey } from './core/views.ts';
-import { addAfter, afterOf, clearAfter, waited } from './queue.ts';
+import { addAfter, afterOf, clearAfter, isHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
@@ -45,7 +45,7 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
-import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setTitle } from './tasks.ts';
+import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setTitle } from './tasks.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -71,13 +71,15 @@ Setup
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
   task add <initiative> [--repo PATH] [--branch B] [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
-           [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
-                                        a new task is queued until you plan and start it. --repo: the
+           [--hold] [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
+                                        a new task is queued, and [ready] at once: you, or a delegate with
+                                        ready, plan and start it; Callboard never starts it by itself. --repo: the
                                         initiative's repository when left out. --branch: left out, a new
                                         branch named from the title's first words (or <initiative>-<n>),
                                         with -2, -3... if that exists here or on origin; named, an existing
                                         branch is continued. --brief-file -: the brief from stdin. --after: it waits for
-                                        TASK; attention lists it as [ready] once TASK closes or merges.
+                                        TASK, and is [ready] once TASK closes or merges. --hold: it is not
+                                        [ready] until you release it (task unhold).
                                         --template: the template plan uses unless you name another.
                                         --track: a repository the task reads and never changes (another
                                         repository, or this one), pinned at REV or its default branch's tip
@@ -87,6 +89,9 @@ Setup
                                         brief are the defaults, and idea show lists the task
   task after <task> <other>             make a task wait for another
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
+  task hold <task>                      hold back a task that has not started: it is not [ready], and no
+                                        delegate starts it, until you release it
+  task unhold <task>                    release a held task
   task brief <task> --brief-file F | --brief TEXT
                                         replace a task's brief until a session of it starts (- reads stdin);
                                         callboard log <task> keeps the old text
@@ -1320,7 +1325,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   if (!q.initiative(db, ini)) noInitiative(db, ini);
   const a = args(argv, {
     repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
-    after: { type: 'string', multiple: true }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
+    after: { type: 'string', multiple: true }, hold: { type: 'boolean' }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
     idea: { type: 'string' },
   });
   // Queued from an idea: its title and brief are the defaults, and the task links to it.
@@ -1386,8 +1391,10 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
     if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
   }
   tx(db, () => {
-    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template, idea) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, now(), a.values.template ?? null, idea?.id ?? null);
+    const at = now();
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template, idea, held_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, at, a.values.template ?? null, idea?.id ?? null, a.values.hold ? at : null);
+    if (a.values.hold) logEvent(db, 'task-hold', `${id} held back by the developer`, { task: id });
     if (idea) logEvent(db, 'idea', `${id} queued from ${ideaId(idea.id)}`, { task: id });
     run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
     for (const x of a.values.after ?? []) addAfter(db, id, x);
@@ -1402,9 +1409,12 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
   if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
   const after = afterOf(db, id);
-  say(after.length
-    ? `${id} is queued after ${after.join(', ')}; attention lists it as [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
-    : `${id} is queued; start it when you choose: callboard plan ${id}, then callboard start ${id}`);
+  const waits = after.length ? `after ${after.join(', ')}` : '';
+  say(a.values.hold
+    ? `${id} is queued${waits ? ` ${waits}` : ''} and held: it is not [ready], and no delegate starts it, until you release it with callboard task unhold ${id}`
+    : after.length
+      ? `${id} is queued ${waits}; it is [ready] once ${after.length === 1 ? 'that task closes or merges' : 'those tasks close or merge'}`
+      : `${id} is queued and [ready]: callboard plan ${id}, then callboard start ${id}. A delegate with ready may start it; to keep it back: callboard task hold ${id}`);
 }
 
 export function main(argv: string[], given: CliIo = {}): void {
@@ -1718,6 +1728,17 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
+      if (sub === 'hold' || sub === 'unhold') {
+        const [id, ...extra] = rest.slice(1);
+        if (!id || extra.length) die(`usage: task ${sub} <task>`);
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(setHeld(db, id, sub === 'hold'));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'brief') {
         const a = args(rest.slice(1), { brief: { type: 'string' }, 'brief-file': { type: 'string' } });
         const [id, ...extra] = a.positionals;
@@ -1752,7 +1773,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|brief|title|discard <task> ... (see callboard help)');
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|discard <task> ... (see callboard help)');
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
@@ -2039,11 +2060,19 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
+      const held = isHeld(q.task(db, task)!);
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force, by: requester() });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
       if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
       // A launch held for memory has started too: the task left its queue.
-      if (open.length && results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'))) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
+      const left = results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'));
+      if (open.length && left) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
+      // Only the developer starts a held task, and starting it ends the hold.
+      if (held && left) {
+        run(db, 'UPDATE tasks SET held_at = NULL WHERE id = ?', task);
+        logEvent(db, 'task-hold', `${task} released by the developer's start`, { task });
+        say(`note: ${task} was held; starting it released the hold`);
+      }
       return;
     }
     case 'retry': {

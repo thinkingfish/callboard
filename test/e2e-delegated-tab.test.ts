@@ -29,6 +29,8 @@ const yours = (att: string) => att.split(/\n\n\d+ delegated to /)[0]!;
 test('with four items delegated to lead, attention keeps your items and one line, delegated lists the four, and a stale one comes back', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
+  // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
+  e.cb('task', 'hold', 'demo.1');
   const four = ['feat/a', 'feat/b', 'feat/c', 'feat/d'].map((b) => addTask(e, b));
   const asked = addTask(e, 'feat/q', false);
   e.cb('ask', '--task', asked, 'Which name should the flag take?', '--as', 'claude-author');
@@ -71,6 +73,8 @@ test('with four items delegated to lead, attention keeps your items and one line
 test('you can take a delegated item back: it is yours until the delegate posts again, and a delegate cannot take one', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
+  // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
+  e.cb('task', 'hold', 'demo.1');
   const [a, b] = [addTask(e, 'feat/a'), addTask(e, 'feat/b')];
   e.cb('delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'demo');
   e.cb('tick');

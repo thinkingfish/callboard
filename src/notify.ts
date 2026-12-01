@@ -27,7 +27,8 @@ export function notifyTimeout(db: DB): number {
 /** Everything `callboard attention` lists, across every client, idle turns included. */
 function currentItems(c: Ctx): AttentionItem[] {
   // A delegated item is pushed only once it is the developer's again (no update for delegate-stale minutes).
-  return [...attention(c).filter(isYours), ...idleTurns(c)];
+  // A noPush item is one the developer's own action raised, so it is listed but never pushed.
+  return [...attention(c).filter((i) => isYours(i) && !i.noPush), ...idleTurns(c)];
 }
 
 /**

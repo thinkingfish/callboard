@@ -218,6 +218,14 @@ test('a command without a target acts on the attention item in view, not on a ta
   assert.match(String(p.run('S.msg')), /^E471: name the task/);
 });
 
+test(':hold and :unhold act on the named task, or the one in view', () => {
+  const p = withBoard();
+  p.run("runCommand(':hold demo.1');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['hold', 'demo.1'] });
+  p.run("runCommand(':e demo.1'); runCommand(':unhold');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['unhold', 'demo.1'] });
+});
+
 test('the close an item offers for a closed task reaches the server, by a and Enter', () => {
   const p = withBoard();
   p.run("runCommand(':e demo.1'); runCommand(':attention'); S.focus = 1;");
@@ -1437,7 +1445,8 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   const text = p.byId('dialog').text;
   assert.match(text, /demo\.3 added · review the launch plan/);
   assert.match(text, /client profile {3}\/p\/claude/);
-  assert.match(text, /Queue leaves it planned, waiting for demo\.1: attention lists it as \[ready\] once demo\.1 closes or merges/);
+  assert.match(text, /Queue leaves it planned and waiting for demo\.1, then \[ready\] once demo\.1 closes or merges: start it with :start demo\.3, or a delegate with ready may/);
+  assert.match(text, /Hold leaves it planned and held: not \[ready\], and no delegate starts it, until you release it with :unhold demo\.3/);
   // Start now runs callboard start, through the action list.
   const start = p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === 'Start now')!;
   start.fire('click');
@@ -1447,8 +1456,8 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   assert.equal(p.run('S.msg'), 'started demo.3');
 });
 
-test('Queue leaves the task planned, and Discard removes it through task discard', async () => {
-  for (const how of ['Queue', 'Discard']) {
+test('Queue leaves the task planned and ready, Hold adds it held through task hold, and Discard removes it through task discard', async () => {
+  for (const how of ['Queue', 'Hold', 'Discard']) {
     const p = withRepos();
     p.run("render(); S.focus = 0; key('n');");
     await settle();
@@ -1459,7 +1468,10 @@ test('Queue leaves the task planned, and Discard removes it through task discard
     assert.equal(p.run('DLG'), null);
     if (how === 'Queue') {
       assert.equal(p.sent.length, 2, 'nothing after the plan');
-      assert.equal(p.run('S.msg'), 'demo.3 planned and queued. Start it when you choose: :start demo.3');
+      assert.equal(p.run('S.msg'), 'demo.3 planned and queued, [ready]: :start demo.3 starts it, or a delegate with ready may. :hold demo.3 keeps it back');
+    } else if (how === 'Hold') {
+      assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['hold', 'demo.3'] });
+      assert.equal(p.run('S.msg'), 'demo.3 planned and held: :unhold demo.3 releases it');
     } else {
       assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['discard', 'demo.3'] });
       assert.equal(p.run('S.msg'), 'discarded demo.3');

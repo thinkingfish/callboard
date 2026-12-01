@@ -26,16 +26,16 @@ function notifier(e: Env): { cmd: string; lines: () => { kind: string; arg: stri
 test('notify-command pushes each new item once across restarts, never the backlog, and survives a bad command', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  // A backlog: two rejected signals. The queued task itself lists nothing.
+  // A backlog: two rejected signals, and the queued task, [ready] since it waits for nothing.
   e.cb('submit', '--task', 'nosuch.1', '--revision', 'HEAD');
   e.cb('submit', '--task', 'nosuch.2', '--revision', 'HEAD');
   e.cb('tick');
   const backlog = e.cb('attention');
   assert.equal(backlog.match(/\[signal-rejected\]/g)?.length, 2);
-  assert.doesNotMatch(backlog, /demo\.1/);
+  assert.match(backlog, /\[ready\] Initiative demo · demo\.1/);
 
   const n = notifier(e);
-  assert.match(e.cb('config', 'set', 'notify-command', n.cmd), /2 item\(s\) listed now were recorded as already notified/);
+  assert.match(e.cb('config', 'set', 'notify-command', n.cmd), /2 item\(s\) listed now were recorded as already notified/, "the [ready] of a task that waits for nothing is never pushed, so it is not recorded");
   assert.match(e.cb('config', 'show'), new RegExp(`notify-command ${n.cmd}, notify-timeout 30s`));
   e.cb('tick');
   sleep(1500);
@@ -56,6 +56,18 @@ test('notify-command pushes each new item once across restarts, never the backlo
   assert.equal(n.lines().length, 1);
   assert.equal(rows(e, "SELECT 1 FROM notified WHERE how = 'pushed'").length, 1);
   assert.match(e.cb('log', task), /notify\s+pushed decision:Q1/);
+
+  // A task added with nothing to wait for is [ready] at once, by the developer's own doing: listed, never pushed.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/quiet', '--title', 'Quiet');
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/after', '--title', 'After', '--after', 'demo.2');
+  e.cb('tick');
+  assert.match(e.cb('attention'), /\[ready\] Initiative demo · demo\.2/);
+  // Readiness that comes from a wait ending is news: pushed.
+  e.cb('close', 'demo.2', '--abandon', '--reason', 'not needed');
+  e.cb('tick');
+  await waitFor('the ready push', () => n.lines().length === 2, { env: e });
+  assert.match(n.lines()[1]!.text, /^\[ready\] demo\.3: Task demo\.3 "After" can start now: demo\.2 closed as abandoned/);
+  assert.equal(rows(e, "SELECT 1 FROM notified WHERE key = 'ready:demo.2'").length, 0);
 
   // A failing command is logged as an event; the pass goes on.
   e.cb('config', 'set', 'notify-command', "echo boom >&2; exit 3; :");

@@ -646,6 +646,15 @@ test('from the repositories view: a pair task is added, planned, and started, an
   assert.equal((await action(c, 'task', ['title', 'demo.2', 'Lets', 'you', 'start', 'tasks'])).ok, true);
   assert.equal(rows<{ title: string }>(e, "SELECT title FROM tasks WHERE id = 'demo.2'")[0]!.title, 'Lets you start tasks');
 
+  // Hold and release the queued one through the action list.
+  const held = await action(c, 'task', ['hold', 'demo.3']);
+  assert.equal(held.ok, true, held.output);
+  assert.match(held.output!, /demo\.3 is held/);
+  const heldBoard = JSON.parse((await http(c, 'GET', '/api/board')).body) as { tasks: { id: string; stage: string }[] };
+  assert.equal(heldBoard.tasks.find((x) => x.id === 'demo.3')!.stage, 'planned after demo.2, held, not started');
+  assert.match((await action(c, 'task', ['unhold', 'demo.3'])).output!, /demo\.3 is released; it still waits for demo\.2/);
+  assert.equal((await action(c, 'task', ['hold', 'demo.3', 'extra'])).status, 400);
+
   // Discard: a task no session has worked on goes; a flag the action list does not know is refused before anything runs.
   await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=throwaway', '--brief=x']);
   assert.match((await action(c, 'task', ['discard', 'demo.4'])).output!, /demo\.4 discarded/);

@@ -244,10 +244,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
   },
-  // The new-task form and a queued task's brief and title. A brief reaches the CLI on stdin.
+  // The new-task form, a queued task's brief and title, and holding a task back. A brief reaches the CLI on stdin.
   task: (a) => {
     const [sub, id, ...rest] = a;
-    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
     if (sub === 'add') {
       const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, and any number of --after=, --track=, --reader=';
       const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'after*', 'track*', 'reader*'], usage);
@@ -286,8 +286,8 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       if (!title) throw new HttpError(400, 'usage: task title <task> <one-sentence tagline>');
       return { argv: ['task', 'title', id, title], target: { kind: 'task', id } };
     }
-    if (sub === 'discard' && !rest.length) return { argv: ['task', 'discard', id], target: { kind: 'task', id } };
-    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|discard <task> ...');
+    if ((sub === 'discard' || sub === 'hold' || sub === 'unhold') && !rest.length) return { argv: ['task', sub, id], target: { kind: 'task', id } };
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
   },
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {

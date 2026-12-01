@@ -41,6 +41,8 @@ export interface TaskRow {
   close_finished_at: string | null;
   template: string | null;
   idea: number | null;
+  /** When the developer held it back (task add --hold, task hold); null when it is not held. */
+  held_at: string | null;
 }
 
 export interface DerivationRow {
