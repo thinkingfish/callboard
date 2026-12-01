@@ -59,7 +59,11 @@ Written after the work started, from the brief and the developer's answers:
    session took) shows which advisor holds it, what it has read, and how to
    ask it, with the panel at hand; with none, it says nothing of the
    advisor and starts nothing. Added by the developer during the work.
-9. Tests for each, following the console's tests; `npm run check` passes.
+9. Advisor sessions count apart from the client's session limit
+   (`resources.max-sessions`), still subject to the machine's memory; when
+   every advisor session is busy and work waits, the developer is told at
+   once and can free a busy session for it (the developer's answer to Q78).
+10. Tests for each, following the console's tests; `npm run check` passes.
 
 ## Scope
 
@@ -174,6 +178,36 @@ call: the PR-body and report dialogs keep their panel when no advisor holds
 the task, since criterion 1 puts the panel beside them; only the "holds
 it" block is left out.
 
+**Out of advisors.** The developer's answer to Q78: "count advisor
+sessions separately from the normal cap, but subject to machine level
+resources", and "if I run out of advisors, I should be notified and can
+decide to release/repurpose an busy one". `sessionCount` leaves out
+sessions of advisor initiatives unless asked for them, so they neither fill
+`resources.max-sessions` nor wait for it; `launchGate` still holds an
+advisor's launch for memory and pressure. Work that waits because every
+slot is busy gets an `[advisor-full]` attention item at once (one per
+client; it replaces `[advisor-waiting]` for that work), with what each
+session does and two ways out: `callboard advisor free <session>` or a
+higher `advisor.max-sessions`. Free ends the session and puts what it was
+doing back to wait (a briefing it was writing is queued again; a question
+or check goes to the next session), then places the waiting work with that
+session's own work left out of the pass, so the freed slot goes to the
+work that waited for it. Sessions are named by participant ID, since the
+agent names repeat across clients. An author's answer to a question the
+freed session asked is no longer wanted (`stillWanted` now requires that
+the session that asked still holds the work), so it is never typed into a
+session doing something else; the fresh session asks again if it needs to.
+
+The answer also asked whether a few advisor sessions should wait on
+standby, given their context when work arrives. Not done here: a session's
+permissions are fixed at launch, and a standby session knows neither the
+case's checkout nor its directory, so it would prompt the developer or need
+every repository of the client; its notes would also go stale while it
+waits. Proposed as an idea with that analysis, as is the memory-maker the
+developer suggested in Q71 (Q78's second question, which the answer left
+open: the memory stays as built, each session writing it with conflicting
+changes refused).
+
 ## Outcome
 
 Open: implementation done, under review.
@@ -185,6 +219,8 @@ Open: implementation done, under review.
 ## Deferred or Reopen Items
 
 - Part 3 of I1 (above).
+- Standby advisor sessions, and one memory-maker session per client as the
+  memory's only writer: both proposed as ideas from this task.
 - The schema fixtures (`test/fixtures/schemas/generate.ts`) are regenerated
   after this merges, as for every schema change.
 - A lowered `advisor.max-sessions` stops new sessions in the slots above it;

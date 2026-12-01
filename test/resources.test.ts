@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDiskstats, parseMeminfo, parseMounts, parsePressure, parseStat, processTable, procPaths, readCpu, readDisks, readMemory, treeRss } from '../src/resources.ts';
 import { formatBytes, parseBytes, resolvePrefs } from '../src/core/prefs.ts';
-import { launchGate, thresholds } from '../src/gate.ts';
+import { launchGate, sessionCount, thresholds } from '../src/gate.ts';
 import { openDb, now } from '../src/db.ts';
 import { run, q } from '../src/store.ts';
 import { setPref } from '../src/prefs.ts';
@@ -126,6 +126,17 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('i.1.author', 'i.1', 'author', 'fake', '/w', 'a', 'running', 'ref')");
   const full = launchGate(db, task, mem(8 * GiB, 1));
   assert.deepEqual(full.reasons, ['1 session of client acme is running, the limit set by resources.max-sessions']);
+  // The client's advisor sessions are counted apart: they do not fill the limit, and the limit does not hold their launch; memory still does.
+  run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", now());
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', '/h', 'advisor', ?)", now());
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', '/h', 'v', 'running', 'ref3')");
+  assert.equal(sessionCount(db, 'acme'), 1);
+  assert.equal(sessionCount(db, 'acme', { advisors: 'only' }), 1);
+  assert.equal(sessionCount(db, 'acme', { advisors: 'too' }), 2);
+  assert.deepEqual(launchGate(db, task, mem(8 * GiB, 1)).reasons, ['1 session of client acme is running, the limit set by resources.max-sessions']);
+  const advisorTask = q.task(db, 'advisor-acme')!;
+  assert.equal(launchGate(db, advisorTask, mem(8 * GiB, 1)).ok, true, "resources.max-sessions does not hold an advisor's launch");
+  assert.deepEqual(launchGate(db, advisorTask, mem(1 * GiB, 1)).keys, ['resources.min-available'], 'memory still does');
 
   // Memory another client reserved is left free; the reason names no client.
   setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '9');

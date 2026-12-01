@@ -630,6 +630,11 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
       return { command: `cap ${i.task} `, run: null };
+    case 'advisor-full': {
+      // One busy session to free: named; several: you name it.
+      const one = /^callboard advisor free ([\w.-]+)(;|$)/.exec(i.action);
+      return { command: `advisor free ${one ? one[1] : ''}`, run: null };
+    }
     case 'text-only':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };

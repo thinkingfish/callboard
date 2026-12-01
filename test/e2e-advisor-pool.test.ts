@@ -80,7 +80,7 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
   // Two slots, one per briefing, each with a session of its own.
   assert.deepEqual([briefing(e, one)!.advisor, briefing(e, two)!.advisor].sort(), ['advisor-acme-2.advisor', 'advisor-acme.advisor'],
     JSON.stringify(rows(e, 'SELECT task_id, status, reason, advisor FROM briefings')));
-  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /fake-advisor: L\d+ .*started for the briefing on demo\.1; it is writing the briefing on demo\.1[\s\S]*fake-advisor-2: L\d+ .*started for the briefing on demo\.2/);
+  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /fake-advisor \(advisor-acme\.advisor\): L\d+ .*started for the briefing on demo\.1; it is writing the briefing on demo\.1[\s\S]*fake-advisor-2 \(advisor-acme-2\.advisor\): L\d+ .*started for the briefing on demo\.2/);
 
   // Waiting too long is flagged, with what it waits on and how to free it.
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
@@ -227,4 +227,41 @@ test('with nothing found, the approval of an edited body goes to the author at o
   // Approving the author's own body, unedited, is not checked.
   assert.equal(rows(e, 'SELECT 1 FROM advisor_checks').length, 1);
   void task;
+});
+
+test('with every advisor session busy, waiting work is flagged at once; freeing a busy one starts it there, and what that one did waits for the next free session', async (t) => {
+  const e = setup(t);
+  const prof = profile(e, [
+    // The briefing stays busy at a gate until the test opens it.
+    { match: 'You are briefing the developer on Callboard task demo\\.1 ', do: brief('hold') },
+    { match: 'about idea I1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'Not yet.'] }] },
+  ]);
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
+  // Advisor sessions are not counted toward resources.max-sessions: the author and reviewer fill it, and the advisor still starts.
+  e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '2');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  await e.tickUntil('the briefing in progress', () => briefing(e, task)?.status === 'briefing' && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
+
+  e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
+  e.cb('advisor', 'consult', 'idea:I1', 'Is this worth doing?');
+  await e.tickUntil('C1 waits for a session', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND reason LIKE 'waiting for a free advisor session%'").length > 0);
+  // Flagged at once, not after half an hour, with what each session does and how to free one.
+  assert.match(e.cb('attention'), /\[advisor-full\] Advisor for acme · - · .*\n {3}Every advisor session of acme is busy, so your question C1 on idea:I1 waits: all 1 are busy \(fake-advisor: it is writing the briefing on demo\.1\)\. Free one for it, and what it is doing waits for the next free session; or allow more sessions \(now 1\)\.\n {3}→ callboard advisor free advisor-acme\.advisor; or: callboard pref set --client acme advisor\.max-sessions 2/);
+  assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
+
+  // Freed: C1 starts in its slot, in a fresh session; the briefing waits for the next free one.
+  const out = e.cb('advisor', 'free', 'advisor-acme.advisor');
+  assert.match(out, /^fake-advisor's session ended; it was writing your briefing on demo\.1, which starts again in the next free session\.\nStarted in the freed slot: C1\.$/m);
+  assert.deepEqual({ ...briefing(e, task) }, { id: 1, status: 'queued', advisor: null });
+  assert.doesNotMatch(e.cb('attention'), /advisor-full/);
+  await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status = 'answered'").length > 0);
+  // The session is free again, so the briefing starts in a fresh one, and is written.
+  openGate(prof, 'hold');
+  await e.tickUntil('the briefing written', () => briefing(e, task)?.status === 'written');
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor'").length, 3, 'the briefing, C1, and the briefing again');
+  assert.throws(() => e.cb('advisor', 'free', 'demo.1.author'), /no advisor session demo\.1\.author/);
 });

@@ -105,7 +105,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
   assert.match(e.cb('advisor', 'memory', '--client', 'acme', '--log'), /What the developer asks first:\n- N1 \[retries\] Asks first how a retry limit was chosen\.\n\nChanges \(1\):\n.*N1 add \(demo\.1\): asks \[retries\] Asks first how a retry limit was chosen\.\n    because: the briefing on demo\.1/);
   assert.match(e.cbRaw({}, 'advisor', 'remember', '--kind', 'asks', '--topic', 'x', '--because', 'y', 'z').out, /only a client's advisor runs this/);
-  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /Advisor for client acme: fake-advisor on fake, up to 3 sessions at once\n  fake-advisor: L\d+ confirmed, idle .*; started for the briefing on demo\.1; attach: [^\n]*\n  memory: 1 note, 1 change, shared by every session/);
+  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /Advisor for client acme: fake-advisor on fake, up to 3 sessions at once\n  fake-advisor \(advisor-acme\.advisor\): L\d+ confirmed, idle .*; started for the briefing on demo\.1; attach: [^\n]*\n  memory: 1 note, 1 change, shared by every session/);
 
   // Close: the briefing text goes (its record stays), the advisor's session in this task's checkout ends, and the checkout goes.
   const closed = e.cb('close', task, '--force');

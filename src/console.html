@@ -300,6 +300,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief); after that, it opens to read, and to change it you tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read).</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
+      <tr><td>:advisor free SESSION</td><td>When every advisor session of a client is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
       <tr><td>:memory [CLIENT]</td><td>What the client's advisor remembers of you and the project, read only, and each change with what prompted it. You never edit it: tell the advisor, and it changes its own notes. Every advisor session of the client shares it.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
@@ -3785,6 +3786,8 @@ function runCommand(line) {
       return openBriefing(t);
     }
     case 'advisor':
+      // :advisor free <session>: end a busy advisor session so the work waiting for one starts in its slot ([advisor-full]).
+      if (args[0] === 'free') return args[1] ? runAction('advisor', ['free', args[1]]) : say('E471: name the advisor session to free: :advisor free <session>', 'bad');
       return askHere(args[0]);
     case 'memory':
       return openMemory(args[0]);

@@ -2360,6 +2360,15 @@ test("a report and a PR body whose task an advisor has taken in show it above th
   assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
 });
 
+test(':advisor free <session> runs advisor free, and says what is missing without one', () => {
+  const p = withBoard();
+  p.run("runCommand(':advisor free advisor-acme.advisor');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['free', 'advisor-acme.advisor'] });
+  p.run("runCommand(':advisor free');");
+  assert.match(String(p.run('S.msg')), /name the advisor session to free/);
+  assert.equal(p.sent.length, 1);
+});
+
 test("b in ideas asks the advisor about the picked idea; its pane lists what you asked", async () => {
   const p = withIdeas();
   await settle();

@@ -25,7 +25,8 @@ import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { briefingLine, briefingOf, overdueWork } from './advisor.ts';
+import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
+import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -697,6 +698,18 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
     });
   }
+  // Every advisor session of a client is busy and work waits for one: said at once, so you can free one or allow more.
+  for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
+    const f = advisorsFull(c.db, cl.name);
+    if (!f) continue;
+    const free = f.sessions.length === 1 ? `callboard advisor free ${f.sessions[0]}` : `callboard advisor free <session> (${f.sessions.join(', ')})`;
+    items.push({
+      key: `advisor-full:${cl.name}`, kind: 'advisor-full', initiative: `Advisor for ${cl.name}`, task: '-', at: f.since,
+      text: `Every advisor session of ${cl.name} is busy, so ${f.waiting.join(', ')} ${f.waiting.length === 1 ? 'waits' : 'wait'}: ${f.why}. ` +
+        `Free one for it, and what it is doing waits for the next free session${f.max < MAX_ADVISOR_SESSIONS ? `; or allow more sessions (now ${f.max})` : ''}.`,
+      action: f.max < MAX_ADVISOR_SESSIONS ? `${free}; or: callboard pref set --client ${cl.name} advisor.max-sessions ${f.max + 1}` : free,
+    });
+  }
   // A session refused repeatedly (keyed lane:<participant>) belongs to its client; other rejected signals only to the full view.
   const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
     `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
@@ -711,7 +724,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));

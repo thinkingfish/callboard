@@ -54,7 +54,7 @@ import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, i
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 import {
   ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, itemOf, itemText, memoryConflict, memoryText,
-  requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
+  freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, parseFindings, sectionOf } from './core/advisor.ts';
 
@@ -223,9 +223,13 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
   advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with what
                                         prompted it. You never edit it: tell the advisor, and it changes it
   advisor restart [--client C]          end its sessions; each briefing in progress starts again in a fresh one
+  advisor free <session>                when every advisor session is busy and work waits (attention's [advisor-full]):
+                                        end this one (its participant ID) so the waiting work starts in its slot; what
+                                        it was doing waits for the next free session
   Settings: callboard pref set [--client C | --initiative I] advisor on|off (default on);
             callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M,
-            advisor.max-sessions N (default 3). It runs under the client's profile for that harness.
+            advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
+            for memory. It runs under the client's profile for that harness.
   Run by the advisor and authors:
   advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
                                         the advisor asks the task's author, for a briefing section, your question, or a check
@@ -2365,6 +2369,16 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'memory') {
         say(memoryText(db, pick('advisor memory'), !!a.values.log));
+        return;
+      }
+      if (sub === 'free') {
+        const [ref] = a.positionals;
+        if (!ref || a.positionals.length !== 1) die('usage: advisor free <session>, its participant ID, as callboard advisor status lists it');
+        try {
+          say(freeAdvisor(c, ref));
+        } catch (e) {
+          die((e as Error).message);
+        }
         return;
       }
       if (sub === 'restart') {

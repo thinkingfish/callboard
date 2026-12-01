@@ -329,6 +329,18 @@ type Unit =
   | { kind: 'consult'; x: ConsultRow; task: string | null; item: string; at: string }
   | { kind: 'check'; k: CheckRow; task: string; item: string; at: string };
 
+/** How a unit's reason starts while every slot is busy: attention's [advisor-full] lists those, at once. */
+const POOL_FULL = 'waiting for a free advisor session';
+
+const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : `K${u.k.id}`);
+const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.k);
+
+function unitWords(u: Unit): string {
+  if (u.kind === 'briefing') return `your briefing on ${u.task}`;
+  if (u.kind === 'consult') return `your question C${u.x.id} on ${u.item}`;
+  return `the check K${u.k.id} of your PR body for Q${u.k.question_id}`;
+}
+
 function waitingUnits(db: DB, client: string): Unit[] {
   const out: Unit[] = [
     ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)
@@ -350,12 +362,13 @@ function waitingUnits(db: DB, client: string): Unit[] {
  * holding up the rest. Last, the questions and checks given to a session are
  * typed into it when it is free.
  */
-export function driveAdvisor(c: Ctx, client: string): void {
+export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL ORDER BY id", client)) memoryDone(c, b);
   settleConversations(c, client);
   for (const u of waitingUnits(db, client)) {
+    if (skip.has(unitKey(u))) continue;
     try {
       place(c, client, u);
     } catch (e) {
@@ -525,7 +538,7 @@ function place(c: Ctx, client: string, u: Unit): void {
     return startFresh(c, client, slotOf(client, target), u, task);
   }
   const free = freeSlot(c, client);
-  if ('busy' in free) return noteWait(c, u, `waiting for a free advisor session: all ${free.busy.length} are busy (${free.busy.join('; ')})`);
+  if ('busy' in free) return noteWait(c, u, `${POOL_FULL}: all ${free.busy.length} are busy (${free.busy.join('; ')})`);
   startFresh(c, client, free.slot, u, task);
 }
 
@@ -838,16 +851,17 @@ export function advisorRoot(p: ParticipantRow): string {
 /** The handoff kinds between the advisor and an author, and to the advisor for the developer, which no turn of the review supersedes. */
 export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check']);
 
-type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null };
+type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null; holder: string | null };
 
 /** Whether the advisor still waits for an answer to its question: its briefing, the developer's question, or the check is in progress. */
-const stillWanted = (x: { bstatus: string | null; cstatus: string | null; kstatus: string | null }) =>
-  x.bstatus === 'briefing' || x.cstatus === 'waiting' || x.kstatus === 'waiting';
+/** Whether the session that asked still waits for the answer: its work is in progress, and still its (not freed for other work, src/advisor.ts freeAdvisor). */
+const stillWanted = (x: { asked_by: string; bstatus: string | null; cstatus: string | null; kstatus: string | null; holder: string | null }) =>
+  (x.bstatus === 'briefing' || x.cstatus === 'waiting' || x.kstatus === 'waiting') && x.holder === x.asked_by;
 
 const askedFor = (x: AdvisorQuestionRow): AskedFor =>
   x.consult_id ? { consult: x.consult_id } : x.check_id ? { check: x.check_id } : { section: (x.section ?? 'open') as SectionKey };
 
-const QUESTION_STATE = `SELECT a.*, b.status AS bstatus, x.status AS cstatus, k.status AS kstatus FROM advisor_questions a
+const QUESTION_STATE = `SELECT a.*, b.status AS bstatus, x.status AS cstatus, k.status AS kstatus, COALESCE(b.advisor, x.advisor, k.advisor) AS holder FROM advisor_questions a
   LEFT JOIN briefings b ON b.id = a.briefing_id LEFT JOIN advisor_consults x ON x.id = a.consult_id LEFT JOIN advisor_checks k ON k.id = a.check_id`;
 
 /**
@@ -1229,7 +1243,7 @@ export function statusLines(c: Ctx, client: string): string[] {
     const st = slotState(c, p);
     const what = st.ours && st.s ? (st.s.item === 'none' ? 'started with its notes only' : `started for ${st.s.item.startsWith('briefing:') ? `the briefing on ${st.s.task_id}` : st.s.item}`) : 'started between briefings';
     const busy = busyReason(c, p);
-    out.push(`  ${p.agent_name}: L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${what}${busy ? `; ${busy}` : ''}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
+    out.push(`  ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${what}${busy ? `; ${busy}` : ''}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   }
   const notes = notesOf(db, client).length;
   const changes = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_memory_log WHERE client = ?', client)!.n;
@@ -1254,6 +1268,71 @@ export function statusLines(c: Ctx, client: string): string[] {
  * that were with a session go back to wait for one; with no work at all,
  * the first slot starts with its notes only.
  */
+/**
+ * Every slot of a client is busy and work waits for one: the waiting work,
+ * oldest first, why (the busy sessions, as the last pass found them), and
+ * the sessions the developer may free. Null otherwise.
+ */
+export function advisorsFull(db: DB, client: string): { waiting: string[]; why: string; since: string; sessions: string[]; max: number } | null {
+  const units = waitingUnits(db, client).filter((u) => (unitRow(u).reason ?? '').startsWith(POOL_FULL));
+  if (!units.length) return null;
+  const sessions = advisorsOf(db, client).filter((p) => {
+    const l = q.latestLaunch(db, p.id);
+    return !!l && LIVE.includes(l.status);
+  }).map((p) => p.id);
+  return { waiting: units.map(unitWords), why: unitRow(units[0]!).reason!.slice(POOL_FULL.length + 2), since: units[0]!.at, sessions, max: maxSessions(db, client) };
+}
+
+/**
+ * callboard advisor free <session>, by its participant ID (the agent
+ * names repeat across clients): the developer ends one busy advisor
+ * session so that the work waiting for one starts in its slot now. What the
+ * session was doing goes back to wait, for the next session that is free:
+ * a briefing it was writing starts again, and your question or check goes
+ * to a fresh session. A briefing it had written keeps; only its notes from
+ * it may be missing.
+ */
+export function freeAdvisor(c: Ctx, ref: string): string {
+  const db = c.db;
+  const p = q.participant(db, ref);
+  const client = p ? advisorClient(db, p) : null;
+  if (!p || p.role !== 'advisor' || !client) throw new Error(`no advisor session ${ref}: callboard advisor status lists them`);
+  const latest = q.latestLaunch(db, p.id);
+  if (!latest || !LIVE.includes(latest.status)) throw new Error(`${p.agent_name} is not running; nothing to free`);
+  const was: string[] = [];
+  const skip = new Set<string>();
+  tx(db, () => {
+    for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing'", p.id)) {
+      run(db, "UPDATE briefings SET status = 'queued', reason = ?, advisor = NULL, launch_id = NULL, started_at = NULL, case_dir = NULL, checkout = NULL WHERE id = ?",
+        'you freed its advisor session for other work; it starts again in the next free one', b.id);
+      logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session was freed by the developer`, { task: b.task_id });
+      skip.add(`B${b.id}`);
+      was.push(`writing your briefing on ${b.task_id}, which starts again in the next free session`);
+    }
+    for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL", p.id)) {
+      run(db, 'UPDATE briefings SET done_at = ? WHERE id = ?', now(), b.id);
+      was.push(`updating its notes after your briefing on ${b.task_id}, which it may not have finished; the briefing keeps`);
+    }
+    for (const [t, k] of [['advisor_consults', 'C'], ['advisor_checks', 'K']] as const) {
+      for (const r of all<{ id: number }>(db, `SELECT id FROM ${t} WHERE advisor = ? AND status = 'waiting'`, p.id)) {
+        cancelOwn(db, `${t === 'advisor_consults' ? 'consult' : 'check'}:${k}${r.id}`, 'the developer freed its advisor session');
+        run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL, reason = ? WHERE id = ?`, 'you freed its advisor session for other work; it goes to the next free one', r.id);
+        skip.add(`${k}${r.id}`);
+        was.push(k === 'C' ? `answering your question C${r.id}, which goes to the next free session` : `checking your PR body (K${r.id}), which goes to the next free session`);
+      }
+    }
+  });
+  endAdvisorSession(c, p, latest, 'freed by the developer for other work');
+  dropWait(db, p.id);
+  const before = new Set(waitingUnits(db, client).map(unitKey));
+  driveAdvisor(c, client, skip);
+  const placed = [...before].filter((k) => !skip.has(k) && !waitingUnits(db, client).some((u) => unitKey(u) === k));
+  return [
+    `${p.agent_name}'s session ended${was.length ? `; it was ${was.join('; and ')}` : ''}.`,
+    placed.length ? `Started in the freed slot: ${placed.join(', ')}.` : 'Nothing else was waiting for a session.',
+  ].join('\n');
+}
+
 export function restartAdvisor(c: Ctx, client: string): string {
   const db = c.db;
   const first = ensureAdvisor(db, client, 1);
@@ -1573,7 +1652,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
   const old = (at: string | null) => !!at && nowMs - Date.parse(at) > FLAG_AFTER_MS;
   const out: { key: string; task: string | null; client: string; text: string; at: string }[] = [];
   for (const b of all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE t.closed_at IS NULL AND b.status IN ('queued', 'briefing') ORDER BY b.id`)) {
-    if (!old(b.created_at)) continue;
+    if (!old(b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
     const waitsOn = one<{ id: number; asked_at: string }>(db, 'SELECT id, asked_at FROM advisor_questions WHERE briefing_id = ? AND answered_at IS NULL ORDER BY id LIMIT 1', b.id);
     const author = authorOf(db, b.task_id);
     const why = b.status === 'queued' ? (b.reason ?? 'waiting for an advisor session')
@@ -1582,7 +1661,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To go on without it: callboard briefing skip ${b.task_id}` });
   }
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
-    if (!old(x.asked_at)) continue;
+    if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL)) continue;
     // Given to a session: what its handoff waits on, when it waits (a typed hold, a busy session).
     const held = x.advisor ? one<{ hold_reason: string | null; status: string }>(db, "SELECT hold_reason, status FROM handoffs WHERE trigger_key = ? ORDER BY id DESC LIMIT 1", `consult:C${x.id}`) : undefined;
     const why = x.reason ?? (!x.advisor ? 'waiting for an advisor session'
@@ -1591,7 +1670,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' ORDER BY id")) {
-    if (!old(k.requested_at)) continue;
+    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL)) continue;
     out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
   }
   return out;

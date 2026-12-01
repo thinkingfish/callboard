@@ -825,6 +825,9 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.equal(none.ok, false);
   assert.match(none.output!, /demo\.1 has no briefing to read/);
   assert.equal((await action(c, 'advisor', ['consult', 'idea:I1'])).status, 400, 'a question is needed');
-  assert.equal((await action(c, 'advisor', ['restart', '--client', 'acme'])).status, 400, 'only consult runs from the console');
+  assert.equal((await action(c, 'advisor', ['restart', '--client', 'acme'])).status, 400, 'only consult and free run from the console');
+  // Freeing an advisor session: another client's is refused as one that does not exist.
+  assert.deepEqual(await action(c, 'advisor', ['free', 'advisor-hush.advisor']).then((r) => [r.status, r.error]), [404, 'no participant advisor-hush.advisor for client acme']);
+  assert.equal((await action(c, 'advisor', ['free', 'a b'])).status, 400);
   assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
 });

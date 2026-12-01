@@ -388,7 +388,9 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The advisor beside what you read: your question about an item, which reaches the CLI on stdin.
   advisor: (a) => {
     const [sub, ref, ...rest] = a;
-    if (sub !== 'consult' || !ref) throw new HttpError(400, 'usage: advisor consult <kind:id> --question=<text>');
+    // Ending a busy advisor session, for the work waiting for one ([advisor-full]).
+    if (sub === 'free' && ref && /^[\w.-]+$/.test(ref) && !rest.length) return { argv: ['advisor', 'free', ref], target: { kind: 'participant', id: ref } };
+    if (sub !== 'consult' || !ref) throw new HttpError(400, 'usage: advisor consult <kind:id> --question=<text>, or advisor free <session>');
     const flags = namedFlags(rest, ['question'], 'advisor consult takes --question=<text>');
     const question = flags[0]?.value.trim() ?? '';
     if (!question) throw new HttpError(400, 'write your question for the advisor');
