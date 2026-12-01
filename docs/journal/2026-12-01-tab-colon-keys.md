@@ -1,0 +1,87 @@
+---
+status: open
+opened: 2026-12-01
+updated: 2026-12-01
+---
+
+# Label the console's tabs :1, :2, … and open dialogs' drafts rendered
+
+## Goal
+
+Two console changes the developer asked for on 2026-12-01 (Callboard
+task `callboard.61`):
+
+- Each tab showed its number ("1 workstreams"), but pressing `1` does
+  not open it; `:1` does. The developer: "show the tab as :1, :2, :3,
+  instead of 1, 2, 3 to make the command more intuitive."
+- Dialogs opened a draft document in its text box. The developer: "open
+  the popup with any kind of draft in preview mode, not edit mode."
+
+The entry follows the single-PR lifecycle.
+
+## Decision Criteria
+
+From the task brief, written before the work. It ships when the tabs
+read `:1 workstreams` through `:6 agents`, every other view number shown
+for typing reads the same way, dialogs open drafts rendered with `i` to
+edit, and `npm run check` passes.
+
+## Scope
+
+In: the tab labels; the `:7` error's view list; every dialog that opens a
+draft document (the PR-body approval dialog, a queued task's brief, an
+idea's edit form, and the new-task form's brief when it starts from one);
+the dialogs' help lines and the `?` help; the page tests; the design
+docs (`docs/design-m1.md`, `docs/design.html`).
+
+Out: the reply boxes (a question's answer, the PR dialog's comment, an
+idea's answer), which are for writing and keep opening on the text box.
+The idea answer dialog's brief and the report dialog were already
+rendered and are unchanged. `docs/board-mock.html` is the early mock and
+keeps its old labels. The CLI shows no view number, so it is unchanged.
+
+## Design and Implementation
+
+All in `src/console.html`.
+
+- **Tabs.** `tabLabel` returns the view's key from `viewKey` (the same
+  `:N` the help and every message use) apart from the label, and
+  `renderTabs` draws the key in a `span.key`, colored as the help's keys
+  are. The tab stays one button, so a click opens the view as before.
+  The `:7` error lists the views as `:1 workstreams, …`.
+- **Editor.** Two options. `opens: 'preview'` (with `preview`) opens the
+  editor on its rendered view whenever it has text, and on the text box
+  when it has none, so an empty new-task brief is still ready to type
+  into. `kept` (or a draft found under the editor's `draft` key) marks
+  the text as a draft from an earlier opening; a note, "unsaved edits,
+  kept from when you last had this open", shows while it differs from
+  the text it started from and goes once the edits are undone or
+  saved. `focusView()` focuses the view showing; the preview is
+  focusable, so the dialog's keys (`i`, `p`, `e`, `d`) work at once.
+  Opening rendered records no cursor, so the first `i` leaves the cursor
+  where the browser puts it.
+- **Dialogs.** The approval dialog's body, a queued task's brief
+  (`:brief`), an idea's brief in its edit form (`e`), and the new-task
+  form's brief open rendered. The brief dialog, the idea edit form, and
+  the new-task form gain `p`; the idea edit form gains `i`, `p`, and `e`
+  for its brief once Esc leaves a text box. Each help line says the draft
+  opens rendered and which key edits it.
+
+## Evidence
+
+`test/console-page.test.ts`: the tabs' text and their `key` spans, a
+click on a tab, and the `:7` error; the approval dialog opening rendered
+with the focus on the preview, then `i`; a body left unsent opening
+rendered with its edits and the note, which undo clears; a queued task's
+brief opening rendered, `i`, `p`, and the kept draft's note; the idea
+edit form and the new-task form from an idea opening their brief
+rendered, with `i` and `p`; the new-task form with no brief opening on
+the text box.
+
+## Outcome
+
+Open: in review.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

@@ -40,6 +40,8 @@ body {
 .tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
 .tab[aria-selected="true"] { background: var(--sel); color: var(--fg); font-weight: 600; }
 .tab:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+/* The tab's :N is the command that opens it, colored as the help's keys are. */
+.tab .key { color: var(--focus); }
 .crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; overflow-wrap: anywhere; }
 .crumbs b { color: var(--fg); font-weight: 600; }
 
@@ -169,6 +171,7 @@ table.pivot td.tot { font-weight: bold; }
 .diff .del { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(240, 122, 107, 0.4); }
 .diff .gap { color: var(--dim); font-style: italic; }
 .editor .preview { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
+.editor .preview:focus-visible { outline: 1px solid var(--focus); border-color: var(--focus); }
 .codediff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 60vh; }
 .codediff .files { margin: 6px 0 10px; }
 .codediff .add, .codediff .del-n { font-variant-numeric: tabular-nums; }
@@ -243,7 +246,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
@@ -256,7 +259,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task.</td></tr>
       <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
       <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
-      <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief); change its labels; split it into stages, each its own idea under it.</td></tr>
+      <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief, which opens rendered); change its labels; split it into stages, each its own idea under it.</td></tr>
       <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
       <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
     </table>
@@ -281,7 +284,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
       <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream or repository as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task, a session, or something that needs you.</td></tr>
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
-      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief); after that, tell the author instead. a on a queued task's pane does the same.</td></tr>
+      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
       <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
@@ -521,10 +524,15 @@ const Drafts = {
 // Editor(o) is a multi-line text box for any console form: the answer dialog,
 // the new-task form's brief, a queued task's brief, and next the PR-body
 // editor of the change-brief task.
-//   o: { label, value, original?, rows?, placeholder?, onInput?(value), draft?, preview?, views? }
+//   o: { label, value, original?, rows?, placeholder?, onInput?(value), draft?, preview?, opens?, kept?, views? }
 //   With original, the editor offers an edits view: the text's diff against
 //   the original, offered only once the text differs from it.
-//   With preview, it offers the text rendered as Markdown (MD.render).
+//   With preview, it offers the text rendered as Markdown (MD.render); with
+//   opens 'preview' too, it opens on that view whenever there is text to
+//   render, and on the text box when there is none. A dialog then puts its
+//   focus where the editor opened with focusView().
+//   kept: the value is a draft kept from an earlier opening, not yet saved
+//   where it belongs; a note says so while it differs from where it started.
 //   views: more views to offer between those two, each { id, label, title,
 //   el, draw?() }: el shows in place of the text box, and draw runs each
 //   time the view is shown.
@@ -533,7 +541,7 @@ const Drafts = {
 // One view shows at a time, edit (the text box) first; each has a button,
 // pressed while it shows. Leaving the text box and coming back keeps its
 // text, cursor, and scroll position.
-// Returns { el, area, value(), set(text), focus(), changed(), view(), show(id), toggle(id), dropDraft() }.
+// Returns { el, area, value(), set(text), focus(), focusView(), changed(), view(), show(id), toggle(id), dropDraft() }.
 // Keys typed in the box are the text's: the page's own keys wait until Esc
 // leaves the box (the box is marked data-edit, which the page's keys skip).
 
@@ -543,9 +551,13 @@ function Editor(o) {
   area.value = typeof kept === 'string' ? kept : o.value || '';
   const has = o.original !== undefined && o.original !== null;
   const note = h('span', { class: 'dim' });
+  // The text it started from, saved where it belongs: a kept draft that differs from it is unsaved.
+  const saved = has ? o.original : o.value || '';
+  const keptNote = h('span', { class: 'hold', hidden: true }, 'unsaved edits, kept from when you last had this open');
+  const fromKept = !!o.kept || typeof kept === 'string';
   const reset = has ? h('button', { type: 'button', class: 'small', title: 'Put back the original text', onclick: () => { api.set(o.original); if (o.onInput) o.onInput(area.value); } }, 'undo my edits') : null;
   const editsEl = h('div', { class: 'diff', hidden: true, 'aria-label': `${o.label}: your edits` });
-  const previewEl = h('div', { class: 'preview', hidden: true, 'aria-label': `${o.label}: rendered as Markdown` });
+  const previewEl = h('div', { class: 'preview', hidden: true, tabindex: '0', 'aria-label': `${o.label}: rendered as Markdown` });
   const views = [
     { id: 'edit', label: 'edit', title: 'Edit the text (i)', el: area },
     o.preview ? { id: 'preview', label: 'preview', title: 'Show the text rendered as Markdown, as GitHub shows it (p)', el: previewEl, draw: () => previewEl.replaceChildren(MD.render(area.value)) } : null,
@@ -587,6 +599,7 @@ function Editor(o) {
     editsEl.replaceChildren(...(kids.length ? kids : [h('div', { class: 'gap' }, 'empty')]));
   }
   function refresh() {
+    keptNote.hidden = !fromKept || area.value === saved;
     if (!has) return;
     const same = area.value === o.original;
     note.textContent = same ? 'unchanged' : `your edits: ${diffSummary(o.original, area.value)}`;
@@ -604,7 +617,7 @@ function Editor(o) {
   area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); changed(); });
 
   const api = {
-    el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), note, h('span', { class: 'grow' }), reset, views.map((v) => v.button)), views.map((v) => v.el)),
+    el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), keptNote, note, h('span', { class: 'grow' }), reset, views.map((v) => v.button)), views.map((v) => v.el)),
     area,
     value: () => area.value,
     set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); changed(); },
@@ -612,6 +625,8 @@ function Editor(o) {
     dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
     /** The text box, with its cursor where you left it. */
     focus: () => { api.show('edit'); area.focus(); },
+    /** The view showing: the text box, or the view in its place, so a dialog's keys (i, p) work at once. */
+    focusView: () => (current === 'edit' ? area : views.find((v) => v.id === current).el).focus(),
     changed: () => has && area.value !== o.original,
     /** The view showing: edit, preview, edits, or one of o.views. */
     view: () => current,
@@ -637,6 +652,8 @@ function Editor(o) {
     toggle: (id) => api.show(current === id ? 'edit' : id),
   };
   refresh();
+  // Opened rendered, the text box has no cursor of yours to put back yet.
+  if (o.opens === 'preview' && o.preview && area.value.trim()) { api.show('preview'); caret = null; }
   return api;
 }
 
@@ -1396,9 +1413,14 @@ function editIdeaDialog(x) {
   const discussed = textInput({ 'aria-label': 'First discussed', value: x.firstDiscussed, placeholder: 'YYYY-MM-DD' });
   const source = textInput({ 'aria-label': 'Source', value: x.source || '', placeholder: 'a conversation, journal entry, design doc, PR, or review finding' });
   const briefPath = textInput({ 'aria-label': 'Brief document', value: x.briefPath || '', placeholder: 'or the path of a design document that is the brief' });
-  const brief = Editor({ label: 'Brief', value: full ? full.brief || '' : '', original: full ? full.brief || '' : '', rows: 10, placeholder: 'What the work is and why; a task queued from the idea starts from this.' });
+  const brief = Editor({ label: 'Brief', value: full ? full.brief || '' : '', original: full ? full.brief || '' : '', rows: 10, preview: true, opens: 'preview', placeholder: 'What the work is and why; a task queued from the idea starts from this.' });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'idea-edit', el: null, keep: () => {}, busy: false, err, fields: { title, kind, ref, what, discussed, source, briefPath, brief } };
+  const d = { kind: 'idea-edit', el: null, keep: () => {}, busy: false, err, fields: { title, kind, ref, what, discussed, source, briefPath, brief }, keys: (e) => {
+    if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
+    if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
+    if (e.key === 'e') { e.preventDefault(); brief.toggle('edits'); return true; }
+    return false;
+  } };
   const sync = () => { ref.disabled = kind.value !== 'task' && kind.value !== 'idea'; what.disabled = kind.value === 'none'; };
   kind.addEventListener('change', sync);
   const save = async () => {
@@ -1435,7 +1457,7 @@ function editIdeaDialog(x) {
     field('title', title), field('blocker', kind), field('waits on', ref), field('waits for', what),
     field('discussed', discussed), field('source', source), field('document', briefPath), brief.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief.'));
+    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief. The brief opens rendered: Esc leaves a text box, then i edits the brief, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; Esc again, or Cancel, closes this.'));
   sync();
   showDialog(d);
   title.focus();
@@ -2205,7 +2227,7 @@ function renderPanes() {
   return ps;
 }
 
-/** A tab's title: its number, its name, and a count; the delegated tab adds ⚠ while an item comes back to you soon. */
+/** A tab's title: the command that opens it (:1), its name, and a count; the delegated tab adds ⚠ while an item comes back to you soon. */
 function tabLabel(mode) {
   const n = VIEWS.findIndex((v) => v.mode === mode);
   const c = B && B.counts;
@@ -2214,7 +2236,7 @@ function tabLabel(mode) {
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
     : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
-  return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
+  return { key: viewKey(mode), text: `${VIEWS[n].label}${count}`, title: soon };
 }
 
 function renderTabs() {
@@ -2223,7 +2245,7 @@ function renderTabs() {
   for (const t of TABS) {
     t.setAttribute('aria-selected', String(t.dataset.mode === S.mode));
     const l = tabLabel(t.dataset.mode);
-    t.textContent = l.text;
+    t.replaceChildren(h('span', { class: 'key' }, l.key), document.createTextNode(` ${l.text}`));
     t.title = l.title;
   }
   const c = $('crumbs');
@@ -2497,7 +2519,8 @@ function openDialog(item) {
   const who = asker ? asker.agent : 'the asker';
   const draft = loadDraft(qn.id) || {};
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
-  const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep, preview: true, views: [codeDiffView(qn)] }) : null;
+  const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep,
+    preview: true, opens: 'preview', kept: typeof draft.body === 'string', views: [codeDiffView(qn)] }) : null;
   const comment = Editor({
     label: doc ? 'Comment' : 'Your answer', value: draft.comment || '', rows: doc ? 4 : 8, onInput: () => { keep(); sync(); },
     placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
@@ -2519,8 +2542,8 @@ function openDialog(item) {
       ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : `Send answer types your answer into ${who}'s session.`,
-    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. In the dialog: ` +
-      (doc ? 'i edits the body, p shows it rendered as GitHub shows it, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes back to the body.' : 'i or c edits your answer.'),
+    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
+      (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
   showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
@@ -2531,7 +2554,7 @@ function openDialog(item) {
     return false;
   } });
   sync();
-  (body || comment).focus();
+  if (body) body.focusView(); else comment.focus();
 }
 
 /**
@@ -2782,7 +2805,7 @@ function openNewTask(targets, from) {
   const readers = Editor({ label: 'Readers', rows: 3, draft: `${key}.readers`, placeholder: 'One per line: who the docs are for, and what each wants to do with them.' });
   const tracks = Editor({ label: 'Tracked repositories', rows: 2, draft: `${key}.tracks`, value: repos.slice(1).map((r) => r.path).join('\n'),
     placeholder: 'One per line: REPO[@REV][:PATHS], a repository the docs describe and never change.' });
-  const brief = Editor({ label: 'Brief', rows: 14, draft: `${key}.brief`, value: from && from.brief ? from.brief : '',
+  const brief = Editor({ label: 'Brief', rows: 14, draft: `${key}.brief`, value: from && from.brief ? from.brief : '', preview: true, opens: 'preview',
     placeholder: idea && idea.briefPath ? `Left empty, the brief is the text of ${idea.briefPath}, read when the task is added.` : 'What the author should do and why, and what done means. The author reads only this, the title, and the files you name in it.' });
   const docsBox = h('div', null, readers.el, tracks.el);
   const each = h('div', { class: 'hold' });
@@ -3013,9 +3036,10 @@ function openNewTask(targets, from) {
     h('div', { class: 'buttons' }, addBtn, cancel),
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
-      'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief and t the title.'));
+      'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way), and t the title.'));
   showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
+    if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
     return false;
   } });
@@ -3046,16 +3070,17 @@ function openBrief(id) {
   const t = task(id);
   if (!t) return say(`no open task ${id}`, 'bad');
   if (t.brief === null) return say(`${id} has started, so its brief belongs to the running exchange: tell the author what changed instead (Enter on ${id}, then i types into its session)`, 'hold');
-  const ed = Editor({ label: 'Brief', value: t.brief, original: t.brief, rows: 18, draft: BRIEF_KEY + id });
+  const ed = Editor({ label: 'Brief', value: t.brief, original: t.brief, rows: 18, draft: BRIEF_KEY + id, preview: true, opens: 'preview' });
   const err = h('div', { class: 'err bad', role: 'alert' });
   const save = h('button', { type: 'button', class: 'primary' }, 'Save');
   const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
     h('h2', null, `${id} · edit the brief`), h('div', { class: 'v' }, t.title),
     ed.el, err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i edits, e shows your edits once you have made some, and e again goes back to the text.`));
+    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box.`));
   const d = { kind: 'brief', el, keep: () => {}, busy: false, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
+    if (e.key === 'p') { e.preventDefault(); ed.toggle('preview'); return true; }
     if (e.key === 'e') { e.preventDefault(); ed.toggle('edits'); return true; }
     return false;
   } };
@@ -3072,7 +3097,7 @@ function openBrief(id) {
     render();
   });
   showDialog(d);
-  ed.focus();
+  ed.focusView();
 }
 
 /** :title: a one-sentence tagline of what the task does. It changes at any time: it is only shown. */
@@ -3420,7 +3445,7 @@ function runCommand(line) {
   // :1, :2, ... open the view with that number on the tabs.
   if (/^\d+$/.test(cmd)) {
     const v = VIEWS[Number(cmd) - 1];
-    if (!v || args.length) return say(`E492: :1 to :${VIEWS.length} open a view: ${VIEWS.map((x, i) => `${i + 1} ${x.label}`).join(', ')}`, 'bad');
+    if (!v || args.length) return say(`E492: :1 to :${VIEWS.length} open a view: ${VIEWS.map((x) => `${viewKey(x.mode)} ${x.label}`).join(', ')}`, 'bad');
     return runCommand(v.mode);
   }
   switch (cmd) {

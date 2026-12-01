@@ -1677,9 +1677,10 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Six views, numbered on the tabs (`1 workstreams`,
-`2 attention`, `3 delegated`, `4 repositories`, `5 ideas`, `6 agents`),
-opened with `:1` to `:6` and cycled with `Tab`. Delegated sits next to attention, the
+**Modes and levels.** Six views, each tab led by the command that opens
+it, set as a key (`:1 workstreams`, `:2 attention`, `:3 delegated`,
+`:4 repositories`, `:5 ideas`, `:6 agents`), opened with `:1` to `:6`
+or a click on the tab, and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
@@ -1873,7 +1874,8 @@ empty file, and one over 64 KiB.
 - *The dialog.* `a` on any question opens a dialog. For a PR body it
   holds the stored copy in an editor, and a separate comment box. The
   editor has four views, one at a time, each with a button pressed while
-  it shows: *edit* (`i`), the text box; *preview* (`p`), the text as
+  it shows, and opens on the preview, with the focus on it, so the
+  dialog's keys work at once: *edit* (`i`), the text box; *preview* (`p`), the text as
   edited, unsaved edits included, rendered with the pane's Markdown
   renderer; *diff* (`d`), the code change the body describes; and
   *edits* (`e`), the developer's edits against the copy, offered once
@@ -1963,9 +1965,15 @@ empty file, and one over 64 KiB.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
   multi-line text box with optional views besides it (its edits against
   an original, a Markdown preview, and views a dialog adds) and a small
-  API (`value`, `set`, `focus`, `changed`, `view`, `show`, `toggle`). A
+  API (`value`, `set`, `focus`, `focusView`, `changed`, `view`, `show`, `toggle`). A
   queued task's brief dialog shows its edits view with `e`, as the
-  approval dialog does. Starting tasks
+  approval dialog does. Every dialog that opens a draft document (the PR
+  body, a queued task's brief, an idea's brief in its edit form, and the
+  new-task form's brief when it starts from one) opens it rendered
+  (`opens: 'preview'`) and `i` edits it; with no text yet, it opens on
+  the text box. A draft kept from an earlier opening opens rendered too,
+  with its edits, and a note that they are unsaved (`kept`). Reply boxes
+  (an answer, a comment) open on the text box: they are for writing. Starting tasks
   from the console (callboard.21) and the change brief's PR pane
   (callboard.25) are to use it.
 
