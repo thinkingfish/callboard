@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-11-30
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Answer or drop an idea that needs the developer, in one dialog
@@ -138,10 +138,16 @@ Against the criteria:
    `test/e2e-agents.test.ts`, depends on the time of day: run before
    midnight (23:33 and 23:46), the test's clock, advanced 32 minutes,
    crossed midnight, so `clock()` in `src/view.ts` printed the date before
-   the time, which the test's pattern (`at \S+ after`) refuses. It failed
-   the same way alone; this branch touches neither file. Earlier, at
-   814861e, the one failure was a 30 s wait in `test/runner.test.ts`,
-   which passed 15 of 15 alone.
+   the time, which the test's pattern (`at \S+ after`) refuses. This
+   branch touches neither file. *Refuted:* "It failed the same way
+   alone." That rerun used `node --test`, which this test refuses because
+   it advances Callboard's clock (it must run as `npm test -- <file>`), so
+   it showed nothing about the clock. Replaced by: after merging main at
+   ffef263, `npm run check`, started before midnight, passed typecheck,
+   335 of 335 unit tests, and 121 of 122 end-to-end tests, the one failure
+   this test at "2026-11-30 23:59"; `npm test -- test/e2e-agents.test.ts`,
+   run at 00:05, passed 1 of 1. Earlier, at 814861e, the one failure was a
+   30 s wait in `test/runner.test.ts`, which passed 15 of 15 alone.
 
 Review round 1 found that the dialog kept an answer against a question
 changed since it opened, and that `idea answer --queue` added the task
