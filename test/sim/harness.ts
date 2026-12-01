@@ -144,7 +144,8 @@ export class Actor {
   private readonly rng: Rng;
   private readonly host: ActorHost;
   private readonly transcript: string;
-  private turnPrompts: string[] = [];
+  // Codex's notify reports every user message of the thread so far, not only the turn's (Codex 0.172).
+  private threadPrompts: string[] = [];
   private turnTyped: number[] = [];
   /** Subagents that have ended a turn, each with a thread of its own. */
   private subagents = 0;
@@ -308,7 +309,7 @@ export class Actor {
         appendFileSync(this.transcript, `${JSON.stringify({ type: 'user', prompt: s.text })}\n`);
         if (this.kind === 'claude') this.fire('UserPromptSubmit', { prompt: s.text }, s.typed === null ? [] : [s.typed]);
         else {
-          this.turnPrompts.push(s.text);
+          this.threadPrompts.push(s.text);
           if (s.typed !== null) this.turnTyped.push(s.typed);
         }
         // A first prompt that names the briefing's file: the agent reads the file and works from it.
@@ -320,8 +321,7 @@ export class Actor {
         this.inTurn = false;
         if (this.kind === 'claude') this.fire('Stop', {});
         else {
-          this.fire('agent-turn-complete', { 'input-messages': this.turnPrompts, 'last-assistant-message': 'done' }, this.turnTyped);
-          this.turnPrompts = [];
+          this.fire('agent-turn-complete', { 'input-messages': [...this.threadPrompts], 'last-assistant-message': 'done' }, this.turnTyped);
           this.turnTyped = [];
         }
         return;

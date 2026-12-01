@@ -120,9 +120,16 @@ prompt you relay from `callboard relay show` carries
 `[callboard shadow relay]`. When a session Callboard launched reports a
 prompt with none of them, someone typed into it. For Claude the prompt is
 `UserPromptSubmit`'s `prompt`. For Codex it is each of
-`agent-turn-complete`'s `input-messages`, judged one by one, because one
-turn can carry a Callboard prompt and a typed one together; a turn with no
-input messages holds nothing.
+`agent-turn-complete`'s `input-messages` that the turn added, judged one by
+one, because one turn can carry a Callboard prompt and a typed one
+together; a turn with no new input messages holds nothing. Codex reports
+every user message of the thread so far at each turn's end (Codex 0.172),
+so Callboard keeps, per launch and thread, how many messages it has judged
+and a hash chained over them, and takes only the messages past that point
+as the turn's. When the reported thread is shorter, or no longer begins
+with the messages judged (a resumed or compacted thread), Callboard judges
+all of it once more and says so in the event log (`prompts-rejudged`):
+holding a session again is better than missing a typed message.
 
 A harness also submits prompts of its own, and they fire the same hook.
 Claude Code 2.1.332 feeds the model a `<task-notification>` block when a
@@ -135,7 +142,8 @@ version where it was seen. Nonces inside an internal prompt are ignored,
 since a notification can quote a command line that contains one.
 
 The hook passes on only the nonces, whether some prompt was typed, and
-whether some prompt was harness-internal. The stored hook event keeps only
+whether some prompt was harness-internal; for Codex, also those three for
+each input message, with its chained hash. The stored hook event keeps only
 its listed fields, with those flags as `typed` (on a prompt event) and
 `internal`. Callboard records a
 hold on that participant: the time and the hook event it came from, never

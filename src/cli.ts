@@ -12,7 +12,7 @@ import { writeSpool } from './spool.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -736,6 +736,9 @@ function hookCommand(argv: string[]): void {
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
       ...judgePrompts(prompts),
+      // Codex reports every message of the thread so far: each one judged,
+      // with a chained hash, so ingest judges only those it has not seen.
+      ...(harness === 'codex' ? { messages: judgeThread(prompts) } : {}),
     });
   } catch {
     /* ignore */

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, profileSelection, sessionTempDir } from '../src/adapters/harness.ts';
+import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, sessionTempDir, unjudgedFrom } from '../src/adapters/harness.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 
@@ -80,6 +80,36 @@ test('prompts are judged one by one, keeping only nonces and flags', () => {
   // A notification quoting a nonce (a background grep, say) is not Callboard's prompt arriving.
   assert.deepEqual(judgePrompts([TASK_NOTE.replace('npm run check', 'grep [callboard handoff H7] log')]), { nonces: [], typed: false, internal: true });
   assert.deepEqual(judgePrompts([]), { nonces: [], typed: false, internal: false });
+});
+
+test('a Codex thread\'s messages are judged one by one, each with a hash chained over the messages before it', () => {
+  const turn1 = ['[callboard launch L1]\nYou are the reviewer ...', 'what does the retry budget cover?'];
+  const turn2 = [...turn1, '[callboard handoff H2]\nFindings ...'];
+  const a = judgeThread(turn1);
+  const b = judgeThread(turn2);
+  assert.deepEqual(a.map(({ chain: _, ...j }) => j), [
+    { nonces: ['[callboard launch L1]'], typed: false, internal: false },
+    { nonces: [], typed: true, internal: false },
+  ]);
+  assert.deepEqual(b[2], { nonces: ['[callboard handoff H2]'], typed: false, internal: false, chain: b[2]!.chain });
+  // The same thread gives the same chain; each hash is 16 hex digits and carries no text.
+  assert.deepEqual(b.slice(0, 2), a);
+  assert.ok(b.every((m) => /^[0-9a-f]{16}$/.test(m.chain)));
+  // A hash covers the messages before it: the same message after different ones hashes differently.
+  assert.notEqual(judgeThread(['other', turn1[1]!])[1]!.chain, a[1]!.chain);
+  assert.notEqual(judgeThread(['x', 'x'])[1]!.chain, judgeThread(['x', 'x'])[0]!.chain);
+  assert.deepEqual(judgeThread([]), []);
+});
+
+test('only a Codex thread\'s messages past those judged are new; a shorter or different thread is judged again', () => {
+  const chain = judgeThread(['a', 'b', 'c']).map((m) => m.chain);
+  assert.deepEqual(unjudgedFrom(undefined, chain), { from: 0, rejudged: false }, 'nothing judged yet');
+  assert.deepEqual(unjudgedFrom({ judged: 0, head: '' }, chain), { from: 0, rejudged: false });
+  assert.deepEqual(unjudgedFrom({ judged: 2, head: chain[1]! }, chain), { from: 2, rejudged: false });
+  assert.deepEqual(unjudgedFrom({ judged: 3, head: chain[2]! }, chain), { from: 3, rejudged: false }, 'a turn with no new message');
+  assert.deepEqual(unjudgedFrom({ judged: 4, head: 'f00d' }, chain), { from: 0, rejudged: true }, 'shorter: resumed or compacted');
+  const other = judgeThread(['a', 'B', 'c']).map((m) => m.chain);
+  assert.deepEqual(unjudgedFrom({ judged: 2, head: chain[1]! }, other), { from: 0, rejudged: true }, 'as long, but different');
 });
 
 test('input box: dim placeholder is empty, typed text is a draft (captured from live panes)', async () => {
