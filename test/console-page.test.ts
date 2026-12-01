@@ -1311,9 +1311,10 @@ test('a on a [round-changed] item puts :ack for its task on the command line', (
 
 // ---------------------------------------------------------------- new tasks from the repositories view
 
+const NO_PRS = (note: string) => ({ yours: { status: 'unavailable', note, prs: [] }, review: { status: 'unavailable', note, prs: [] } });
 const repoView = (key: string, o: Record<string, unknown> = {}) => ({
   key, path: `/w/${key}`, name: key, remote: null, initiatives: ['demo'], bridge: 3, tasks: [], worktrees: [], sessions: [],
-  primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null }, prs: { status: 'unavailable', note: 'no remote', prs: [] },
+  primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null }, prs: NO_PRS('no remote'),
   defaultBranch: 'main', quiet: false, ...o,
 });
 const NEW_BOARD = {
@@ -1374,6 +1375,31 @@ test('quiet repositories fold into one pane at the end, and zo shows them', () =
   // A repository unfolds by itself once it has a task: the board stops calling it quiet.
   p.run("B.repos[2].quiet = false; render();");
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['repo:app', 'repo:lib', 'repo:old']);
+});
+
+test('a repository pane shows your pull requests and those you review in two sections, each with its count, state, and cut', () => {
+  const pr = (number: number, o: Record<string, unknown> = {}) => ({ number, title: `PR ${number}`, branch: `b${number}`, draft: false, ci: 'passing', url: `https://github.com/o/r/pull/${number}`, task: null, ...o });
+  const more = 'https://github.com/o/r/pulls?q=is%3Apr%20is%3Aopen%20author%3A%40me';
+  const board = (prs: unknown) => ({ ...NEW_BOARD, repos: [repoView('app', { prs })] });
+  const p = withRepos({ board: board({
+    yours: { status: 'ok', note: 'from gh 3s ago', prs: [pr(7, { task: 'demo.1' }), pr(5, { draft: true })], more: [more] },
+    review: { status: 'error', note: 'gh pr list failed: HTTP 502', prs: [] },
+  }) });
+  p.run('render();');
+  const text = p.panes()[0]!.text;
+  assert.match(text, /yours \(2\+\)from gh 3s ago#7PR 7 · b7 · demo\.1 · CI passing#5PR 5 · b5 · draft · CI passingshowing 2; more on GitHub: the search/);
+  assert.match(text, /to reviewgh pr list failed: HTTP 502/);
+  const links = p.panes()[0]!.all().filter((x) => x.tagName === 'A').map((x) => x.attrs['href']);
+  assert.ok(links.includes(more), links.join(' '));
+  assert.ok(p.panes()[0]!.all().some((x) => x.className === 'bad' && x.text === 'gh pr list failed: HTTP 502'));
+
+  // Empty, and loading: each section says so by itself.
+  p.run(`B = ${JSON.stringify(board({ yours: { status: 'ok', note: 'no open PRs of yours (from gh 1s ago)', prs: [] }, review: { status: 'loading', note: 'asking gh', prs: [] } }))}; render();`);
+  assert.match(p.panes()[0]!.text, /yours \(0\)no open PRs of yours \(from gh 1s ago\)to reviewasking gh/);
+  // No GitHub remote: one line for both.
+  p.run(`B = ${JSON.stringify(board(NO_PRS('github.com is not where origin is')))}; render();`);
+  assert.match(p.panes()[0]!.text, /pull requestsgithub\.com is not where origin is/);
+  assert.doesNotMatch(p.panes()[0]!.text, /yours|to review/);
 });
 
 test('n on a repository opens the new-task form; it refuses a missing brief and a branch that exists, then adds, plans, and starts', async () => {
@@ -1519,7 +1545,7 @@ test(':brief edits a queued task\'s brief through task brief, and says where to 
 });
 
 test('/ searches repositories; space marks results, and n with a docs template writes to the first and tracks the rest', async () => {
-  const hit = (name: string, o: Record<string, unknown> = {}) => ({ path: `/w/${name}`, name, initiatives: [], known: false, remote: null, there: true, bridge: 3, defaultBranch: 'main', prs: { status: 'unavailable', note: '', prs: [] }, ...o });
+  const hit = (name: string, o: Record<string, unknown> = {}) => ({ path: `/w/${name}`, name, initiatives: [], known: false, remote: null, there: true, bridge: 3, defaultBranch: 'main', prs: NO_PRS(''), ...o });
   const p = withRepos({ hits: [hit('guide'), hit('lib', { initiatives: [{ id: 'demo', client: 'acme', active: true }], known: true }), hit('tools')] });
   p.run("render(); key('/');");
   await settle(); await settle();
@@ -1549,7 +1575,7 @@ test('/ searches repositories; space marks results, and n with a docs template w
 });
 
 test('with a pair template, n on several marked results adds one task in each', async () => {
-  const hit = (name: string) => ({ path: `/w/${name}`, name, initiatives: [{ id: 'demo', client: 'acme', active: true }], known: true, remote: null, there: true, bridge: 3, defaultBranch: name === 'b' ? 'trunk' : 'main', prs: { status: 'unavailable', note: '', prs: [] } });
+  const hit = (name: string) => ({ path: `/w/${name}`, name, initiatives: [{ id: 'demo', client: 'acme', active: true }], known: true, remote: null, there: true, bridge: 3, defaultBranch: name === 'b' ? 'trunk' : 'main', prs: NO_PRS('') });
   const p = withRepos({ hits: [hit('a'), hit('b')] });
   p.run("render(); key('/');");
   await settle(); await settle();

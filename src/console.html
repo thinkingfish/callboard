@@ -264,7 +264,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
-      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r).</td></tr>
+      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
       <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q).</td></tr>
@@ -1111,16 +1111,28 @@ function repoPane(r) {
   };
 }
 
-/** A repository's open pull requests, each with its CI state. */
+/** A repository's open pull requests, each with its CI state: yours, and those you review. No others are fetched. */
 function prRows(prs) {
+  const { yours, review } = prs;
+  // No remote on GitHub, no gh, no repository: one line for both.
+  if (yours.status === 'unavailable' && review.status === 'unavailable' && yours.note === review.note) {
+    return [heading('pull requests'), h('div', { class: 'dim' }, yours.note)];
+  }
+  return [prSection('yours', yours), prSection('to review', review)];
+}
+
+function prSection(name, s) {
+  const link = (url, text) => h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, text);
   return [
-    heading('pull requests'),
-    h('div', { class: prs.status === 'error' ? 'bad' : 'dim' }, prs.note),
-    prs.prs.map((p) => row(`#${p.number}`, [
-      /^https:\/\//.test(p.url) ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.title) : p.title,
+    heading(s.status === 'ok' ? `${name} (${s.more ? `${s.prs.length}+` : s.prs.length})` : name),
+    h('div', { class: s.status === 'error' ? 'bad' : 'dim' }, s.note),
+    s.prs.map((p) => row(`#${p.number}`, [
+      /^https:\/\//.test(p.url) ? link(p.url, p.title) : p.title,
       h('span', { class: 'dim' }, ` · ${p.branch}${p.draft ? ' · draft' : ''}${p.task ? ` · ${p.task}` : ''}`),
       h('span', { class: p.ci === 'passing' ? 'go' : p.ci === 'failing' ? 'bad' : p.ci === 'pending' ? 'hold' : 'dim' }, ` · CI ${p.ci}`),
     ])),
+    s.more ? h('div', { class: 'dim' }, `showing ${s.prs.length}; more on GitHub: `,
+      s.more.flatMap((url, i) => [i ? ', ' : '', /^https:\/\//.test(url) ? link(url, s.more.length > 1 ? `search ${i + 1}` : 'the search') : url])) : '',
   ];
 }
 

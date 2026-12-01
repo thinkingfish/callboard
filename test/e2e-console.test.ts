@@ -11,7 +11,7 @@ import { request, type IncomingHttpHeaders } from 'node:http';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AUTHOR_STD, ROOT, agentDid, basicInitiative, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, advance, agentDid, basicInitiative, fakeGh, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -712,4 +712,57 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   const made = await action(c, 'initiative', ['add', 'tools', '--client=acme', '--name=Tools', `--repo=${free}`]);
   assert.equal(made.ok, true, made.output);
   assert.match((await action(c, 'task', ['add', 'tools', '--branch=first', '--brief=Start.'])).output!, /task tools\.1 added in .*free/);
+});
+
+test('the repositories view shows your pull requests and those you review, in two sections, and asks GitHub for no others', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme', { author: AUTHOR_STD }) });
+  const gh = fakeGh(e);
+  gh.list([
+    // Yours: one more than a section shows. #51 is demo.1's; #1 you also reviewed, so it shows under yours only.
+    ...Array.from({ length: 51 }, (_, i) => ({ number: i + 1, author: 'dev', ...(i === 50 ? { branch: 'feat/demo' } : {}), ...(i === 0 ? { reviewedBy: ['dev'] } : {}) })),
+    { number: 100, author: 'ana', requested: ['dev'] },
+    { number: 101, author: 'bo', reviewedBy: ['dev'], draft: true },
+    // In both searches: once.
+    { number: 102, author: 'cy', requested: ['dev'], reviewedBy: ['dev'] },
+    // Nobody asked you: never shown.
+    { number: 200, author: 'ana', requested: ['someone'] },
+  ]);
+  // One of the review searches fails: yours still shows.
+  gh.failList('reviewed-by', 'HTTP 502: Bad Gateway');
+  const c = await startConsole(e, 'console');
+  type Section = { status: string; note: string; prs: { number: number; task: string | null; draft: boolean }[]; more?: string[] };
+  type Prs = { yours: Section; review: Section };
+  const prsOf = (b: unknown) => (b as { repos: { prs: Prs }[] }).repos[0]!.prs;
+  let prs = prsOf(JSON.parse((await http(c, 'GET', '/api/board')).body));
+  assert.deepEqual([prs.yours.status, prs.review.status], ['loading', 'loading']);
+  const sub = subscribe(c);
+  t.after(() => sub.close());
+  const until = async (what: string, pred: (p: Prs) => boolean) => prsOf(await sub.until((b) => pred(prsOf(b)), what));
+  prs = await until('both sections answered', (p) => p.yours.status !== 'loading' && p.review.status !== 'loading');
+  assert.equal(prs.yours.status, 'ok');
+  assert.deepEqual(prs.yours.prs.map((p) => p.number), Array.from({ length: 50 }, (_, i) => 51 - i), 'the newest 50 of yours');
+  assert.deepEqual(prs.yours.prs.filter((p) => p.task).map((p) => [p.number, p.task]), [[51, 'demo.1']]);
+  assert.deepEqual(prs.yours.more, ['https://github.com/acme/demo/pulls?q=is%3Apr%20is%3Aopen%20author%3A%40me']);
+  assert.deepEqual([prs.review.status, prs.review.note, prs.review.prs], ['error', 'gh pr list failed: HTTP 502: Bad Gateway', []]);
+
+  // The search works again: on the next refresh, to review shows each once, and none of yours.
+  gh.failList(null);
+  advance(e, 61_000);
+  prs = await until('the review section answered', (p) => p.review.status === 'ok');
+  assert.deepEqual(prs.review.prs.map((p) => [p.number, p.draft]), [[102, false], [101, true], [100, false]]);
+  assert.equal(prs.review.more, undefined);
+  assert.equal(prs.yours.status, 'ok');
+
+  // Every gh pr list asked for yours or for those you review.
+  const lists = gh.calls().filter((x) => x.startsWith('pr list'));
+  assert.ok(lists.length >= 5, lists.join('\n'));
+  for (const x of lists) assert.match(x, /--author @me|--search (review-requested|reviewed-by):@me -author:@me/);
+
+  // Nothing of yours and nothing to review: each section says so.
+  gh.list([{ number: 300, author: 'ana' }]);
+  advance(e, 61_000);
+  prs = await until('both sections empty', (p) => p.yours.status === 'ok' && !p.yours.prs.length && p.review.status === 'ok' && !p.review.prs.length);
+  assert.match(prs.yours.note, /^no open PRs of yours \(from gh \d+s ago\)$/);
+  assert.match(prs.review.note, /^no open PRs for you to review \(from gh \d+s ago\)$/);
 });

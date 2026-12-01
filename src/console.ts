@@ -29,7 +29,7 @@ import { SESSION_COLS, TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.t
 import { layoutPanes } from './core/layout.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
-import { type PrSection, buildBoard, githubRepo, parsePrs, shadowDetail } from './board.ts';
+import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews, shadowDetail } from './board.ts';
 import { WRONG_REASONS } from './core/shadow.ts';
 import { parseTrack } from './core/docs.ts';
 import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
@@ -469,45 +469,79 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   let port = 0;
 
   // ---------------------------------------------------------- pull requests
+  // Only yours and those you review, each section cached by itself: on a busy
+  // repository everyone else's would bury them, and the fetch would be spent on them.
   let ghMissing = false;
-  const prCache = new Map<string, { at: number; json: string | null; error: string | null; busy: boolean }>();
+  type Section = keyof RepoPrs;
+  interface PrEntry { at: number; rows: Record<string, unknown>[] | null; more: string[]; error: string | null; busy: boolean }
+  const prCache = new Map<string, PrEntry>();
+  const prKey = (remote: string, section: Section) => `${remote}\t${section}`;
   let dirty = true;
 
-  const fetchPrs = (remote: string) => {
-    const e = prCache.get(remote) ?? { at: 0, json: null, error: null, busy: false };
-    e.busy = true;
-    prCache.set(remote, e);
-    // Read only: the console never writes to GitHub.
-    execFile('gh', ['pr', 'list', '--repo', remote, '--state', 'open', '--limit', '50', '--json', 'number,title,headRefName,isDraft,url,statusCheckRollup'],
+  /** One search's open pull requests, PR_LIMIT + 1 of them so a cut shows. Read only: the console never writes to GitHub. */
+  const ghList = (remote: string, args: string[]): Promise<{ rows: Record<string, unknown>[] } | { error: string; missing: boolean }> => new Promise((done) => {
+    execFile('gh', ['pr', 'list', '--repo', remote, '--state', 'open', ...args, '--limit', String(PR_LIMIT + 1), '--json', 'number,title,headRefName,isDraft,url,statusCheckRollup'],
       { timeout: 30_000, maxBuffer: 4 << 20, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
       (err, stdout, stderr) => {
-        e.busy = false;
-        e.at = nowMs();
-        if (err && (err as { code?: unknown }).code === 'ENOENT') ghMissing = true;
-        else if (err) {
-          e.error = `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed';
-        } else {
-          e.json = stdout;
-          e.error = null;
+        if (err) {
+          const missing = (err as { code?: unknown }).code === 'ENOENT';
+          done({ error: `${stderr}`.trim().split('\n')[0] || err.message.split('\n')[0] || 'gh failed', missing });
+          return;
         }
-        dirty = true;
-        refresh();
+        try {
+          const rows = JSON.parse(stdout) as unknown;
+          done(Array.isArray(rows) ? { rows: rows as Record<string, unknown>[] } : { error: 'gh printed something other than a list', missing: false });
+        } catch {
+          done({ error: 'gh printed something other than JSON', missing: false });
+        }
       });
+  });
+
+  const fetchPrs = (remote: string, repo: string, section: Section) => {
+    const key = prKey(remote, section);
+    const e = prCache.get(key) ?? { at: 0, rows: null, more: [], error: null, busy: false };
+    e.busy = true;
+    prCache.set(key, e);
+    const searches = PR_SEARCHES[section];
+    void Promise.all(searches.map((x) => ghList(remote, x.args))).then((answers) => {
+      e.busy = false;
+      e.at = nowMs();
+      const failed = answers.find((a) => 'error' in a);
+      if (failed && 'error' in failed) {
+        if (failed.missing) ghMissing = true;
+        e.error = failed.error;
+      } else {
+        const merged = mergePrSearches(repo, answers.map((a, i) => ({ query: searches[i]!.query, rows: 'rows' in a ? a.rows : [] })));
+        e.rows = merged.rows;
+        e.more = merged.more;
+        e.error = null;
+      }
+      dirty = true;
+      refresh();
+    });
   };
 
-  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): PrSection => {
-    if (!remote) return { status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] };
-    if (!githubRepo(remote)) return { status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] };
-    if (ghMissing) return { status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] };
-    const e = prCache.get(remote);
-    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote);
-    if (!e || (e.json === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
+  const EMPTY: Record<Section, string> = { yours: 'no open PRs of yours', review: 'no open PRs for you to review' };
+
+  const prSection = (remote: string, repo: string, section: Section, tasks: { id: string; branch: string }[], leaveOut: Set<number>): PrSection => {
+    const e = prCache.get(prKey(remote, section));
+    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote, repo, section);
+    if (!e || (e.rows === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
     if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
-    try {
-      return { status: 'ok', note: `open pull requests on ${remote}, from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`, prs: parsePrs(e.json!, tasks) };
-    } catch {
-      return { status: 'error', note: 'gh printed something other than JSON', prs: [] };
-    }
+    const rows = e.rows!.filter((r) => !leaveOut.has(Number(r['number'])));
+    const ago = `from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`;
+    return { status: 'ok', note: rows.length ? ago : `${EMPTY[section]} (${ago})`, prs: prViews(rows, tasks), ...(e.more.length ? { more: e.more } : {}) };
+  };
+
+  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): RepoPrs => {
+    if (!remote) return bothPrs({ status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] });
+    const repo = githubRepo(remote);
+    if (!repo) return bothPrs({ status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] });
+    if (ghMissing) return bothPrs({ status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] });
+    const yours = prSection(remote, repo, 'yours', tasks, new Set());
+    // The searches leave your own out; this keeps one there even if GitHub did not.
+    const own = new Set(yours.status === 'ok' ? (prCache.get(prKey(remote, 'yours'))?.rows ?? []).map((r) => Number(r['number'])) : []);
+    return { yours, review: prSection(remote, repo, 'review', tasks, own) };
   };
 
   // ---------------------------------------------------------- the board, live
@@ -710,7 +744,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
           bridge: there ? bridgeVersion(h.path) : 0,
           defaultBranch: there ? defaultBranch(h.path) : 'main',
           // Pull requests for the first few only, so a broad search does not ask gh about every repository.
-          prs: !there ? { status: 'unavailable', note: 'the repository is not there', prs: [] } : i < 10 ? prs(remote, tasks) : { status: 'unavailable', note: 'narrow the search to see its pull requests', prs: [] },
+          prs: !there ? bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }) : i < 10 ? prs(remote, tasks) : bothPrs({ status: 'unavailable', note: 'narrow the search to see its pull requests', prs: [] }),
         };
       });
       const roots = rootsFor(db, o.client);
