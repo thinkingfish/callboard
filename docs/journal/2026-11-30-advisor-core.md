@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
+prs: [49]
 ---
 
 # A standing advisor per client briefs the developer before the PR body
