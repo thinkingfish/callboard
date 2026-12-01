@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -115,17 +115,40 @@ untagged message in the thread made each later turn typed.
 
 ## Outcome
 
-Open, in review. Tests (`test/typed-hold.test.ts`, run through the real
-hook command): a message typed in turn 1 holds once and turns 2 and 3
-carrying it place no hold (this test fails with the cursor disabled); a
-message typed in turn 3 holds; a shorter and a different thread are judged
-again with the event logged; another thread neither holds nor moves the
-main thread's cursor; a hold that fails to commit rolls back the event
-and the cursor, and the next turn holds (this test fails at 36dc5b4).
-`test/harness.test.ts` covers `judgeThread` and
-`unjudgedFrom`. `npm run check` passed (380 unit, 126 end-to-end tests).
-`npm run sim -- --seeds 150` (measured): 0 failed; 49 typed prompts and
-49 holds; seeds 29, 67, and 76 stalled, as they do on `main` at 7ba97ba.
+Shipped on branch `codex-typed-repeat` (commits 36dc5b4 and 2b4410c),
+which merges this entry. The review converged at round 3 on 2b4410c.
+Round 1 found one high finding: the typed hold was written after the
+transaction holding the event and the cursor, so a crash between them
+lost the hold for good. It was fixed in 2b4410c (see Design and
+Implementation).
+
+All five decision criteria are met:
+
+1. A message typed in turn 1 holds once, and turns 2 and 3 carrying it
+   place no hold. Test: `a message typed once into a Codex thread holds
+   it once; later turns carry it without holding it again`, which fails
+   with the cursor disabled.
+2. A message typed in turn 3 holds. Test: `a message typed in a later
+   turn of a Codex thread holds it`.
+3. A shorter or different thread is judged whole again and logged. Test:
+   `a Codex thread reported shorter or different than judged is judged
+   whole again, and the event log says so`.
+4. Another thread neither holds nor moves the main thread's cursor (test:
+   `another Codex thread of the session neither holds nor moves the main
+   thread's place`). Claude's path is unchanged; its existing tests pass.
+5. The spool entry and the stored event carry no message text (asserted
+   in the first test above and in the re-judge test).
+
+Also: `a hold that fails to commit takes the turn's event and the
+thread's place with it, so the next turn holds`, which fails at 36dc5b4.
+`test/harness.test.ts` covers `judgeThread` and `unjudgedFrom`.
+
+Verification (measured): `npm run check` passed at 2b4410c with 381
+unit tests, 126 end-to-end tests, and the cleanup check. At 36dc5b4,
+`npm run sim -- --seeds 150` had 0 failures and 49 holds for 49 typed
+prompts; seeds 29, 67, and 76 stalled, as they do on `main` at 7ba97ba.
+Not exercised: a live Codex session after the change. The reviewer also
+used only synthetic notifications through the real hook command.
 
 ## Appendix: Skills Invoked
 
