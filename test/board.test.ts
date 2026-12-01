@@ -264,4 +264,3 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
 });
-

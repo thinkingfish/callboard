@@ -43,4 +43,3 @@ export function stdinLines(): () => string | null {
     }
   };
 }
-
