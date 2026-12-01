@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -158,7 +158,37 @@ pushed keys, taken-back items, and handoff triggers, twice over.
 
 ## Outcome
 
-Open: in review.
+Shipped on branch `tab-colon-keys`, which merges this entry. Review
+converged at round 9 on 7780e84. `npm run check` passed at each revision
+(380 + 126 + 1 tests at the last). Each criterion is met:
+
+- The tabs read `:1 workstreams` through `:6 agents`, and the `:7`
+  error lists the views the same way; the CLI shows no view number.
+- The PR body, a queued task's brief, an idea's brief, and the new-task
+  form's brief open rendered, with the focus on them, and `i` edits; a
+  kept draft, an emptied one included, opens rendered with the unsaved
+  note.
+- `callboard verdict <task> behavior-change accept|reject` replaces
+  `text-only accept|return`, which still works and names the new form;
+  stored rows, pushed keys, taken-back items, and handoff triggers are
+  renamed when the database opens.
+- An acceptance covers its files on later commits: a docs-only commit
+  and a commit to an accepted file raise no item, and a new code file
+  raises one listing only it.
+
+Review rounds 1 to 7 hardened the carry-forward for checks stored
+before files were: an undecided one is checked again from its commit,
+and a decided one keeps only the files its stored detail names for
+certain (round 1: a cut-off detail; round 3: a classifier changed since
+the decision; round 5: a file name holding ": " and a reason's words;
+round 7: a line break in a rename's source). Round 1 also fixed the
+forms' initial focus and the emptied draft.
+
+The trade-off stands as the developer asked: an acceptance by file no
+longer notices a later change inside an accepted file, which the
+exact-change carry-over did. If that is missed in practice, a later
+task could show such changes as a note under the item without holding
+convergence.
 
 ## Appendix: Skills Invoked
 
