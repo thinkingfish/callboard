@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-11-30
 updated: 2026-12-01
+prs: [47]
 ---
 
 # Slice usage, cost, and skill invocations by any attributes, as a pivot
