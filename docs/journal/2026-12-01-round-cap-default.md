@@ -77,6 +77,9 @@ written.
   rounds>` and the `pref set` command for the layer the value came from
   (for example `--initiative demo`), with the tasks that layer reaches.
   For a task with its own cap it says the default does not reach it.
+  The layer's scope is quoted for the shell when it needs it
+  (`shellWord`), so a repository path with a space or an apostrophe
+  still names one argument; review round 1 found the unquoted form.
 - **CLI.** `cap <task>` prints the cap and its source, and both commands.
   `cap <task> <n>` names the cap it replaced and says the preference no
   longer changes this task. `n` must now be a whole number from 1 to

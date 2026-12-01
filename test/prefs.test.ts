@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { PREF_KEYS, prefKey, renderPrefs, resolvePrefs, type PrefRow } from '../src/core/prefs.ts';
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb, now } from '../src/db.ts';
-import { maxRoundsCommand, prefsFor, prefsForTask, roundCapFor, roundCapSource, setPref, unsetPref } from '../src/prefs.ts';
+import { maxRoundsCommand, prefsFor, prefsForTask, roundCapFor, roundCapSource, setPref, shellWord, unsetPref } from '../src/prefs.ts';
+import { execFileSync } from 'node:child_process';
 import { prefsReceived } from '../src/engine.ts';
 import { all, q, run } from '../src/store.ts';
 
@@ -215,6 +216,17 @@ test("a task's reviewer-round cap: its own, else review.max-rounds on the most s
     { command: 'callboard pref set --client acme review.max-rounds <reviewer rounds>', reaches: "client acme's tasks" });
   assert.deepEqual(maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' }),
     { command: 'callboard pref set --repo /repos/acme review.max-rounds <reviewer rounds>', reaches: 'the tasks in /repos/acme' });
+});
+
+test('the suggested review.max-rounds command survives the shell for any repository path', () => {
+  for (const scope of ['/repos/acme', '/tmp/my repo', "/tmp/it's $HOME `x` *", '/tmp/a\\b"c']) {
+    const { command } = maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope });
+    // The developer replaces the placeholder and runs it; printf stands in for callboard.
+    const line = command.replace('<reviewer rounds>', '11').replace(/^callboard /, "printf '%s\\n' ");
+    const argv = execFileSync('sh', ['-c', line], { encoding: 'utf8' }).split('\n').slice(0, -1);
+    assert.deepEqual(argv, ['pref', 'set', '--repo', scope, 'review.max-rounds', '11'], command);
+  }
+  assert.equal(shellWord('/repos/acme'), '/repos/acme', 'a plain path stays as it is');
 });
 
 test('review.max-rounds is never part of a briefing', () => {

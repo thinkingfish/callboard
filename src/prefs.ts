@@ -98,7 +98,13 @@ export function roundCapSource(rc: RoundCap): string {
 export function maxRoundsCommand(rc: RoundCap): { command: string; reaches: string } {
   const set = (flag: string) => `callboard pref set ${flag}review.max-rounds <reviewer rounds>`;
   if (rc.from !== 'pref' || rc.layer === 'global') return { command: set(''), reaches: 'every task' };
-  if (rc.layer === 'client') return { command: set(`--client ${rc.scope} `), reaches: `client ${rc.scope}'s tasks` };
-  if (rc.layer === 'initiative') return { command: set(`--initiative ${rc.scope} `), reaches: `initiative ${rc.scope}'s tasks` };
-  return { command: set(`--repo ${rc.scope} `), reaches: `the tasks in ${rc.scope}` };
+  const arg = shellWord(rc.scope);
+  if (rc.layer === 'client') return { command: set(`--client ${arg} `), reaches: `client ${rc.scope}'s tasks` };
+  if (rc.layer === 'initiative') return { command: set(`--initiative ${arg} `), reaches: `initiative ${rc.scope}'s tasks` };
+  return { command: set(`--repo ${arg} `), reaches: `the tasks in ${rc.scope}` };
+}
+
+/** One shell word that stands for s: s itself when the shell would not split or expand it, else single-quoted. */
+export function shellWord(s: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
