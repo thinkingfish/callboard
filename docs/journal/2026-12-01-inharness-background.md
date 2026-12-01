@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -204,7 +204,10 @@ running session started before the upgrade is not seen.
 
 ## Outcome
 
-Open until review converges. Verification so far, against the criteria:
+Shipped on branch `inharness-background`, which merges this entry. The
+review converged at round 7 (codex-reviewer) on `2f3c7b4`, after three
+rounds of findings (four, one, and one); three were fixed in round 1 and
+one disputed, which the reviewer accepted. All five criteria hold:
 
 1. `test/inharness.test.ts` reads fixture records
    (`test/fixtures/inharness/`): a Claude background subagent, task, and
@@ -222,11 +225,16 @@ Open until review converges. Verification so far, against the criteria:
    follow a lost turn-end hook (`hookLoss`), which this change does not
    touch.
 4. `test/inharness.test.ts`: stale work reads "no progress for 31m 00s"
-   and stops being stale under a longer idle-after.
-5. A subagent rollout under another client's profile is not read (the
-   Codex test); fixtures and state keep no prompt text.
+   and stops being stale under a longer idle-after. A subagent whose own
+   rollout can no longer be read falls back to the parent's records,
+   their timing included (three tests).
+5. A subagent rollout under another client's profile is not read, nor
+   one reached through a link out of the session's profile, nor a
+   transcript that links out (`test/inharness.test.ts`); fixtures and
+   state keep no prompt text.
 
-`npm run check` passed: 383 unit tests, 126 end-to-end tests.
+`npm run check` passed on `2f3c7b4`: 387 unit tests, 126 end-to-end
+tests, and the leftover check (measured).
 
 ## Derived Documents
 
@@ -239,4 +247,5 @@ None.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry.
+- `engineering-journal` — opened, updated, and closed this entry.
+- `review-exchange` — answered review rounds 1, 3, and 5.
