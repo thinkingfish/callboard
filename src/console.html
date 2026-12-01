@@ -235,7 +235,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read and edit the body, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
-      <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, or Discard.</td></tr>
+      <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
@@ -274,6 +274,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief); after that, tell the author instead. a on a queued task's pane does the same.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
+      <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
+      <tr><td>:unhold [TASK]</td><td>Release a held task (callboard task unhold): it is [ready] once it has nothing left to wait for.</td></tr>
       <tr><td>:rescan</td><td>Look again for repositories under your roots, for the search.</td></tr>
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
@@ -2654,7 +2656,7 @@ function dialogKey(e) {
 // n on a repository, or :new, opens this dialog: the initiative, the title,
 // the branch and its base, the template, what the task waits for, and the
 // brief. Add and plan runs callboard task add and callboard plan, and shows
-// the plan as callboard plan prints it; then Start now, Queue, or Discard.
+// the plan as callboard plan prints it; then Start now, Queue, Hold, or Discard.
 // Each step is a Callboard command through the server's action list, so the
 // profiles come from the client's binding (client set) as on the CLI, and
 // nothing here names one. What you type is kept as a draft per repository
@@ -2855,8 +2857,9 @@ function openNewTask(targets, from) {
     }
     const t = template();
     for (const r of targetsNow()) {
+      // Added held, so no delegate starts it while you read its plan; Queue releases it.
       const args = ['add', id, `--repo=${r.path}`, `--branch=${branch.value.trim()}`, `--base=${targetsNow().length > 1 ? r.defaultBranch : base.value.trim() || r.defaultBranch}`,
-        `--template=${t.name}`];
+        `--template=${t.name}`, '--hold=yes'];
       // Left empty for an idea whose brief is a document, task add reads the document.
       if (brief.value().trim()) args.push(`--brief=${brief.value()}`);
       if (idea) args.push(`--idea=${idea.id}`);
@@ -2888,26 +2891,29 @@ function openNewTask(targets, from) {
     if (NT.ids.length) showPlan();
   }
 
-  /** The second step: the plan, then Start now, Queue, or Discard. */
+  /** The second step: the plan, then Start now, Queue, Hold, or Discard. */
   function showPlan() {
     const ids = NT.ids;
     const failed = NT.plans.filter((x) => !x.ok);
     const said = h('div', { class: 'err bad', role: 'alert' }, err.textContent);
     const startBtn = h('button', { type: 'button', class: 'primary', disabled: failed.length > 0, onclick: () => finish('start') }, 'Start now');
     const queueBtn = h('button', { type: 'button', onclick: () => finish('queue') }, 'Queue');
+    const holdBtn = h('button', { type: 'button', onclick: () => finish('hold') }, 'Hold');
     const discardBtn = h('button', { type: 'button', onclick: () => finish('discard') }, 'Discard');
     const waits = after.value;
     const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Launch plan for ${ids.join(', ')}`, tabindex: '-1' },
       h('h2', null, `${ids.join(', ')} added · review the launch plan`),
       NT.plans.map((x) => [h('div', { class: x.ok ? 'h' : 'h bad' }, x.ok ? `callboard plan ${x.id}` : `callboard plan ${x.id} failed`), h('pre', { class: 'body' }, x.text)]),
       said,
-      h('div', { class: 'buttons' }, startBtn, queueBtn, discardBtn),
+      h('div', { class: 'buttons' }, startBtn, queueBtn, holdBtn, discardBtn),
       h('div', { class: 'help-line' },
         `Start now launches the sessions (callboard start). If memory is short, ${ids.length === 1 ? 'the task waits' : 'each waits'} as [waiting: memory] and starts by itself once memory is available. `,
-        `Queue leaves ${ids.length === 1 ? 'it' : 'them'} planned${waits ? `, waiting for ${waits}: attention lists ${ids.length === 1 ? 'it' : 'them'} as [ready] once ${waits} closes or merges` : ''}; start ${ids.length === 1 ? 'it' : 'one'} later with :start ${ids[0]}. `,
+        `Until you choose, ${ids.length === 1 ? 'it is' : 'they are'} held, so no delegate starts ${ids.length === 1 ? 'it' : 'one'}. `,
+        `Queue releases ${ids.length === 1 ? 'it' : 'them'} (callboard task unhold), planned and ${waits ? `waiting for ${waits}, then [ready] once ${waits} closes or merges` : '[ready]'}: start ${ids.length === 1 ? 'it' : 'one'} with :start ${ids[0]}, or a delegate with ready may; Callboard never starts ${ids.length === 1 ? 'it' : 'one'} by itself. `,
+        `Hold leaves ${ids.length === 1 ? 'it' : 'them'} planned and held: not [ready], and no delegate starts ${ids.length === 1 ? 'it' : 'one'}, until you release ${ids.length === 1 ? 'it' : 'one'} with :unhold ${ids[0]}. `,
         `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
         failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
-    NT.step = { startBtn, queueBtn, discardBtn, said };
+    NT.step = { startBtn, queueBtn, holdBtn, discardBtn, said };
     showDialog({ kind: 'plan', el, keep: () => {}, ids, close: () => finish('queue') });
     el.focus();
   }
@@ -2915,24 +2921,43 @@ function openNewTask(targets, from) {
   async function finish(how) {
     const st = NT.step;
     if (NT.busy) return;
-    if (how === 'queue') {
+    // The tasks were added held: Hold runs nothing more, and Queue (Esc too) closes at once, then
+    // releases each; one it cannot release stays held, which the message says.
+    if (how === 'hold' || how === 'queue') {
       DLG = null;
       $('dialog').hidden = true;
       $('dialog').replaceChildren();
-      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ''}. Start ${NT.ids.length === 1 ? 'it' : 'one'} when you choose: :start ${NT.ids[0]}`, 'go');
+      const n = NT.ids.length === 1 ? 'it' : 'one';
+      if (how === 'hold') {
+        say(`${NT.ids.join(', ')} planned and held: :unhold ${NT.ids[0]} releases ${n}`, 'go');
+        render();
+        return;
+      }
+      const outs = [];
+      for (const id of NT.ids) {
+        const r = await runAction('task', ['unhold', id]);
+        outs.push(r ? r.output || r.error || '' : 'no reply from the console');
+        if (!r || !r.ok) {
+          say(`${id} is still held: ${outs.at(-1).split('\n')[0]}. :unhold ${id} releases it`, 'bad');
+          S.out = outs.join('\n');
+          render();
+          return;
+        }
+      }
+      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ', [ready]'}: :start ${NT.ids[0]} starts ${n}, or a delegate with ready may. :hold ${NT.ids[0]} keeps ${n} back`, 'go');
       render();
       return;
     }
     NT.busy = true;
-    for (const b of [st.startBtn, st.queueBtn, st.discardBtn]) b.disabled = true;
+    for (const b of [st.startBtn, st.queueBtn, st.holdBtn, st.discardBtn]) b.disabled = true;
     const outs = [];
     for (const id of NT.ids) {
-      const r = await runAction(how === 'start' ? 'start' : 'task', how === 'start' ? [id] : ['discard', id]);
+      const r = await runAction(how === 'start' ? 'start' : 'task', how === 'start' ? [id] : [how === 'queue' ? 'unhold' : how, id]);
       outs.push(r ? r.output || r.error || '' : 'no reply from the console');
       if (!r || !r.ok) {
         NT.busy = false;
         st.said.textContent = outs.join('\n');
-        for (const b of [st.startBtn, st.queueBtn, st.discardBtn]) b.disabled = false;
+        for (const b of [st.startBtn, st.queueBtn, st.holdBtn, st.discardBtn]) b.disabled = false;
         return;
       }
     }
@@ -2970,7 +2995,7 @@ function openNewTask(targets, from) {
     err,
     h('div', { class: 'buttons' }, addBtn, cancel),
     h('div', { class: 'help-line' },
-      'Add and plan adds the task (callboard task add) and shows its launch plan (callboard plan); nothing starts until you choose Start now. ',
+      'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief and t the title.'));
   showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
@@ -3211,7 +3236,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'rescan', 'ideas', 'queue',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
   'accept', 'done', 'drop', 'reopen', 'label', 'split'];
 
 function focusedPane() {
@@ -3298,7 +3323,7 @@ function names(head, parts = [head, '']) {
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
   if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
   if (head === 'title') return B.tasks.map((t) => t.id);
-  if (head === 'start') return B.tasks.filter(waiting).map((t) => t.id);
+  if (head === 'start' || head === 'hold' || head === 'unhold') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
 }
 
@@ -3368,6 +3393,11 @@ function runCommand(line) {
       if (!t) return need('task');
       S.confirm = { text: `Start ${t}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
       return;
+    }
+    case 'hold': case 'unhold': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return runAction('task', [cmd, t]);
     }
     case 'agents': case 'ag': {
       if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :agents opens the agents view; :agents all also lists sessions that ended, or leaves them out again', 'bad');

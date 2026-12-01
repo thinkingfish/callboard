@@ -199,7 +199,7 @@ test('a task that waits for another client\'s task names it only in the develope
   for (const [what, out] of [['attention from an iop session', e.cbRaw(later, 'attention').out], ['attention --client iop', e.cb('attention', '--client', 'iop')], ['status from an iop session', e.cbRaw(later, 'status').out]] as const) {
     clean(out, what);
   }
-  assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), not started/);
+  assert.match(e.cbRaw(later, 'status').out, /planned after a task of another client \(done\), iopwork\.1 \(closed as abandoned\), ready, not started/);
   assert.match(e.cbRaw(later, 'attention').out, /\[ready\][\s\S]*Task iopwork\.2 "Iop later" can start now: a task of another client done, iopwork\.1 closed as abandoned\./);
   assert.match(e.cb('attention'), /can start now: custwork\.1 closed as abandoned, iopwork\.1 closed as abandoned\./);
 });

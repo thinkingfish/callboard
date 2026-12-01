@@ -218,6 +218,14 @@ test('a command without a target acts on the attention item in view, not on a ta
   assert.match(String(p.run('S.msg')), /^E471: name the task/);
 });
 
+test(':hold and :unhold act on the named task, or the one in view', () => {
+  const p = withBoard();
+  p.run("runCommand(':hold demo.1');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['hold', 'demo.1'] });
+  p.run("runCommand(':e demo.1'); runCommand(':unhold');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['unhold', 'demo.1'] });
+});
+
 test('the close an item offers for a closed task reaches the server, by a and Enter', () => {
   const p = withBoard();
   p.run("runCommand(':e demo.1'); runCommand(':attention'); S.focus = 1;");
@@ -1272,14 +1280,15 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   p.run("DLG.fields.after.value = 'demo.1';");
   await p.run('DLG.submit()');
   assert.deepEqual(p.sent, [
-    { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=adds-the-form-2', '--base=main', '--template=pair', '--brief=Build the form.', '--title=Adds the form', '--after=demo.1'] },
+    { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=adds-the-form-2', '--base=main', '--template=pair', '--hold=yes', '--brief=Build the form.', '--title=Adds the form', '--after=demo.1'] },
     { cmd: 'plan', args: ['demo.3', '--template=pair'] },
   ]);
   assert.equal(p.run('DLG.kind'), 'plan');
   const text = p.byId('dialog').text;
   assert.match(text, /demo\.3 added · review the launch plan/);
   assert.match(text, /client profile {3}\/p\/claude/);
-  assert.match(text, /Queue leaves it planned, waiting for demo\.1: attention lists it as \[ready\] once demo\.1 closes or merges/);
+  assert.match(text, /Until you choose, it is held, so no delegate starts it\. Queue releases it \(callboard task unhold\), planned and waiting for demo\.1, then \[ready\] once demo\.1 closes or merges: start it with :start demo\.3, or a delegate with ready may/);
+  assert.match(text, /Hold leaves it planned and held: not \[ready\], and no delegate starts it, until you release it with :unhold demo\.3/);
   // Start now runs callboard start, through the action list.
   const start = p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === 'Start now')!;
   start.fire('click');
@@ -1289,8 +1298,8 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   assert.equal(p.run('S.msg'), 'started demo.3');
 });
 
-test('Queue leaves the task planned, and Discard removes it through task discard', async () => {
-  for (const how of ['Queue', 'Discard']) {
+test('the task is added held; Queue releases it through task unhold, Hold leaves it held, and Discard removes it through task discard', async () => {
+  for (const how of ['Queue', 'Hold', 'Discard']) {
     const p = withRepos();
     p.run("render(); S.focus = 0; key('n');");
     await settle();
@@ -1299,9 +1308,13 @@ test('Queue leaves the task planned, and Discard removes it through task discard
     p.byId('dialog').all().find((e) => e.tagName === 'BUTTON' && e.text === how)!.fire('click');
     await settle(); await settle();
     assert.equal(p.run('DLG'), null);
+    assert.ok((p.sent[0]!.args as string[]).includes('--hold=yes'), 'added held, so no delegate starts it while you read the plan');
     if (how === 'Queue') {
-      assert.equal(p.sent.length, 2, 'nothing after the plan');
-      assert.equal(p.run('S.msg'), 'demo.3 planned and queued. Start it when you choose: :start demo.3');
+      assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['unhold', 'demo.3'] });
+      assert.equal(p.run('S.msg'), 'demo.3 planned and queued, [ready]: :start demo.3 starts it, or a delegate with ready may. :hold demo.3 keeps it back');
+    } else if (how === 'Hold') {
+      assert.equal(p.sent.length, 2, 'nothing after the plan: it is already held');
+      assert.equal(p.run('S.msg'), 'demo.3 planned and held: :unhold demo.3 releases it');
     } else {
       assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['discard', 'demo.3'] });
       assert.equal(p.run('S.msg'), 'discarded demo.3');
@@ -1409,7 +1422,7 @@ test('/ searches repositories; space marks results, and n with a docs template w
   assert.equal(p.run('DLG.err.textContent'), 'A docs task names its readers: write at least one, with what they want to do.');
   p.run("DLG.fields.readers.set('Operators: run the tool');");
   await p.run('DLG.submit()');
-  assert.deepEqual(p.sent[0]!.args, ['add', 'demo', '--repo=/w/guide', '--branch=guide', '--base=main', '--template=docs', '--brief=Write the guide.', '--track=/w/tools', '--reader=Operators: run the tool']);
+  assert.deepEqual(p.sent[0]!.args, ['add', 'demo', '--repo=/w/guide', '--branch=guide', '--base=main', '--template=docs', '--hold=yes', '--brief=Write the guide.', '--track=/w/tools', '--reader=Operators: run the tool']);
   assert.equal(p.sent.filter((x) => x.cmd === 'task').length, 1, 'one docs task');
   // Esc on the plan is Queue; then Esc closes the search.
   p.run("closeDialog(); key('Escape');");
@@ -1817,7 +1830,7 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   assert.equal(p.run('DLG.fields.title.value'), 'Shows ideas in the console');
   assert.equal(p.run('DLG.fields.brief.value()'), '# Ideas tab\n\n- a table\n- filters');
   await p.run('DLG.submit()');
-  assert.deepEqual(p.sent[0], { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=shows-ideas-in', '--base=main', '--template=pair', '--brief=# Ideas tab\n\n- a table\n- filters', '--idea=I4', '--title=Shows ideas in the console'] });
+  assert.deepEqual(p.sent[0], { cmd: 'task', args: ['add', 'demo', '--repo=/w/app', '--branch=shows-ideas-in', '--base=main', '--template=pair', '--hold=yes', '--brief=# Ideas tab\n\n- a table\n- filters', '--idea=I4', '--title=Shows ideas in the console'] });
   p.run("closeDialog();");
   // A document brief: left empty, task add reads the document; I3's initiative, ops, uses one repository.
   p.sent.length = 0;

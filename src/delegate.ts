@@ -8,7 +8,7 @@ import { type DB, getSetting, logEvent, now } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
-import { readyItem } from './queue.ts';
+import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { isDocsTask, lastChecked, readOf } from './docs.ts';
 import type { AttentionItem } from './view.ts';
@@ -24,7 +24,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
   converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
-  ready: 'planning and starting a task once it is [ready], subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
+  ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
 };
@@ -552,7 +552,9 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       const s = prediction(id);
       if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
       const ini = q.initiative(db, s.t.initiative_id);
-      if (!readyItem(db, { ...s.t, ini_name: ini?.name ?? '' }, s.p)) return none(`${id} is not [ready]: a delegate starts only a task whose waited-for tasks have all closed or merged`);
+      if (!readyItem(db, { ...s.t, ini_name: ini?.name ?? '' }, s.p)) {
+        return none(notReadyReason(db, s.t, client) ?? `${id} is not [ready]: it has started, so there is nothing for a delegate to plan or start`);
+      }
       if (!mine('ready', id)) return none(`${agent} holds no ready delegation for ${id}`);
       return { agent, kind: 'ready', tasks: [id] };
     }
