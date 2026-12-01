@@ -36,7 +36,7 @@ import { join, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
-import { callboardHome } from './paths.ts';
+import { callboardHome, inside } from './paths.ts';
 import { type Ctx, typedHold } from './engine.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
@@ -312,13 +312,17 @@ export function subagentFiles(transcript: string): string[] {
   }
 }
 
-/** The files a launch's usage is read from: its transcripts and their subagents' (Claude, fake) or its rollout (Codex), each under its profile. */
+/**
+ * The files a launch's usage is read from: its transcripts and their
+ * subagents' (Claude, fake) or its rollout (Codex), each inside its profile
+ * as the filesystem resolves it, so a link out of the profile is not read.
+ */
 export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFile[] {
   const profile = resolve(p.profile);
-  const under = (f: string) => resolve(f).startsWith(profile + sep) && f.endsWith('.jsonl');
+  const under = (f: string) => f.endsWith('.jsonl') && inside(f, profile);
   if (p.harness === 'codex') {
     const known = one<{ path: string }>(db, 'SELECT path FROM session_usage WHERE launch_id = ?', l.id);
-    if (known) return [{ path: known.path, main: true }];
+    if (known) return under(known.path) ? [{ path: known.path, main: true }] : [];
     const found = l.harness_session ? findCodexRollout(profile, l.harness_session) : null;
     return found && under(found) ? [{ path: found, main: true }] : [];
   }

@@ -358,10 +358,13 @@ test('before a Codex launch is confirmed, a subagent\'s turn end holds as typing
     assert.equal(author(w.db).harness_session, 'thread-1', 'confirmed');
     if (typedToo) {
       assert.ok(typedHold(w.db, author(w.db)), 'the developer typed into the session\'s own thread: still held');
-      assert.equal(one<{ session_id: string }>(w.db, 'SELECT session_id FROM hook_events WHERE spool_name = ?', author(w.db).typed_hook)!.session_id, 'thread-1');
+      const ev = one<{ session_id: string; at: string }>(w.db, 'SELECT session_id, at FROM hook_events WHERE spool_name = ?', author(w.db).typed_hook)!;
+      assert.equal(ev.session_id, 'thread-1');
+      // The hold began with the session's own typing, not the subagent's a minute before: whose typing caused it decides who releases it.
+      assert.equal(author(w.db).hold_since, ev.at);
     } else {
       assert.equal(typedHold(w.db, author(w.db)), null, 'the hold came from the subagent: dropped');
-      assert.match(one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'released' ORDER BY id DESC LIMIT 1")!.detail, /another thread's \(thread sub-1, not the session's thread-1\)/);
+      assert.match(one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'released' ORDER BY id DESC LIMIT 1")!.detail, /hold dropped: the prompts that caused it were another thread's, not the session's thread-1/);
     }
   }
 });

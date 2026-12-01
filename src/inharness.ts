@@ -39,8 +39,9 @@
 //   the subagent's thread-id: src/engine.ts reads only the session's own
 //   thread's turn ends (ownThread).
 import { statSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import { findCodexRollout } from './adapters/harness.ts';
+import { inside } from './paths.ts';
 import { type DB } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type ParticipantRow, all, q } from './store.ts';
@@ -63,6 +64,8 @@ export interface Work {
   /** Codex: the subagent's own rollout, once found under the session's profile, and how far it has been read. */
   rollout?: string;
   offset?: number;
+  /** Codex: whether the parent's records say it runs, kept for when its rollout cannot be read. */
+  parentOpen?: boolean;
 }
 
 /** What the watcher keeps from a session's transcript or rollout about its in-harness work. */
@@ -217,15 +220,26 @@ export function codexWorkLine(s: WorkState, line: string): void {
   const kind = item['kind'];
   const w = s.work[id];
   if (kind === 'started' || kind === 'interacted') {
-    if (!w) s.work[id] = { kind: 'subagent', what: oneLine(agentName(item['agent_path'])), since: at, progress: at, open: true };
-    else if (!w.rollout) {
-      if (!w.open) w.since = at;
-      w.open = true;
-      w.progress = at;
+    if (!w) s.work[id] = { kind: 'subagent', what: oneLine(agentName(item['agent_path'])), since: at, progress: at, open: true, parentOpen: true };
+    else {
+      w.parentOpen = true;
+      if (!w.rollout) {
+        if (!w.open) w.since = at;
+        w.open = true;
+        w.progress = at;
+      }
     }
-  } else if (kind === 'completed' && w && !w.rollout) {
-    w.open = false;
+  } else if (kind === 'completed' && w) {
+    w.parentOpen = false;
+    if (!w.rollout) w.open = false;
   }
+}
+
+/** A Codex subagent whose rollout can no longer be read inside the profile: the parent's records stand again. */
+function forgetRollout(w: Work): void {
+  delete w.rollout;
+  delete w.offset;
+  if (w.parentOpen !== undefined) w.open = w.parentOpen;
 }
 
 /** One line of a Codex subagent's own rollout: every line is progress; its turns open and close it. */
@@ -252,8 +266,10 @@ export function codexSubagentLine(w: Work, line: string): void {
 /**
  * The watcher's look beyond the session's own file: a Claude Code
  * subagent's progress is the last write to its transcript; a Codex
- * subagent's state is its own rollout, found under the session's profile and
- * nowhere else, and read from where the last look stopped.
+ * subagent's state is its own rollout, found inside the session's profile,
+ * as the filesystem resolves it, and nowhere else, and read from where the
+ * last look stopped. A rollout that can no longer be read there gives the
+ * answer back to the parent's records.
  */
 export function refreshWork(
   s: WorkState,
@@ -263,29 +279,32 @@ export function refreshWork(
   readAppended: (path: string, offset: number, onLine: (line: string) => void) => number,
 ): void {
   const root = resolve(profile);
-  const under = (f: string) => resolve(f).startsWith(root + sep);
   for (const [id, w] of Object.entries(s.work)) {
     // An ID names a file: only one that cannot name a path is looked up.
     if (!/^[\w-]+$/.test(id)) continue;
     if (harness === 'codex') {
+      // Checked on every read, as the filesystem resolves it: a link out of the profile is never followed.
+      if (w.rollout && !inside(w.rollout, root)) forgetRollout(w);
       if (!w.rollout) {
         if (!w.open) continue;
         const found = findCodexRollout(root, id);
-        if (!found || !under(found)) continue;
+        if (!found || !inside(found, root)) continue;
         w.rollout = found;
         w.offset = 0;
       }
       try {
         w.offset = readAppended(w.rollout, w.offset ?? 0, (line) => codexSubagentLine(w, line));
       } catch {
-        /* removed: the parent's records stand */
+        forgetRollout(w);
       }
     } else if (w.kind === 'subagent' && transcript.endsWith('.jsonl')) {
+      const f = join(transcript.slice(0, -'.jsonl'.length), 'subagents', `agent-${id}.jsonl`);
+      if (!inside(f, root)) continue; // not written yet, or a link out of the profile
       try {
-        const at = new Date(statSync(join(transcript.slice(0, -'.jsonl'.length), 'subagents', `agent-${id}.jsonl`)).mtimeMs).toISOString();
+        const at = new Date(statSync(f).mtimeMs).toISOString();
         if (!w.progress || at > w.progress) w.progress = at;
       } catch {
-        /* not written yet */
+        /* removed meanwhile */
       }
     }
   }

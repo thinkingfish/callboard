@@ -167,6 +167,25 @@ the hold to the session's own latest typed prompt or drops it when there
 is none. The shrunk run is kept as
 `test/sim/regressions/own-turn-seed43.json`.
 
+Review round 1 (codex-reviewer) found three gaps, fixed in the next
+revision. The profile check compared path spellings, so a link inside the
+profile could lead the watcher to another profile's rollout; `inside` in
+`src/paths.ts` now compares the paths as the filesystem resolves them, on
+every read of a subagent's rollout and, the same kind of check, on every
+file `sessionFiles` hands the usage reader. A hold rebuilt at
+confirmation kept its start from the subagent's prompt, and `holdCausedBy`
+reads that start to tell a delegate's hold from the developer's; the hold
+now starts at the session's own first typed prompt or delegate message
+since the last release. A child rollout that vanished after it was found
+left its subagent open; each entry now keeps the parent's own view
+(`parentOpen`), which stands again when the rollout cannot be read. A
+fourth finding asked that a tracked task's quiet time carry over when the
+process tree shows the same command; it was disputed: a background Bash
+records no progress after its start, so a live `npm run check` waiting
+for a test slot would turn stale after idle-after and raise `[stopped]`,
+the callboard.50 false alarm, and the same command under Codex, seen only
+in the tree, would not.
+
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
 unmatched ends (`ended`), and `pendingWork` drops work any of the

@@ -3,14 +3,14 @@
 // the agents view, with stale work noticed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentRows, collectUsage, readAppended } from '../src/agents.ts';
+import { agentRows, collectUsage, readAppended, sessionFiles } from '../src/agents.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { claudeWorkLine, codexWorkLine, newWorkState, notifications, pendingWork } from '../src/inharness.ts';
 import { useClockSource } from '../src/clock.ts';
 import { type DB, openDb } from '../src/db.ts';
-import { q, run } from '../src/store.ts';
+import { one, q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { ROOT, tempDir, type Cleanup } from './helpers.ts';
@@ -141,21 +141,62 @@ test('the agents view: a Codex session waiting on a spawned subagent, read from 
   assert.equal(row(w, 'a.1.reviewer').stateText, 'running/idle · waiting on background work: subagent: reader_trial, 9m 00s');
   assert.equal(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!)[0]?.rollout, undefined);
 
-  // Its own rollout appears under the session's profile: its turn is open, and its lines are progress.
+  // A link inside the session's profile that leads to the other profile is not followed: a rollout, then a day directory.
   const own = join(w.codex, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-51-00-sub-1.jsonl');
-  copyFileSync(join(FIX, 'codex-subagent-rollout.jsonl'), own);
+  const theirs = join(w.other, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-51-00-sub-1.jsonl');
+  symlinkSync(theirs, own);
   w.at(Date.parse('2026-11-30T12:00:31Z'));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!).map((x) => [x.id, x.rollout]), [['sub-1', undefined]], 'a linked rollout');
+  unlinkSync(own);
+  symlinkSync(join(w.other, 'sessions', '2026', '11'), join(w.codex, 'sessions', '2026', '12'));
+  w.at(Date.parse('2026-11-30T12:01:02Z'));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!).map((x) => [x.id, x.rollout]), [['sub-1', undefined]], 'a linked day directory');
+  unlinkSync(join(w.codex, 'sessions', '2026', '12'));
+
+  // Its own rollout appears under the session's profile: its turn is open, and its lines are progress.
+  copyFileSync(join(FIX, 'codex-subagent-rollout.jsonl'), own);
+  w.at(Date.parse('2026-11-30T12:01:33Z'));
   collectUsage(w.c);
   const [p] = pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!);
   assert.deepEqual([p?.rollout, p?.since, p?.progress], [own, '2026-11-30T11:51:00.050Z', '2026-11-30T11:56:00.000Z']);
   assert.equal(row(w, 'a.1.reviewer').state, 'background');
 
   // Its turn ends: the session is idle.
-  appendFileSync(own, `${JSON.stringify({ timestamp: '2026-11-30T12:01:00.000Z', type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-s1' } })}\n`);
-  w.at(Date.parse('2026-11-30T12:01:02Z'));
+  appendFileSync(own, `${JSON.stringify({ timestamp: '2026-11-30T12:01:40.000Z', type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-s1' } })}\n`);
+  w.at(Date.parse('2026-11-30T12:02:04Z'));
   collectUsage(w.c);
   assert.deepEqual([row(w, 'a.1.reviewer').state, row(w, 'a.1.reviewer').stateText], ['idle', 'running/idle']);
   assert.doesNotMatch(readFileSync(own, 'utf8'), /reader trial/, 'the fixture holds no message text worth keeping');
+});
+
+test('a Codex subagent whose own rollout can no longer be read falls back to the parent\'s records', (t) => {
+  const w = world(t);
+  const own = join(w.codex, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-51-00-sub-1.jsonl');
+  copyFileSync(join(FIX, 'codex-subagent-rollout.jsonl'), own);
+  collectUsage(w.c);
+  assert.equal(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!)[0]?.rollout, own);
+  // The parent records the subagent's completion, and the subagent's rollout is gone (moved, or the profile cleaned).
+  appendFileSync(w.rollout, `${JSON.stringify({ timestamp: '2026-11-30T12:00:10.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'SubAgentActivity', kind: 'completed', agent_thread_id: 'sub-1', agent_path: '/root/reader_trial' } } })}\n`);
+  unlinkSync(own);
+  w.at(Date.parse('2026-11-30T12:00:31Z'));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!), []);
+  assert.equal(row(w, 'a.1.reviewer').state, 'idle');
+});
+
+test('a transcript or rollout reached through a link out of the profile is not read for usage', (t) => {
+  const w = world(t);
+  // The session's transcript, as the hook names it, is a link to a file outside the profile.
+  const outside = join(w.dir, 'elsewhere.jsonl');
+  copyFileSync(join(FIX, 'claude-transcript.jsonl'), outside);
+  rmSync(w.transcript);
+  symlinkSync(outside, w.transcript);
+  collectUsage(w.c);
+  assert.deepEqual(sessionFiles(w.db, q.latestLaunch(w.db, 'a.1.author')!, q.participant(w.db, 'a.1.author')!), []);
+  assert.equal(one(w.db, 'SELECT 1 FROM session_usage WHERE launch_id = 1'), undefined);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.author')!), []);
 });
 
 test('in-harness work with no progress for longer than idle-after is stale: shown with how long it has been quiet', (t) => {

@@ -578,25 +578,31 @@ function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string
 }
 
 /**
- * A hold taken before the launch's thread was known, from a prompt another
- * thread reported (a Codex subagent's turn end during the briefing turn):
- * moved to the latest prompt the session's own thread reported typed, or
- * dropped when there is none.
+ * A hold taken before the launch's thread was known counts every thread's
+ * typed prompt, a Codex subagent's turn end during the briefing turn among
+ * them. At confirmation the hold is rebuilt from the events that belong to
+ * the session: its own thread's typed prompts and delegates' messages since
+ * the last release. It began at the first of them (hold_since, which tells
+ * whose typing caused it) and its latest is the last; with none, it is
+ * dropped.
  */
 function otherThreadHold(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string): void {
-  if (p.harness !== 'codex' || !p.typed_hook) return;
-  const held = one<{ session_id: string | null; launch_id: number | null }>(c.db, 'SELECT session_id, launch_id FROM hook_events WHERE spool_name = ?', p.typed_hook);
-  if (!held || held.launch_id !== launch.id || !held.session_id || held.session_id === sessionId) return;
-  const own = one<{ spool_name: string; at: string }>(c.db,
-    `SELECT spool_name, at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND (session_id IS NULL OR session_id = ?)
-       AND json_extract(payload, '$.typed') = 1 AND at > ? ORDER BY at DESC, spool_name DESC LIMIT 1`,
-    launch.id, sessionId, p.released_at ?? '');
-  if (own) {
-    run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ? WHERE id = ?', own.at, own.spool_name, p.id);
+  if (p.harness !== 'codex' || !typedHold(c.db, p)) return;
+  const since = p.released_at ?? '';
+  const other = one(c.db,
+    `SELECT 1 FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id IS NOT NULL AND session_id <> ?
+       AND json_extract(payload, '$.typed') = 1 AND at > ?`, launch.id, sessionId, since);
+  if (!other) return;
+  const own = all<{ spool_name: string; at: string }>(c.db,
+    `SELECT spool_name, at FROM hook_events WHERE launch_id = ? AND at > ? AND (event = 'said'
+       OR (event = 'agent-turn-complete' AND json_extract(payload, '$.typed') = 1 AND (session_id IS NULL OR session_id = ?)))
+     ORDER BY at, spool_name`, launch.id, since, sessionId);
+  if (own.length) {
+    run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ? WHERE id = ?', own.at(-1)!.at, own.at(-1)!.spool_name, own[0]!.at, p.id);
     return;
   }
   run(c.db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL WHERE id = ?', p.id);
-  logEvent(c.db, 'released', `${p.agent_name}'s hold dropped: the prompt that caused it was another thread's (thread ${held.session_id}, not the session's ${sessionId})`, { task: p.task_id, participant: p.id });
+  logEvent(c.db, 'released', `${p.agent_name}'s hold dropped: the prompts that caused it were another thread's, not the session's ${sessionId}`, { task: p.task_id, participant: p.id });
 }
 
 function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string, cause: string, participantStatus: string): void {
