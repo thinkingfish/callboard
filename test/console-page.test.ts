@@ -732,6 +732,18 @@ test("a queued task's brief dialog opens the brief rendered, edits with i, and s
   assert.ok(keptNote(p));
   button(p, 'undo my edits')!.fire('click');
   assert.equal(keptNote(p), null);
+
+  // Emptied and closed unsaved: it opens rendered too, saying it is empty, with the note; i, where the focus is, edits it.
+  keydown(p, 'i', El.focused);
+  type(areas(p)[0]!, '  \n');
+  button(p, 'Cancel')!.fire('click');
+  p.run("openBrief('demo.1');");
+  assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  assert.equal(dialog(p).all().find((e) => e.className === 'preview')!.text, 'Empty: i or the edit button writes it.');
+  assert.ok(keptNote(p));
+  keydown(p, 'i', El.focused);
+  assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(areas(p)[0]!.value, '  \n');
 });
 
 test("after you answer, the pane becomes the asker's session; held, it stays until you leave attention or the task moves on", async () => {
@@ -1978,14 +1990,19 @@ test('the ideas view\'s keys run callboard idea: accept, drop with a reason, don
   await settle(); await settle();
   p.run("key('e');");
   assert.equal(p.run('DLG.kind'), 'idea-edit');
-  // The brief opens rendered; once Esc leaves the title, i edits it and p renders it again.
+  // The brief opens rendered, with the focus on it, so i, pressed where the focus is, edits it; p renders it again, and t goes to the title.
   assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
   assert.deepEqual(rendered(p, 'H1'), ['Ideas tab']);
-  assert.match(dialog(p).text, /The brief opens rendered: Esc leaves a text box, then i edits the brief, p shows it rendered again/);
-  keydown(p, 'i', dialog(p).children[0]!);
+  assert.match(dialog(p).text, /A written brief opens rendered, with the focus on it: i edits it, p shows it rendered again/);
+  assert.equal(El.focused, dialog(p).all().find((e) => e.className === 'preview'));
+  keydown(p, 'i', El.focused);
   assert.deepEqual(views(p), { pressed: ['edit'], shown: ['edit'] });
+  assert.equal(El.focused, areas(p)[0]);
+  keydown(p, 'Escape', El.focused);
   keydown(p, 'p', dialog(p).children[0]!);
   assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
+  keydown(p, 't', dialog(p).children[0]!);
+  assert.equal(El.focused, p.run('DLG.fields.title'));
   await p.run('DLG.save()');
   assert.equal(p.run('DLG.err.textContent'), 'Nothing changed.');
   p.run("DLG.fields.title.value = 'Shows your ideas in the console'; DLG.fields.kind.value = 'decision'; DLG.fields.what.value = 'which order'; DLG.fields.brief.set('# Ideas tab\\n\\nWith filters.');");
@@ -2035,10 +2052,11 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the idea\'s initiative');
   assert.equal(p.run('DLG.fields.title.value'), 'Shows ideas in the console');
   assert.equal(p.run('DLG.fields.brief.value()'), '# Ideas tab\n\n- a table\n- filters');
-  // The idea's brief opens rendered; i writes it, p renders it again.
+  // The idea's brief opens rendered, with the focus on it; i there writes it, p renders it again.
   assert.deepEqual(views(p, 'Brief'), { pressed: ['preview'], shown: ['preview'] });
   assert.deepEqual(rendered(p, 'H1'), ['Ideas tab']);
-  keydown(p, 'i', dialog(p).children[0]!);
+  assert.equal(El.focused, dialog(p).all().find((e) => e.className === 'preview'));
+  keydown(p, 'i', El.focused);
   assert.deepEqual(views(p, 'Brief'), { pressed: ['edit'], shown: ['edit'] });
   keydown(p, 'p', dialog(p).children[0]!);
   assert.deepEqual(views(p, 'Brief'), { pressed: ['preview'], shown: ['preview'] });

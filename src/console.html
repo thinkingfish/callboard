@@ -530,8 +530,9 @@ const Drafts = {
 //   the original, offered only once the text differs from it.
 //   With preview, it offers the text rendered as Markdown (MD.render); with
 //   opens 'preview' too, it opens on that view whenever there is text to
-//   render, and on the text box when there is none. A dialog then puts its
-//   focus where the editor opened with focusView().
+//   render or a kept draft (even one you emptied), and on the text box for
+//   a fresh empty one. A dialog then puts its focus where the editor opened
+//   with focusView().
 //   kept: the value is a draft kept from an earlier opening, not yet saved
 //   where it belongs; a note says so while it differs from where it started.
 //   views: more views to offer between those two, each { id, label, title,
@@ -561,7 +562,7 @@ function Editor(o) {
   const previewEl = h('div', { class: 'preview', hidden: true, tabindex: '0', 'aria-label': `${o.label}: rendered as Markdown` });
   const views = [
     { id: 'edit', label: 'edit', title: 'Edit the text (i)', el: area },
-    o.preview ? { id: 'preview', label: 'preview', title: 'Show the text rendered as Markdown, as GitHub shows it (p)', el: previewEl, draw: () => previewEl.replaceChildren(MD.render(area.value)) } : null,
+    o.preview ? { id: 'preview', label: 'preview', title: 'Show the text rendered as Markdown, as GitHub shows it (p)', el: previewEl, draw: () => drawPreview() } : null,
     ...(o.views || []),
     has ? { id: 'edits', label: 'edits', title: 'Show your edits against the original (e)', el: editsEl, draw: drawEdits } : null,
   ].filter(Boolean);
@@ -599,6 +600,10 @@ function Editor(o) {
     }
     editsEl.replaceChildren(...(kids.length ? kids : [h('div', { class: 'gap' }, 'empty')]));
   }
+  /** The text rendered; an empty text says so, rather than showing nothing. */
+  function drawPreview() {
+    previewEl.replaceChildren(area.value.trim() ? MD.render(area.value) : h('div', { class: 'dim' }, 'Empty: i or the edit button writes it.'));
+  }
   function refresh() {
     keptNote.hidden = !fromKept || area.value === saved;
     if (!has) return;
@@ -613,7 +618,7 @@ function Editor(o) {
   /** After the text changes: the view in place of the text box shows the text as it now is. */
   function changed() {
     refresh();
-    if (current === 'preview') previewEl.replaceChildren(MD.render(area.value));
+    if (current === 'preview') drawPreview();
   }
   area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); changed(); });
 
@@ -654,7 +659,8 @@ function Editor(o) {
   };
   refresh();
   // Opened rendered, the text box has no cursor of yours to put back yet.
-  if (o.opens === 'preview' && o.preview && area.value.trim()) { api.show('preview'); caret = null; }
+  // A kept draft opens rendered even when you emptied it: what you left is shown, with the note, not a box to type into.
+  if (o.opens === 'preview' && o.preview && (area.value.trim() || (fromKept && area.value !== saved))) { api.show('preview'); caret = null; }
   return api;
 }
 
@@ -1420,6 +1426,7 @@ function editIdeaDialog(x) {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 'e') { e.preventDefault(); brief.toggle('edits'); return true; }
+    if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
     return false;
   } };
   const sync = () => { ref.disabled = kind.value !== 'task' && kind.value !== 'idea'; what.disabled = kind.value === 'none'; };
@@ -1458,10 +1465,10 @@ function editIdeaDialog(x) {
     field('title', title), field('blocker', kind), field('waits on', ref), field('waits for', what),
     field('discussed', discussed), field('source', source), field('document', briefPath), brief.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief. The brief opens rendered: Esc leaves a text box, then i edits the brief, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; Esc again, or Cancel, closes this.'));
+    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief. A written brief opens rendered, with the focus on it: i edits it, p shows it rendered again, e shows your edits once you have made some, p or e again goes to the text box, and t edits the title. Esc leaves a text box; Esc again, or Cancel, closes this.'));
   sync();
   showDialog(d);
-  title.focus();
+  if (brief.view() === 'edit') title.focus(); else brief.focusView();
   return d;
 }
 
@@ -3037,7 +3044,7 @@ function openNewTask(targets, from) {
     h('div', { class: 'buttons' }, addBtn, cancel),
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
-      'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way), and t the title.'));
+      'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
   showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
@@ -3046,7 +3053,7 @@ function openNewTask(targets, from) {
   } });
   sync();
   checkBranch();
-  (ini.value ? title : ini).focus();
+  if (brief.view() !== 'edit') brief.focusView(); else (ini.value ? title : ini).focus();
 }
 
 /** :new: the form for the repository in focus, or the repositories marked in search. */

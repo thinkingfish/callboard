@@ -65,9 +65,10 @@ The tabs and dialogs are all in `src/console.html`.
   are. The tab stays one button, so a click opens the view as before.
   The `:7` error lists the views as `:1 workstreams, …`.
 - **Editor.** Two options. `opens: 'preview'` (with `preview`) opens the
-  editor on its rendered view whenever it has text, and on the text box
-  when it has none, so an empty new-task brief is still ready to type
-  into. `kept` (or a draft found under the editor's `draft` key) marks
+  editor on its rendered view whenever it has text or is a kept draft
+  (even one you emptied, which renders as "Empty: i or the edit button
+  writes it."), and on the text box for a fresh empty one, so an empty
+  new-task brief is still ready to type into. `kept` (or a draft found under the editor's `draft` key) marks
   the text as a draft from an earlier opening; a note, "unsaved edits,
   kept from when you last had this open", shows while it differs from
   the text it started from and goes once the edits are undone or
@@ -77,9 +78,10 @@ The tabs and dialogs are all in `src/console.html`.
   where the browser puts it.
 - **Dialogs.** The approval dialog's body, a queued task's brief
   (`:brief`), an idea's brief in its edit form (`e`), and the new-task
-  form's brief open rendered. The brief dialog, the idea edit form, and
-  the new-task form gain `p`; the idea edit form gains `i`, `p`, and `e`
-  for its brief once Esc leaves a text box. Each help line says the draft
+  form's brief open rendered, with the focus on the rendered text, so
+  `i` edits at once rather than typing into the form's first field. The
+  brief dialog, the idea edit form, and the new-task form gain `p`; the
+  idea edit form gains `i`, `p`, `e`, and `t` (the title). Each help line says the draft
   opens rendered and which key edits it.
 - **The rename.** The check, its stored kind, the attention item
   (`[behavior-change]`), and every text name behavior change. `verdict
@@ -98,8 +100,13 @@ The tabs and dialogs are all in `src/console.html`.
   decide when every file it lists is in the set of files the developer
   accepted on any commit of the task. Otherwise attention and the
   docs-return prompt list only the files outside that set, and say how
-  many accepted ones they leave out. A row stored before `problems`
-  existed has its files read from its detail. This replaces the
+  many accepted ones they leave out. A failed row stored before
+  `problems` existed is checked again from its commit, since its detail
+  may be cut off at 4,000 characters before the last files (round 1
+  found that reading the detail could hide a new file past the cut, or
+  drop an accepted one). When the commit is gone its files are unknown:
+  it covers nothing, and nothing covers it but your own decision. This
+  replaces the
   exact-change carry-over (a hash of every changed line, `identity`, no
   longer written): that version also caught a later change inside an
   accepted file, such as code commented out by a new comment opener,
@@ -114,8 +121,9 @@ with the focus on the preview, then `i`; a body left unsent opening
 rendered with its edits and the note, which undo clears; a queued task's
 brief opening rendered, `i`, `p`, and the kept draft's note; the idea
 edit form and the new-task form from an idea opening their brief
-rendered, with `i` and `p`; the new-task form with no brief opening on
-the text box.
+rendered with the focus on it, `i` pressed where the focus is; an
+emptied brief left unsaved opening rendered as empty, with the note;
+the new-task form with no brief opening on the text box.
 
 `test/e2e-docs.test.ts`: the new item text and action; `behavior-change
 accept` clearing the item; `behavior-change reject` and the alias
@@ -124,7 +132,10 @@ form; `behavior-change return` refused. `test/docs.test.ts`: after an
 acceptance, a docs-only commit and a commit to accepted files are
 covered, a new code file brings the item back listing only it (with the
 count left out), and rejecting it sends only that file back; an
-acceptance stored before files were recorded still carries forward.
+a check stored before files were, with its detail cut off, is checked
+again from its commit, so an accepted file past the cut still counts
+and a new one past it is listed; one whose commit is gone needs your
+own decision.
 `test/migration.test.ts`: `openDb` renames the stored checks, decisions,
 pushed keys, taken-back items, and handoff triggers, twice over.
 

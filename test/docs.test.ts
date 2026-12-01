@@ -258,20 +258,33 @@ test('an acceptance of behavior changes carries forward: later commits are cover
   assert.doesNotMatch(block!.detail, /src\/c\.py/);
 });
 
-test('an acceptance stored before files were recorded is read from its detail, and still carries forward', (t) => {
+test('checks stored before their files were are checked again from their commits, so a cut-off detail neither hides a new file nor drops an accepted one', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;
   w.git('checkout', '-q', 'main');
   w.commit({ 'src/c.py': 'c = 1\n' });
   w.git('checkout', '-qB', 'docs/x');
+  const open = (commit: string) => openChecks(w.db, task, [round(1, 'reviewer', 'converged', commit)]).filter((c) => c.kind === 'behavior-change');
+  // As an earlier version left them: no files, and a detail cut off after the first file.
+  const legacy = (commit: string) => {
+    const r = checkTextOnly(w.db, task, commit);
+    run(w.db, 'UPDATE docs_checks SET problems = NULL, detail = ? WHERE subject = ?', `${r.detail.split('\n')[0]}\n  … (cut off)`, commit);
+  };
   const first = w.commit({ 'src/c.py': 'c = 2\n', 'package.json': '{}\n' });
-  checkTextOnly(w.db, task, first);
-  // As an earlier version left it: no files, only the detail attention showed.
-  run(w.db, "UPDATE docs_checks SET problems = NULL WHERE subject = ?", first);
+  legacy(first);
   run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', 'fine', 'then')", first);
-  const later = w.commit({ 'src/c.py': 'c = 3\n' });
-  checkTextOnly(w.db, task, later);
+  // The accepted row's files past the cut still count: a later commit to them is covered.
+  const later = w.commit({ 'src/c.py': 'c = 3\n', 'package.json': '{"a": 1}\n' });
+  legacy(later);
   assert.deepEqual(decisionOf(w.db, 'd.1', 'behavior-change', later), { decision: 'accept', note: 'fine', at: 'then' });
+  // A new file past the cut of a stored check is found: not accepted, and listed alone.
+  const added = w.commit({ 'src/z.py': 'z = 1\n' });
+  legacy(added);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', added), null);
+  assert.match(open(added)[0]!.detail, /^src\/z\.py: a new source file with code in it\n  @@ -0,0 \+1 @@\n  \+z = 1\n\(2 more files you accepted earlier left out\)$/);
+  // A stored check whose commit is gone: its files cannot be known, so only your own decision covers it.
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, 'package.json: not documentation', 'then')", 'f'.repeat(40));
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', 'f'.repeat(40)), null);
 });
 
 test('deleting the last source file does not switch the check off', (t) => {

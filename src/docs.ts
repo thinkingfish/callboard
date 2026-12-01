@@ -213,30 +213,27 @@ function store(db: DB, taskId: string, kind: string, subject: string, ok: boolea
   return { task_id: taskId, kind: kind as CheckRow['kind'], subject, ok: ok ? 1 : 0, detail, at, problems: json };
 }
 
+/** A failed behavior-change check stored before its files were (problems NULL): its detail may be cut off. */
+const unlisted = (row: CheckRow) => row.kind === 'behavior-change' && !row.ok && row.problems == null;
+
 /**
- * The files a failed behavior-change check lists. A row stored before
- * problems were has them read back from its detail, one file per line that
- * is not indented; a cut-off detail loses the files past the cut, which are
- * then not covered by an acceptance of that row.
+ * The files a failed behavior-change check lists, or null when they cannot
+ * be known. A row stored before files were is checked again from its
+ * commit, since its detail may be cut off before the last files; when the
+ * commit is gone, its files are unknown.
  */
-function problemsOf(row: CheckRow): Problem[] {
-  if (row.problems) {
-    try {
-      return JSON.parse(row.problems) as Problem[];
-    } catch {
-      /* read from the detail below */
-    }
+function problemsOf(db: DB, row: CheckRow): Problem[] | null {
+  let r = row;
+  if (unlisted(r)) {
+    const task = q.task(db, r.task_id);
+    if (task) r = checkTextOnly(db, task, r.subject);
   }
-  const out: Problem[] = [];
-  for (const line of row.detail.split('\n')) {
-    if (/^\s/.test(line)) {
-      if (out.length) out[out.length - 1]!.text += `\n${line}`;
-      continue;
-    }
-    const m = /^(.+?): /.exec(line);
-    if (m) out.push({ path: m[1]!, text: line });
+  if (r.problems == null) return r.ok ? [] : null;
+  try {
+    return JSON.parse(r.problems) as Problem[];
+  } catch {
+    return null;
   }
-  return out;
 }
 
 /** The files the developer accepted behavior changes in, on any commit of the task: later commits may change them. */
@@ -244,15 +241,17 @@ function acceptedFiles(db: DB, taskId: string): { files: Set<string>; last: Deci
   const rows = all<CheckRow & { note: string | null; decided_at: string }>(db, `SELECT c.*, d.note, d.at AS decided_at FROM docs_decisions d
     JOIN docs_checks c ON c.task_id = d.task_id AND c.kind = d.kind AND c.subject = d.subject
     WHERE d.task_id = ? AND d.kind = 'behavior-change' AND d.decision = 'accept' AND c.ok = 0 ORDER BY d.at`, taskId);
-  const files = new Set(rows.flatMap((r) => problemsOf(r).map((p) => p.path)));
+  // An acceptance whose files cannot be known covers none: you are asked again.
+  const files = new Set(rows.flatMap((r) => (problemsOf(db, r) ?? []).map((p) => p.path)));
   const l = rows.at(-1);
   return { files, last: l ? { decision: 'accept', note: l.note, at: l.decided_at } : null };
 }
 
-/** The files of a failed behavior-change check that no acceptance on the task covers. */
-function uncovered(db: DB, row: CheckRow): { all: Problem[]; open: Problem[] } {
+/** The files of a failed behavior-change check that no acceptance on the task covers; null when its files cannot be known. */
+function uncovered(db: DB, row: CheckRow): { all: Problem[]; open: Problem[] } | null {
+  const all = problemsOf(db, row);
+  if (!all) return null;
   const { files } = acceptedFiles(db, row.task_id);
-  const all = problemsOf(row);
   return { all, open: all.filter((p) => !files.has(p.path)) };
 }
 
@@ -263,7 +262,9 @@ function uncovered(db: DB, row: CheckRow): { all: Problem[]; open: Problem[] } {
  */
 function openDetail(db: DB, row: CheckRow): string {
   if (row.kind !== 'behavior-change' || row.ok) return row.detail;
-  const { all, open } = uncovered(db, row);
+  const u = uncovered(db, row);
+  if (!u) return row.detail;
+  const { all, open } = u;
   if (!open.length || open.length === all.length) return row.detail;
   let detail = open.map((p) => p.text).join('\n');
   if (detail.length > DETAIL_LIMIT) detail = `${detail.slice(0, DETAIL_LIMIT)}\n  …`;
@@ -286,8 +287,9 @@ export function decisionOf(db: DB, taskId: string, kind: string, subject: string
   if (own || kind !== 'behavior-change') return own ?? null;
   const mine = cached(db, taskId, 'behavior-change', subject);
   if (!mine || mine.ok) return null;
-  const { all, open } = uncovered(db, mine);
-  return all.length && !open.length ? acceptedFiles(db, taskId).last : null;
+  // Files that cannot be known, or none listed (the check could not run): only your own decision covers it.
+  const u = uncovered(db, mine);
+  return u && u.all.length && !u.open.length ? acceptedFiles(db, taskId).last : null;
 }
 
 /**
@@ -384,9 +386,10 @@ export function forkPoint(task: TaskRow, commit: string): string | null {
  */
 export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
   const prior = cached(db, task.id, 'behavior-change', commit);
-  if (prior) return prior;
+  // A failure stored before its files were is checked again, while its commit is still there, to list them all.
+  if (prior && !(unlisted(prior) && gitOr(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) !== null)) return prior;
   const fork = forkPoint(task, commit);
-  if (!fork) return store(db, task.id, 'behavior-change', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`);
+  if (!fork) return store(db, task.id, 'behavior-change', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`, []);
   const files = changes(task.repo, fork, commit);
   // A code repository before or after: removing the last source file must not switch the check off.
   const hasSource = (rev: string) => git(task.repo, ['ls-tree', '-r', '--name-only', '-z', rev]).split('\0').some((f) => f && classify(f) === 'source');
