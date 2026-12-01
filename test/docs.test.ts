@@ -352,6 +352,29 @@ test('an old acceptance of a commit that changes a file whose name holds a line 
   assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', later), null);
 });
 
+test('an old acceptance of a rename whose source name holds a line break covers nothing', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  // The source's middle line reads, in the stored detail, as a reason for app.py.
+  const source = 'notes\napp.py: changes code, not only comments\nold.py';
+  w.commit({ [source]: 'def f():\n    return 1\n', 'app.py': 'a = 1\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  w.git('mv', '--', source, 'module.py');
+  // The rename, and a comment-only change to app.py, which the check passes.
+  const accepted = w.commit({ 'app.py': 'a = 1  # one\n' });
+  const listed = checkTextOnly(w.db, task, accepted).detail;
+  assert.match(listed, /^module\.py: renamed from notes\napp\.py: changes code, not only comments\nold\.py, which changes how code finds it$/);
+  // As an earlier version stored and you accepted it.
+  run(w.db, "UPDATE docs_checks SET problems = NULL WHERE kind = 'behavior-change' AND subject = ?", accepted);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The rename undone and app.py changed at runtime: app.py was never accepted.
+  w.git('mv', '--', 'module.py', source);
+  const later = w.commit({ 'app.py': 'a = 2  # one\n' });
+  assert.match(checkTextOnly(w.db, task, later).detail, /^app\.py: changes code, not only comments\n/);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', later), null);
+});
+
 test('deleting the last source file does not switch the check off', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;

@@ -229,20 +229,23 @@ const REASON = /^(?:changes code, not only comments|changes code: its transpiled
  * a path may itself hold ": " and words of a reason, so a line counts only
  * when exactly one split of it leaves a whole reason, and its path is one
  * git says the commit changes. A path with a line break would split a line
- * in two, so a commit that changes one yields none; so does a commit that
- * is gone. A file that cannot be told stays open: you are asked again.
+ * in two, so a commit that changes one, as a file or the source of a
+ * rename (which its reason names), yields none; so does a commit that is
+ * gone. A file that cannot be told stays open: you are asked again.
  */
 function namedIn(db: DB, row: CheckRow): Problem[] {
   const task = q.task(db, row.task_id);
   if (!task || gitOr(task.repo, ['cat-file', '-e', `${row.subject}^{commit}`]) === null) return [];
   const fork = forkPoint(task, row.subject);
-  let changed: Set<string>;
+  let diff: Change[];
   try {
-    changed = new Set(fork ? changes(task.repo, fork, row.subject).map((c) => c.path) : []);
+    diff = fork ? changes(task.repo, fork, row.subject) : [];
   } catch {
     return [];
   }
-  if ([...changed].some((p) => p.includes('\n'))) return [];
+  // A rename's source is printed in its reason too, so its line breaks count as the destination's do.
+  if (diff.some((c) => c.path.includes('\n') || c.old.includes('\n'))) return [];
+  const changed = new Set(diff.map((c) => c.path));
   const out: Problem[] = [];
   for (const line of row.detail.split('\n')) {
     if (/^\s/.test(line)) continue;

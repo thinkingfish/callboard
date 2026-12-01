@@ -113,7 +113,9 @@ The tabs and dialogs are all in `src/console.html`.
   never saw); files past its cut are left open. A file's line in that
   detail counts only when exactly one split leaves a path and a whole
   reason and git confirms the commit changed that path; a commit that
-  changes a path with a line break, or one that is gone, yields none
+  changes a path with a line break (a file, or a rename's source, which
+  round 7 found the rename's reason prints), or one that is gone, yields
+  none
   (round 5 found that a file named `config.json: changes code
   notes.txt.bak` was read as `config.json`). This
   replaces the
@@ -149,7 +151,8 @@ needs the developer's own decision; and an old acceptance whose check
 would now list more files (a classifier change) covers only what it
 listed then; an old acceptance of a file whose name holds ": " and a
 reason's words covers that file and never the shorter `config.json`; one
-of a commit that changes a path with a line break covers nothing.
+of a commit that changes a path with a line break, as a file or as a
+rename's source, covers nothing.
 `test/migration.test.ts`: `openDb` renames the stored checks, decisions,
 pushed keys, taken-back items, and handoff triggers, twice over.
 
