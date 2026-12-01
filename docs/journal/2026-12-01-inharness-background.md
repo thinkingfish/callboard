@@ -182,7 +182,10 @@ left its subagent open; each entry now keeps the parent's own view
 subagent runs: a subagent sent more work an hour after its last turn,
 with its rollout unreadable, counted as quiet since that last turn and
 turned stale at once. Entries now keep the parent's timing too
-(`parentSince`, `parentAt`), and the fallback uses them. A
+(`parentSince`, `parentAt`), and the fallback uses them. Round 5
+found the same for a completion and a follow-up both recorded between two
+reads, while the child was last seen running: the fallback now takes the
+parent's start whenever it is the later one. A
 fourth finding asked that a tracked task's quiet time carry over when the
 process tree shows the same command; it was disputed: a background Bash
 records no progress after its start, so a live `npm run check` waiting

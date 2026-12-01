@@ -253,7 +253,9 @@ function forgetRollout(w: Work): void {
   delete w.rollout;
   delete w.offset;
   if (w.parentOpen === undefined) return;
-  if (w.parentOpen && !w.open) w.since = w.parentSince ?? w.since;
+  // The current stretch began when the parent last started it: after a close, or later than the child was last seen starting
+  // (a completion and a follow-up both since the last read).
+  if (w.parentOpen && w.parentSince && (!w.open || !w.since || w.parentSince > w.since)) w.since = w.parentSince;
   w.open = w.parentOpen;
   if (w.parentAt && (!w.progress || w.parentAt > w.progress)) w.progress = w.parentAt;
 }
