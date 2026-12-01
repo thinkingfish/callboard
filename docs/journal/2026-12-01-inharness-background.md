@@ -178,7 +178,11 @@ reads that start to tell a delegate's hold from the developer's; the hold
 now starts at the session's own first typed prompt or delegate message
 since the last release. A child rollout that vanished after it was found
 left its subagent open; each entry now keeps the parent's own view
-(`parentOpen`), which stands again when the rollout cannot be read. A
+(`parentOpen`), which stands again when the rollout cannot be read. Round 3 found that the fallback restored only whether the
+subagent runs: a subagent sent more work an hour after its last turn,
+with its rollout unreadable, counted as quiet since that last turn and
+turned stale at once. Entries now keep the parent's timing too
+(`parentSince`, `parentAt`), and the fallback uses them. A
 fourth finding asked that a tracked task's quiet time carry over when the
 process tree shows the same command; it was disputed: a background Bash
 records no progress after its start, so a live `npm run check` waiting

@@ -64,8 +64,13 @@ export interface Work {
   /** Codex: the subagent's own rollout, once found under the session's profile, and how far it has been read. */
   rollout?: string;
   offset?: number;
-  /** Codex: whether the parent's records say it runs, kept for when its rollout cannot be read. */
+  /**
+   * Codex: what the parent's records say, kept for when its rollout cannot
+   * be read: whether it runs, since when, and the parent's latest record of it.
+   */
   parentOpen?: boolean;
+  parentSince?: string | null;
+  parentAt?: string | null;
 }
 
 /** What the watcher keeps from a session's transcript or rollout about its in-harness work. */
@@ -220,9 +225,12 @@ export function codexWorkLine(s: WorkState, line: string): void {
   const kind = item['kind'];
   const w = s.work[id];
   if (kind === 'started' || kind === 'interacted') {
-    if (!w) s.work[id] = { kind: 'subagent', what: oneLine(agentName(item['agent_path'])), since: at, progress: at, open: true, parentOpen: true };
+    if (!w) s.work[id] = { kind: 'subagent', what: oneLine(agentName(item['agent_path'])), since: at, progress: at, open: true, parentOpen: true, parentSince: at, parentAt: at };
     else {
+      // A new stretch of work: the parent had it done, or its rollout says it was idle.
+      if (!w.parentOpen || !w.open) w.parentSince = at;
       w.parentOpen = true;
+      w.parentAt = at;
       if (!w.rollout) {
         if (!w.open) w.since = at;
         w.open = true;
@@ -231,15 +239,23 @@ export function codexWorkLine(s: WorkState, line: string): void {
     }
   } else if (kind === 'completed' && w) {
     w.parentOpen = false;
+    w.parentAt = at;
     if (!w.rollout) w.open = false;
   }
 }
 
-/** A Codex subagent whose rollout can no longer be read inside the profile: the parent's records stand again. */
+/**
+ * A Codex subagent whose rollout can no longer be read inside the profile:
+ * the parent's records stand again, its timing too, so work the parent sent
+ * after a quiet spell is not taken for quiet since then.
+ */
 function forgetRollout(w: Work): void {
   delete w.rollout;
   delete w.offset;
-  if (w.parentOpen !== undefined) w.open = w.parentOpen;
+  if (w.parentOpen === undefined) return;
+  if (w.parentOpen && !w.open) w.since = w.parentSince ?? w.since;
+  w.open = w.parentOpen;
+  if (w.parentAt && (!w.progress || w.parentAt > w.progress)) w.progress = w.parentAt;
 }
 
 /** One line of a Codex subagent's own rollout: every line is progress; its turns open and close it. */

@@ -186,6 +186,26 @@ test('a Codex subagent whose own rollout can no longer be read falls back to the
   assert.equal(row(w, 'a.1.reviewer').state, 'idle');
 });
 
+test('a Codex subagent sent work after a quiet spell, whose rollout then cannot be read, runs from when the parent sent it', (t) => {
+  const w = world(t);
+  // Found, and its turn ended at 12:01: closed.
+  const own = join(w.codex, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-51-00-sub-1.jsonl');
+  copyFileSync(join(FIX, 'codex-subagent-rollout.jsonl'), own);
+  appendFileSync(own, `${JSON.stringify({ timestamp: '2026-11-30T12:01:00.000Z', type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-s1' } })}\n`);
+  w.at(Date.parse('2026-11-30T12:01:10Z'));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!), []);
+  // An hour later the parent sends it more work, and its rollout is gone.
+  appendFileSync(w.rollout, `${JSON.stringify({ timestamp: '2026-11-30T13:01:00.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'SubAgentActivity', kind: 'interacted', agent_thread_id: 'sub-1', agent_path: '/root/reader_trial' } } })}\n`);
+  unlinkSync(own);
+  w.at(Date.parse('2026-11-30T13:02:00Z'));
+  collectUsage(w.c);
+  const [p] = pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!);
+  assert.deepEqual([p?.open, p?.since, p?.progress, p?.rollout], [true, '2026-11-30T13:01:00.000Z', '2026-11-30T13:01:00.000Z', undefined]);
+  const b = bgOf(w, 'a.1.reviewer')!;
+  assert.deepEqual([b.stale, backgroundText(b)], [undefined, 'waiting on background work: subagent: reader_trial, 1m 00s']);
+});
+
 test('a transcript or rollout reached through a link out of the profile is not read for usage', (t) => {
   const w = world(t);
   // The session's transcript, as the hook names it, is a link to a file outside the profile.
