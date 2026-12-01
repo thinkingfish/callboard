@@ -236,7 +236,7 @@ export interface AttentionItem {
   brief?: string;
   action: string;
   at: string | null;
-  /** Listed, never pushed: the developer's own action raised it (a [ready] task that waited for nothing). */
+  /** Not pushed when it appears: the developer's own action raised it (a [ready] task that waits for nothing). Pushed if a delegate holding it goes stale. */
   noPush?: boolean;
   /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
   secret?: string;

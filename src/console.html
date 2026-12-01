@@ -2922,8 +2922,9 @@ function openNewTask(targets, from) {
     }
     const t = template();
     for (const r of targetsNow()) {
+      // Added held, so no delegate starts it while you read its plan; Queue releases it.
       const args = ['add', id, `--repo=${r.path}`, `--branch=${branch.value.trim()}`, `--base=${targetsNow().length > 1 ? r.defaultBranch : base.value.trim() || r.defaultBranch}`,
-        `--template=${t.name}`];
+        `--template=${t.name}`, '--hold=yes'];
       // Left empty for an idea whose brief is a document, task add reads the document.
       if (brief.value().trim()) args.push(`--brief=${brief.value()}`);
       if (idea) args.push(`--idea=${idea.id}`);
@@ -2972,7 +2973,8 @@ function openNewTask(targets, from) {
       h('div', { class: 'buttons' }, startBtn, queueBtn, holdBtn, discardBtn),
       h('div', { class: 'help-line' },
         `Start now launches the sessions (callboard start). If memory is short, ${ids.length === 1 ? 'the task waits' : 'each waits'} as [waiting: memory] and starts by itself once memory is available. `,
-        `Queue leaves ${ids.length === 1 ? 'it' : 'them'} planned and ${waits ? `waiting for ${waits}, then [ready] once ${waits} closes or merges` : '[ready]'}: start ${ids.length === 1 ? 'it' : 'one'} with :start ${ids[0]}, or a delegate with ready may; Callboard never starts ${ids.length === 1 ? 'it' : 'one'} by itself. `,
+        `Until you choose, ${ids.length === 1 ? 'it is' : 'they are'} held, so no delegate starts ${ids.length === 1 ? 'it' : 'one'}. `,
+        `Queue releases ${ids.length === 1 ? 'it' : 'them'} (callboard task unhold), planned and ${waits ? `waiting for ${waits}, then [ready] once ${waits} closes or merges` : '[ready]'}: start ${ids.length === 1 ? 'it' : 'one'} with :start ${ids[0]}, or a delegate with ready may; Callboard never starts ${ids.length === 1 ? 'it' : 'one'} by itself. `,
         `Hold leaves ${ids.length === 1 ? 'it' : 'them'} planned and held: not [ready], and no delegate starts ${ids.length === 1 ? 'it' : 'one'}, until you release ${ids.length === 1 ? 'it' : 'one'} with :unhold ${ids[0]}. `,
         `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
         failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
@@ -2984,11 +2986,30 @@ function openNewTask(targets, from) {
   async function finish(how) {
     const st = NT.step;
     if (NT.busy) return;
-    if (how === 'queue') {
+    // The tasks were added held: Hold runs nothing more, and Queue (Esc too) closes at once, then
+    // releases each; one it cannot release stays held, which the message says.
+    if (how === 'hold' || how === 'queue') {
       DLG = null;
       $('dialog').hidden = true;
       $('dialog').replaceChildren();
-      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ', [ready]'}: :start ${NT.ids[0]} starts ${NT.ids.length === 1 ? 'it' : 'one'}, or a delegate with ready may. :hold ${NT.ids[0]} keeps ${NT.ids.length === 1 ? 'it' : 'one'} back`, 'go');
+      const n = NT.ids.length === 1 ? 'it' : 'one';
+      if (how === 'hold') {
+        say(`${NT.ids.join(', ')} planned and held: :unhold ${NT.ids[0]} releases ${n}`, 'go');
+        render();
+        return;
+      }
+      const outs = [];
+      for (const id of NT.ids) {
+        const r = await runAction('task', ['unhold', id]);
+        outs.push(r ? r.output || r.error || '' : 'no reply from the console');
+        if (!r || !r.ok) {
+          say(`${id} is still held: ${outs.at(-1).split('\n')[0]}. :unhold ${id} releases it`, 'bad');
+          S.out = outs.join('\n');
+          render();
+          return;
+        }
+      }
+      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ', [ready]'}: :start ${NT.ids[0]} starts ${n}, or a delegate with ready may. :hold ${NT.ids[0]} keeps ${n} back`, 'go');
       render();
       return;
     }
@@ -2996,7 +3017,7 @@ function openNewTask(targets, from) {
     for (const b of [st.startBtn, st.queueBtn, st.holdBtn, st.discardBtn]) b.disabled = true;
     const outs = [];
     for (const id of NT.ids) {
-      const r = await runAction(how === 'start' ? 'start' : 'task', how === 'start' ? [id] : [how, id]);
+      const r = await runAction(how === 'start' ? 'start' : 'task', how === 'start' ? [id] : [how === 'queue' ? 'unhold' : how, id]);
       outs.push(r ? r.output || r.error || '' : 'no reply from the console');
       if (!r || !r.ok) {
         NT.busy = false;
@@ -3009,7 +3030,7 @@ function openNewTask(targets, from) {
     DLG = null;
     $('dialog').hidden = true;
     $('dialog').replaceChildren();
-    say(how === 'start' ? `started ${NT.ids.join(', ')}` : how === 'hold' ? `${NT.ids.join(', ')} planned and held: :unhold ${NT.ids[0]} releases ${NT.ids.length === 1 ? 'it' : 'one'}` : `discarded ${NT.ids.join(', ')}`, 'go');
+    say(how === 'start' ? `started ${NT.ids.join(', ')}` : `discarded ${NT.ids.join(', ')}`, 'go');
     S.out = outs.join('\n');
     render();
   }
@@ -3039,7 +3060,7 @@ function openNewTask(targets, from) {
     err,
     h('div', { class: 'buttons' }, addBtn, cancel),
     h('div', { class: 'help-line' },
-      'Add and plan adds the task (callboard task add) and shows its launch plan (callboard plan); nothing starts until you choose Start now. ',
+      'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief and t the title.'));
   showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }

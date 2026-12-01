@@ -82,12 +82,24 @@ From the task brief, written before the work:
   client lane).
 - **Pushes.** With every new task now `[ready]`, notify-command would push
   one for each `task add` the developer just ran. A no-wait `[ready]` item
-  carries `noPush`, so it is listed but never pushed; a `[ready]` that came
-  from a wait ending is pushed as before. This was not in the brief; it
-  keeps the push for news, not for the developer's own action.
+  carries `noPush`, so it is not pushed when it appears; a `[ready]` that
+  came from a wait ending is pushed as before. This was not in the brief;
+  it keeps the push for news, not for the developer's own action. Review
+  round 1 found that the first version never pushed such an item, even
+  after a delegate holding it went stale and it came back to the
+  developer, which is news. `noPush` now gives way once the item's
+  delegation is stale (`src/notify.ts`), and an end-to-end test covers
+  the handback.
 - **Console.** The plan step offers Start now, Queue, Hold, and Discard.
-  Hold runs `task hold` for each task. `:hold` and `:unhold` act on a named
-  task or the one in view.
+  `:hold` and `:unhold` act on a named task or the one in view. In the
+  first version, Add and plan ran a plain `task add`, and Hold ran `task
+  hold` afterwards. Review round 1 found the gap: with a `ready`
+  delegation, the delegate could plan and start the new task while the
+  developer read its plan, and Hold and Discard were then refused. The
+  form now adds the task with `--hold` (the console passes `--hold=yes`);
+  Queue runs `task unhold`, Hold runs nothing more, and Start now's start
+  ends the hold. Queue (and Esc) closes the dialog at once and then
+  releases; a release that fails leaves the task held and says so.
 
 ## Outcome
 

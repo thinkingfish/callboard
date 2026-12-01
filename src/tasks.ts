@@ -5,7 +5,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run } from './store.ts';
-import { isHeld, names, waited } from './queue.ts';
+import { isTaskHeld, names, waited } from './queue.ts';
 
 // Never wait for a password or a host key: a remote that asks is treated as unreachable.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
@@ -211,7 +211,7 @@ export function setHeld(db: DB, taskId: string, hold: boolean): string {
   if (t.closed_at) throw new Error(`${taskId} is closed (${t.outcome})`);
   const started = startedReason(db, taskId);
   if (started) throw new Error(`${taskId} cannot be ${hold ? 'held' : 'released'}: ${started}. A hold only keeps a task from starting`);
-  if (isHeld(t) === hold) return hold ? `${taskId} is already held` : `${taskId} is not held`;
+  if (isTaskHeld(t) === hold) return hold ? `${taskId} is already held` : `${taskId} is not held`;
   run(db, 'UPDATE tasks SET held_at = ? WHERE id = ?', hold ? now() : null, taskId);
   logEvent(db, 'task-hold', hold ? `${taskId} held back by the developer` : `${taskId} released by the developer`, { task: taskId });
   if (hold) return `${taskId} is held: it is not [ready], and a delegate does not start it, until you release it with callboard task unhold ${taskId}`;

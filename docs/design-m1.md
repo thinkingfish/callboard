@@ -437,7 +437,8 @@ showed "the author is working" with no session running.
   dispatch under a session cap is a separate idea. notify-command
   pushes a `[ready]` that came from a wait ending, and not one for a
   task that waits for nothing, since the developer's own `task add` or
-  `task unhold` raised it.
+  `task unhold` raised it; that one is pushed only if a delegate holding
+  it goes stale and it comes back to the developer.
 
   Until 2026-11-30 a task that waited for nothing raised no `[ready]`:
   starting new work was the developer's decision, and only `--after` let
@@ -547,13 +548,16 @@ repository opens a dialog:
 
 The form refuses a missing initiative, client, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs
-`task add` (the brief on stdin) and `plan`, and shows the plan as `plan`
-prints it. Then *Start now* runs `start`, so a launch waits as `[waiting:
-memory]` while memory is short; *Queue* leaves the task planned, with its
-`--after`, and `[ready]` once it has nothing left to wait for; *Hold*
-leaves it planned and runs `task hold`, so it is not `[ready]` until the
+`task add --hold` (the brief on stdin) and `plan`, and shows the plan as
+`plan` prints it. The task is added held so that no delegate with `ready`
+plans or starts it while the developer reads the plan. Then *Start now*
+runs `start`, so a launch waits as `[waiting: memory]` while memory is
+short, and the start ends the hold; *Queue* runs `task unhold`, leaving
+the task planned, with its `--after`, and `[ready]` once it has nothing
+left to wait for; *Hold* runs nothing more, so it stays held until the
 developer releases it (`:unhold`); *Discard* runs `task discard`. Esc at
-that step is Queue. `:hold` and `:unhold` hold back or release any task
+that step is Queue: the dialog closes at once, and a task the release
+fails for stays held, which the message line says. `:hold` and `:unhold` hold back or release any task
 that has not started.
 
 **Quiet repositories and search.** A repository with no open task and

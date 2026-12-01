@@ -249,8 +249,8 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     const [sub, id, ...rest] = a;
     if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
     if (sub === 'add') {
-      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, and any number of --after=, --track=, --reader=';
-      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'after*', 'track*', 'reader*'], usage);
+      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
+      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
       const argv = ['task', 'add', id];
       const repos: string[] = [];
       const also: Target[] = [];
@@ -259,6 +259,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         if (f.name === 'brief') {
           input = f.value;
           argv.push('--brief-file', '-');
+          continue;
+        }
+        // The new-task form adds a task held while you read its plan.
+        if (f.name === 'hold') {
+          if (f.value !== 'yes') throw new HttpError(400, `--hold=yes, not --hold=${f.value}`);
+          argv.push('--hold');
           continue;
         }
         if (f.name === 'repo') repos.push(f.value);

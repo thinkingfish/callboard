@@ -87,7 +87,7 @@ export function waited(db: DB, taskId: string, client?: string): Waited[] {
 export const names = (ws: Waited[]) => ws.map((w) => w.id).join(', ');
 
 /** Whether the developer holds a task back: it is not [ready] until released. */
-export function isHeld(t: Pick<TaskRow, 'held_at'>): boolean {
+export function isTaskHeld(t: Pick<TaskRow, 'held_at'>): boolean {
   return !!t.held_at;
 }
 
@@ -103,7 +103,7 @@ export function startCommand(taskId: string, p: Prediction): string {
  */
 export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: string): { stage: string; start: string } | null {
   if (!isNotStarted(p)) return null;
-  const held = isHeld(q.task(db, taskId) ?? { held_at: null });
+  const held = isTaskHeld(q.task(db, taskId) ?? { held_at: null });
   const ws = waited(db, taskId, client);
   const open = ws.filter((w) => !w.done);
   const after = ws.length ? ` after ${ws.map((w) => (w.done ? `${w.id} (${w.done})` : w.id)).join(', ')}` : '';
@@ -125,7 +125,7 @@ export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: 
  * kind may plan and start it; Callboard does not start it by itself.
  */
 export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Prediction, client?: string): AttentionItem | null {
-  if (!isNotStarted(p) || isHeld(t)) return null;
+  if (!isNotStarted(p) || isTaskHeld(t)) return null;
   const ws = waited(db, t.id, client);
   if (ws.some((w) => !w.done)) return null;
   const at = ws.length ? ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null : t.created_at;
@@ -141,7 +141,7 @@ export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Predicti
 
 /** Why a task that has not started is not [ready], for a delegate's refusal; null when it is. */
 export function notReadyReason(db: DB, t: TaskRow, client?: string): string | null {
-  if (isHeld(t)) return `${t.id} is held: the developer holds it back until releasing it with callboard task unhold ${t.id}, and a delegate does not start a held task`;
+  if (isTaskHeld(t)) return `${t.id} is held: the developer holds it back until releasing it with callboard task unhold ${t.id}, and a delegate does not start a held task`;
   const open = waited(db, t.id, client).filter((w) => !w.done);
   return open.length ? `${t.id} is not [ready]: it waits for ${names(open)} to close or merge` : null;
 }

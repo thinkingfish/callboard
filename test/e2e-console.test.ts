@@ -655,9 +655,23 @@ test('from the repositories view: a pair task is added, planned, and started, an
   assert.match((await action(c, 'task', ['unhold', 'demo.3'])).output!, /demo\.3 is released; it still waits for demo\.2/);
   assert.equal((await action(c, 'task', ['hold', 'demo.3', 'extra'])).status, 400);
 
+  // The form adds a task held: a delegate with ready cannot plan or start it while you read its plan; Queue releases it.
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');
+  const form = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=form-held', '--template=fakepair', '--hold=yes', '--brief=Held while read.']);
+  assert.match(form.output!, /demo\.4 is queued and held/);
+  assert.equal((await action(c, 'plan', ['demo.4', '--template=fakepair'])).ok, true);
+  const early = e.cbRaw({}, 'start', 'demo.4', '--as', 'claude-lead');
+  assert.equal(early.status, 2, early.out);
+  assert.match(early.out, /start: demo\.4 is held/);
+  assert.equal(rows(e, "SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.task_id = 'demo.4'").length, 0);
+  assert.match((await action(c, 'task', ['unhold', 'demo.4'])).output!, /demo\.4 is released and \[ready\]/);
+  assert.match(e.cb('delegated'), /\[ready\] Initiative demo · demo\.4/);
+  assert.equal((await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=form-bad', '--hold=no'])).status, 400);
+  e.cb('delegate', 'rm', 'claude-lead', '--what', 'ready');
+
   // Discard: a task no session has worked on goes; a flag the action list does not know is refused before anything runs.
   await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=throwaway', '--brief=x']);
-  assert.match((await action(c, 'task', ['discard', 'demo.4'])).output!, /demo\.4 discarded/);
+  assert.match((await action(c, 'task', ['discard', 'demo.5'])).output!, /demo\.5 discarded/);
   // A suggestion skips a branch a queued task holds before git has it.
   e.cb('task', 'add', 'demo', '--title', 'Queued before this');
   assert.equal((await getJson<{ name: string }>(c, `/api/branch?repo=${q(e.repo)}&title=${q('Queued before this one')}&initiative=demo`)).name, 'queued-before-this-2');

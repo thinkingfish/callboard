@@ -33,7 +33,7 @@ import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineComman
 import { prices, priceText, pricesText, setPrice, unsetPrice, usageReport, usageText } from './usage.ts';
 import { type Dimension, type Period, DIMENSIONS, PERIODS, parsePrice, parseWhen, priceFor } from './core/usage.ts';
 import { viewKey } from './core/views.ts';
-import { addAfter, afterOf, clearAfter, isHeld, waited } from './queue.ts';
+import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { replyToDocument } from './documents.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
@@ -2060,7 +2060,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
-      const held = isHeld(q.task(db, task)!);
+      const held = isTaskHeld(q.task(db, task)!);
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force, by: requester() });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
       if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
