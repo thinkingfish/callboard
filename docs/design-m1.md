@@ -1226,8 +1226,10 @@ delegate's latest status and its age, and the minutes until it comes
 back to the developer. The tab's title counts the items, with ⚠ while one
 is near going stale. `a` on an item shows the delegate's latest notes
 (up to three) and the command it would run; `:take` takes it back. The
-attention view ends with one pane carrying the summary line, "4
-delegated to claude-lead: see :3", which `Enter` or `a` opens. A task's
+attention view carries the summary line, "4 delegated to claude-lead:
+see :3", as a banner below its panes, with ⚠ while one is near going
+stale; a click opens the delegated view. The banner is not a pane: focus,
+`j` and `k`, and the layout skip it. A task's
 pane shows its delegates, and its thread shows each note and each
 delegated action.
 
@@ -1921,10 +1923,19 @@ empty file, and one over 64 KiB.
   box, as in the workstreams view, and `a` focuses the input. It keeps
   the question's place after the item resolves. Typing there holds the
   session as typing anywhere does, and the pane says how to release it.
-  The pane stays until the developer closes it with `-` or Backspace
-  (Esc first, from the input box), leaves the attention view, or the
-  task's stage changes from what it was once the answer was recorded.
-  Closing it focuses the item that followed it, or the last one. In the
+  On each board update, the pane closes by itself once the question's
+  item is gone and the session holds nothing the developer typed
+  (released, or never typed into), unless the developer is typing to it:
+  its input has focus or holds a draft. A message sent from the pane
+  keeps it until the board shows the hold that message makes, and then
+  until the release. Closing it this way focuses the item that followed
+  it, or the list's top when it was focused (otherwise focus stays on
+  its pane), and the status line says "Q7 answered and released: back
+  to attention". The developer closes it by hand at any time with `-` or
+  Backspace (Esc first, from the input box); it also goes when the
+  developer leaves the attention view, or when the task's stage changes
+  from what it was once the answer was recorded, held or not. Closing it
+  by hand focuses the item that followed it, or the last one. In the
   attention view, which has one level, `-` first turns off `o`; on any
   other pane it says there is nothing to zoom out of. In the grid the
   conversation is a session pane: it asks for its terminal's width and
