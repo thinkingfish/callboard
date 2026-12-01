@@ -291,7 +291,7 @@ export interface Board {
   attention: AttentionView[];
   repos: RepoView[];
   /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; proposed: number };
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; proposed: number; needsYou: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
   /** The status bar's machine line, and the watcher's state when it has stopped. */
@@ -811,6 +811,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
       proposed: ideas.filter((i) => i.status === 'proposed').length,
+      // Open ideas that wait on a decision of the developer's: the ideas tab counts them.
+      needsYou: ideas.filter((i) => i.status === 'open' && i.blockerKind === 'decision').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
     templates: listTemplates(c.db).map((x) => ({

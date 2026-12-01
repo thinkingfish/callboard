@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
-import { addIdea, dropIdea, editIdea, ideaViews, markDone, splitIdea } from '../src/ideas.ts';
+import { acceptIdea, addIdea, answerIdea, dropIdea, editIdea, ideaShowText, ideaView, ideaViews, markDone, reopenIdea, splitIdea } from '../src/ideas.ts';
 import { blockerText, compareIdeas, parseIdeaId, progressText, shownStatus, stagesText, validDay, type IdeaTask } from '../src/core/ideas.ts';
 import { briefing } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
@@ -81,6 +81,42 @@ test('the store: a parent in progress through a stage\'s task, a stage that cann
   db.close();
 });
 
+test('an answer clears the question and is kept with it; only an open idea that needs you takes one', (t) => {
+  const db = openDb(join(tempDir(t), 'callboard.db'));
+  run(db, "INSERT INTO clients (name) VALUES ('acme')");
+  const n = addIdea(db, 'acme', { title: 'Starts the ideas tab', blockerKind: 'decision', blocker: 'your go to start it' });
+  assert.throws(() => answerIdea(db, n, '   '), /write the answer: callboard idea answer I1 "<text>"/);
+  assert.match(answerIdea(db, n, '  Go, after #41 merges.\nKeep it small.\n'), /^I1 answered: it needs you no longer/);
+  let v = ideaView(db, n)!;
+  assert.deepEqual([v.blockerKind, v.blockerRef, v.blocker, v.blockerLabel], ['none', null, null, '']);
+  assert.deepEqual(v.answers.map((a) => [a.question, a.answer]), [['your go to start it', 'Go, after #41 merges.\nKeep it small.']]);
+  assert.match(v.answers[0]!.when, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  // Answered, it has no question left.
+  assert.throws(() => answerIdea(db, n, 'again'), /I1 waits on nothing, so it has no question for you\. Only an idea that needs you takes an answer/);
+  // A second question and answer: the history keeps both, oldest first, and idea show reads as question and answer.
+  editIdea(db, n, { blockerKind: 'decision', blocker: 'which repository' });
+  answerIdea(db, n, 'callboard');
+  v = ideaView(db, n)!;
+  assert.deepEqual(v.answers.map((a) => a.question), ['your go to start it', 'which repository']);
+  const show = ideaShowText(v);
+  assert.match(show, /\nanswers {9}\d{4}-\d{2}-\d{2} \d{2}:\d{2} · you were asked: your go to start it\n {16}→ Go, after #41 merges\.\n {16} {2}Keep it small\.\n {16}\d{4}-[\d: -]+ · you were asked: which repository\n {16}→ callboard/);
+  assert.doesNotMatch(show, /\nblocker /);
+  // Blocked on a task, another idea, or something outside: no answer.
+  editIdea(db, n, { blockerKind: 'outside', blocker: 'a vendor fix' });
+  assert.throws(() => answerIdea(db, n, 'x'), /I1 waits outside: a vendor fix, so it has no question for you/);
+  // Proposed, done, or dropped: accept or reopen it first.
+  const p = addIdea(db, 'acme', { title: 'Pages the list', blockerKind: 'decision', blocker: 'how many per page' }, 'fake-author');
+  assert.throws(() => answerIdea(db, p, 'x'), /I2 is proposed: accept it first \(callboard idea accept I2\), then answer it/);
+  acceptIdea(db, p);
+  dropIdea(db, p, 'not needed');
+  assert.throws(() => answerIdea(db, p, 'x'), /I2 is dropped: callboard idea reopen I2 first, then answer it/);
+  reopenIdea(db, p);
+  answerIdea(db, p, 'fifty');
+  assert.equal(ideaView(db, p)!.answers.length, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'idea' AND detail LIKE 'I2 answered:%'").get()!['n'], 1);
+  db.close();
+});
+
 test('a database from before ideas gains them, and its tasks link to none', (t) => {
   const path = join(tempDir(t), 'callboard.db');
   const old = new DatabaseSync(path);
@@ -94,6 +130,10 @@ test('a database from before ideas gains them, and its tasks link to none', (t) 
   const n = addIdea(db, 'acme', { title: 'Keeps ideas', initiative: 'i' });
   run(db, "UPDATE tasks SET idea = ? WHERE id = 'i.1'", n);
   assert.deepEqual(ideaViews(db).map((v) => [v.id, v.shown, v.tasks.map((x) => x.id)]), [['I1', 'in progress', ['i.1']]]);
+  // Answers too: the table is new.
+  editIdea(db, n, { blockerKind: 'decision', blocker: 'your go' });
+  answerIdea(db, n, 'go');
+  assert.deepEqual(ideaView(db, n)!.answers.map((a) => a.answer), ['go']);
   db.close();
 });
 

@@ -1548,7 +1548,7 @@ test('a session pane says when an idle session waits on background work', () => 
 const ideaView = (n: number, o: Record<string, unknown> = {}) => ({
   id: `I${n}`, n, client: 'acme', initiative: 'ops', title: `Idea ${n}`, labels: [], status: 'open', shown: 'open', progress: '',
   blockerKind: 'none', blockerRef: null, blocker: null, blockerLabel: '', firstDiscussed: '2026-11-01', source: null, proposedBy: null,
-  dropReason: null, parent: null, children: [], tasks: [], brief: null, briefPath: null, hasBrief: false, updatedAt: 't0', ...o,
+  dropReason: null, parent: null, children: [], tasks: [], brief: null, briefPath: null, hasBrief: false, updatedAt: 't0', answers: [], ...o,
 });
 /** In the board's order: proposed first, then newest first discussed. */
 const IDEAS = [
@@ -1562,8 +1562,8 @@ const IDEAS = [
 ];
 
 /** A page on the ideas view; /api/idea answers with the brief, /api/branch as for the new-task form. */
-function withIdeas() {
-  const p = withRepos({ board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
+function withIdeas(o: { storage?: Store } = {}) {
+  const p = withRepos({ storage: o.storage, board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
   const briefs: Record<string, string> = { I4: '# Ideas tab\n\n- a table\n- filters', I5: 'Page it.' };
   // The page's realm has no URL: the query is read with URLSearchParams.
   p.run(`fetch = (url) => { asked.push(url); const [path, query] = url.split('?'); const u = new URLSearchParams(query || ''); const id = u.get('id');
@@ -1736,6 +1736,113 @@ test('q opens the new-task form from the picked idea, prefilled, and adds the ta
   // A proposed idea is accepted first.
   p.run("closeDialog(); S.ideas.pick = 'I5'; key('q');");
   assert.equal(p.run('S.msg'), 'I5 is proposed: a accepts it first');
+});
+
+test('a opens the answer dialog only on an open idea that needs you: the question, the idea, and Answer, which runs idea answer', async () => {
+  const store = memoryStore();
+  const p = withIdeas({ storage: store });
+  await settle();
+  // A proposed idea is still accepted; an idea blocked on a task gets no dialog.
+  p.run("key('a');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['accept', 'I5'] });
+  p.run("S.ideas.pick = 'I4'; key('a');");
+  assert.equal(p.run('DLG'), null);
+  assert.match(String(p.run('S.msg')), /^I4: q queues a task from it/);
+  p.sent.length = 0;
+
+  p.run("S.ideas.pick = 'I3'; render();");
+  assert.match(p.panes()[1]!.text, /blockerneeds you: which table \(a answers it\)/);
+  assert.match(p.panes()[1]!.text, /keysa answer or drop · q queue a task/);
+  p.run("key('a');");
+  assert.equal(p.run('DLG.kind'), 'idea-answer');
+  const text = dialog(p).text;
+  assert.match(text, /^I3 · needs you: which tableKeeps ideas in Callboardfirst discussed 2026-11-10 · soonNo task from it yet\.briefThe brief is the document at \/w\/design\.md\./);
+  assert.equal(areas(p).length, 1);
+  assert.equal(areas(p)[0]!.dataset['edit'], '', "the page's keys leave the box alone");
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: nothing written yet`);
+  type(areas(p)[0]!, 'One table, with a labels table beside it.');
+  for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, false);
+
+  // Esc leaves the box, then closes the dialog; the draft stays, here and in localStorage.
+  keydown(p, 'Escape', areas(p)[0]!);
+  assert.equal(dialog(p).hidden, false);
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.sent.length, 0, 'closing sends nothing');
+  assert.equal(JSON.parse(store.data.get('callboard.answer.I3') ?? 'null'), 'One table, with a labels table beside it.');
+  p.run("key('a');");
+  assert.equal(areas(p)[0]!.value, 'One table, with a labels table beside it.');
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+  p.run("key('a');");
+  // i and c go back to the box, as in the PR-body dialog.
+  assert.equal(p.run("DLG.keys({ key: 'c', preventDefault() {} })"), true);
+
+  button(p, 'Answer')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'idea', args: ['answer', 'I3', 'One table, with a labels table beside it.'] }]);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('DLG'), null);
+  assert.equal(store.data.has('callboard.answer.I3'), false, 'an answer sent leaves no draft');
+});
+
+test('Answer and queue answers, then opens the new-task form from the idea, linked to it', async () => {
+  const p = withIdeas();
+  p.run("S.ideas.pick = 'I3'; key('a');");
+  type(areas(p)[0]!, 'Yes: one table.');
+  button(p, 'Answer and queue')!.fire('click');
+  await settle(); await settle(); await settle();
+  assert.deepEqual(p.sent[0], { cmd: 'idea', args: ['answer', 'I3', 'Yes: one table.'] });
+  assert.equal(p.run('DLG.kind'), 'new');
+  assert.match(dialog(p).text, /New task in lib from I3/);
+  assert.equal(p.run('DLG.fields.title.value'), 'Keeps ideas in Callboard');
+  await p.run('DLG.submit()');
+  assert.ok(p.sent[1]!.args.includes('--idea=I3'), JSON.stringify(p.sent[1]));
+});
+
+test('Drop needs a reason, which becomes the drop reason; a refusal keeps the dialog open with the error', async () => {
+  const p = withIdeas();
+  p.run("S.ideas.pick = 'I3'; key('a');");
+  await p.run("submitIdeaAnswer('drop')");
+  assert.equal(p.run('DLG.err.textContent'), 'Write why you drop I3 first: the reason is kept with it.');
+  await p.run("submitIdeaAnswer('answer')");
+  assert.equal(p.run('DLG.err.textContent'), 'Write your answer first.');
+  assert.equal(p.sent.length, 0);
+  type(areas(p)[0]!, 'Folded into I4.');
+  p.run("runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve({ ok: false, output: 'I3 is dropped already: x' }); };");
+  button(p, 'Drop')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'idea', args: ['drop', 'I3', '--reason=Folded into I4.'] });
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(p.run('DLG.err.textContent'), 'I3 is dropped already: x');
+  assert.equal(button(p, 'Drop')!.disabled, false, 'it can be tried again');
+  p.run('runAction = (cmd, args) => capture(cmd, args);');
+  button(p, 'Drop')!.fire('click');
+  await settle();
+  assert.equal(dialog(p).hidden, true);
+});
+
+test('the answer dialog waits for a written brief and renders it, with the tasks so far and your earlier answers; the pane lists them too, and the tab counts ideas that need you', async () => {
+  const p = withIdeas();
+  p.run(`Object.assign(B.ideas.find((x) => x.id === 'I4'), { blockerKind: 'decision', blocker: 'which order', blockerLabel: 'needs you',
+    answers: [{ at: 't', when: '2026-11-29 10:00', question: 'which tab it goes after', answer: 'After repositories.\\nBefore agents.' }] });
+    B.counts.needsYou = 2; IDEA = null; renderTabs();`);
+  assert.equal(p.byId('tabs').children[4]!.textContent, '5 ideas (1 proposed · 2 need you)');
+  p.run("S.ideas.pick = 'I4'; key('a');");
+  assert.equal(p.run('DLG'), null, 'no dialog while the brief is being read');
+  await settle(); await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'idea-answer');
+  const d = dialog(p);
+  assert.match(d.text, /^I4 · needs you: which order/);
+  assert.match(d.text, /tasks so far \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(d.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\.\nBefore agents\./);
+  assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
+  p.run('closeDialog(); render();');
+  assert.match(p.panes()[1]!.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\./);
+  // Answered somewhere else while the dialog is open: it says so.
+  p.run("key('a');");
+  p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blockerKind: 'none', blocker: null } : x)) });");
+  assert.match(String(p.run('DLG.err.textContent')), /^I4 needs you no longer: it was answered, edited, or dropped somewhere else/);
 });
 
 test('a command that needs one more argument keeps the command line open, with the hint under it, where Tab completes', () => {

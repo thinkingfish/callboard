@@ -187,6 +187,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
 .dialog .err { margin-top: 8px; }
 .dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
+/* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
+.dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
 
 @media (max-width: 700px) {
   .crumbs { margin-left: 0; width: 100%; }
@@ -241,6 +244,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
       <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task.</td></tr>
       <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
+      <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
       <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief); change its labels; split it into stages, each its own idea under it.</td></tr>
       <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
       <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
@@ -251,7 +255,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention keeps one line for them.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
@@ -1318,7 +1322,7 @@ function ideasTablePane() {
         ...rows.map(ideaTr)) : h('div', { class: 'dim' }, none),
       sep(),
       !S.ideas.all && !S.ideas.f.status && hidden ? h('div', { class: 'dim' }, `${plural(hidden, 'done or dropped idea')} not shown: A shows ${hidden === 1 ? 'it' : 'them'}.`) : '',
-      h('div', { class: 'dim' }, 'j k pick · q queue a task · e edit · L labels · s split · D done · x drop · a accept · R reopen · A all · :filter status=S blocker=K label=L'),
+      h('div', { class: 'dim' }, 'j k pick · a accept, or answer one that needs you · q queue a task · e edit · L labels · s split · D done · x drop · R reopen · A all · :filter status=S blocker=K label=L'),
     ],
     enter: () => { S.focus = 1; },
     act: () => ideaAct(pickedIdea()),
@@ -1327,7 +1331,7 @@ function ideasTablePane() {
 
 function ideaDetailPane(x) {
   const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
-  const keys = x.status === 'proposed' ? 'a accept · x drop' : x.status === 'open' ? 'q queue a task · e edit · L labels · s split · D done · x drop' : 'R reopen';
+  const keys = x.status === 'proposed' ? 'a accept · x drop' : x.status === 'open' ? `${needsYou(x) ? 'a answer or drop · ' : ''}q queue a task · e edit · L labels · s split · D done · x drop` : 'R reopen';
   return {
     key: 'ideas:detail', kind: 'thread', minCol: 70, title: `${x.id} · ${x.title}`, tone: ideaTone(x),
     tag: [x.client, x.initiative].filter(Boolean).join(' · '),
@@ -1335,12 +1339,13 @@ function ideaDetailPane(x) {
       row('status', [h('span', { class: ideaTone(x) }, x.shown === 'proposed' ? `proposed by ${x.proposedBy || 'an agent'}: a accepts it, x drops it` : x.shown),
         x.dropReason ? h('span', { class: 'dim' }, ` · dropped because: ${x.dropReason}`) : '']),
       x.progress ? row('progress', x.progress) : '',
-      x.blockerLabel ? row('blocker', `${x.blockerLabel}${x.blocker ? `: ${x.blocker}` : ''}`, x.blockerKind === 'decision' ? 'hold' : '') : '',
+      x.blockerLabel ? row('blocker', `${x.blockerLabel}${x.blocker ? `: ${x.blocker}` : ''}${needsYou(x) ? ' (a answers it)' : ''}`, x.blockerKind === 'decision' ? 'hold' : '') : '',
       x.labels.length ? row('labels', labelChips(x.labels)) : '',
       row('discussed', `${x.firstDiscussed}${x.source ? ` · ${x.source}` : ''}`, 'dim'),
       x.parent ? row('stage of', x.parent, 'dim') : '',
       x.children.length ? row('stages', x.children.map((c) => { const k = ideaById(c); return k ? `${c} ${k.shown}` : c; }).join(' · ')) : '',
-      x.tasks.length ? [heading(`tasks (${x.tasks.length})`), x.tasks.map((t) => row(t.id, [t.stage, t.title ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''], t.closed ? 'dim' : ''))] : '',
+      x.tasks.length ? [heading(`tasks (${x.tasks.length})`), ideaTaskRows(x)] : '',
+      ideaAnswers(x),
       row('keys', keys, 'dim'),
       heading('brief'),
       x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), h('div', { class: 'dim' }, 'q queues a task with its text as the brief, read when the task is added.'))
@@ -1352,16 +1357,30 @@ function ideaDetailPane(x) {
   };
 }
 
+/** An open idea that waits on a decision of yours: a opens the dialog that answers it. */
+const needsYou = (x) => x.status === 'open' && x.blockerKind === 'decision';
+const ideaTaskRows = (x) => x.tasks.map((t) => row(t.id, [t.stage, t.title ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''], t.closed ? 'dim' : ''));
+
+/** Your answers to an idea, oldest first, each under the question it answered; '' for none. */
+function ideaAnswers(x) {
+  const list = x.answers || [];
+  if (!list.length) return '';
+  return [heading(`your answers (${list.length})`), list.map((a) => [
+    row(a.when, `you were asked: ${a.question || 'no question was recorded'}`, 'dim'),
+    h('div', { class: 'answer' }, a.answer)])];
+}
+
 function ideasPanes() {
   if (!B || !B.ideas) return [];
   const x = pickedIdea();
   return x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : []);
 }
 
-/** a on an idea: accept a proposed one; otherwise say what the keys do. */
+/** a on an idea: accept a proposed one, or answer one that needs you; otherwise say what the keys do. */
 function ideaAct(x) {
   if (!x) return say('no idea picked', 'dim');
   if (x.status === 'proposed') return runAction('idea', ['accept', x.id]);
+  if (needsYou(x)) return answerIdea(x);
   return say(x.status === 'open' ? `${x.id}: q queues a task from it, e edits it, L labels it, s splits it into stages, D marks it done, x drops it` : `${x.id} is ${x.status}: R opens it again`, 'fx');
 }
 
@@ -1590,6 +1609,95 @@ function editIdeaDialog(x) {
   showDialog(d);
   title.focus();
   return d;
+}
+
+// ---------------------------------------------------------------- the idea answer dialog
+// a on an open idea that needs you opens this dialog, built like the PR-body
+// approval dialog: the question, the idea with its brief and tasks, and one
+// box. Answer runs callboard idea answer, which keeps the answer with the
+// question and clears it; Answer and queue then opens the new-task form from
+// the idea, as q does; Drop runs callboard idea drop with the box's text as
+// the reason. Cancel or Esc closes it and keeps the draft.
+
+/** Each idea's draft answer, as callboard.answer.I3 beside a question's callboard.answer.Q7. */
+const IDEA_ANSWER_KEY = 'callboard.answer.';
+
+/** a: opens the dialog once the idea's brief is read, as e does. */
+async function answerIdea(x) {
+  if (!x.hasBrief || x.briefPath || (IDEA && IDEA.id === x.id)) return openIdeaAnswer(x);
+  say(`reading ${x.id}'s brief…`, 'dim');
+  renderCmd();
+  await loadIdea();
+  // Opened only if you are still on the idea, and nothing else opened meanwhile; a failed read said why.
+  if (!(IDEA && IDEA.id === x.id) || DLG || S.mode !== 'ideas' || S.ideas.pick !== x.id) return;
+  return openIdeaAnswer(pickedIdea() || x);
+}
+
+function openIdeaAnswer(x) {
+  const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
+  const answer = Editor({ label: 'Your answer', rows: 6, draft: IDEA_ANSWER_KEY + x.id, onInput: () => sync(),
+    placeholder: `Your answer. Drop uses what you write here as the reason it is dropped.` });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const button = (label, cls, how) => h('button', { type: 'button', class: cls, onclick: () => submitIdeaAnswer(how) }, label);
+  const answerB = button('Answer', 'primary', 'answer');
+  const queueB = button('Answer and queue', '', 'queue');
+  const dropB = button('Drop', '', 'drop');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  const sync = () => { const off = !!(DLG && DLG.busy) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
+  const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
+    : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
+    : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
+  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer ${x.id}`, tabindex: '-1' },
+    h('h2', null, `${x.id} · needs you: ${x.blocker || 'a decision of yours'}`),
+    h('div', { class: 'v' }, x.title),
+    h('div', { class: 'detail' }, [x.source ? `from ${x.source}` : '', `first discussed ${x.firstDiscussed}`].filter(Boolean).join(' · '),
+      x.labels.length ? [' · ', labelChips(x.labels)] : ''),
+    x.tasks.length ? [heading(`tasks so far (${x.tasks.length})`), ideaTaskRows(x)] : h('div', { class: 'detail' }, 'No task from it yet.'),
+    ideaAnswers(x),
+    heading('brief'),
+    h('div', { class: 'brief' }, brief),
+    answer.el,
+    err,
+    h('div', { class: 'buttons' }, answerB, queueB, dropB, cancel),
+    h('div', { class: 'help-line' },
+      `Answer keeps your answer on ${x.id} with the question, which it clears, so ${x.id} needs you no longer (callboard idea answer). ` +
+      `Answer and queue then opens the new-task form from ${x.id}, as q does. Drop drops ${x.id} with what you wrote as the reason, kept so nobody proposes it again (callboard idea drop). ` +
+      'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer.'));
+  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, keys: (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); answer.focus(); return true; }
+    return false;
+  } });
+  sync();
+  answer.focus();
+}
+
+/** Answer, Answer and queue (how 'queue'), or Drop, with the box's text. */
+async function submitIdeaAnswer(how) {
+  const d = DLG;
+  if (!d || d.kind !== 'idea-answer' || d.busy) return;
+  const text = d.answer.value().trim();
+  if (!text) {
+    d.err.textContent = how === 'drop' ? `Write why you drop ${d.x.id} first: the reason is kept with it.` : 'Write your answer first.';
+    return;
+  }
+  d.busy = true;
+  d.err.textContent = '';
+  d.sync();
+  const what = how === 'drop' ? 'callboard idea drop' : 'callboard idea answer';
+  const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`] : ['answer', d.x.id, text]);
+  d.busy = false;
+  if (DLG !== d) return;
+  if (!r || !r.ok) {
+    d.err.textContent = r ? r.error || r.output || `${what} failed` : `${what} failed`;
+    d.sync();
+    return;
+  }
+  d.answer.dropDraft();
+  DLG = null;
+  $('dialog').hidden = true;
+  $('dialog').replaceChildren();
+  if (how === 'queue') return queueIdea(ideaById(d.x.id) || d.x);
+  render();
 }
 
 /** A key in the ideas view; false for one it leaves to the other views. */
@@ -2095,7 +2203,7 @@ function tabLabel(mode) {
   const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
-    : mode === 'ideas' && c.proposed ? ` (${c.proposed} proposed)` : '';
+    : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { text: `${n + 1} ${VIEWS[n].label}${count}`, title: soon };
 }
@@ -3610,6 +3718,12 @@ function applyBoard(board) {
   if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+  // The idea in the answer dialog was answered, edited, or dropped somewhere else.
+  if (DLG && DLG.kind === 'idea-answer' && !DLG.busy) {
+    const now = ideaById(DLG.x.id);
+    if (!now || !needsYou(now)) DLG.err.textContent = `${DLG.x.id} needs you no longer: it was answered, edited, or dropped somewhere else. Cancel closes this and keeps your draft.`;
+    else if (now.blocker !== DLG.x.blocker) DLG.err.textContent = `${DLG.x.id}'s question changed; it now reads: ${now.blocker}. Cancel closes this and keeps your draft; a opens it again with the new question.`;
+  }
   renderTabs();
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();

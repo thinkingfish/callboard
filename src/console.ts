@@ -291,7 +291,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
     const [sub, ref, ...rest] = a;
-    const usage = 'usage: idea edit|label|done|drop|reopen|accept|split I<n> ...';
+    const usage = 'usage: idea edit|label|done|drop|reopen|accept|answer|split I<n> ...';
     const target = ideaTarget(ref);
     const id = `I${target.id}`;
     if ((sub === 'done' || sub === 'reopen' || sub === 'accept') && !rest.length) return { argv: ['idea', sub, id], target };
@@ -300,6 +300,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       const reason = flags[0]?.value.trim();
       if (!reason) throw new HttpError(400, 'say why it is dropped: --reason=<why>');
       return { argv: ['idea', 'drop', id, `--reason=${reason}`], target };
+    }
+    if (sub === 'answer') {
+      // The answer dialog: the text is one argument, and it reaches the CLI on stdin, as a brief does.
+      const text = rest.length === 1 ? rest[0]!.trim() : '';
+      if (!text) throw new HttpError(400, 'usage: idea answer I<n> <answer>: write the answer');
+      return { argv: ['idea', 'answer', id, '--answer-file', '-'], target, input: text };
     }
     if (sub === 'label') {
       const remove = rest.includes('--remove');
