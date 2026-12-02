@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-02
+prs: [59]
 ---
 
 # One memory-maker per client, and advisors on standby
