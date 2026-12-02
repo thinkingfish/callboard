@@ -87,10 +87,35 @@ test('the developer last looked at a task when they last answered, read, asked, 
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:10:00.000Z', what: 'answered Q1' });
   run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES ('demo.1', 1, 'abc', '2026-12-01T10:20:00.000Z', 'close')");
   assert.equal(lastLooked(db, 'demo.1')!.what, 'answered Q1', 'a close acknowledges without looking');
-  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, typed_at) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'running', '2026-12-01T10:30:00.000Z')");
+  // A delegate's ack is not the developer looking.
+  run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via, by_agent) VALUES ('demo.1', 2, 'abd', '2026-12-01T10:25:00.000Z', 'ack', 'claude-lead')");
+  assert.equal(lastLooked(db, 'demo.1')!.what, 'answered Q1', "a delegate's ack is not theirs");
+  // Typing: the prompt hooks say who typed. A delegate's say is not the developer's, and a release (typed_at cleared) erases nothing.
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (2, 'demo.1.author', 'confirmed', 'r2', ?, ?)", AT, AT);
+  run(db, "INSERT INTO says (id, participant_id, launch_id, agent, text, at) VALUES (1, 'demo.1.author', 2, 'claude-lead', 'Status?', '2026-12-01T10:35:00.000Z')");
+  const hook = (name: string, at: string, payload: unknown) =>
+    run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES (?, ?, 2, 'demo.1.author', 'fake', 'UserPromptSubmit', ?)", name, at, JSON.stringify(payload));
+  hook('typed', '2026-12-01T10:30:00.000Z', { nonces: [], typed: true });
+  hook('said', '2026-12-01T10:35:00.000Z', { nonces: ['[callboard say M1]'], typed: false });
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' });
   run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', '2026-12-01T10:40:00.000Z', 'waiting')");
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:40:00.000Z', what: 'asked the advisor C1' });
+});
+
+test('a reread counts as looking when it happened, not when the briefing was first read', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  submit(c, 'demo.1', { text: CODE, depth: 'normal', no_docs: 'nothing new' });
+  showBriefing(db, 'demo.1', { developer: true });
+  run(db, "UPDATE briefings SET read_at = ?, last_read_at = ? WHERE task_id = 'demo.1'", AT, AT);
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: AT, what: 'read the briefing on round 1' });
+  showBriefing(db, 'demo.1', { developer: true });
+  const b = db.prepare("SELECT read_at, last_read_at, reads FROM briefings WHERE task_id = 'demo.1'").get() as { read_at: string; last_read_at: string; reads: number };
+  assert.equal(b.read_at, AT, 'the first read stays');
+  assert.equal(b.reads, 2);
+  assert.ok(b.last_read_at > AT);
+  assert.equal(lastLooked(db, 'demo.1')!.at, b.last_read_at);
 });
 
 test("at close, the note for the docs becomes the developer's proposed idea, labeled docs, once; none says why; an abandoned task proposes nothing", (t) => {
@@ -105,8 +130,14 @@ test("at close, the note for the docs becomes the developer's proposed idea, lab
   const idea = db.prepare('SELECT client, initiative, title, brief, status, proposed_by FROM ideas WHERE id = 1').get() as Record<string, string>;
   assert.deepEqual({ ...idea }, { client: 'acme', initiative: 'demo', title: 'Explain lanes to new operators', brief: NOTE.replace(/^# .*\n\n/, ''), status: 'proposed', proposed_by: 'fake-advisor' });
   assert.deepEqual(db.prepare('SELECT label FROM idea_labels WHERE idea_id = 1').all().map((r) => (r as { label: string }).label), ['docs']);
+  // The note goes with the briefing; the idea keeps what it said.
+  assert.equal((db.prepare("SELECT docs_note FROM briefings WHERE task_id = 'demo.1'").get() as { docs_note: string | null }).docs_note, null);
   // A second pass (a close finishing its shutdown) proposes nothing more.
   briefingsOnClose(c, q.task(db, 'demo.1')!);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ideas').get() as { n: number }).n, 1);
+  // Nor does a close that read the briefing before the first one deleted it: the note is claimed in the write.
+  run(db, "UPDATE briefings SET deleted_at = NULL WHERE task_id = 'demo.1'");
+  assert.equal(briefingsOnClose(c, q.task(db, 'demo.1')!)[0], 'for the docs: proposed as I1 by an earlier close');
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ideas').get() as { n: number }).n, 1);
 
   // Nothing worth documenting: the close says so, and why.
@@ -122,6 +153,23 @@ test("at close, the note for the docs becomes the developer's proposed idea, lab
   run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'demo.3'", AT);
   assert.equal(briefingsOnClose(c, q.task(db, 'demo.3')!)[0], 'for the docs: nothing proposed; the task was abandoned, so the change the note describes did not land');
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ideas').get() as { n: number }).n, 1);
+  // The evidence keeps what became of each note: proposed, none, or dropped.
+  assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.task, r.docs]), [['demo.1', 'I1'], ['demo.2', 'none'], ['demo.3', 'dropped']]);
+});
+
+test("at close, every briefing's note is proposed: a later briefing with nothing new for the docs leaves an earlier one's note standing", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1', 1);
+  submit(c, 'demo.1', { text: CODE, depth: 'normal', docs: NOTE });
+  inProgress(db, 'demo.1', 3);
+  ingestBriefing(c, { participant: 'advisor-acme.advisor', task: 'demo.1', at: '2026-12-01T12:00:00.000Z', text: CODE, depth: 'short', no_docs: 'a journal-only catch-up' });
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'converged' WHERE id = 'demo.1'", AT);
+  const lines = briefingsOnClose(c, q.task(db, 'demo.1')!);
+  assert.deepEqual(lines.slice(0, 2), [
+    'for the docs (round 1): the advisor proposed I1 "Explain lanes to new operators", labeled docs; accept, drop, or queue it (queued, it is a docs task): callboard idea show I1',
+    'for the docs (round 3): nothing proposed; the advisor found nothing in its briefing worth documenting (a journal-only catch-up)',
+  ]);
+  assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.round, r.docs]), [[1, 'I1'], [3, 'none']]);
 });
 
 test('the evidence per client: each briefing read and questioned how often, and the questions to authors it took', (t) => {

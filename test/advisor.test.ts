@@ -142,7 +142,7 @@ test("the briefing's depth follows what the developer knows, from the default br
   // What case.md says the developer knows: the default and where it is set, their answers, when they last looked, earlier briefings, related notes.
   const knows: Knows = {
     depth: 'deep', depthFrom: 'set for client acme', answered: 2, open: 1, added: '3 days ago', lastLooked: { ago: '2 hours ago', what: 'answered Q7' },
-    earlier: [{ round: 3, ago: 'yesterday', read: true }], related: [{ task: 'demo.2', title: 'Lanes', notes: [4, 6] }],
+    earlier: [{ round: 3, ago: 'yesterday', read: true, docs: false }], related: [{ task: 'demo.2', title: 'Lanes', notes: [4, 6] }],
   };
   assert.deepEqual(knowsLines(knows), [
     'Your default depth: deep (briefing.depth, set for client acme): each section in full, with each concept behind the change explained from the code and its key paths walked through.',
@@ -155,6 +155,9 @@ test("the briefing's depth follows what the developer knows, from the default br
   assert.equal(none[1], 'Their questions on this task: none answered; the brief and the answers are above.');
   assert.match(none[2]!, /^They have not looked at this task since it was added, 3 days ago/);
   assert.equal(none[3], 'You have not briefed them on this task before.');
+  // An earlier note for the docs is proposed at close too: only what is new goes in this one.
+  assert.equal(knowsLines({ ...knows, earlier: [{ round: 3, ago: 'yesterday', read: false, docs: true }] })[3],
+    'You briefed them on this task before: round 3, yesterday, not read, with a note for the docs. Brief what changed since. Each note for the docs is proposed at close, so hand over only what is new since.');
 });
 
 test("a docs task's briefing has the docs sections, keeping the open questions and the collaborators' suggestion; questions count by section in order", () => {

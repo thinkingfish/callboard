@@ -2474,7 +2474,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die('usage: briefing show <task> | briefing read <task> | briefing skip <task>');
       try {
         if (sub === 'read') {
-          // The console's: records your first read, as show does, without printing the briefing it already shows.
+          // The console's: counts your read, as show does, without printing the briefing it already shows.
           const out = showBriefing(db, task, { developer: true });
           say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
           return;
@@ -2683,7 +2683,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       const several = a.values.all || ids.length > 1;
       const ack = (id: string, end: Ending) => {
         if (end.kind === 'converged') {
-          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, end.round.n, end.round.commit, now());
+          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via, by_agent) VALUES (?, ?, ?, ?, 'ack', ?)", id, end.round.n, end.round.commit, now(), acting?.agent ?? null);
           logEvent(db, 'ack', `${acting ? `${acting.agent} under delegation` : 'developer'} acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
           if (acting) logDelegated(db, acting, `ack of convergence at round ${end.round.n}`, id);
           say(`${id}: convergence at round ${end.round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);

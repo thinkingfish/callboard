@@ -3346,8 +3346,14 @@ function openBriefing(id) {
   const panel = askPanel(`briefing:${id}`);
   const right = h('div');
   const d = { kind: 'briefing', task: id, el: null, keep: () => {}, busy: false };
+  // Each opening is one read, and so is a briefing first shown while the dialog is open; a board refresh redraws the same one, which is not.
+  let counted = null;
   const draw = () => {
     const b = (task(id) && task(id).briefing) || t.briefing;
+    if (b.text && counted !== b.id) {
+      counted = b.id;
+      runAction('briefing', ['read', id]);
+    }
     meta.replaceChildren(...briefingMeta(id, b));
     body.replaceChildren(b.text ? MD.render(b.text) : h('div', { class: 'dim' }, `No briefing to read: ${b.line}`));
     right.replaceChildren(b.text ? panel.el : h('div', { class: 'dim' }, 'Once the briefing is written, you can ask the advisor about it here.'));
@@ -3368,8 +3374,6 @@ function openBriefing(id) {
   showDialog(d);
   draw();
   body.focus();
-  const b = t.briefing;
-  if (b.text && !b.read) runAction('briefing', ['read', id]);
   return d;
 }
 

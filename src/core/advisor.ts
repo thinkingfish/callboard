@@ -210,7 +210,7 @@ export interface Knows {
   /** The last time they looked at the task, and what they did then; null when they have not since it was added. */
   lastLooked: { ago: string; what: string } | null;
   /** Earlier briefings on this task: the round each briefed, and whether they read it. */
-  earlier: { round: number; ago: string; read: boolean }[];
+  earlier: { round: number; ago: string; read: boolean; docs: boolean }[];
   /** Your notes made during briefings on other tasks of the same repository, by task. */
   related: { task: string; title: string; notes: number[] }[];
 }
@@ -224,7 +224,8 @@ export function knowsLines(k: Knows): string[] {
       ? `They last looked at this task ${k.lastLooked.ago}: ${k.lastLooked.what}. It was added ${k.added}.`
       : `They have not looked at this task since it was added, ${k.added}: no answer, read, acknowledgement, or typing on it.`,
     k.earlier.length
-      ? `You briefed them on this task before: ${k.earlier.map((e) => `round ${e.round}, ${e.ago}, ${e.read ? 'read' : 'not read'}`).join('; ')}. Brief what changed since.`
+      ? `You briefed them on this task before: ${k.earlier.map((e) => `round ${e.round}, ${e.ago}, ${e.read ? 'read' : 'not read'}${e.docs ? ', with a note for the docs' : ''}`).join('; ')}. Brief what changed since.` +
+        (k.earlier.some((e) => e.docs) ? ' Each note for the docs is proposed at close, so hand over only what is new since.' : '')
       : 'You have not briefed them on this task before.',
     k.related.length
       ? `Your notes from briefings on other tasks of this repository: ${k.related.map((r) => `${r.notes.map((n) => `N${n}`).join(', ')} (${r.task}${r.title ? `, "${r.title}"` : ''})`).join('; ')}.`

@@ -33,6 +33,7 @@ import { dropWait, waitOf } from './gate.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { docsShow, isDocsTask } from './docs.ts';
+import { developerTypedLast } from './speakers.ts';
 import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
@@ -64,6 +65,7 @@ export interface BriefingRow {
   written_at: string | null;
   done_at: string | null;
   read_at: string | null;
+  last_read_at: string | null;
   deleted_at: string | null;
   /** The depth the advisor chose, and how many times the developer read it. */
   depth: Depth | null;
@@ -72,6 +74,8 @@ export interface BriefingRow {
   docs_note: string | null;
   docs_none: string | null;
   docs_idea: number | null;
+  /** Why close did not propose the note: the task was abandoned, or the note could not be read as an idea. */
+  docs_dropped: string | null;
 }
 
 export interface AdvisorQuestionRow {
@@ -225,23 +229,25 @@ export function depthDefault(db: DB, task: TaskRow): { depth: Depth; from: strin
  * The last time the developer looked at a task, as Callboard records it:
  * an answer to a question on it, a read of its briefing, a question to the
  * advisor about it, an acknowledgement, a read of its docs, or typing into
- * one of its sessions. Null when none is recorded.
+ * one of its sessions; each the developer's own, not a delegate's. Null
+ * when none is recorded.
  */
 export function lastLooked(db: DB, taskId: string): { at: string; what: string } | null {
   const seen: { at: string | null; what: string }[] = [
     ...all<{ id: number; at: string }>(db, "SELECT id, answered_at AS at FROM questions WHERE task_id = ? AND status = 'answered' AND answered_at IS NOT NULL", taskId)
       .map((r) => ({ at: r.at, what: `answered Q${r.id}` })),
-    ...all<{ round: number; at: string }>(db, 'SELECT round, read_at AS at FROM briefings WHERE task_id = ? AND read_at IS NOT NULL', taskId)
+    ...all<{ round: number; at: string }>(db, 'SELECT round, COALESCE(last_read_at, read_at) AS at FROM briefings WHERE task_id = ? AND read_at IS NOT NULL', taskId)
       .map((r) => ({ at: r.at, what: `read the briefing on round ${r.round}` })),
     ...all<{ id: number; at: string }>(db, 'SELECT id, asked_at AS at FROM advisor_consults WHERE task_id = ?', taskId)
       .map((r) => ({ at: r.at, what: `asked the advisor C${r.id}` })),
-    ...all<{ round: number; at: string }>(db, "SELECT round, at FROM acks WHERE task_id = ? AND (via IS NULL OR via != 'close')", taskId)
+    // A close acknowledges without looking, and a delegate's ack is not theirs.
+    ...all<{ round: number; at: string }>(db, "SELECT round, at FROM acks WHERE task_id = ? AND (via IS NULL OR via != 'close') AND by_agent IS NULL", taskId)
       .map((r) => ({ at: r.at, what: `acknowledged round ${r.round}` })),
     ...all<{ round: number; at: string }>(db, 'SELECT round, at FROM docs_reads WHERE task_id = ?', taskId)
       .map((r) => ({ at: r.at, what: `recorded whether the docs of round ${r.round} helped` })),
-    ...all<{ agent: string; at: string }>(db, 'SELECT agent_name AS agent, typed_at AS at FROM participants WHERE task_id = ? AND typed_at IS NOT NULL', taskId)
-      .map((r) => ({ at: r.at, what: `typed into ${r.agent}` })),
   ];
+  const typed = developerTypedLast(db, taskId);
+  if (typed) seen.push({ at: typed.at, what: `typed into ${typed.agent}` });
   const last = seen.filter((x): x is { at: string; what: string } => !!x.at).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))[0];
   return last ?? null;
 }
@@ -253,7 +259,7 @@ function knowsOf(db: DB, task: TaskRow, round: number): Knows {
     "SELECT COUNT(CASE WHEN status = 'answered' THEN 1 END) AS answered, COUNT(CASE WHEN status = 'open' THEN 1 END) AS open FROM questions WHERE task_id = ?", task.id)!;
   const looked = lastLooked(db, task.id);
   const earlier = all<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND round < ? AND written_at IS NOT NULL ORDER BY round", task.id, round)
-    .map((b) => ({ round: b.round, ago: ago(b.written_at), read: !!b.read_at }));
+    .map((b) => ({ round: b.round, ago: ago(b.written_at), read: !!b.read_at, docs: !!b.docs_note }));
   // Notes still held that a briefing on another task of this repository made or changed.
   const rel = all<{ task_id: string; title: string; note_id: number }>(db, `SELECT DISTINCT l.task_id, t.title, l.note_id FROM advisor_memory_log l
     JOIN advisor_notes n ON n.id = l.note_id JOIN tasks t ON t.id = l.task_id
@@ -1342,7 +1348,8 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean 
   if (b.deleted_at) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
   if (b.status !== 'written' || !b.text) return `${taskId}: ${briefingLine(db, b)}`;
   if (opts.developer) {
-    run(db, 'UPDATE briefings SET reads = reads + 1, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), b.id);
+    const at = now();
+    run(db, 'UPDATE briefings SET reads = reads + 1, read_at = COALESCE(read_at, ?), last_read_at = ? WHERE id = ?', at, at, b.id);
     if (!b.read_at) logEvent(db, 'briefing-read', `briefing B${b.id} read by the developer`, { task: taskId });
   }
   const qs = questionsOf(db, b.id);
@@ -1367,6 +1374,7 @@ export function depthLine(db: DB, task: TaskRow, depth: Depth): string {
 /** What becomes of the briefing's "for the docs" note when the task closes, in one line. */
 export function forDocsLine(b: BriefingRow): string {
   if (b.docs_idea) return `For the docs: proposed as idea ${ideaId(b.docs_idea)} when the task closed.`;
+  if (b.docs_dropped) return `For the docs: not proposed; ${b.docs_dropped}.`;
   if (b.docs_note) return `For the docs: when the task closes, the advisor's note is proposed to you as an idea labeled ${DOCS_LABEL}: "${parseDocsNote(b.docs_note).title}".`;
   return `For the docs: nothing; ${b.docs_none}.`;
 }
@@ -1431,7 +1439,7 @@ export interface BriefingEvidence {
   questioned: number;
   /** The advisor's questions to the author it took to write. */
   asked: number;
-  /** I<n> when close proposed its note for the docs; 'none' when it had nothing; 'open' while the task is open with a note; '' with neither. */
+  /** I<n> when close proposed its note for the docs; 'dropped' when close did not; 'none' when it had nothing; 'open' while the task is open with a note; '' with neither. */
   docs: string;
 }
 
@@ -1449,7 +1457,7 @@ export function briefingEvidence(db: DB, client: string): { rows: BriefingEviden
       `briefing:${b.task_id}`, b.written_at, next, next)!.n;
     return {
       id: b.id, task: b.task_id, round: b.round, written: b.written_at!, depth: b.depth, reads: b.reads, questioned, asked: questionsOf(db, b.id).length,
-      docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
+      docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_dropped ? 'dropped' : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
     };
   });
   const notWritten = all<{ why: string; n: number }>(db, `SELECT CASE WHEN status = 'off' THEN 'the advisor was off'
@@ -1612,9 +1620,9 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   const lines: string[] = [];
   const rows = all<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY id', task.id);
   // Before the briefing goes, what is worth keeping goes to the docs, as the developer's idea to take or leave.
-  const docs = proposeForDocs(db, task, rows);
-  if (docs) lines.push(docs);
-  const deleted = run(db, 'UPDATE briefings SET text = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
+  lines.push(...proposeForDocs(db, task));
+  // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
+  const deleted = run(db, 'UPDATE briefings SET text = NULL, docs_note = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   for (const b of rows.filter((x) => x.status === 'queued' || x.status === 'briefing')) setBriefing(db, b, 'failed', 'the task closed');
   if (deleted) {
     logEvent(db, 'briefing-deleted', `${plural(deleted, 'briefing')} deleted at close`, { task: task.id });
@@ -1655,30 +1663,45 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
 }
 
 /**
- * At close, before the briefing is deleted: the advisor's note for the docs
+ * At close, before the briefings are deleted: each one's note for the docs
  * becomes an idea proposed to the developer, in the task's client and
  * initiative, labeled docs, whose brief starts a docs task when queued. A
- * line says what became of it; null when no briefing was written.
+ * later briefing on the task covers what changed since the one before it,
+ * so an earlier note is proposed too. A line per written briefing says what
+ * became of its note; none when no briefing was written.
+ *
+ * Each note is claimed inside the write transaction, so two closes that
+ * overlap propose it once.
  */
-function proposeForDocs(db: DB, task: TaskRow, rows: BriefingRow[]): string | null {
-  const b = rows.filter((x) => x.status === 'written' && !x.deleted_at).at(-1);
-  if (!b) return null;
-  if (b.docs_idea) return `for the docs: proposed as ${ideaId(b.docs_idea)} when the task first closed`;
-  if (b.docs_none) return `for the docs: nothing proposed; the advisor found nothing in its briefing worth documenting (${b.docs_none})`;
-  if (!b.docs_note) return 'for the docs: nothing proposed; the advisor handed over no note with its briefing';
-  if (q.task(db, task.id)?.outcome === 'abandoned') return 'for the docs: nothing proposed; the task was abandoned, so the change the note describes did not land';
-  const note = parseDocsNote(b.docs_note);
-  if (note.problems.length) return `for the docs: nothing proposed; the advisor's note cannot be read as an idea: ${note.problems.join('; ')}`;
-  const by = (b.advisor ? q.participant(db, b.advisor)?.agent_name : undefined) ?? 'the advisor';
-  const n = tx(db, () => {
-    const id = insertProposal(db, b.client, {
-      title: note.title, initiative: task.initiative_id, brief: note.brief, source: `proposed by ${by} (advisor, from its briefing on ${task.id}, round ${b.round})`,
-    }, by, [DOCS_LABEL]);
-    run(db, 'UPDATE briefings SET docs_idea = ? WHERE id = ?', id, b.id);
-    return id;
+function proposeForDocs(db: DB, task: TaskRow): string[] {
+  const abandoned = q.task(db, task.id)?.outcome === 'abandoned';
+  const proposed: { briefing: number; idea: number }[] = [];
+  const lines = tx(db, () => {
+    const rows = all<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' AND deleted_at IS NULL ORDER BY round, id", task.id);
+    const tag = (b: BriefingRow) => `for the docs${rows.length > 1 ? ` (round ${b.round})` : ''}: `;
+    const drop = (b: BriefingRow, why: string) => {
+      run(db, 'UPDATE briefings SET docs_dropped = ? WHERE id = ?', why, b.id);
+      return `${tag(b)}nothing proposed; ${why}`;
+    };
+    return rows.map((b) => {
+      if (b.docs_idea) return `${tag(b)}proposed as ${ideaId(b.docs_idea)} by an earlier close`;
+      if (b.docs_dropped) return `${tag(b)}nothing proposed; ${b.docs_dropped}`;
+      if (b.docs_none) return `${tag(b)}nothing proposed; the advisor found nothing in its briefing worth documenting (${b.docs_none})`;
+      if (!b.docs_note) return `${tag(b)}nothing proposed; the advisor handed over no note with its briefing`;
+      if (abandoned) return drop(b, 'the task was abandoned, so the change the note describes did not land');
+      const note = parseDocsNote(b.docs_note);
+      if (note.problems.length) return drop(b, `the advisor's note cannot be read as an idea: ${note.problems.join('; ')}`);
+      const by = (b.advisor ? q.participant(db, b.advisor)?.agent_name : undefined) ?? 'the advisor';
+      const n = insertProposal(db, b.client, {
+        title: note.title, initiative: task.initiative_id, brief: note.brief, source: `proposed by ${by} (advisor, from its briefing on ${task.id}, round ${b.round})`,
+      }, by, [DOCS_LABEL]);
+      run(db, 'UPDATE briefings SET docs_idea = ? WHERE id = ?', n, b.id);
+      proposed.push({ briefing: b.id, idea: n });
+      return `${tag(b)}the advisor proposed ${ideaId(n)} "${note.title}", labeled ${DOCS_LABEL}; accept, drop, or queue it (queued, it is a docs task): callboard idea show ${ideaId(n)}`;
+    });
   });
-  logEvent(db, 'briefing-docs', `briefing B${b.id}: its note for the docs proposed as ${ideaId(n)}`, { task: task.id });
-  return `for the docs: the advisor proposed ${ideaId(n)} "${note.title}", labeled ${DOCS_LABEL}; accept, drop, or queue it (queued, it is a docs task): callboard idea show ${ideaId(n)}`;
+  for (const x of proposed) logEvent(db, 'briefing-docs', `briefing B${x.briefing}: its note for the docs proposed as ${ideaId(x.idea)}`, { task: task.id });
+  return lines;
 }
 
 // ---------------------------------------------------------------- the developer's questions and the check
