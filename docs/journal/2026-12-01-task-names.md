@@ -40,7 +40,8 @@ From the task brief, written before the work. It ships when:
 3. a new task's branch is named from its name;
 4. pane headers stay one line at narrow widths, the name cut and the ID
    never;
-5. the question and report dialogs show the attach command, or why there
+5. every dialog opened from an attention item (a question, a report, and
+   the briefing or brief `b` opens) shows the attach command, or why there
    is none, tested with a live session and an ended one;
 6. tests cover the name commands, the fallback, and the pane headers, and
    `npm run check` passes.
@@ -80,7 +81,10 @@ Out:
 - Only two dialogs open from an attention item: `openDialog` (a
   question, with or without a PR body) and `openReport` (a `[finished]` or
   `[no-go]` item). Every other item's `a` puts a command on the command
-  line or shows one in the message line.
+  line or shows one in the message line. The merge with main added a
+  third route: `b` (`askHere`), and `:brief` or `:briefing` with no
+  task, open the focused item's briefing, or its brief before there is
+  one.
 
 ## Design and Implementation
 
@@ -169,6 +173,21 @@ Merging main brought in the advisor's dialogs (the briefing, the ask
 panel beside a question, a report, a brief, and an idea), whose headings
 now name the task as the others do. `[advisor-waiting]` and the other
 advisor items take the name in their headers like any attention item.
+So does each change in `:memory`'s list that names a task (review round
+9).
+
+Those advisor dialogs open from an attention item too (`b`), so each
+`AttentionView` now carries `attach`, the line for the session the item is
+about (round 9). `itemParticipant` finds it: the participant the item's
+key names, by ID (`stopped:one.1.reviewer:…`), launch (`L<n>`), or
+handoff (`H<n>`); else, for an item about the task as a whole
+(converged, ready, a PR), its author or worker, who acts on it next. A
+question's is its asker's and a report's its worker's, as before; an item
+of no task has none. The briefing, the brief, and the read-only brief
+show it under the heading when they open while an attention item of their
+task is focused (`itemFor`), and not when opened from a task. Each board
+updates it, and once the item is gone (acknowledged or resolved) the line
+says so instead of offering a command.
 
 A later request from the developer, added to the brief on 2026-12-02: the
 "ask the advisor" box is five lines tall in every dialog (`ASK_ROWS`),
@@ -182,7 +201,9 @@ Shipped: branch `task-names` merges it. All six decision criteria are met.
 
 Verification: `npm run check` passes at the converged revision 9e57578
 (400 unit tests, 127 end-to-end tests, and the leftover check). After the merge with main and the taller ask box, it passes again
-(423 unit tests, 135 end-to-end tests, and the leftover check). New
+(423 unit tests, 135 end-to-end tests, and the leftover check), and
+with round 9's fixes (425 unit tests, 135 end-to-end tests, and the
+leftover check). New
 tests:
 
 - `test/names.test.ts`: the rule, `titleBeyond`, and the push summary.
@@ -215,6 +236,9 @@ findings, all fixed.
 - Round 3: a dotted initiative ID (`ops.eu.3`) was not read as a target.
 - Round 5: a first word like `constructor` was found on the names map's
   prototype.
+- Round 9, after the merge with main: the briefing or brief opened with
+  `b` from an attention item had no attach line, and `:memory`'s changes
+  named tasks by ID alone.
 
 ## Deferred or Reopen Items
 

@@ -301,6 +301,8 @@ export interface AttentionView extends AttentionItem {
   question: QuestionView | null;
   /** For a [finished] or [no-go] item, the report it is news of. */
   report: ReportView | null;
+  /** The session the item is about, for every dialog opened from it (itemAttach); null for an item of no task. */
+  attach: AttachView | null;
   /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
   delegatedLabel: string | null;
   /** For an item a delegate holds: the delegate's latest status notes on its task, newest first. */
@@ -720,16 +722,58 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
 /** How many of a delegate's notes on a task the delegated tab carries. */
 const NOTES_SHOWN = 3;
 
+/**
+ * The participant an attention item is about: the one its key names (by ID,
+ * by a launch L<n>, or by a handoff H<n>); else, for an item about the task
+ * as a whole (converged, ready, a PR), the session that acts on it next, its
+ * author or worker.
+ */
+export function itemParticipant(c: Ctx, i: AttentionItem): string | null {
+  if (i.task === '-') return null;
+  const parts = q.participantsOf(c.db, i.task);
+  for (const seg of i.key.split(':')) {
+    const p = parts.find((x) => x.id === seg);
+    if (p) return p.id;
+    const l = /^L(\d+)$/.exec(seg);
+    const byLaunch = l ? one<{ participant_id: string }>(c.db, 'SELECT participant_id FROM launches WHERE id = ?', Number(l[1])) : undefined;
+    if (byLaunch) return byLaunch.participant_id;
+    const hm = /^H(\d+)$/.exec(seg);
+    const byHandoff = hm ? one<{ to_participant: string }>(c.db, 'SELECT to_participant FROM handoffs WHERE id = ?', Number(hm[1])) : undefined;
+    if (byHandoff) return byHandoff.to_participant;
+  }
+  return (parts.find((p) => p.role === 'author') ?? parts.find((p) => p.role === 'worker') ?? parts[0])?.id ?? null;
+}
+
+/** The attach line of the session an item is about: a question's asker, a report's worker, else itemParticipant's. */
+function itemAttach(c: Ctx, i: AttentionItem, question: QuestionView | null, report: ReportView | null, seen: Map<string, AttachView>): AttachView | null {
+  if (question) return question.attach;
+  if (report) return report.attach;
+  const pid = itemParticipant(c, i);
+  if (!pid) return null;
+  let a = seen.get(pid);
+  if (!a) {
+    const p = q.participant(c.db, pid)!;
+    a = attachOf(c, pid, labelOf(c.db, q.task(c.db, p.task_id)!, p.role));
+    seen.set(pid, a);
+  }
+  return a;
+}
+
 function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs): AttentionView[] {
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
-  const view = (i: AttentionItem, idle: boolean): AttentionView => ({
-    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), report: itemReport(c, i), delegatedLabel: yoursLabel(i),
-    notes: isHeld(i) && i.task !== '-'
-      ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
-      : [],
-    takeRef: isHeld(i) ? takeRef(i, held) : null,
-  });
+  const seen = new Map<string, AttachView>();
+  const view = (i: AttentionItem, idle: boolean): AttentionView => {
+    const question = questionView(c, i);
+    const report = itemReport(c, i);
+    return {
+      ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question, report, attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
+      notes: isHeld(i) && i.task !== '-'
+        ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
+        : [],
+      takeRef: isHeld(i) ? takeRef(i, held) : null,
+    };
+  };
   return [...listed.map((i) => view(i, false)), ...idleTurns(c, client, procs).map((i) => view(i, true))];
 }
 

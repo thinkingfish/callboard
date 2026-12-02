@@ -2664,6 +2664,64 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   assert.deepEqual(q.sent, []);
 });
 
+test("b from an attention item shows that item's session under the heading, for the briefing and for the brief, and keeps it current", async () => {
+  const live = attachOf(true, 'author fake-author', 'demo.2.author');
+  const ended = attachOf(false, 'author fake-author', 'demo.2.author');
+  const conv = (attach: unknown) => ({ ...item('converged', 'converged:demo.2:3', 'demo.2', 'ack demo.2'), attach });
+  const board = (attach: unknown, o: { briefing?: boolean; brief?: string | null } = {}) => ({
+    ...BOARD, names: { 'demo.2': 'retry limits' }, advice: NO_ADVICE,
+    tasks: [taskView('demo.1'), { ...taskView('demo.2'), name: 'retry limits', state: 'converged', brief: o.brief === undefined ? null : o.brief, briefing: o.briefing === false ? null : briefed({ read: true }) }],
+    attention: attach === undefined ? [] : [conv(attach)],
+  });
+  const lineAfterHeading = (p: Page) => {
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    return { heading: d.children[h2]!.text, line: d.children[h2 + 1]! };
+  };
+
+  // The briefing: the author's session, live, then ended, then the item gone once acknowledged.
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(board(live))}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(p.run('DLG.kind'), 'briefing');
+  let { heading, line } = lineAfterHeading(p);
+  assert.equal(heading, 'demo.2 retry limits · your briefing from the advisor');
+  assert.match(line.className, /\battach\b/);
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+  p.run(`applyBoard(${JSON.stringify(board(ended))});`);
+  ({ line } = lineAfterHeading(p));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'no dead command');
+  assert.match(line.text, /^author fake-author's session has ended \(ended\).*callboard retry demo\.2\.author$/);
+  p.run(`applyBoard(${JSON.stringify(board(undefined))});`);
+  ({ line } = lineAfterHeading(p));
+  assert.match(line.text, /^The attention item this opened from is gone/);
+
+  // The brief, before any session starts (no briefing yet): the same line.
+  const q = loadPage();
+  q.run(`B = ${JSON.stringify(board(ended, { briefing: false, brief: '# Brief' }))}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(q.run('DLG.kind'), 'brief');
+  ({ heading, line } = lineAfterHeading(q));
+  assert.equal(heading, 'demo.2 retry limits · edit the brief');
+  assert.match(line.text, /^author fake-author's session has ended/);
+  q.run(`applyBoard(${JSON.stringify(board(live, { briefing: false, brief: '# Brief' }))});`);
+  ({ line } = lineAfterHeading(q));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+
+  // The brief of a task that has started, read from the server.
+  const r = loadPage();
+  r.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle(); await settle(); await settle();
+  assert.equal(r.run('DLG.kind'), 'brief-read');
+  ({ heading, line } = lineAfterHeading(r));
+  assert.equal(heading, 'demo.2 retry limits · the brief');
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+
+  // Opened from a task, not an item: no line.
+  const t = loadPage();
+  t.run(`B = ${JSON.stringify(board(live))}; runCommand(':briefing demo.2');`);
+  ({ line } = lineAfterHeading(t));
+  assert.doesNotMatch(line.className, /\battach\b/);
+});
+
 test('Ask sends your question about what you read through advisor consult; the answer shows beside it once the board has it', async () => {
   const p = withBriefing({ read: true });
   p.run("key('b');");
@@ -2845,7 +2903,8 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
       { id: 1, note: 1, action: 'add', before: null, after: 'asks [retries] Asks about limits.', because: 'the briefing on demo.1', task: 'demo.1', during: 'writing briefing B1 on demo.1', at: '2026-12-01T09:00:00Z' },
     ],
   };
-  p.run(`B.clients = [{ name: 'acme', profiles: [] }]; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
+  // A change made on a task names it as everywhere else, with its name.
+  p.run(`B.clients = [{ name: 'acme', profiles: [] }]; B.names = { 'demo.1': 'advisor console' }; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
   p.run("runCommand(':memory');");
   await settle(); await settle(); await settle();
   assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?client=acme']);
@@ -2856,7 +2915,7 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   const changes = d.all().filter((e) => e.className === 'change').map((e) => e.text);
   assert.equal(changes.length, 2);
   assert.match(changes[0]!, /N1 changed− asks \[retries\] Asks about limits\.\+ asks \[retries\] Asks how a limit was chosen\.becausethe developer said soduringanswering your questions about idea I2/);
-  assert.match(changes[1]!, /N1 added · demo\.1\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
+  assert.match(changes[1]!, /N1 added · demo\.1 advisor console\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
   assert.equal(areas(p).length, 0, 'read only');
   // With several clients and none in view, it asks which.
   const q = withBoard();

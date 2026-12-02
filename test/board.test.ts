@@ -10,7 +10,7 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { PR_LIMIT, attachOf, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
+import { PR_LIMIT, attachOf, buildBoard, itemParticipant, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
 import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
@@ -284,6 +284,24 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   assert.deepEqual({ tasks: busy.tasks, quiet: busy.quiet }, { tasks: ['calm.2'], quiet: false });
   assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
+});
+
+test('an attention item is about the session its key names, by ID, launch, or handoff; else the task\'s author or worker', () => {
+  const it = (task: string, key: string) => ({ key, kind: key.split(':')[0]!, initiative: 'x', task, text: '', action: '', at: null });
+  assert.equal(itemParticipant(c, it('one.1', 'converged:one.1:3')), 'one.1.author', 'the task as a whole: its author, who acts next');
+  assert.equal(itemParticipant(c, it('one.1', 'stopped:one.1.reviewer:000-spool')), 'one.1.reviewer');
+  assert.equal(itemParticipant(c, it('two.1', 'ready:two.1')), 'two.1.worker', 'a solo task: its worker');
+  assert.equal(itemParticipant(c, it('-', 'watcher:never')), null);
+  const launch = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('one.1.reviewer', 'failed', 'cbxx-r', ?)", now()).lastId;
+  try {
+    assert.equal(itemParticipant(c, it('one.1', `launch-failed:L${launch}`)), 'one.1.reviewer');
+  } finally {
+    run(db, 'DELETE FROM launches WHERE id = ?', launch);
+  }
+  // Every item of a task carries its session's line on the board; an item of no task carries none.
+  const b = buildBoard(c, { client: 'acme' });
+  assert.ok(b.attention.some((i) => i.task !== '-' && !i.question && i.attach), 'an item other than a question carries one');
+  for (const i of b.attention) assert.equal(i.attach === null, i.task === '-', i.key);
 });
 
 test("the board names every task in view, and an attention dialog's attach line is the live session's command or why there is none", () => {

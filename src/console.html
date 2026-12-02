@@ -271,7 +271,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing beside the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
@@ -2440,6 +2440,20 @@ function attachLine(a) {
   return el;
 }
 
+/** The focused attention item, when it is about task id: a dialog on the task opened from it (b, :brief, :briefing) shows its session. */
+function itemFor(id) {
+  const i = focusedItem();
+  return i && i.task === id && i.attach ? i : null;
+}
+
+/** A dialog's attach line for the item it opened from, or '' when it opened elsewhere; applyBoard keeps it current (d.itemAttach). */
+function itemAttachLine(item) {
+  if (!item) return '';
+  const el = attachLine(item.attach);
+  el.itemKey = item.key;
+  return el;
+}
+
 function show(msg, copy) {
   say(msg, 'fx');
   if (copy && navigator.clipboard) navigator.clipboard.writeText(copy).then(() => { S.msg = `${msg} (copied)`; renderCmd(); }, () => {});
@@ -3218,12 +3232,13 @@ function openBrief(id) {
   const err = h('div', { class: 'err bad', role: 'alert' });
   const save = h('button', { type: 'button', class: 'primary' }, 'Save');
   const panel = askPanel(`brief:${id}`);
+  const attach = itemAttachLine(itemFor(id));
   const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · edit the brief`), h('div', { class: 'v' }, t.title),
+    h('h2', null, `${tidText(id)} · edit the brief`), attach, h('div', { class: 'v' }, t.title),
     beside(ed.el, panel.el), err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; b writes a question for the advisor.`));
-  const d = { kind: 'brief', el, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  const d = { kind: 'brief', el, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'b') { e.preventDefault(); panel.focus(); return true; }
     if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); ed.toggle('preview'); return true; }
@@ -3438,7 +3453,8 @@ function openBriefing(id) {
   const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${id}` });
   const panel = askPanel(`briefing:${id}`);
   const right = h('div');
-  const d = { kind: 'briefing', task: id, el: null, keep: () => {}, busy: false };
+  const attach = itemAttachLine(itemFor(id));
+  const d = { kind: 'briefing', task: id, el: null, keep: () => {}, busy: false, itemAttach: attach || null };
   const draw = () => {
     const b = (task(id) && task(id).briefing) || t.briefing;
     meta.replaceChildren(...briefingMeta(id, b));
@@ -3453,6 +3469,7 @@ function openBriefing(id) {
   };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Briefing on ${id}`, tabindex: '-1' },
     h('h2', null, `${tidText(id)} · your briefing from the advisor`),
+    attach,
     h('div', { class: 'v' }, t.title),
     beside([meta, body], right),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
@@ -3494,6 +3511,8 @@ function openIdeaAsk(x) {
  * the text out once it cannot change, so it is read from GET /api/brief.
  */
 async function openBriefRead(id) {
+  // Read before the wait: by then the focus may have moved.
+  const item = itemFor(id);
   say(`reading ${id}'s brief…`, 'dim');
   renderCmd();
   const r = await getJson(`/api/brief?task=${encodeURIComponent(id)}`);
@@ -3501,12 +3520,14 @@ async function openBriefRead(id) {
   if (DLG) return;
   say('');
   const panel = askPanel(`brief:${id}`);
-  const d = { kind: 'brief-read', el: null, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  const attach = itemAttachLine(item);
+  const d = { kind: 'brief-read', el: null, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
     return false;
   } };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `The brief of ${id}`, tabindex: '-1' },
     h('h2', null, `${tidText(id)} · the brief`),
+    attach,
     h('div', { class: 'v' }, r.title),
     beside(h('div', { class: 'report', tabindex: '0' }, MD.render(r.brief || '(no brief)')), panel.el),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
@@ -3575,7 +3596,7 @@ async function openMemory(client) {
     : h('div', { class: 'dim' }, 'No notes yet: the advisor writes them after each briefing, and when your questions teach it something about you or the project.');
   const log = m.log.length
     ? m.log.map((x) => h('div', { class: 'change' },
-      h('div', { class: 'detail' }, `${clock(x.at)} · N${x.note} ${x.action === 'add' ? 'added' : x.action === 'change' ? 'changed' : 'removed'}${x.task ? ` · ${x.task}` : ''}`),
+      h('div', { class: 'detail' }, `${clock(x.at)} · N${x.note} ${x.action === 'add' ? 'added' : x.action === 'change' ? 'changed' : 'removed'}${x.task ? ` · ${tidText(x.task)}` : ''}`),
       x.action === 'change' ? h('div', { class: 'del' }, `− ${x.before}`) : '',
       h('div', { class: x.action === 'remove' ? 'del' : 'add' }, `${x.action === 'remove' ? '−' : '+'} ${x.action === 'remove' ? x.before : x.after}`),
       row('because', x.because, 'dim'),
@@ -4443,6 +4464,11 @@ function applyBoard(board) {
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.
     if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
+  }
+  // A dialog opened from an attention item: that item's session as it stands now, or why it is not offered once the item is gone.
+  if (DLG && DLG.itemAttach) {
+    const now = board.attention.find((i) => i.key === DLG.itemAttach.itemKey);
+    DLG.itemAttach.update(now && now.attach ? now.attach : { command: null, note: 'The attention item this opened from is gone (acknowledged or resolved), so its session is not offered here any more' });
   }
   // Your questions to the advisor, its answers, and its check, beside what the dialog shows.
   if (DLG && DLG.refreshAdvice) DLG.refreshAdvice();
