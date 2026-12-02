@@ -78,7 +78,7 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   e.cb('close', 'demo.3', '--abandon', '--reason', 'tried another way');
   list = e.cb('idea', 'list');
   assert.match(list, /I2 {2}open {9}2026-11-02 {2}Shows your ideas in the console\n {4}2 tasks: 2 abandoned/);
-  assert.match(e.cb('idea', 'show', 'I2'), /tasks {11}demo\.2 Shows your ideas in… · closed \(abandoned\)\n {16}demo\.3 Filters the ideas tab · closed \(abandoned\)/);
+  assert.match(e.cb('idea', 'show', 'I2'), /tasks {11}demo\.2 Shows your ideas in… · closed \(abandoned\) · Shows your ideas in the console\n {16}demo\.3 Filters the ideas tab · closed \(abandoned\)\n/);
 
   // Done is yours to mark; dropped keeps its reason; both hidden unless asked; reopen brings one back.
   assert.match(e.cb('idea', 'done', 'I2'), /^I2 is done$/m);

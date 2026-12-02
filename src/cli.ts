@@ -49,7 +49,7 @@ import {
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle } from './tasks.ts';
-import { NAME_MAX, nameProblem, nameText, taskLabel, titleBeyond } from './core/names.ts';
+import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -1514,7 +1514,9 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   });
   const v = bridgeVersion(repo);
   // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
-  say(`task ${id}${name ? ` ${name}` : ''} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+  // "task <id> added" stays the first words: the console's form, and scripts, read the ID from them.
+  say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+  say(`${id} shows as "${taskName({ name, title, branch: branch! })}" beside its ID${name ? '' : `; to name it: callboard task name ${id} "<two to four words>"`}`);
   if (idea) say(`${id} is linked to idea ${ideaId(idea.id)}: callboard idea show ${ideaId(idea.id)} lists its tasks`);
   if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
   for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);

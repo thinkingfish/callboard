@@ -114,8 +114,12 @@ header text for `attention`, `delegated`, and the push summary
 more (`titleBeyond`): a task without a name whose short title is its whole
 fallback would otherwise print the same words twice ("Briefing on demo.1
 Task of demo ("Task of demo")", as the first full run showed). `task add`
-names the task in its confirmation only when `--name` was given, so a task
-without one is not echoed with its branch as a name.
+keeps `task <id> added in …` as its first line, which the console's form
+and other scripts read the ID from (review round 1: a name between the ID
+and "added" stranded the form's task on hold), and says on a second line
+what the task shows as beside its ID, with the command to name it when it
+has no name. The form reads that line, so the launch plan's heading names
+a new task before the board has its row.
 
 **The console.** A pane may carry `sub`: its title (with the ID) gets
 class `name id`, which never shrinks (`flex: none`), and the name follows
@@ -124,9 +128,13 @@ before the tag and the ID never is. Task, thread, attention, and
 delegated panes use it, and the status line shows the focused pane's
 name. Rows elsewhere use `tid` (the ID with the name in dim) or
 `tidText`: workstream rows, repository task rows and PR rows, idea task
-rows, agents rows, usage labels for the task dimension, the profile
-panes' token shares, the crumbs, and the headings of the question, PR
-body, report, brief, title, and name dialogs. An open task's name comes
+rows (with the title below when it says more than the name), agents
+rows, usage labels for the task dimension, the profile panes' token
+shares, the crumbs, the start and close confirmations, and the headings
+of the question, PR body, report, launch plan, brief, title, and name
+dialogs. `:name` and `:title` read a first word shaped like a task ID as
+the target, and change nothing when that task is closed or does not
+exist, rather than renaming the task in view. An open task's name comes
 from its `TaskView`; any other task's (a closed one in attention, agents,
 or usage) from the board's new `names` map. `:name [TASK] [WORDS]` and a
 name dialog set it; the new-task form has a name field, and the branch it
@@ -137,14 +145,23 @@ to four) when there is one, else the title's first three, else the ID;
 `task add` says which it used ("named from the name").
 
 **The attach line.** `attachOf(c, participant, who)` in `src/board.ts`
-gives `{ command, note }`: the adapter's attach command while the session
-lives (launching, running, unconfirmed, ambiguous); otherwise a note: the
-session has ended, with `callboard retry <participant>` while the task is
-open or the task's close when it is closed; an external session; or a
-session Callboard does not know. `QuestionView.attach` is the asker's and
+gives `{ command, note }`. The command is offered only when the stored
+status says the session should exist (launching, running, unconfirmed,
+ambiguous) and the runtime agrees: `adapter.inspect(ref)` finds the tmux
+session, its harness is alive, and it carries the participant's latest
+launch. The stored status lags until the watcher's next pass, and a reused
+name can carry another launch, so trusting the row alone could offer a
+dead command or one that reaches a different session (review round 1).
+Otherwise the note says why: the session is gone or its harness exited
+(retry once Callboard records it), the name now carries another launch,
+the session has not started (`callboard start`), it failed or ended
+(`callboard retry <participant>`), its task is closed, it is external, or
+Callboard does not know it. `QuestionView.attach` is the asker's and
 `ReportView.attach` the worker's. The dialogs show it right under the
 heading: the command in a `code` element with a copy button, or the note
-in amber.
+in amber. The line updates on each board while the dialog is open (a
+session that ends, a task that closes, a question answered elsewhere),
+without touching the drafts.
 
 ## Outcome
 

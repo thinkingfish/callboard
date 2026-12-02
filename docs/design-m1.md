@@ -1794,10 +1794,14 @@ tasks). Both dialogs show, under a heading that names the task by ID and
 name, the exact command to attach to the session the item is about (the
 asker's, or the worker's) with a button that copies it, for when an answer
 in the dialog is not enough. When that session is not running, the line
-says what happened to it instead (ended, with `callboard retry
-<participant>` while the task is open; an external session; a session
-Callboard does not know), never a dead command. The board computes it
-(`attachOf` in `src/board.ts`), so a closed task's report says so too.
+says what happened to it instead (gone or exited since the watcher's
+last pass; its name now carries another launch; not started; ended, with
+`callboard retry <participant>` while the task is open; an external
+session; a session Callboard does not know), never a dead command. The
+board computes it (`attachOf` in `src/board.ts`), asking the runtime
+whether the session is there, alive, and on the participant's latest
+launch rather than trusting the stored status, and the open dialog
+updates the line on each board without touching its drafts.
 
 **Pane geometry (requested by Yao on 2026-11-29).** Columns side by side
 fail at both ends: a dozen attention items make slivers that wrap a

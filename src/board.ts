@@ -205,20 +205,38 @@ export interface AttachView {
   note: string;
 }
 
-/** Statuses in which a launched session's tmux session exists. */
+/** Statuses in which a launched session's tmux session should exist; the runtime is asked before a command is offered. */
 const LIVE = ['launching', 'running', 'unconfirmed', 'ambiguous'];
 
+/**
+ * The attach line for a participant's session. The command is offered only
+ * when tmux has the session, its harness is alive, and it carries the
+ * participant's latest launch: the stored status lags the runtime until the
+ * watcher's next pass, and a reused name can belong to another launch.
+ */
 export function attachOf(c: Ctx, participantId: string | null, who: string): AttachView {
   const p = participantId ? q.participant(c.db, participantId) : undefined;
   if (!p) return { command: null, note: `Callboard does not know ${who}'s session, so there is no command to attach to it` };
   const name = `${who} ${p.agent_name}`;
   if (p.status === 'external') return { command: null, note: `${name} is an external session: Callboard did not launch it, so switch to it where it runs` };
-  if (p.adapter_ref && LIVE.includes(p.status)) return { command: c.adapter.attachCommand(p.adapter_ref), note: `${name}'s session` };
   const t = q.task(c.db, p.task_id);
-  if (t?.closed_at) return { command: null, note: `${name}'s session has ended (${p.status}), so there is nothing to attach to; ${t.id} is closed (${t.outcome})` };
-  if (p.status === 'planned') return { command: null, note: `${name}'s session has not started, so there is nothing to attach to yet; to start it: callboard start ${p.task_id}` };
+  const nothing = `so there is nothing to attach to`;
+  if (t?.closed_at && !(p.adapter_ref && LIVE.includes(p.status))) return { command: null, note: `${name}'s session has ended (${p.status}), ${nothing}; ${t.id} is closed (${t.outcome})` };
+  if (p.adapter_ref && LIVE.includes(p.status)) {
+    const info = c.adapter.inspect(p.adapter_ref);
+    const launch = q.latestLaunch(c.db, p.id);
+    // Gone or exited since the watcher's last pass: the watcher records it as failed on its next one, and retry starts it again then.
+    const after = t?.closed_at ? `${t.id} is closed (${t.outcome})` : `once Callboard records that on its next pass: callboard retry ${p.id}`;
+    if (!info) return { command: null, note: `${name}'s session is gone (tmux has no session ${p.adapter_ref}), ${nothing}; ${after}` };
+    if (!info.alive) return { command: null, note: `${name}'s harness exited${info.exitStatus === null ? '' : ` with status ${info.exitStatus}`}, ${nothing}; ${after}` };
+    if (!launch || info.launchId !== launch.id) {
+      return { command: null, note: `tmux session ${p.adapter_ref} now carries ${info.launchId === null ? 'no Callboard launch' : `launch L${info.launchId}`}, not ${name}'s${launch ? ` L${launch.id}` : ''}, so attaching would reach another session` };
+    }
+    return { command: c.adapter.attachCommand(p.adapter_ref), note: `${name}'s session` };
+  }
+  if (p.status === 'planned') return { command: null, note: `${name}'s session has not started, ${nothing} yet; to start it: callboard start ${p.task_id}` };
   const what = p.status === 'failed' ? 'failed to start' : `has ended (${p.status})`;
-  return { command: null, note: `${name}'s session ${what}, so there is nothing to attach to; to start it again: callboard retry ${p.id}` };
+  return { command: null, note: `${name}'s session ${what}, ${nothing}; to start it again: callboard retry ${p.id}` };
 }
 
 export interface AttentionView extends AttentionItem {

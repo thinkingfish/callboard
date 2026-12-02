@@ -189,9 +189,9 @@ test('task add --name and task name give a task a short name, shown beside its I
   e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
   // The branch is named from the name when one is given.
   const named = e.cb('task', 'add', 'demo', '--name', 'advisor  console', '--title', 'Runs one standing session per client that briefs you on each change.');
-  assert.match(named, /^task demo\.1 advisor console added in .* \(branch advisor-console \(new, named from the name\);/);
+  assert.match(named, /^task demo\.1 added in .* \(branch advisor-console \(new, named from the name\);.*\ndemo\.1 shows as "advisor console" beside its ID\n/);
   const plain = e.cb('task', 'add', 'demo', '--title', "Runs each client's sessions in a bubblewrap namespace, so no agent reads another's files.");
-  assert.match(plain, /^task demo\.2 added .*\(branch runs-each-client \(new, named from the title\);/);
+  assert.match(plain, /^task demo\.2 added .*\(branch runs-each-client \(new, named from the title\);.*\ndemo\.2 shows as "Runs each client's sessions…" beside its ID; to name it: callboard task name demo\.2 "<two to four words>"\n/);
   const long = e.cbRaw({}, 'task', 'add', 'demo', '--name', 'a name far longer than any pane header has room for');
   assert.equal(long.status, 2);
   assert.match(long.out, /--name: the name is 51 characters; keep it to two to four words, at most 32 characters/);

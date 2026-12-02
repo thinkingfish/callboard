@@ -674,6 +674,8 @@ function Editor(o) {
 // ---------------------------------------------------------------- lookups
 
 const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
+/** What a task ID looks like: an initiative's ID, a dot, and a number ("demo.3"). */
+const TASK_ID = /^[\w-]+\.\d+$/;
 /** The longest task name task name takes (src/core/names.ts). */
 const NAME_MAX = 32;
 /** The name shown beside a task's ID: an open task's own, else the board's names of every task in view; '' when it has none to show. */
@@ -1235,7 +1237,7 @@ function ideaDetailPane(x) {
 
 /** An open idea that waits on a decision of yours: a opens the dialog that answers it. */
 const needsYou = (x) => x.status === 'open' && x.blockerKind === 'decision';
-const ideaTaskRows = (x) => x.tasks.map((t) => row(t.id, [t.name || '', h('span', { class: 'dim' }, `${t.name ? ' · ' : ''}${t.stage}`)], t.closed ? 'dim' : ''));
+const ideaTaskRows = (x) => x.tasks.map((t) => row(t.id, [t.name || '', h('span', { class: 'dim' }, `${t.name ? ' · ' : ''}${t.stage}`), t.tagline ? h('div', { class: 'dim' }, t.tagline) : ''], t.closed ? 'dim' : ''));
 
 /** Your answers to an idea, oldest first, each under the question it answered; '' for none. */
 function ideaAnswers(x) {
@@ -2384,15 +2386,26 @@ function say(msg, tone) {
  * the session is not running, what happened to it, never a dead command.
  */
 function attachLine(a) {
-  if (!a) return '';
-  if (!a.command) return h('div', { class: 'attach hold' }, a.note);
-  const copied = h('span', { class: 'dim' });
-  return h('div', { class: 'attach' }, h('span', { class: 'dim' }, `${a.note}: `), h('code', { class: 'cmd' }, a.command), ' ',
-    h('button', { type: 'button', class: 'small', title: 'Copy the command, to run it in a terminal', onclick: (e) => {
-      e.stopPropagation();
-      if (!navigator.clipboard) { copied.textContent = ' select the command to copy it'; return; }
-      navigator.clipboard.writeText(a.command).then(() => { copied.textContent = ' copied'; }, () => { copied.textContent = ' could not copy: select the command'; });
-    } }, 'copy'), copied);
+  const el = h('div', { class: 'attach' });
+  let shown = null;
+  // A board update while the dialog is open: the session may have ended, or its task closed. Redrawn only on a change.
+  el.update = (now) => {
+    const key = now ? `${now.command || ''}\n${now.note}` : '';
+    if (key === shown) return;
+    shown = key;
+    if (!now) { el.className = 'attach'; el.replaceChildren(); return; }
+    if (!now.command) { el.className = 'attach hold'; el.replaceChildren(h('span', null, now.note)); return; }
+    const copied = h('span', { class: 'dim' });
+    el.className = 'attach';
+    el.replaceChildren(h('span', { class: 'dim' }, `${now.note}: `), h('code', { class: 'cmd' }, now.command), ' ',
+      h('button', { type: 'button', class: 'small', title: 'Copy the command, to run it in a terminal', onclick: (e) => {
+        e.stopPropagation();
+        if (!navigator.clipboard) { copied.textContent = ' select the command to copy it'; return; }
+        navigator.clipboard.writeText(now.command).then(() => { copied.textContent = ' copied'; }, () => { copied.textContent = ' could not copy: select the command'; });
+      } }, 'copy'), copied);
+  };
+  el.update(a);
+  return el;
 }
 
 function show(msg, copy) {
@@ -2577,9 +2590,10 @@ function openDialog(item) {
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
   const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); if (approve) approve.disabled = busy; };
+  const attach = attachLine(qn.attach);
   const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
     h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
-    attachLine(qn.attach),
+    attach,
     h('div', { class: 'v' }, qn.text),
     doc ? h('div', { class: 'detail' }, `You are editing Callboard's copy, ${doc.path}${doc.source ? `, made from ${doc.source} when ${who} asked` : ''}.`) : '',
     body ? body.el : '',
@@ -2593,7 +2607,7 @@ function openDialog(item) {
     ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, busy: false, at: S.focus, keys: (e) => {
+  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, attach, busy: false, at: S.focus, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
     if (e.key === 'p' && body) { e.preventDefault(); body.toggle('preview'); return true; }
@@ -2623,6 +2637,7 @@ function openReport(rep) {
   // Why this report is not the one to act on any more, once a board refresh says so.
   const staleEl = h('div', { class: 'hold' });
   const stateEl = h('span');
+  const attachEl = attachLine(rep.attach);
   const sync = () => {
     ack.disabled = d.busy || rep.acked || rep.superseded || !!d.stale;
     close.disabled = d.busy || rep.superseded || !!d.stale;
@@ -2634,7 +2649,9 @@ function openReport(rep) {
     const reports = t ? t.thread.filter((r) => r.report).map((r) => r.report) : [];
     const now = reports.find((r) => r.id === rep.id);
     const latest = reports.length ? reports[reports.length - 1] : null;
-    if (now) Object.assign(rep, { state: now.state, acked: now.acked, superseded: now.superseded });
+    if (now) Object.assign(rep, { state: now.state, acked: now.acked, superseded: now.superseded, attach: now.attach });
+    // The worker's session as it stands now; a closed task's is not offered any more.
+    attachEl.update(!t ? { command: null, note: `${rep.task} is not open any more, so its worker's session is not offered here` } : rep.attach);
     d.stale = !t ? `${rep.task} is not open any more.`
       : latest && latest.id !== rep.id ? `R${latest.id} came after this report: read it before you acknowledge or close (a on its item).`
       : rep.superseded ? `${rep.task} reopened since: its worker is working again.` : '';
@@ -2664,7 +2681,7 @@ function openReport(rep) {
   const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The text of report R${rep.id}` }, MD.render(rep.text));
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Report R${rep.id} on ${rep.task}`, tabindex: '-1' },
     h('h2', null, `R${rep.id} · ${nogo ? 'no-go report' : 'report'} on ${tidText(rep.task, rep.name || nameOf(rep.task))}`),
-    attachLine(rep.attach),
+    attachEl,
     row('task', [tid(rep.task, rep.name || nameOf(rep.task)), rep.title && rep.title !== rep.name ? h('div', { class: 'dim' }, rep.title) : ''], 'dim'),
     row('worker', rep.worker, 'dim'),
     row('outcome', nogo ? 'no-go: the worker could not do the chore' : 'done', nogo ? 'bad' : 'go'),
@@ -2818,7 +2835,7 @@ function openNewTask(targets, from) {
   const clients = [...new Set(choices.map((s) => s.client))];
   const manyClients = clients.length > 1;
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const NT = { repos, busy: false, ids: [], plans: [], branchEdited: !!saved.branchEdited, check: 0 };
+  const NT = { repos, busy: false, ids: [], names: {}, plans: [], branchEdited: !!saved.branchEdited, check: 0 };
 
   // Initiative: picked for you only when one initiative uses the repository. Never across clients.
   const iniOpts = [['', manyClients ? 'choose: the initiative decides the client and its profiles' : 'choose the initiative'],
@@ -2962,9 +2979,12 @@ function openNewTask(targets, from) {
         for (const x of lines(readers.value())) args.push(`--reader=${x}`);
       }
       const a = await runAction('task', args);
-      const m = a && a.ok ? /task (\S+) added/.exec(a.output || '') : null;
+      // task add's first words are "task <id> added"; a later line says what the task shows as beside its ID.
+      const m = a && a.ok ? /^task (\S+) added\b/m.exec(a.output || '') : null;
       if (!m) return fail(a, `callboard task add failed in ${r.name}`);
       NT.ids.push(m[1]);
+      const shownAs = (a.output || '').split('\n').find((l) => l.startsWith(`${m[1]} shows as "`));
+      if (shownAs) NT.names[m[1]] = shownAs.slice(`${m[1]} shows as "`.length).replace(/" beside its ID.*$/, '');
       const pl = await runAction('plan', [m[1], `--template=${t.name}`, ...(t.shape === 'pair' && swap.checked ? ['--swap'] : [])]);
       NT.plans.push({ id: m[1], ok: !!(pl && pl.ok), text: pl ? pl.output || pl.error || '' : 'no reply from the console' });
     }
@@ -2993,8 +3013,10 @@ function openNewTask(targets, from) {
     const holdBtn = h('button', { type: 'button', onclick: () => finish('hold') }, 'Hold');
     const discardBtn = h('button', { type: 'button', onclick: () => finish('discard') }, 'Discard');
     const waits = after.value;
-    const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Launch plan for ${ids.join(', ')}`, tabindex: '-1' },
-      h('h2', null, `${ids.join(', ')} added · review the launch plan`),
+    // The new tasks' rows may not have reached this page yet: their names come from task add's reply.
+    const named = ids.map((id) => tidText(id, NT.names[id] || nameOf(id))).join(', ');
+    const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Launch plan for ${named}`, tabindex: '-1' },
+      h('h2', null, `${named} added · review the launch plan`),
       NT.plans.map((x) => [h('div', { class: x.ok ? 'h' : 'h bad' }, x.ok ? `callboard plan ${x.id}` : `callboard plan ${x.id} failed`), h('pre', { class: 'body' }, x.text)]),
       said,
       h('div', { class: 'buttons' }, startBtn, queueBtn, holdBtn, discardBtn),
@@ -3548,24 +3570,24 @@ function runCommand(line) {
       if (!t) return need('task');
       return openBrief(t);
     }
-    case 'name': {
-      const named = args[0] && task(args[0]) ? args[0] : null;
-      const t = named || focusedTask();
-      if (!t) return need('task');
-      const text = (named ? rest.slice(named.length) : rest).trim();
-      return text ? runAction('task', ['name', t, text]) : openName(t);
-    }
+    case 'name':
     case 'title': {
-      const named = args[0] && task(args[0]) ? args[0] : null;
-      const t = named || focusedTask();
+      // A first word that is a task ID names the target, open or not; only then does the rest become the text.
+      const explicit = args[0] && TASK_ID.test(args[0]) ? args[0] : null;
+      if (explicit && !task(explicit)) {
+        return say(nameOf(explicit) ? `E474: ${explicit} is closed: :${cmd} changes open tasks only; in a terminal: callboard task ${cmd} ${explicit} "<text>"`
+          : `E474: no open task ${explicit}, so nothing was changed. :${cmd} [TASK] TEXT: a first word like ${explicit} is read as the task`, 'bad');
+      }
+      const t = explicit || focusedTask();
       if (!t) return need('task');
-      const text = (named ? rest.slice(named.length) : rest).trim();
-      return text ? runAction('task', ['title', t, text]) : openTitle(t);
+      const text = (explicit ? rest.slice(explicit.length) : rest).trim();
+      if (text) return runAction('task', [cmd, t, text]);
+      return cmd === 'name' ? openName(t) : openTitle(t);
     }
     case 'start': {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
-      S.confirm = { text: `Start ${t}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
+      S.confirm = { text: `Start ${tidText(t)}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
       return;
     }
     case 'hold': case 'unhold': {
@@ -3687,7 +3709,7 @@ function runCommand(line) {
         flags.push(f);
       }
       if (m) flags.push(`--reason=${m[1].trim()}`);
-      S.confirm = { text: `Close ${t}${flags.length ? ` (${flags.join(' ')})` : ''}? It ends the sessions Callboard launched and removes worktrees that lose nothing.`, run: () => runAction('close', [t, ...flags]) };
+      S.confirm = { text: `Close ${tidText(t)}${flags.length ? ` (${flags.join(' ')})` : ''}? It ends the sessions Callboard launched and removes worktrees that lose nothing.`, run: () => runAction('close', [t, ...flags]) };
       return;
     }
     default:
@@ -4001,7 +4023,12 @@ function applyBoard(board) {
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
   // The question in the dialog was answered somewhere else, or its task closed.
-  if (DLG && DLG.kind === 'answer' && !board.attention.some((i) => i.key === DLG.item.key)) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+  if (DLG && DLG.kind === 'answer') {
+    const now = board.attention.find((i) => i.key === DLG.item.key);
+    if (!now) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+    // The asker's session as it stands now; once the question is gone, no command is offered for it.
+    DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
+  }
   // The report in the report dialog was acknowledged, superseded, or followed by another somewhere else.
   if (DLG && DLG.kind === 'report') DLG.refresh();
   // The idea in the answer dialog was answered, edited, or dropped somewhere else.

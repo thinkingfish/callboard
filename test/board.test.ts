@@ -27,8 +27,9 @@ execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: '
 writeFileSync(join(repo, '.git', 'info', 'exclude'), '.callboard-worktrees/\n');
 const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
-// Sessions are not real here: no tmux session exists for any ref.
-const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+// Sessions are not real here: no tmux session exists for a ref unless a test puts it in `live`.
+const live = new Map<string, { launchId: number | null; alive: boolean }>();
+const adapter = { name: 'tmux', inspect: (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null), attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 
@@ -283,7 +284,10 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
 
 test("the board names every task in view, and an attention dialog's attach line is the live session's command or why there is none", () => {
   run(db, "UPDATE tasks SET name = 'one first' WHERE id = 'one.1'");
+  const launch = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('one.1.author', 'confirmed', 'cbxx-one-1-author-L1', ?)", now()).lastId;
+  const ref = 'cbxx-one-1-author-L1';
   try {
+    live.set(ref, { launchId: launch, alive: true });
     const b = buildBoard(c, { client: 'acme' });
     assert.equal(b.tasks.find((t) => t.id === 'one.1')!.name, 'one first');
     assert.equal(b.tasks.find((t) => t.id === 'two.1')!.name, 'First of two', 'no name: the title, short enough to show whole');
@@ -292,8 +296,19 @@ test("the board names every task in view, and an attention dialog's attach line 
     assert.equal(b.names['hush.1'], undefined);
     const qn = b.attention.find((i) => i.kind === 'decision')!;
     assert.equal(qn.name, 'one first');
-    assert.deepEqual(qn.question!.attach, { command: "tmux attach -t '=cbxx-one-1-author-L1'", note: "author fake-author's session" });
+    assert.deepEqual(qn.question!.attach, { command: `tmux attach -t '=${ref}'`, note: "author fake-author's session" });
+    // The row still says running, but the session went away, its harness exited, or its name now carries another launch: no command.
+    live.delete(ref);
+    assert.deepEqual(attachOf(c, 'one.1.author', 'author'), { command: null, note: `author fake-author's session is gone (tmux has no session ${ref}), so there is nothing to attach to; once Callboard records that on its next pass: callboard retry one.1.author` });
+    live.set(ref, { launchId: launch, alive: false });
+    assert.match(attachOf(c, 'one.1.author', 'author').note, /^author fake-author's harness exited with status 1, so there is nothing to attach to;/);
+    live.set(ref, { launchId: launch + 1, alive: true });
+    assert.deepEqual(attachOf(c, 'one.1.author', 'author'), { command: null, note: `tmux session ${ref} now carries launch L${launch + 1}, not author fake-author's L${launch}, so attaching would reach another session` });
+    live.set(ref, { launchId: null, alive: true });
+    assert.equal(attachOf(c, 'one.1.author', 'author').command, null);
   } finally {
+    live.delete(ref);
+    run(db, 'DELETE FROM launches WHERE id = ?', launch);
     run(db, "UPDATE tasks SET name = '' WHERE id = 'one.1'");
   }
   assert.deepEqual(attachOf(c, 'one.2.author', 'author'), { command: null, note: "author fake-author's session has ended (ended), so there is nothing to attach to; one.2 is closed (abandoned)" });
