@@ -57,8 +57,12 @@ export function defaultSocket(): string {
   return process.env['TMUX']?.split(',')[0] || serverSocket('default');
 }
 
-/** A tmux session: its id ($3), which the server never gives another session, its name, and the directory it works in. */
+/**
+ * A tmux session: the pid of the server it runs on, its id ($3), which that
+ * server never gives another session, its name, and the directory it works in.
+ */
 export interface Session {
+  server: string;
   id: string;
   name: string;
   path: string;
@@ -66,10 +70,10 @@ export interface Session {
 
 /** The sessions on the tmux server at a socket; none when no server runs there. */
 export function sessionsOn(socket: string): Session[] {
-  const out = spawnSync('tmux', ['-S', socket, 'list-sessions', '-F', '#{session_id}\t#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
+  const out = spawnSync('tmux', ['-S', socket, 'list-sessions', '-F', '#{pid}\t#{session_id}\t#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
   return out.split('\n').filter(Boolean).map((l) => {
-    const [id = '', name = '', path = ''] = l.split('\t');
-    return { id, name, path };
+    const [server = '', id = '', name = '', path = ''] = l.split('\t');
+    return { server, id, name, path };
   });
 }
 
@@ -115,11 +119,21 @@ export function ownSharedSessions(socket: string, tag: string, where: string): S
 }
 
 /**
- * Kills sessions by id, which the server never gives another session, so a
- * session started under the same name since they were listed is not killed.
+ * Kills sessions as they were listed, and no other. A session's id is unique
+ * only within one server: when the last session goes, the server exits, and
+ * the next session on that socket starts a new server that numbers its
+ * sessions from $0 again. So each kill is one tmux command, which the server
+ * runs on the live target, and kills it only while that server's pid and
+ * the session's name are the listed ones. A session started under the same
+ * name since, on the same server or a new one, is not killed.
  */
 export function killSessions(socket: string, sessions: Session[]): void {
-  for (const { id } of sessions) spawnSync('tmux', ['-S', socket, 'kill-session', '-t', id], { stdio: 'ignore' });
+  for (const { server, id, name } of sessions) {
+    // Only names a format can quote as they are: Callboard's are letters, digits, '-', '_' and '.'.
+    if (!/^[0-9]+$/.test(server) || !/^\$[0-9]+$/.test(id) || !/^[A-Za-z0-9_.-]+$/.test(name)) continue;
+    const same = `#{&&:#{==:#{pid},${server}},#{==:#{session_name},${name}}}`;
+    spawnSync('tmux', ['-S', socket, 'if-shell', '-F', '-t', id, same, `kill-session -t '${id}'`], { stdio: 'ignore' });
+  }
 }
 
 function lines(path: string): string[] {

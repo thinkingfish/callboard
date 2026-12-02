@@ -25,7 +25,7 @@ const socket = join(socketDir, 'default');
 const realHome = join(scratch, 'real-home');
 process.env['CALLBOARD_HOME'] = realHome;
 
-const { defaultSessions, defaultSocket, realHomeTags, serverRunning, sweepRun, tagOf, takenTags, testServer } = await import('./tmux-server.ts');
+const { defaultSessions, defaultSocket, killSessions, ownSharedSessions, realHomeTags, serverRunning, sessionsOn, sweepRun, tagOf, takenTags, testServer } = await import('./tmux-server.ts');
 const { freeHomeDir, setup, tempDir } = await import('./helpers.ts');
 const { homeTagOf } = await import('../src/gate.ts');
 const { defaultHome } = await import('../src/paths.ts');
@@ -163,4 +163,26 @@ test('a run\'s sweep ends a shared home\'s sessions in the run\'s root, by the r
   startDefault(t, names.realTag, work);
   sweepRun(root);
   assert.deepEqual(onDefault(), [names.elsewhere, names.realTag].sort(), 'the shared home\'s own session went; the others stayed');
+});
+
+test('a kill listed on one server never reaches a session of a server started since on the same socket', (t) => {
+  // A socket of its own, so no other session keeps its server running.
+  const sock = join(socketDir, 'restart');
+  const on = (...a: string[]) => execFileSync('tmux', ['-S', sock, ...a], { encoding: 'utf8' }).trim();
+  t.after(() => spawnSync('tmux', ['-S', sock, 'kill-server'], { stdio: 'ignore' }));
+  const tag = madeUpTag();
+  const dir = tempDir(t);
+  const name = `${tag}x-1-author-L1`;
+  on('new-session', '-d', '-s', name, '-c', dir, 'sleep', '300');
+  const listed = ownSharedSessions(sock, tag, dir);
+  assert.deepEqual(listed.map((s) => s.name), [name]);
+  // The test's session exits, its server with it, and a real session starts a new server on the socket.
+  on('kill-server');
+  const real = on('new-session', '-d', '-P', '-F', '#{session_id}', '-s', name, '-c', tempDir(t), 'sleep', '300');
+  assert.equal(real, listed[0]!.id, 'the new server gave the real session the listed id');
+  killSessions(sock, listed);
+  assert.deepEqual(sessionsOn(sock).map((s) => s.id), [real], 'the real session survives');
+  // A listing of the live server still kills its own session.
+  killSessions(sock, sessionsOn(sock));
+  assert.deepEqual(sessionsOn(sock), []);
 });

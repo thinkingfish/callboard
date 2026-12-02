@@ -91,9 +91,14 @@ Three layers, each enough alone for the incidents seen:
    with the same tag names its sessions `<tag><task>-<n>-<role>-L<launch>`
    too, so a real session can take a test launch's exact name once the
    test's session has exited. A session of a real home's tag is never
-   named. Each is killed by its tmux session id (`$3`), which the server
-   never gives another session, so a session started under the same name
-   after the listing is not killed.
+   named. Each kill is one tmux command the server runs on the live
+   target (`if-shell -F -t <id> <format> kill-session`), which kills it
+   only while the server's pid and the session's name are the listed
+   ones. A session id is unique only within one server: when the last
+   session goes the server exits, and the next server on that socket
+   numbers its sessions from `$0` again (review round 3 observed this; a
+   regression test reproduces it). So a session started since the
+   listing, on the same server or a new one, is not killed.
 
    Revision 1 also accepted a session whose name the home's database
    recorded as a launch (`launches.adapter_ref`). Review round 1 refuted
@@ -126,8 +131,11 @@ Verification:
   failed: the real session was killed by a test's cleanup, by a run's
   sweep, and by a shared run's sweep naming a real home's tag. A case
   added in revision 2 ends a test launch and starts a same-name session
-  elsewhere before cleanup; it survives.
-- `npm run check` on 2026-12-01 at revisions 1 and 2: typecheck clean; 410 unit
+  elsewhere before cleanup; it survives. A case added in revision 3
+  lists a test session, restarts the server, starts a same-name session
+  that gets the listed id, and kills the listing: the new session
+  survives. With the kill by bare id put back, that case fails.
+- `npm run check` on 2026-12-01 at revisions 1, 2, and 3: typecheck clean; 410 unit
   and 140 end-to-end tests pass; the leftover check passes.
 
 ## Derived Documents
