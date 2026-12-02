@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -70,9 +70,9 @@ Three layers, each enough alone for the incidents seen:
 1. **The default server only when shared.** `setup` records a home that
    runs its sessions on the default server in the run's `shared.txt`
    (its tag and that server's socket, so a sweep reaches the server the
-   home used, whatever the sweeping process's environment). `sweepRun` (moved to `test/tmux-server.ts` so a
-   test can call it) kills each recorded tag's own server by its exact
-   name, and lists the default server only for the homes in
+   home used, whatever the sweeping process's environment). `sweepRun`
+   (moved to `test/tmux-server.ts` so a test can call it) kills each
+   recorded tag's own server by its exact name, and lists the default server only for the homes in
    `shared.txt`. Its decision rests on what the run recorded, not on the
    sweeping process's environment, so an orphaned run's root is swept the
    way it ran. A test's cleanup kills only its own server unless it shared.
@@ -121,11 +121,16 @@ under `CALLBOARD_TEST_SHARED_TMUX=1` too.
 
 ## Outcome
 
-Implemented; the entry stays open until the change merges.
+Shipped on branch `test-cleanup-safe`, which merges this entry; the
+review converged at revision 3 (`83e570f`). All four decision criteria
+hold: test cleanup kills a test's own server by name, touches the default
+server only for homes that shared it and there only the test's own
+sessions, and a test home takes no real home's tag; `homeTagOf` is
+unchanged.
 
 Verification:
 
-- `test/e2e-cleanup.test.ts`, 6 tests, pass, with and without
+- `test/e2e-cleanup.test.ts`, 7 tests, pass, with and without
   `CALLBOARD_TEST_SHARED_TMUX=1`. At revision 1, with the old prefix kill
   put back into `sweepRun` and into `setup`'s cleanup, three of them
   failed: the real session was killed by a test's cleanup, by a run's
@@ -135,8 +140,9 @@ Verification:
   lists a test session, restarts the server, starts a same-name session
   that gets the listed id, and kills the listing: the new session
   survives. With the kill by bare id put back, that case fails.
-- `npm run check` on 2026-12-01 at revisions 1, 2, and 3: typecheck clean; 410 unit
-  and 140 end-to-end tests pass; the leftover check passes.
+- `npm run check` on 2026-12-01 at revisions 1, 2, and 3: typecheck
+  clean; 410 unit tests pass; 140 end-to-end tests at revisions 1 and 2,
+  141 at revision 3, pass; the leftover check passes.
 
 ## Derived Documents
 
@@ -144,8 +150,9 @@ Verification:
 
 ## Deferred or Reopen Items
 
-None yet.
+None.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `review-exchange` — answering review rounds 1 and 3.
