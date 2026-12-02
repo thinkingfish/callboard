@@ -6,11 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { deliverable, eventState, ingestSpool, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { TEST_CLOCK, nowMs } from '../src/clock.ts';
@@ -20,8 +20,8 @@ import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
 import { BUILTIN_TEMPLATES } from '../src/launch.ts';
 import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
-import { awaitSay, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
-import type { Procs } from '../src/background.ts';
+import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
+import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
@@ -298,6 +298,195 @@ test('no stopped item for the reviewer\'s ready, after a prompt that ends with s
   tick(w.c);
   minutes(w, 5);
   assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
+});
+
+test('a Codex subagent\'s turn end is not the session\'s; [stopped] waits while its subagent makes progress, and is listed once it goes quiet', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  // Callboard types a findings handoff: the session works on it, and spawns a subagent.
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (8, 'demo.1', 'round:2', 'findings', 'demo.1.author', 'feat/demo', 2, 2, '', 'sent', '2026-01-01')");
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H8', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H8]\"]}')", new Date(nowMs()).toISOString());
+  tick(w.c);
+  assert.equal(author(w.db).state, 'working');
+  // Codex runs notify when the subagent's turn ends, with the subagent's thread: not the session's turn.
+  minutes(w, 1);
+  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+  assert.equal(r.status, 0);
+  tick(w.c);
+  assert.equal(one<{ n: number }>(w.db, "SELECT COUNT(*) AS n FROM hook_events WHERE session_id = 'sub-1'")!.n, 1, 'recorded');
+  assert.equal(author(w.db).state, 'working', 'still working on its own turn');
+  assert.equal(typedHold(w.db, author(w.db)), null, 'the subagent\'s prompt is not the developer\'s typing');
+  assert.ok(promptsOf(w.db, author(w.db)).every((p) => p.speaker.who !== 'developer'), 'nor a prompt to the session');
+  minutes(w, 3);
+  assert.deepEqual(stopped(w), []);
+
+  // The session's own turn ends while a subagent it spawned still runs, as the watcher read it from the rollout.
+  turnEnds(['[callboard handoff H8]\nclaude-reviewer signed review round 2 ...']);
+  tick(w.c);
+  assert.equal(author(w.db).state, 'idle');
+  const at = new Date(nowMs()).toISOString();
+  const work = { asked: {}, work: { 'sub-2': { kind: 'subagent', what: 'reader_trial', since: at, progress: at, open: true } } };
+  run(w.db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/p/codex/sessions/rollout-thread-1.jsonl', 1, 0, ?, ?)", JSON.stringify({ work }), at);
+  minutes(w, 5);
+  assert.deepEqual(stopped(w), [], 'waiting on its own subagent');
+  assert.equal(backgroundText(idleBackground(lazyProcs(w.c), author(w.db))!), 'waiting on background work: subagent: reader_trial, 5m 00s');
+  // No progress for longer than idle-after (30 minutes): it may be hung, and the session may be stuck.
+  minutes(w, 26);
+  assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
+  assert.match(backgroundText(idleBackground(lazyProcs(w.c), author(w.db))!), /, no progress for 31m 00s$/);
+});
+
+test('before a Codex launch is confirmed, a subagent\'s turn end holds as typing would, and confirmation drops that hold unless the session\'s own thread was typed into', (t) => {
+  for (const typedToo of [false, true]) {
+    const w = world(t);
+    // Unconfirmed: the session's thread is not known yet; its rollout is under its profile.
+    const profile = tempDir(t);
+    mkdirSync(join(profile, 'sessions', '2026', '01', '01'), { recursive: true });
+    writeFileSync(join(profile, 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
+    run(w.db, "UPDATE launches SET status = 'started', harness_session = NULL, started_at = ? WHERE id = 1", new Date(nowMs()).toISOString());
+    run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL, profile = ? WHERE id = 'demo.1.author'", profile);
+    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+    assert.equal(sub.status, 0);
+    tick(w.c);
+    assert.ok(typedHold(w.db, author(w.db)), 'held: Callboard cannot yet tell it from the session\'s own thread');
+    assert.equal(author(w.db).harness_session, null);
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'carrying no launch nonce, it is not the briefing turn\'s end');
+    minutes(w, 1);
+    turnEnds(typedToo ? [BRIEFING, 'Also check the tests.'] : [BRIEFING]);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, 'thread-1', 'confirmed');
+    if (typedToo) {
+      assert.ok(typedHold(w.db, author(w.db)), 'the developer typed into the session\'s own thread: still held');
+      const ev = one<{ session_id: string; at: string }>(w.db, 'SELECT session_id, at FROM hook_events WHERE spool_name = ?', author(w.db).typed_hook)!;
+      assert.equal(ev.session_id, 'thread-1');
+      // The hold began with the session's own typing, not the subagent's a minute before: whose typing caused it decides who releases it.
+      assert.equal(author(w.db).hold_since, ev.at);
+    } else {
+      assert.equal(typedHold(w.db, author(w.db)), null, 'the hold came from the subagent: dropped');
+      assert.match(one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'released' ORDER BY id DESC LIMIT 1")!.detail, /hold dropped: the prompts that caused it were another thread's, not the session's thread-1/);
+    }
+  }
+});
+
+test('a subagent that reports the launch nonce is never taken for the session: not by its turn end before confirmation, nor by the scan for a missing hook', (t) => {
+  const SUB = join(import.meta.dirname, 'fixtures', 'inharness', 'codex-subagent-rollout.jsonl');
+  const unconfirmed = (w: World, status: string) => {
+    const profile = tempDir(t);
+    run(w.db, "UPDATE launches SET status = ?, harness_session = NULL, started_at = ?, requested_at = ? WHERE id = 1", status, new Date(nowMs()).toISOString(), new Date(nowMs()).toISOString());
+    run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL, profile = ? WHERE id = 'demo.1.author'", profile);
+    return profile;
+  };
+  {
+    // A subagent spawned with the session's history ends its turn first, reporting the briefing and the nonce.
+    const w = world(t);
+    const profile = unconfirmed(w, 'started');
+    const day = join(profile, 'sessions', '2026', '01', '01');
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
+    copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })], { env: process.env });
+    assert.equal(sub.status, 0);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'not confirmed as the subagent');
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'not the session\'s turn end');
+    assert.equal(typedHold(w.db, author(w.db)), null, 'its prompt is not the developer\'s typing');
+    // The session's own briefing turn ends: its turn end counts before confirmation too (the advisor reads it), then it is confirmed.
+    minutes(w, 1);
+    turnEnds([BRIEFING]);
+    ingestSpool(w.c);
+    assert.equal(author(w.db).harness_session, null, 'ingested, not yet confirmed');
+    assert.equal(eventState(w.db, author(w.db)).state, 'idle', 'the session\'s own turn end, before confirmation');
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, 'thread-1');
+    assert.equal(eventState(w.db, author(w.db)).state, 'idle');
+  }
+  {
+    // The subagent's rollout cannot yet say what it is (its first line not written whole): confirmation waits for it.
+    const w = world(t);
+    const profile = unconfirmed(w, 'started');
+    const day = join(profile, 'sessions', '2026', '01', '01');
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'), readFileSync(SUB, 'utf8').split('\n')[0]!.slice(0, 80));
+    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })], { env: process.env });
+    assert.equal(sub.status, 0);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'not confirmed on a rollout that cannot say whose it is');
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'nor its turn end taken for the session\'s meanwhile');
+    assert.ok(typedHold(w.db, author(w.db)), 'its untagged prompt holds while its thread is unknown');
+    // Written whole: the next pass finds it a subagent's; its turn end stays out, and the hold it caused is dropped.
+    copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    // A pass that fails while it rebuilds the hold leaves the classification undone too, so the next pass does both.
+    w.db.exec("CREATE TEMP TRIGGER fail_hold BEFORE UPDATE OF typed_hook ON participants BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+    assert.throws(() => tick(w.c), /injected failure/);
+    w.db.exec('DROP TRIGGER fail_hold');
+    assert.equal(one<{ s: string }>(w.db, "SELECT json_extract(payload, '$.source') AS s FROM hook_events WHERE session_id = 'sub-1'")!.s, 'unknown', 'rolled back with the hold');
+    assert.ok(typedHold(w.db, author(w.db)));
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null);
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'the child, now identified, is not the session');
+    assert.equal(one<{ s: string }>(w.db, "SELECT json_extract(payload, '$.source') AS s FROM hook_events WHERE session_id = 'sub-1'")!.s, 'subagent');
+    assert.equal(typedHold(w.db, author(w.db)), null, 'a hold caused only by the subagent');
+    // The session's own rollout and turn end confirm it.
+    writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
+    minutes(w, 1);
+    turnEnds([BRIEFING]);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, 'thread-1');
+  }
+  {
+    // Turn ends stored by an earlier version: one with no classification, one with only a subagent flag. Neither counts
+    // for the session until a pass classifies it, and the pass keeps the flag.
+    const w = world(t);
+    const profile = unconfirmed(w, 'started');
+    const day = join(profile, 'sessions', '2026', '01', '01');
+    mkdirSync(day, { recursive: true });
+    copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    const at = new Date(nowMs()).toISOString();
+    const old = (name: string, thread: string, extra: Record<string, unknown>) => run(w.db,
+      "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, 1, 'demo.1.author', 'codex', 'agent-turn-complete', ?, ?)",
+      name, at, thread, JSON.stringify({ nonces: ['[callboard launch L1]'], internal: false, typed: false, ...extra }));
+    old('old-1', 'sub-1', {});
+    old('old-2', 'sub-2', { subagent: true });
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'unclassified: not the session\'s yet');
+    tick(w.c);
+    assert.deepEqual(all<{ s: string }>(w.db, "SELECT json_extract(payload, '$.source') AS s FROM hook_events WHERE spool_name LIKE 'old-%' ORDER BY spool_name").map((r) => r.s), ['subagent', 'subagent']);
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle');
+    assert.equal(author(w.db).harness_session, null);
+  }
+  {
+    // A rollout reached through a link out of the profile is neither read nor confirmed, by the hook's path or by the scan.
+    const w = world(t);
+    const profile = unconfirmed(w, 'unconfirmed');
+    const elsewhere = tempDir(t);
+    const theirs = join(elsewhere, 'rollout.jsonl');
+    const parent = '00000000-0000-4000-8000-00000000000c';
+    writeFileSync(theirs, `${JSON.stringify({ type: 'session_meta', payload: { id: parent, source: 'cli' } })}\n${JSON.stringify({ type: 'response_item', payload: { content: BRIEFING } })}\n`);
+    const d = new Date(nowMs());
+    const day = join(profile, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    mkdirSync(day, { recursive: true });
+    symlinkSync(theirs, join(day, `rollout-a-${parent}.jsonl`));
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'the scan does not follow the link');
+    const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': parent, 'input-messages': [BRIEFING] })], { env: process.env });
+    assert.equal(r.status, 0);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null, 'nor does confirmation by the hook');
+  }
+  {
+    // No hook reached Callboard: the scan of the day's rollouts passes over the subagent's, though it carries the nonce.
+    const w = world(t);
+    const profile = unconfirmed(w, 'unconfirmed');
+    const d = new Date(nowMs());
+    const day = join(profile, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    mkdirSync(day, { recursive: true });
+    const child = '00000000-0000-4000-8000-00000000000a';
+    const parent = '00000000-0000-4000-8000-00000000000b';
+    writeFileSync(join(day, `rollout-a-${child}.jsonl`), `${readFileSync(SUB, 'utf8')}${JSON.stringify({ type: 'response_item', payload: { content: BRIEFING } })}\n`);
+    writeFileSync(join(day, `rollout-b-${parent}.jsonl`), `${JSON.stringify({ type: 'session_meta', payload: { id: parent, source: 'cli' } })}\n${JSON.stringify({ type: 'response_item', payload: { content: BRIEFING } })}\n`);
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, parent);
+  }
 });
 
 test('a signal sent during a Codex turn answers its prompt, though Codex reports the prompt only when the turn ends', (t) => {

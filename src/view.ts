@@ -1,5 +1,5 @@
 // The status overview and the attention list.
-import { type DB, getSetting } from './db.ts';
+import { type DB } from './db.ts';
 import { nowMs } from './clock.ts';
 import {
   type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
@@ -19,7 +19,7 @@ import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
-import { type Background, type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
+import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
@@ -127,7 +127,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
-  const procs = lazyProcs(() => c.adapter.sessions());
+  const procs = lazyProcs(c);
   const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle != 'advisor'" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
@@ -576,7 +576,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
 
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
-  const procs = lazyProcs(() => c.adapter.sessions());
+  const procs = lazyProcs(c);
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
@@ -809,17 +809,14 @@ function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p
   return items;
 }
 
-/** Minutes a turn may sit without a new round before it is listed as idle. */
-export function idleAfterMinutes(db: DB): number {
-  return Number(getSetting(db, 'idle_after_min', '30'));
-}
+export { idleAfterMinutes } from './background.ts';
 
 /**
  * Turns held by someone who has gone quiet: a launched session idle for more
  * than idle-after minutes on its turn, or an external session's turn open
  * that long. A new round or signal ends the turn and drops the item.
  */
-export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(() => c.adapter.sessions())): AttentionItem[] {
+export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): AttentionItem[] {
   const limitMs = idleAfterMinutes(c.db) * 60_000;
   const items: AttentionItem[] = [];
   const tasks = all<TaskRow & { ini_name: string; client: string; delivery: number }>(c.db,
@@ -847,13 +844,16 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       if (unsignalledStop(c, part, procs)) continue;
       const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
       if (nowMs() - Date.parse(quiet) < limitMs) continue;
-      // Idle, but waiting on a command it started (a check waiting for a test slot): said so, not taken for stuck.
+      // Idle, but waiting on work it started (a check waiting for a test slot, a subagent): said so, not taken for stuck,
+      // unless that work has made no progress for as long.
       const bg = idleBackground(procs, part);
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet,
-        text: bg
-          ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. It goes on once that finishes, so it may not be stuck (${p.reason}).`
-          : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
+        text: bg && bg.stale
+          ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. That work may be hung, so it may be stuck (${p.reason}).`
+          : bg
+            ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. It goes on once that finishes, so it may not be stuck (${p.reason}).`
+            : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
     } else if (p.trigger && since) {
