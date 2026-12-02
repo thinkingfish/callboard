@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 
 export function callboardHome(): string {
   return process.env['CALLBOARD_HOME'] ?? join(homedir(), '.local', 'share', 'callboard');
@@ -29,4 +30,18 @@ export function expandHome(p: string): string {
  */
 export function briefingFile(launchId: number): string {
   return join(callboardHome(), 'briefings', `L${launchId}.md`);
+}
+
+/**
+ * Whether a file is inside a directory as the filesystem resolves both: a
+ * link inside the directory that leads out of it does not count. False when
+ * either cannot be resolved.
+ */
+export function inside(file: string, dir: string): boolean {
+  try {
+    const root = realpathSync(dir);
+    return realpathSync(file).startsWith(root.endsWith(sep) ? root : root + sep);
+  } catch {
+    return false;
+  }
 }

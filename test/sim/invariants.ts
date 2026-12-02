@@ -53,13 +53,14 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'memory' | 'pool' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
   'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice, and a delivery is never re-sent after it was confirmed',
   'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
+  'own-turn': 'A session\'s own turns: the state Callboard reads from a Codex session\'s hooks never comes from the turn end of a subagent it spawned, which Codex reports with the subagent\'s thread',
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   memory: "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a client's slots than advisor.max-sessions, and a session on standby holds no case",
@@ -142,6 +143,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   w.judged = w.deliveries.length;
   if (checkPrediction) out.push(...predictionHistory(w));
   out.push(...stoppedItem(w));
+  out.push(...ownTurn(w));
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
   return out;
@@ -188,6 +190,27 @@ function poolRules(w: World): Violation[] {
   if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
   for (const s of all<{ participant: string; task_id: string | null; case_dir: string | null; checkout: string | null }>(w.db, "SELECT participant, task_id, case_dir, checkout FROM advisor_sessions WHERE item = 'standby'")) {
     if (s.task_id || s.case_dir || s.checkout) out.push({ inv: 'pool', text: `${s.participant} is on standby but holds a case (${s.task_id ?? '-'}, ${s.case_dir ?? '-'}, ${s.checkout ?? '-'})` });
+  }
+  return out;
+}
+
+/**
+ * A session's turns are its own thread's: the state Callboard reads from a
+ * Codex session's hooks never comes from the turn end of a subagent it
+ * spawned, which Codex reports with the subagent's thread.
+ */
+function ownTurn(w: World): Violation[] {
+  const out: Violation[] = [];
+  if (!w.subagentThreads.size) return out;
+  for (const p of q.participantsOf(w.db, w.taskId)) {
+    if (p.harness !== 'codex') continue;
+    const launch = q.latestLaunch(w.db, p.id);
+    const ev = eventState(w.db, p);
+    if (!launch || ev.state !== 'idle' || !ev.at) continue;
+    const rows = all<{ session_id: string | null }>(w.db, "SELECT session_id FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND at = ?", launch.id, ev.at);
+    if (rows.length && rows.every((r) => r.session_id !== null && w.subagentThreads.has(r.session_id))) {
+      out.push({ inv: 'own-turn', text: `${p.agent_name} is taken as idle at ${ev.at} from the turn end of a subagent it spawned (thread ${rows[0]!.session_id}), not its own` });
+    }
   }
   return out;
 }

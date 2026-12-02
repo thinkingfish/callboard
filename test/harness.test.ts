@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, sessionTempDir, unjudgedFrom } from '../src/adapters/harness.ts';
+import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, rolloutSource, sessionTempDir, unjudgedFrom } from '../src/adapters/harness.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
+import { tempDir } from './helpers.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
@@ -43,6 +44,23 @@ test('startup confirmation requires the transcript under the bound profile', () 
   assert.ok(ok && 'sessionId' in ok && ok.sessionId === 's1');
   const wrong = confirmStartup('claude', '/p/claude', 1, 's2', [{ ...ev[0]!, transcriptPath: '/p/claude/projects/x/s1.jsonl' }]);
   assert.ok(wrong && 'mismatch' in wrong);
+});
+
+test('a Codex rollout says whose thread it is from its first line, however long; one not written whole is unknown', (t) => {
+  const dir = tempDir(t);
+  const f = (name: string, text: string) => {
+    writeFileSync(join(dir, name), text);
+    return join(dir, name);
+  };
+  const meta = (source: unknown, pad = '') => JSON.stringify({ type: 'session_meta', payload: { id: 'x', source, base_instructions: pad } });
+  assert.equal(rolloutSource(f('s.jsonl', `${meta('cli')}\n{}\n`)), 'session');
+  assert.equal(rolloutSource(f('g.jsonl', `${meta({ subagent: { other: 'guardian' } })}\n`)), 'subagent');
+  // A header over 1 MiB, as long base instructions make it, is still read whole.
+  assert.equal(rolloutSource(f('big.jsonl', `${meta({ subagent: { thread_spawn: { parent_thread_id: 'p', depth: 1 } } }, 'x'.repeat(3 << 20))}\n`)), 'subagent');
+  assert.equal(rolloutSource(f('partial.jsonl', meta('cli').slice(0, 40))), 'unknown', 'its first line not written whole');
+  assert.equal(rolloutSource(f('empty.jsonl', '')), 'unknown');
+  assert.equal(rolloutSource(f('other.jsonl', '{"type":"event_msg"}\n')), 'unknown', 'a first line that is not session_meta');
+  assert.equal(rolloutSource(join(dir, 'missing.jsonl')), 'unknown');
 });
 
 test('nonces are extracted without keeping prompt text', () => {
