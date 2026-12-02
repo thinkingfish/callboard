@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
 import { readStatus } from '../src/agents.ts';
-import { advance, AUTHOR_STD, cbAsync, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
+import { advance, AUTHOR_STD, cbAsync, MEMORY_MAKER, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -331,8 +331,9 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     { write: { file: '{for-docs}', text: ['# Explain lanes', '## The key insight', 'From the lane.', '## The behavior, as users and agents see it', 'From the lane.',
       '## Concepts the docs do not explain', 'None.', '## Readers', 'Operators.'].join('\n') } },
     { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--docs', '{for-docs}'] },
-    { cb: ['advisor', 'remember', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
+    { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
   ] }]));
+  writeFileSync(join(custProfile, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
   e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
@@ -340,10 +341,18 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
 
   await e.tickUntil('the briefing written', () => rows<{ status: string }>(e, "SELECT status FROM briefings WHERE task_id = 'custwork.1'")[0]?.status === 'written');
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  const [l] = rows<{ adapter_ref: string; temp_dir: string }>(e, "SELECT adapter_ref, temp_dir FROM launches WHERE participant_id = 'advisor-customer.advisor'");
-  const pid = e.tmux('display-message', '-p', '-t', `=${l!.adapter_ref}:`, '#{pane_pid}').trim();
-  assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--args\x003\0--\0/);
-  assert.ok(readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').startsWith('--unshare-pid\0'));
+  // The advisor proposed and the memory-maker wrote it, each in the lane: their panes run bwrap.
+  assert.deepEqual(rows<{ participant_id: string }>(e, 'SELECT l.participant_id FROM advisor_memory_log m JOIN launches l ON l.id = m.launch_id').map((r) => r.participant_id),
+    ['advisor-customer-memory.advisor']);
+  for (const who of ['advisor-customer.advisor', 'advisor-customer-memory.advisor']) {
+    const [l] = rows<{ adapter_ref: string; temp_dir: string; status: string }>(e, 'SELECT adapter_ref, temp_dir, status FROM launches WHERE participant_id = ? ORDER BY id DESC', who);
+    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = ?", who)[0]!.detail, /in client customer's lane/, who);
+    if (!['started', 'confirmed'].includes(l!.status)) continue;
+    const pid = e.tmux('display-message', '-p', '-t', `=${l!.adapter_ref}:`, '#{pane_pid}').trim();
+    if (!pid) continue;
+    assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--args\x003\0--\0/, who);
+    assert.ok(readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').startsWith('--unshare-pid\0'), who);
+  }
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-customer.advisor'")[0]!.detail,
     /advisor fake under .* in client customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);

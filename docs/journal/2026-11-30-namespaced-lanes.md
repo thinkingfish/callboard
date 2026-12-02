@@ -179,8 +179,10 @@ prompt, and a refused memory change is typed back into the session as a
 handoff carrying what the note now reads ("Reads without the database"
 in the design note). Round 11 found the refusal could reach the wrong
 session: it went to the slot, and the slot could be given a fresh session
-for other work first. It now names the launch that made the change, keeps
-that slot busy until read, and is cancelled if that session has ended.
+for other work first. It then named the launch that made the change, kept
+that slot busy until read, and was cancelled if that session had ended.
+The merge of #59 (memory-maker) removed all of it: advisors now propose,
+and only the memory-maker writes, so no advisor's change is refused.
 
 Scratch on disk (2026-12-01, added to the brief by the developer through
 the lead after review converged): "for `/tmp`, I'm more worried about
@@ -243,8 +245,12 @@ option file, and two merges with main reopened it; it converged again at
 round 13 on 0ceeadb. A third merge with main (5a2db6f, #57 and #58) made
 a briefing's sections depend on the task's kind, which `briefing submit`
 read from the database; in a lane it then skipped the headings check
-(review round 15). The laned briefing prompt now passes `--kind`, and
+(review round 15). The briefing prompt now passes `--kind`, and
 without it the command refuses a briefing complete for neither kind.
+A fourth merge (e442caa, #59) brought the memory-maker and standby
+advisors. Both start through `launchParticipant`, so both run in the
+client's lane; the laned advisor test now has the advisor propose from
+the lane and the memory-maker write it there.
 
 Against the decision criteria:
 

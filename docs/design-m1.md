@@ -1185,8 +1185,8 @@ briefing of a session in a lane has a "Your lane" section saying all of
 this. Unsetting `CALLBOARD_LANE` gains nothing: the database is still
 not there.
 
-Three of the advisor's checks or prompts need the database, and in a
-lane Callboard carries what they would read instead:
+Two of the advisor's steps need the database, and in a lane Callboard
+carries what they would read instead:
 
 - **The item of a question or check.** Outside a lane, a consult or a
   PR-body check tells the advisor to run `callboard advisor item`. For a
@@ -1195,38 +1195,29 @@ lane Callboard carries what they would read instead:
   earlier questions) to `item-C<n>.md` or `item-K<n>.md` beside the
   answer or findings file, in the session's case or directory, which the
   lane binds read-write, and the prompt names that file. It is a copy as
-  of the assignment, like the case.
-- **A refused memory change.** Outside a lane, `advisor remember` and
-  `forget` check for another session's change to the note before they
-  spool, so the advisor hears a refusal at once. In a lane the command
-  cannot open the database, so ingest makes the check, and for a laned
-  client it types the refusal back into the session as an
-  `advisor-memory-refused` handoff, carrying what the note now reads and
-  the `--over` to use, instead of leaving it as a rejected signal for the
-  developer. The laned briefing says a refusal arrives that way, and names
-  no `callboard advisor memory`. The refusal is for the session that made
-  the change, named by its launch in the handoff's key. While it is
-  pending, that session's slot counts as busy, so no other unit takes the
-  slot first. If the session has ended or been replaced anyway, the
-  refusal is cancelled, and a refused change ingested after its session
-  was replaced creates none. The change is then lost the way a change
-  that was never ingested would be, and no session that did not make it
-  is told to redo it.
+  of the assignment, like the case. This follows `lanes.enabled` when
+  Callboard assigns the work, so a session started before the developer
+  changed it can get the other form until it is relaunched: the file
+  where the command would have worked, or the command where only the
+  file would.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
-  database. For a laned client the briefing prompt adds `--kind code` or
-  `--kind docs`, and the command checks against that kind; with the
-  database readable, a `--kind` that disagrees with the task is refused.
-  Without `--kind` and without the database, it refuses a briefing that
-  is complete for neither kind. A briefing written for the wrong kind
-  then still reaches ingest, which refuses it for the developer.
+  database. The briefing prompt, a fresh session's or a standby
+  session's taking the case, passes `--kind code` or `--kind docs`, and
+  in a lane the command checks against that kind. With the database
+  readable, a `--kind` that disagrees with the task is refused. Without
+  `--kind` and without the database, it refuses a briefing that is
+  complete for neither kind; one written for the wrong kind then still
+  reaches ingest, which refuses it for the developer.
 
-Both follow `lanes.enabled` when Callboard assigns the work or ingests
-the change. A session started before the developer changed it keeps the
-lane it started in, so until it is relaunched it can get the other
-form: the file where the command would have worked, or the command
-where only the file would.
+The memory needs nothing more. Advisors propose changes with `advisor
+propose`, a signal, and the client's memory-maker, which runs in the
+client's lane like every advisor session, applies or declines them. Its
+prompt carries the memory as it stands and the proposals, and when
+ingest refuses one of its changes, the next batch says so, so a lane
+loses nothing there. Its start prompt also names `callboard advisor
+memory`, which a lane refuses; the batch carries what it would read.
 
 A later build may add the socket: the watcher serves
 `$CALLBOARD_HOME/lanes/<C>.sock`, bound into C's lane, runs only commands

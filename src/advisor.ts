@@ -11,25 +11,35 @@
 // Each slot is a participant in a task of its own, in the client's advisor
 // initiative (lifecycle 'advisor'), so it launches, reports hooks, counts
 // usage, and keeps to its client's lane like every session, while the views
-// of active work leave it out. Each session is fresh, with only the client's
-// one memory and its own case, and serves one briefing or one item's
-// conversation; a later question on the same task or idea goes to it while
-// it lives. The memory is the client's, shared by every slot: a change to a
-// note another session changed since this one started is refused.
+// of active work leave it out. Each session starts with only the client's
+// one memory, and serves one briefing or one item's conversation; a later
+// question on the same task or idea goes to it while it lives. Up to
+// advisor.standby of them wait started and idle, with the memory loaded and
+// no case, so work starts at once: it is handed its case as a prompt, and
+// another is started to refill standby. Standby sessions are the first ended
+// when memory runs short.
+//
+// The memory is the client's, and one session writes it: the client's
+// memory-maker. Advisors propose changes, each with what prompted it; the
+// memory-maker runs while proposals wait, settles them in order (applied by
+// a change that cites them, or declined), and ends when none wait.
+// docs/journal/2026-12-01-memory-maker.md
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { type DB, logEvent, now, tx } from './db.ts';
+import { join, resolve, sep } from 'node:path';
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
-import { DEFAULT_ADVISOR_SESSIONS, valueOf } from './core/prefs.ts';
+import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
 import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
-import { dropWait, waitOf } from './gate.ts';
+import { dropWait, globalThresholds, launchGate, waitOf } from './gate.ts';
+import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { laneOn } from './lanes.ts';
@@ -39,9 +49,9 @@ import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, memoryRefusedPrompt, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, missingSections,
-  bySectionOf, parseDocsNote, parseFindings, parseItem, renderMemory, sectionOf, sectionText, sectionsFor,
-  type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type SectionKey,
+  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, memoryMakerStart, missingSections,
+  bySectionOf, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, renderMemory, sectionOf, sectionText, sectionsFor, takePrompt,
+  type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type SectionKey,
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
@@ -149,6 +159,33 @@ interface NoteRow extends Note {
   created_at: string;
   updated_at: string;
   removed_at: string | null;
+  source: 'advisor' | 'developer';
+}
+
+export interface ProposalRow {
+  id: number;
+  client: string;
+  action: 'add' | 'change' | 'remove';
+  note_id: number | null;
+  seen_change: number | null;
+  kind: string | null;
+  topic: string | null;
+  text: string | null;
+  because: string;
+  source: 'advisor' | 'developer';
+  words: string | null;
+  proposed_by: string;
+  launch_id: number | null;
+  task_id: string | null;
+  item: string | null;
+  briefing_id: number | null;
+  proposed_at: string;
+  status: 'waiting' | 'applied' | 'declined';
+  taken_by: number | null;
+  taken_at: string | null;
+  settled_at: string | null;
+  settled_by: number | null;
+  declined: string | null;
 }
 
 /**
@@ -161,15 +198,48 @@ export function advisorIds(client: string, slot = 1): { initiative: string; task
   return { initiative: id, task, participant: `${task}.advisor` };
 }
 
-/** The advisor's own directory: its working directory between briefings, and for a conversation with no task. */
+/** The client's memory-maker: a task of its own in the client's advisor initiative. */
+export function memoryMakerIds(client: string): { initiative: string; task: string; participant: string } {
+  const id = `advisor-${client}`;
+  return { initiative: id, task: `${id}-memory`, participant: `${id}-memory.advisor` };
+}
+
+/**
+ * A seat's participant, only when it is the client's own: its task is in the
+ * client's advisor initiative. The IDs are built from the client's name, so
+ * another client's seat may carry the same one (client acme's memory-maker
+ * and client acme-memory's first slot); that one is never this client's.
+ */
+function seatOf(db: DB, ids: { initiative: string; participant: string }): ParticipantRow | undefined {
+  const p = q.participant(db, ids.participant);
+  return p?.role === 'advisor' && q.task(db, p.task_id)?.initiative_id === ids.initiative ? p : undefined;
+}
+
+/** Whether a seat's task ID is another client's, so the seat cannot be this client's. */
+function seatTaken(db: DB, ids: { initiative: string; task: string }): boolean {
+  const t = q.task(db, ids.task);
+  return !!t && t.initiative_id !== ids.initiative;
+}
+
+/** The client's memory-maker, if it was ever set up. */
+export function memoryMakerOf(db: DB, client: string): ParticipantRow | undefined {
+  return seatOf(db, memoryMakerIds(client));
+}
+
+/** Whether a participant is its client's memory-maker. */
+export function isMemoryMaker(db: DB, p: ParticipantRow | undefined): boolean {
+  const client = advisorClient(db, p);
+  return !!client && p!.id === memoryMakerIds(client).participant;
+}
+
+/** The advisor's own directory: its working directory on standby, for a conversation with no task, and the memory-maker's; and where its cases are. */
 export function advisorHome(client: string): string {
   return join(callboardHome(), 'advisors', client);
 }
 
 /** The client's first advisor slot, if one was ever set up. */
 export function advisorOf(db: DB, client: string): ParticipantRow | undefined {
-  const p = q.participant(db, advisorIds(client).participant);
-  return p?.role === 'advisor' ? p : undefined;
+  return seatOf(db, advisorIds(client));
 }
 
 /** Every advisor slot of the client set up so far, in slot order. */
@@ -287,16 +357,26 @@ const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
  * client cannot run one: no profile bound for its harness.
  */
 export function ensureAdvisor(db: DB, client: string, slot = 1): ParticipantRow {
+  const ids = advisorIds(client, slot);
+  return ensureSeat(db, client, ids, (h) => `${h}-advisor${slot === 1 ? '' : `-${slot}`}`, slot === 1 ? 'advisor' : `advisor-${slot}`,
+    `Advisor ${slot === 1 ? '' : `${slot} `}for client ${client}`, `client ${client} advisor ${slot}`);
+}
+
+/** Sets up the client's memory-maker, as ensureAdvisor sets up a slot. */
+export function ensureMemoryMaker(db: DB, client: string): ParticipantRow {
+  return ensureSeat(db, client, memoryMakerIds(client), (h) => `${h}-memory-maker`, 'advisor-memory', `Memory-maker for client ${client}`, `client ${client} a memory-maker`);
+}
+
+function ensureSeat(db: DB, client: string, ids: { initiative: string; task: string; participant: string }, nameOf: (h: string) => string, branch: string, title: string, what: string): ParticipantRow {
   const s = advisorSettings(db, client);
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) throw new Error(prof.problem!);
-  const ids = advisorIds(client, slot);
   const home = advisorHome(client);
   const ini = q.initiative(db, ids.initiative);
   if (ini && ini.lifecycle !== ADVISOR_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the advisor's; rename it to give client ${client} an advisor`);
   const task = q.task(db, ids.task);
-  if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not an advisor's; rename it to give client ${client} advisor ${slot}`);
-  const name = `${s.harness}-advisor${slot === 1 ? '' : `-${slot}`}`;
+  if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not an advisor's; rename it to give ${what}`);
+  const name = nameOf(s.harness);
   tx(db, () => {
     if (!ini) {
       run(db, 'INSERT INTO initiatives (id, name, client, goal, lifecycle, delivery, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
@@ -304,9 +384,9 @@ export function ensureAdvisor(db: DB, client: string, slot = 1): ParticipantRow 
       logEvent(db, 'advisor', `advisor set up for client ${client}`, { task: ids.task });
     }
     if (!task) {
-      // Tasks are unique by repository and branch: each slot's branch is its name, never a real one.
+      // Tasks are unique by repository and branch: each seat's branch is its name, never a real one.
       run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, '', ?, ?)",
-        ids.task, ids.initiative, home, slot === 1 ? 'advisor' : `advisor-${slot}`, `Advisor ${slot === 1 ? '' : `${slot} `}for client ${client}`, now());
+        ids.task, ids.initiative, home, branch, title, now());
     }
     const p = q.participant(db, ids.participant);
     const live = p && LIVE.includes(q.latestLaunch(db, p.id)?.status ?? '');
@@ -320,6 +400,12 @@ export function ensureAdvisor(db: DB, client: string, slot = 1): ParticipantRow 
     }
   });
   return q.participant(db, ids.participant)!;
+}
+
+/** How many of the client's slots to keep on standby: advisor.standby, within advisor.max-sessions. */
+export function standbyWanted(db: DB, client: string): number {
+  const v = Number(valueOf(prefsFor(db, { client }), 'advisor.standby') ?? DEFAULT_ADVISOR_STANDBY);
+  return Math.min(Number.isInteger(v) && v >= 0 ? v : DEFAULT_ADVISOR_STANDBY, maxSessions(db, client));
 }
 
 // ---------------------------------------------------------------- briefings
@@ -342,6 +428,8 @@ function setBriefing(db: DB, b: BriefingRow, status: BriefingRow['status'], reas
   run(db, `UPDATE briefings SET status = ?, reason = ?${cols.map((k) => `, ${k} = ?`).join('')} WHERE id = ?`,
     status, reason, ...cols.map((k) => (extra as Record<string, string | number | null>)[k]!), b.id);
   if (status !== b.status) logEvent(db, `briefing-${status}`, `briefing B${b.id} on round ${b.round}${reason ? `: ${reason}` : ''}`, { task: b.task_id });
+  // A case handed to a standby session for it, not typed in yet, goes with it.
+  if (status === 'failed' || status === 'off' || status === 'queued') cancelOwn(db, `case:B${b.id}`, reason ?? status);
 }
 
 /**
@@ -379,14 +467,25 @@ export function noteOf(b: BriefingRow): BriefingNote | 'wait' {
 /** How long a briefing, a question, or a check may wait before attention flags it to the developer. */
 export const FLAG_AFTER_MS = 30 * 60_000;
 
-/** Every client with advisor work to start, finish, or deliver: the watcher moves each one's advisors along. */
+/**
+ * Every client with advisor work to start, finish, or deliver, and every
+ * client whose advisor is set up (its standby and its memory-maker): the
+ * watcher moves each one's advisors along. Standby yields first, when memory
+ * runs short.
+ */
 export function advise(c: Ctx): void {
+  try {
+    shedStandby(c);
+  } catch (e) {
+    logEvent(c.db, 'error', `advisor standby: ${(e as Error).message}`);
+    c.out(`error in the advisors' standby: ${(e as Error).message}`);
+  }
   const clients = all<{ client: string }>(c.db, `
     SELECT client FROM briefings WHERE status IN ('queued', 'briefing') OR (status = 'written' AND done_at IS NULL AND deleted_at IS NULL)
     UNION SELECT client FROM advisor_consults WHERE status = 'waiting'
     UNION SELECT client FROM advisor_checks WHERE status = 'waiting'
-    UNION SELECT i.client FROM handoffs h JOIN tasks t ON t.id = h.task_id JOIN initiatives i ON i.id = t.initiative_id
-      WHERE i.lifecycle = 'advisor' AND (h.status IN ('pending', 'sending', 'uncertain') OR (h.status = 'sent' AND h.received_at IS NULL))
+    UNION SELECT client FROM advisor_proposals WHERE status = 'waiting'
+    UNION SELECT client FROM initiatives WHERE lifecycle = 'advisor'
     ORDER BY client`);
   for (const { client } of clients) {
     try {
@@ -438,17 +537,20 @@ function waitingUnits(db: DB, client: string): Unit[] {
 /**
  * Moves one client's advisors along. Briefings in progress fail when their
  * session does; a written one holds its session until its turn ends, which
- * is when its memory updates are in. Then each briefing due, question, and
- * check goes, oldest first, to the session serving its task (or idea), or to
- * a free slot, in a fresh session; one that cannot be placed waits without
- * holding up the rest. Last, the questions and checks given to a session are
- * typed into it when it is free.
+ * is when its proposals are in. Standby beyond what the pool keeps ends.
+ * Then each briefing due, question, and check goes, oldest first, to the
+ * session serving its task (or idea), else to a standby session, else to a
+ * free slot in a fresh session; one that cannot be placed waits without
+ * holding up the rest. Then standby is refilled, the
+ * memory-maker is started, given proposals, or ended, and what was given to
+ * each session is typed into it when it is free.
  */
 export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL ORDER BY id", client)) memoryDone(c, b);
   settleConversations(c, client);
+  trimStandby(c, client);
   for (const u of waitingUnits(db, client)) {
     if (skip.has(unitKey(u))) continue;
     try {
@@ -457,6 +559,8 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
       failUnit(c, u, `Callboard could not give it to an advisor: ${(e as Error).message.split('\n')[0]}`);
     }
   }
+  refillStandby(c, client);
+  driveMemory(c, client);
   deliverOwn(c, client);
 }
 
@@ -515,14 +619,16 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
   }
   const waiting = !!s && s.launch_id === null && !!waitOf(db, p.id);
   const ours = !!s && ((!!launch && s.launch_id === launch.id) || waiting);
-  return { s, launch, ours, live: !!launch || waiting };
+  // A session that exited keeps its launch's last status until it is replaced: it is not live, and takes no work.
+  const gone = ['offline', 'failed', 'ended'].includes(q.participant(db, p.id)?.status ?? 'ended');
+  return { s, launch, ours, live: (!!launch && !gone) || waiting };
 }
 
 /** Why a slot's session cannot take other work now, or null when it is free. */
-export function busyReason(c: Ctx, p: ParticipantRow): string | null {
+function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const db = c.db;
   const b = one<BriefingRow>(db, `SELECT * FROM briefings WHERE advisor = ? AND (status = 'briefing' OR (status = 'written' AND done_at IS NULL AND deleted_at IS NULL)) ORDER BY id LIMIT 1`, p.id);
-  if (b) return b.status === 'briefing' ? `it is writing the briefing on ${b.task_id}` : `it is updating its notes after the briefing on ${b.task_id}`;
+  if (b) return b.status === 'briefing' ? `it is writing the briefing on ${b.task_id}` : `it is proposing what the briefing on ${b.task_id} taught it`;
   const x = one<{ id: number; item: string }>(db, "SELECT id, item FROM advisor_consults WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
   if (x) return `it is answering your question C${x.id} on ${x.item}`;
   const k = one<{ id: number; question_id: number }>(db, "SELECT id, question_id FROM advisor_checks WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
@@ -530,10 +636,6 @@ export function busyReason(c: Ctx, p: ParticipantRow): string | null {
   if (waitOf(db, p.id)) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
-  // A refusal has no row of its own behind it: the session it is for keeps its slot until it has read it.
-  if (one(db, "SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = 'advisor-memory-refused' AND status IN ('pending', 'sending')", p.id)) {
-    return 'it has a refused change to your notes to read';
-  }
   return null;
 }
 
@@ -548,25 +650,237 @@ function serving(c: Ctx, client: string, task: string | null, item: string): Par
 }
 
 /**
- * A slot that can start a fresh session now: one with no session first, then
- * the one whose idle session started longest ago. Null when every slot up to
- * advisor.max-sessions is busy, with each one's reason.
+ * A slot that can start a fresh session now. One with no session, while the
+ * client's live sessions, in any slot, are fewer than advisor.max-sessions;
+ * else the slot whose idle session started longest ago, those within the
+ * maximum first, replaced so the count stays the same. Otherwise none, with
+ * each session's reason: the pool is full.
  */
 function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] } {
-  const max = maxSessions(c.db, client);
-  const idle: { slot: number; at: string }[] = [];
+  const db = c.db;
+  const max = maxSessions(db, client);
+  const vacant: number[] = [];
   const busy: string[] = [];
   for (let k = 1; k <= max; k++) {
-    const p = q.participant(c.db, advisorIds(client, k).participant);
-    if (!p) return { slot: k };
+    if (seatTaken(db, advisorIds(client, k))) {
+      busy.push(`slot ${k}: its task ${advisorIds(client, k).task} is another's`);
+      continue;
+    }
+    const p = seatOf(db, advisorIds(client, k));
+    if (!p || !slotState(c, p).live) vacant.push(k);
+  }
+  const idle: { slot: number; at: string }[] = [];
+  let live = 0;
+  for (const p of advisorsOf(db, client)) {
     const st = slotState(c, p);
-    if (!st.live) return { slot: k };
+    if (!st.live) continue;
+    live++;
     const why = busyReason(c, p) ?? (deliverable(c, p).ok ? null : deliverable(c, p).why);
     if (why) busy.push(`${p.agent_name}: ${why}`);
-    else idle.push({ slot: k, at: st.s?.assigned_at ?? '' });
+    else idle.push({ slot: slotOf(client, p), at: st.s?.assigned_at ?? '' });
   }
-  idle.sort((a, b) => (a.at < b.at ? -1 : 1));
+  if (vacant.length && live < max) return { slot: vacant[0]! };
+  idle.sort((a, b) => Number(a.slot > max) - Number(b.slot > max) || (a.at < b.at ? -1 : 1));
   return idle.length ? { slot: idle[0]!.slot } : { busy };
+}
+
+/** Whether a slot's session is on standby: started with the memory and no case, and given no work yet. */
+function onStandby(st: ReturnType<typeof slotState>): boolean {
+  return st.ours && st.live && st.s?.item === 'standby';
+}
+
+/** The client's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */
+function standbySessions(c: Ctx, client: string): ParticipantRow[] {
+  return advisorsOf(c.db, client)
+    .map((p) => ({ p, st: slotState(c, p) }))
+    .filter((x) => onStandby(x.st) && !typedHold(c.db, x.p))
+    .map((x) => ({ ...x, ready: deliverable(c, x.p).ok }))
+    .sort((a, b) => Number(b.ready) - Number(a.ready) || (a.st.s!.assigned_at < b.st.s!.assigned_at ? -1 : 1))
+    .map((x) => x.p);
+}
+
+/** Every live standby session of every client, oldest first: those shed first when memory runs short. One the developer typed into is theirs until released, and is never shed. */
+function allStandby(c: Ctx): { p: ParticipantRow; launch: LaunchRow; client: string }[] {
+  const out: { p: ParticipantRow; launch: LaunchRow; client: string; at: string }[] = [];
+  for (const { client } of all<{ client: string }>(c.db, "SELECT DISTINCT client FROM initiatives WHERE lifecycle = 'advisor' ORDER BY client")) {
+    for (const p of advisorsOf(c.db, client)) {
+      const st = slotState(c, p);
+      if (onStandby(st) && st.launch && !typedHold(c.db, p)) out.push({ p, launch: st.launch, client, at: st.s!.assigned_at });
+    }
+  }
+  return out.sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+
+/**
+ * Gives one unit to a standby session: its case written and checked out,
+ * then handed to the session as a prompt, which it reads with the memory it
+ * already holds. A question or check follows as its own prompt, after it.
+ */
+function takeStandby(c: Ctx, client: string, p: ParticipantRow, u: Unit, task: TaskRow | undefined): void {
+  const db = c.db;
+  let made: { caseDir: string | null; checkout: string | null; commit: string | null; round: number } = { caseDir: null, checkout: null, commit: null, round: 0 };
+  if (task) {
+    try {
+      const at = caseCommit(c, task, u);
+      made = { ...prepareCase(db, client, task, at.commit, at.round, !!at.unstarted), commit: at.commit, round: at.round };
+    } catch (e) {
+      return failUnit(c, u, `Callboard could not prepare its case: ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
+  const st = slotState(c, p);
+  const launch = st.launch ?? null;
+  const since = launch?.started_at ?? launch?.requested_at ?? '';
+  const changed = !!one(db, 'SELECT 1 FROM advisor_memory_log WHERE client = ? AND at >= ?', client, since);
+  const at = now();
+  const slotTask = q.task(db, p.task_id)!;
+  const key = unitKey(u);
+  const caseOf = task && made.caseDir && made.checkout && made.commit ? caseCtx(db, task, made.commit, made.round, made.caseDir, made.checkout) : null;
+  tx(db, () => {
+    run(db, `UPDATE advisor_sessions SET task_id = ?, item = ?, case_dir = ?, checkout = ?, commit_sha = ?, round = ?, assigned_at = ? WHERE participant = ?`,
+      task?.id ?? null, u.item, made.caseDir, made.checkout, made.commit, made.round, at, p.id);
+    if (u.kind === 'briefing') setBriefing(db, u.b, 'briefing', null, { advisor: p.id, case_dir: made.caseDir, checkout: made.checkout, started_at: at, launch_id: launch?.id ?? null });
+  });
+  createHandoff(db, slotTask, assignmentKey(db, `case:${key}`), 'advisor-case', p, 0, (id) => takePrompt({
+    id, client, agentName: p.agent_name, memoryNow: changed ? notesOf(db, client) : null,
+    case: u.kind === 'briefing' && caseOf && task
+      ? { ...caseOf, draft: draftPath(made.caseDir!), forDocs: forDocsPath(made.caseDir!), kind: briefingKind(db, task), depth: depthDefault(db, task).depth }
+      : null,
+    conversation: u.kind === 'briefing' ? null : { item: u.item, caseOf },
+  }));
+  logEvent(db, 'advisor-standby-taken', `${p.agent_name} takes ${key} (${u.item}) from standby`, { task: u.task, participant: p.id });
+  c.out(`${u.item}: ${p.agent_name} takes it from standby`);
+  if (u.kind !== 'briefing') assign(c, u, q.participant(db, p.id)!);
+}
+
+/** When standby was last shed for memory: it is not refilled for a while after, so it does not start and end over and over. */
+const STANDBY_SHED_AT = 'advisor_standby_shed_at';
+export const STANDBY_PAUSE_MS = 10 * 60_000;
+
+/** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. Null when it has room. */
+function memoryShort(db: DB): string | null {
+  const w = one<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since LIMIT 1');
+  if (w) return `${w.participant_id} waits to start: ${w.reason}`;
+  const t = globalThresholds(db);
+  const mem = readMemory();
+  if (mem.available !== null && mem.available < t.minAvailable) return 'memory is below resources.min-available';
+  if (mem.pressure !== null && mem.pressure > t.maxPressure) return 'memory pressure is above resources.max-pressure';
+  return null;
+}
+
+/**
+ * Standby yields to work: while a launch waits for memory, or the machine is
+ * short of it, one standby session of any client is ended each pass, the
+ * oldest first.
+ */
+export function shedStandby(c: Ctx): void {
+  const why = memoryShort(c.db);
+  if (!why) return;
+  const sb = allStandby(c)[0];
+  if (!sb) return;
+  endAdvisorSession(c, sb.p, sb.launch, `on standby; ended to free memory (${why})`);
+  run(c.db, 'DELETE FROM advisor_sessions WHERE participant = ?', sb.p.id);
+  setSetting(c.db, STANDBY_SHED_AT, now());
+  logEvent(c.db, 'advisor-standby-shed', `${sb.p.agent_name} of ${sb.client} was on standby; ended to free memory: ${why}`, { task: sb.p.task_id, participant: sb.p.id });
+  c.out(`${sb.p.id}: on standby, ended to free memory (${why})`);
+}
+
+/** Why standby is not refilled now, or null when it may be. */
+function refillBlocked(c: Ctx, client: string): string | null {
+  const db = c.db;
+  if (valueOf(prefsFor(db, { client }), 'advisor') === 'off') return 'the advisor is off for this client';
+  if (!q.initiative(db, advisorIds(client).initiative)) return 'the advisor is not set up yet';
+  const prof = resolveProfile(db, client, advisorSettings(db, client).harness);
+  if (!prof.ok) return prof.problem!;
+  const short = memoryShort(db);
+  if (short) return short;
+  const shed = getSetting(db, STANDBY_SHED_AT, '');
+  if (shed && nowMs() - Date.parse(shed) < STANDBY_PAUSE_MS) return `standby was ended to free memory ${ago(shed)}`;
+  // One launch at a time, as the watcher starts waiting ones, so the memory a new session takes shows before the next is judged.
+  if (one(db, "SELECT 1 FROM launches WHERE status IN ('requested', 'started')")) return 'another launch is starting';
+  return null;
+}
+
+/**
+ * How many of the client's sessions stay on standby: advisor.standby, within
+ * what advisor.max-sessions leaves beside the sessions serving work, and none
+ * while the advisor is off for the client; and those on standby now, oldest
+ * first.
+ */
+function standbyTarget(c: Ctx, client: string): { want: number; on: { p: ParticipantRow; st: ReturnType<typeof slotState> }[] } {
+  const db = c.db;
+  const live = advisorsOf(db, client).map((p) => ({ p, st: slotState(c, p) })).filter((x) => x.st.live);
+  const on = live.filter((x) => onStandby(x.st)).sort((a, b) => (a.st.s!.assigned_at < b.st.s!.assigned_at ? -1 : 1));
+  const serving = live.length - on.length;
+  const want = valueOf(prefsFor(db, { client }), 'advisor') === 'off' ? 0 : Math.max(0, Math.min(standbyWanted(db, client), maxSessions(db, client) - serving));
+  return { want, on };
+}
+
+/**
+ * Ends the standby sessions beyond the target (advisor.standby or
+ * advisor.max-sessions was lowered, or the advisor turned off), the oldest
+ * first, before any work is placed, so no work takes a session the pool has
+ * no room for. One the developer typed into stays theirs until released.
+ */
+function trimStandby(c: Ctx, client: string): void {
+  const db = c.db;
+  const { want, on } = standbyTarget(c, client);
+  if (on.length <= want) return;
+  const why = `on standby beyond the ${want} the pool keeps (advisor.standby ${standbyWanted(db, client)}, advisor.max-sessions ${maxSessions(db, client)})`;
+  for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
+    endAdvisorSession(c, x.p, x.st.launch!, why);
+    run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', x.p.id);
+    logEvent(db, 'advisor-standby-retired', `${x.p.agent_name} of ${client} was ${why}; ended`, { task: x.p.task_id, participant: x.p.id });
+    c.out(`${x.p.id}: ${why}, ended`);
+  }
+}
+
+/**
+ * Keeps the client's standby at its target: starts one session, in a slot
+ * with none, each pass while fewer wait, within the machine's launch gate,
+ * only for a client whose advisor is set up and on.
+ */
+function refillStandby(c: Ctx, client: string): void {
+  const db = c.db;
+  const { want, on } = standbyTarget(c, client);
+  if (on.length >= want || refillBlocked(c, client)) return;
+  for (let k = 1; k <= maxSessions(db, client); k++) {
+    if (seatTaken(db, advisorIds(client, k))) continue;
+    const p = seatOf(db, advisorIds(client, k));
+    if (p && slotState(c, p).live) continue;
+    startStandby(c, client, k);
+    return;
+  }
+}
+
+/** Starts a slot's session on standby: its notes loaded, no case. Never waits for memory: standby only starts when there is room. */
+function startStandby(c: Ctx, client: string, slot: number, by: 'callboard' | 'developer' = 'callboard'): string {
+  const db = c.db;
+  const p = ensureAdvisor(db, client, slot);
+  const task = q.task(db, p.task_id)!;
+  if (!launchGate(db, task).ok) return 'no room on the machine';
+  const latest = q.latestLaunch(db, p.id);
+  if (latest && LIVE.includes(latest.status)) endAdvisorSession(c, p, latest, 'replaced by a session on standby');
+  dropWait(db, p.id);
+  const home = advisorHome(client);
+  mkdirSync(home, { recursive: true });
+  const at = now();
+  tx(db, () => {
+    run(db, `INSERT INTO advisor_sessions (participant, client, task_id, item, case_dir, checkout, commit_sha, round, assigned_at, launch_id) VALUES (?, ?, NULL, 'standby', NULL, NULL, NULL, 0, ?, NULL)
+             ON CONFLICT(participant) DO UPDATE SET client = excluded.client, task_id = NULL, item = 'standby', case_dir = NULL, checkout = NULL, commit_sha = NULL, round = 0,
+             assigned_at = excluded.assigned_at, launch_id = NULL`, p.id, client, at);
+    run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, p.id);
+  });
+  const r = launchParticipant(db, c.adapter, q.participant(db, p.id)!, by === 'developer' ? { via: 'start' } : { via: 'watcher', by: { by: 'callboard' } });
+  if (r.outcome.startsWith('started')) {
+    run(db, 'UPDATE advisor_sessions SET launch_id = ? WHERE participant = ?', r.launch, p.id);
+    logEvent(db, 'advisor-standby', `${p.agent_name} starts on standby (L${r.launch})`, { task: p.task_id, participant: p.id });
+    c.out(`${p.id}: starts on standby (${r.outcome})`);
+  } else {
+    // A launch that would wait is not kept: standby never waits for memory.
+    dropWait(db, p.id);
+    run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', p.id);
+  }
+  return r.outcome;
 }
 
 /** Whether the advisor answers about this task's items, or (with no task) the client's. */
@@ -590,12 +904,14 @@ function failConsult(db: DB, x: ConsultRow, why: string): void {
   run(db, "UPDATE advisor_consults SET status = 'failed', reason = ? WHERE id = ?", why, x.id);
   logEvent(db, 'advisor-consult-failed', `C${x.id} on ${x.item}: ${why}`, { task: x.task_id });
   cancelOwn(db, `consult:C${x.id}`, why);
+  cancelOwn(db, `case:C${x.id}`, why);
 }
 
 function failCheck(db: DB, k: CheckRow, why: string): void {
   run(db, "UPDATE advisor_checks SET status = 'failed', reason = ?, done_at = ? WHERE id = ?", why, now(), k.id);
   logEvent(db, 'advisor-check-failed', `K${k.id} on Q${k.question_id}: ${why}`, { task: k.task_id });
   cancelOwn(db, `check:K${k.id}`, why);
+  cancelOwn(db, `case:K${k.id}`, why);
 }
 
 /** Cancels the handoff that would give a question or check to an advisor, wherever it waits. */
@@ -623,6 +939,8 @@ function place(c: Ctx, client: string, u: Unit): void {
     if (why) return noteWait(c, u, `waiting for ${target.agent_name}, which serves ${u.task}, to be free: ${why}`);
     return startFresh(c, client, slotOf(client, target), u, task);
   }
+  const standby = standbySessions(c, client)[0];
+  if (standby) return takeStandby(c, client, standby, u, task);
   const free = freeSlot(c, client);
   if ('busy' in free) return noteWait(c, u, `${POOL_FULL}: all ${free.busy.length} are busy (${free.busy.join('; ')})`);
   startFresh(c, client, free.slot, u, task);
@@ -670,14 +988,13 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
   if (task) {
     try {
       const at = caseCommit(c, task, u);
-      made = { ...prepareCase(db, task, at.commit, at.round, !!at.unstarted), commit: at.commit, round: at.round };
+      made = { ...prepareCase(db, client, task, at.commit, at.round, !!at.unstarted), commit: at.commit, round: at.round };
     } catch (e) {
       return failUnit(c, u, `Callboard could not prepare its case: ${(e as Error).message.split('\n')[0]}`);
     }
   }
   const latest = q.latestLaunch(db, p.id);
   if (latest && LIVE.includes(latest.status)) endAdvisorSession(c, p, latest, `replaced by a fresh session for ${u.kind === 'briefing' ? `the briefing on ${u.task}` : u.item}`);
-  dropStaleRefusals(db, p);
   dropWait(db, p.id);
   const dir = made.checkout ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
@@ -797,31 +1114,15 @@ function settleConversations(c: Ctx, client: string): void {
   }
 }
 
-/** Types the questions and checks given to the client's sessions into them, each when its session is free; and records their receipts. */
+/** Types what was given to the client's sessions (cases, questions, checks, proposals) into them, each when its session is free; and records their receipts. */
 function deliverOwn(c: Ctx, client: string): void {
   const db = c.db;
-  for (const p of advisorsOf(db, client)) {
+  const mm = memoryMakerOf(db, client);
+  for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
     const task = q.task(db, p.task_id);
     if (!task) continue;
-    dropStaleRefusals(db, p);
     settleHandoffs(c, task);
     for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
-  }
-}
-
-/**
- * A memory refusal is for the session that made the change, named in its
- * key (#L<launch>). Once that session has ended, or a fresh one holds the
- * slot, it is cancelled, never typed into a session that made no change;
- * the change is lost as one never ingested would be.
- */
-export function dropStaleRefusals(db: DB, p: ParticipantRow): void {
-  const latest = q.latestLaunch(db, p.id);
-  for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND kind = 'advisor-memory-refused' AND status = 'pending'", p.id)) {
-    const forLaunch = Number(/#L(\d+)$/.exec(h.trigger_key)?.[1]);
-    if (latest && latest.id === forLaunch && LIVE.includes(latest.status)) continue;
-    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: the session L${forLaunch || '?'} it was for has ended`, h.id);
-    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled; the advisor session it was for has ended`, { task: h.task_id, participant: p.id });
   }
 }
 
@@ -845,8 +1146,13 @@ export function checkoutPath(task: TaskRow): string {
   return join(repoRoot(task.repo), '.callboard-worktrees', `${task.branch.replaceAll('/', '-')}-advisor`);
 }
 
-export function caseDirOf(taskId: string): string {
-  return join(callboardHome(), 'cases', taskId);
+/**
+ * A task's case, in its client's advisor home: every advisor session of the
+ * client may write there (advisorDirs), so a standby session, started before
+ * the case existed, drafts its briefing in it too.
+ */
+export function caseDirOf(client: string, taskId: string): string {
+  return join(advisorHome(client), 'cases', taskId);
 }
 
 /**
@@ -856,7 +1162,7 @@ export function caseDirOf(taskId: string): string {
  * change since the branch left its base), and thread.md (every round up to
  * that commit's, or every round when none converged at it).
  */
-function prepareCase(db: DB, task: TaskRow, commit: string, round: number, unstarted = false): { caseDir: string; checkout: string } {
+function prepareCase(db: DB, client: string, task: TaskRow, commit: string, round: number, unstarted = false): { caseDir: string; checkout: string } {
   const root = repoRoot(task.repo);
   const checkout = checkoutPath(task);
   if (existsSync(checkout)) {
@@ -867,7 +1173,7 @@ function prepareCase(db: DB, task: TaskRow, commit: string, round: number, unsta
     ensureExclude(root);
     git(task.repo, ['worktree', 'add', '-q', '--detach', checkout, commit]);
   }
-  const dir = caseDirOf(task.id);
+  const dir = caseDirOf(client, task.id);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const fork = forkPoint(task.repo, task.base, commit) ?? task.base;
@@ -945,6 +1251,8 @@ function caseCtx(db: DB, task: TaskRow, commit: string, round: number, caseDir: 
  */
 export function advisorLaunchText(db: DB, p: ParticipantRow): string {
   const client = advisorClient(db, p)!;
+  mkdirSync(advisorHome(client), { recursive: true });
+  if (isMemoryMaker(db, p)) return memoryMakerStart({ client, agentName: p.agent_name, worktree: p.worktree });
   const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
   const task = b ? q.task(db, b.task_id) : undefined;
   let k: CaseCtx | null = null;
@@ -957,12 +1265,12 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
   } else {
     const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
     const st = s?.task_id ? q.task(db, s.task_id) : undefined;
-    if (s && s.item !== 'none') {
+    if (s && s.item !== 'standby') {
       conversation = { item: s.item, caseOf: st && s.case_dir && s.checkout && s.commit_sha ? caseCtx(db, st, s.commit_sha, s.round ?? 0, s.case_dir, s.checkout) : null };
     }
   }
   mkdirSync(advisorHome(client), { recursive: true });
-  return advisorBriefing({ client, agentName: p.agent_name, worktree: p.worktree, memory: notesOf(db, client), case: k, conversation, lane: laneOn(db, client) });
+  return advisorBriefing({ client, agentName: p.agent_name, worktree: p.worktree, memory: notesOf(db, client), case: k, conversation });
 }
 
 /**
@@ -979,12 +1287,27 @@ export function forDocsPath(caseDir: string): string {
   return join(caseDir, 'for-docs.md');
 }
 
-/** The directories outside its checkout an advisor's launch reads and writes: the case of the task it starts for, where it drafts. */
+/**
+ * The directories outside its checkout an advisor's launch reads and writes:
+ * its client's advisor home, which holds the client's cases, where it drafts
+ * a briefing and answers; and a case written before cases moved there
+ * (legacyCaseDir) that its briefing or session still reads. The
+ * memory-maker writes no file.
+ */
 export function advisorDirs(db: DB, p: ParticipantRow): string[] {
-  const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
-  if (b?.case_dir) return [b.case_dir];
-  const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
-  return s?.case_dir ? [s.case_dir] : [];
+  const client = advisorClient(db, p);
+  if (!client || isMemoryMaker(db, p)) return [];
+  const home = advisorHome(client);
+  mkdirSync(home, { recursive: true });
+  const b = one<{ case_dir: string | null }>(db, "SELECT case_dir FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
+  const s = one<{ case_dir: string | null }>(db, 'SELECT case_dir FROM advisor_sessions WHERE participant = ?', p.id);
+  const old = [b?.case_dir, s?.case_dir].filter((d): d is string => !!d && !(resolve(d) + sep).startsWith(resolve(home) + sep));
+  return [home, ...new Set(old)];
+}
+
+/** Where a task's case was written before cases moved into the client's advisor home: closing the task removes it too. */
+export function legacyCaseDir(taskId: string): string {
+  return join(callboardHome(), 'cases', taskId);
 }
 
 /** The working directory a launch of the advisor trusts as its repository root. */
@@ -999,7 +1322,7 @@ export function advisorRoot(p: ParticipantRow): string {
 // ---------------------------------------------------------------- handoffs
 
 /** The handoff kinds between the advisor and an author, and to the advisor for the developer, which no turn of the review supersedes. */
-export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-memory-refused']);
+export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-case', 'memory-proposals']);
 
 type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null; holder: string | null };
 
@@ -1210,107 +1533,276 @@ export function forDocsOf(d: Record<string, unknown>): { note: string | null; no
   return { note, none: null };
 }
 
-/**
- * Another advisor session's change to a note since this session started:
- * the session decided on what it read then, so its change is refused, and
- * the reason says what the note says now. Null when there is none.
- */
-/**
- * Another session's change to a note since this session started, which a
- * change from this session would overwrite unread. over is the change the
- * session says it read (the number a refusal names): only changes after it,
- * or after the session's own latest change to the note, conflict, so a
- * session that read the note again may change it, and a change that came
- * in between is still refused.
- */
-export function memoryConflict(db: DB, p: ParticipantRow, noteId: number, over: number | null = null): string | null {
-  const launch = q.latestLaunch(db, p.id);
-  const since = launch?.started_at ?? launch?.requested_at;
-  if (!launch || !since) return null;
-  // What this session has seen of the note: the change it says it read, or its own latest change to it, which it made knowing the note.
-  const own = one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM advisor_memory_log WHERE note_id = ? AND launch_id = ?', noteId, launch.id)?.id ?? 0;
-  const other = one<{ id: number; prompted_by: string; at: string; launch_id: number | null; after: string | null }>(db,
-    'SELECT id, prompted_by, at, launch_id, after FROM advisor_memory_log WHERE note_id = ? AND at >= ? AND (launch_id IS NULL OR launch_id != ?) AND id > ? ORDER BY id DESC LIMIT 1',
-    noteId, since, launch.id, Math.max(over ?? 0, own));
-  if (!other) return null;
-  return `N${noteId} was changed by another advisor session at ${other.at} (change ${other.id}, because: ${other.prompted_by}), after ${over ? `change ${over}, which you read` : 'yours started'}; it now reads: ${(other.after ?? '(removed)').replace(/\.$/, '')}. ` +
-    // In a lane, advisor memory is refused; the note's text above is what the session decides on.
-    `${laneOn(db, advisorClient(db, p) ?? '') ? 'Decide again on what it now reads' : 'Read your notes again (callboard advisor memory) and decide again'}; to make your change over it, run the same command with --over ${other.id}`;
-}
-
-/** What an advisor session's memory change is logged with: the item its session serves, and the briefing it wrote. */
+/** What an advisor session's proposal is logged with: the item its session serves, and the briefing it wrote. */
 function workOf(db: DB, p: ParticipantRow, launchId: number | null): { item: string | null; briefing: number | null } {
   const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   const b = launchId ? one<{ id: number }>(db, 'SELECT id FROM briefings WHERE launch_id = ? ORDER BY id DESC LIMIT 1', launchId) : undefined;
-  return { item: s && s.item !== 'none' && (s.launch_id === null || s.launch_id === launchId) ? s.item : null, briefing: b?.id ?? null };
+  return { item: s && s.item !== 'standby' && (s.launch_id === null || s.launch_id === launchId) ? s.item : null, briefing: b?.id ?? null };
 }
 
-export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
-  const p = q.participant(c.db, String(d['participant'] ?? ''));
-  const client = advisorClient(c.db, p);
-  if (!p || !client) throw new Error("advisor remember and forget come only from a client's advisor");
-  const action = String(d['action'] ?? '');
-  const because = String(d['because'] ?? '').trim();
-  if (!because) throw new Error('advisor memory: --because says what prompted the change');
-  const taskId = d['task'] ? String(d['task']) : null;
-  if (taskId && clientOfTask(c.db, taskId) !== client) throw new Error(`advisor memory: ${taskId} is not a task of client ${client}`);
-  const at = String(d['at'] ?? now());
-  const latest = q.latestLaunch(c.db, p.id);
-  const launch = latest?.id ?? null;
-  const replaces = d['replaces'] ? Number(/^N?(\d+)$/.exec(String(d['replaces']))?.[1]) : null;
-  const old = replaces ? one<NoteRow>(c.db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
-  if (replaces && !old) throw new Error(`advisor memory: client ${client} has no note N${String(d['replaces']).replace(/^N/, '')}`);
-  // Sessions share the memory: a change to a note another one changed since this one started is refused, never applied over it.
-  const over = d['over'] === null || d['over'] === undefined ? null : Number(d['over']);
-  const conflict = old ? memoryConflict(c.db, p, old.id, Number.isInteger(over) ? over : null) : null;
-  if (conflict) {
-    // Outside a lane the command refused it already, so the session heard; a laned session's command could not check, so it hears it here.
-    if (!laneOn(c.db, client)) throw new Error(`advisor memory: ${conflict}`);
-    // Made by a session the slot's latest launch replaced: nobody is left to hear it (dropStaleRefusals).
-    if (!latest || !LIVE.includes(latest.status) || (latest.requested_at && latest.requested_at > at)) {
-      logEvent(c.db, 'advisor-memory-refused', `${p.agent_name}'s change to N${old!.id} refused (another session changed it), and the session that made it has ended`, { task: taskId, participant: p.id });
-      return;
-    }
-    const slotTask = q.task(c.db, p.task_id)!;
-    createHandoff(c.db, slotTask, `advisor-memory-refused:N${old!.id}@${String(d['at'] ?? '')}#L${launch ?? 0}`, 'advisor-memory-refused', p, 0, (id) => memoryRefusedPrompt({ id, refusal: conflict }));
-    logEvent(c.db, 'advisor-memory-refused', `${p.agent_name}'s change to N${old!.id} refused: another session changed it; the refusal goes back to the session`, { task: taskId, participant: p.id });
-    return;
-  }
-  const work = workOf(c.db, p, launch);
-  const log = (noteId: number, act: string, before: string | null, after: string | null) =>
-    run(c.db, 'INSERT INTO advisor_memory_log (client, note_id, action, before, after, prompted_by, task_id, launch_id, at, item, briefing_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      client, noteId, act, before, after, because, taskId, launch, at, work.item, work.briefing);
-  const show = (n: { kind: string; topic: string; text: string }) => `${n.kind} [${n.topic}] ${n.text}`;
-  if (action === 'forget') {
-    if (!old) throw new Error('advisor forget names the note to remove');
-    tx(c.db, () => {
-      run(c.db, 'UPDATE advisor_notes SET removed_at = ?, updated_at = ? WHERE id = ?', at, at, old.id);
-      log(old.id, 'remove', show(old), null);
-    });
-    logEvent(c.db, 'advisor-memory', `N${old.id} removed: ${because}`, { task: taskId, participant: p.id });
-    return;
-  }
-  if (action !== 'remember') throw new Error(`unknown advisor memory action "${action}"`);
+const noteRef = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(/^N?(\d+)$/i.exec(String(v))?.[1]) || -1);
+const show = (n: { kind: string; topic: string; text: string }) => `${n.kind} [${n.topic}] ${n.text}`;
+
+/** A note's kind, topic, and text as a signal gives them, checked. */
+function noteFields(d: Record<string, unknown>, what: string): { kind: MemoryKind; topic: string; text: string } {
   const kind = String(d['note_kind'] ?? '');
-  if (!isMemoryKind(kind)) throw new Error(`advisor remember: --kind is one of ${MEMORY_KINDS.join(', ')}, not "${kind}"`);
+  if (!isMemoryKind(kind)) throw new Error(`${what}: --kind is one of ${MEMORY_KINDS.join(', ')}, not "${kind}"`);
   const topic = String(d['topic'] ?? '').trim();
   const text = String(d['text'] ?? '').trim();
-  if (!topic || topic.length > TOPIC_LIMIT || topic.includes('\n')) throw new Error(`advisor remember: --topic is one line of at most ${TOPIC_LIMIT} characters`);
-  if (!text || text.length > NOTE_LIMIT) throw new Error(`advisor remember: a note is at most ${NOTE_LIMIT} characters: one distilled fact, not a change's details`);
-  const after = show({ kind, topic, text });
-  if (old) {
-    tx(c.db, () => {
-      run(c.db, 'UPDATE advisor_notes SET kind = ?, topic = ?, text = ?, updated_at = ? WHERE id = ?', kind, topic, text, at, old.id);
-      log(old.id, 'change', show(old), after);
-    });
-    logEvent(c.db, 'advisor-memory', `N${old.id} changed: ${because}`, { task: taskId, participant: p.id });
+  if (!topic || topic.length > TOPIC_LIMIT || topic.includes('\n')) throw new Error(`${what}: --topic is one line of at most ${TOPIC_LIMIT} characters`);
+  if (!text || text.length > NOTE_LIMIT) throw new Error(`${what}: a note is at most ${NOTE_LIMIT} characters: one distilled fact, not a change's details`);
+  return { kind, topic, text };
+}
+
+/** Whether this memory signal's spool entry was ingested already: a replay after a crash before its removal. */
+const ingested = (db: DB, spool: string | undefined): boolean => !!spool && !!one(db, 'SELECT 1 FROM advisor_memory_signals WHERE spool_name = ?', spool);
+
+/** Records a memory signal's spool entry as ingested: inside the transaction that does what it says. */
+function markIngested(db: DB, spool: string | undefined): void {
+  if (spool) run(db, 'INSERT INTO advisor_memory_signals (spool_name, at) VALUES (?, ?)', spool, now());
+}
+
+/**
+ * An advisor's proposed change to the memory: a note to add, change, or
+ * remove, with what prompted it, and whether the developer said so
+ * themselves. Queued for the client's memory-maker, which alone writes.
+ */
+export function ingestPropose(c: Ctx, d: Record<string, unknown>, spool?: string): void {
+  const db = c.db;
+  if (ingested(db, spool)) return;
+  const p = q.participant(db, String(d['participant'] ?? ''));
+  const client = advisorClient(db, p);
+  if (!p || !client) throw new Error("advisor propose comes only from a client's advisor");
+  if (isMemoryMaker(db, p)) throw new Error('advisor propose: you are the memory-maker; change the memory with advisor remember or forget, citing the proposals');
+  const because = String(d['because'] ?? '').trim();
+  if (!because) throw new Error('advisor propose: --because says what prompted it');
+  const taskId = d['task'] ? String(d['task']) : null;
+  if (taskId && clientOfTask(db, taskId) !== client) throw new Error(`advisor propose: ${taskId} is not a task of client ${client}`);
+  const developer = d['developer'] === null || d['developer'] === undefined ? null : String(d['developer']).trim();
+  if (developer !== null && (!developer || developer.length > NOTE_LIMIT)) throw new Error(`advisor propose: --developer quotes what the developer said, in at most ${NOTE_LIMIT} characters`);
+  const forget = noteRef(d['forget']);
+  const replaces = noteRef(d['replaces']);
+  const target = forget ?? replaces;
+  const old = target ? one<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', target, client) : undefined;
+  if (target && !old) throw new Error(`advisor propose: client ${client} has no note N${String(d['forget'] ?? d['replaces']).replace(/^N/i, '')}`);
+  const note = forget ? null : noteFields(d, 'advisor propose');
+  const action = forget ? 'remove' : replaces ? 'change' : 'add';
+  const launch = q.latestLaunch(db, p.id)?.id ?? null;
+  const work = workOf(db, p, launch);
+  const seen = old ? one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM advisor_memory_log WHERE note_id = ?', old.id)?.id ?? null : null;
+  const r = tx(db, () => {
+    markIngested(db, spool);
+    return run(db, `INSERT INTO advisor_proposals (client, action, note_id, seen_change, kind, topic, text, because, source, words, proposed_by, launch_id, task_id, item, briefing_id, proposed_at, status)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')`,
+      client, action, old?.id ?? null, seen, note?.kind ?? null, note?.topic ?? null, note?.text ?? null, because, developer !== null ? 'developer' : 'advisor', developer,
+      p.id, launch, taskId, work.item, work.briefing, String(d['at'] ?? now()));
+  });
+  logEvent(db, 'advisor-proposal', `P${r.lastId} from ${p.agent_name}${developer !== null ? " (the developer's words)" : ''}: ${action}${old ? ` N${old.id}` : ''}: ${because}`, { task: taskId, participant: p.id });
+}
+
+/** The proposals a memory-maker's change names with --for, checked: each given to this session, and settled in order. */
+function citedProposals(db: DB, p: ParticipantRow, client: string, ref: unknown, what: string): ProposalRow[] {
+  const ids = String(ref ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => Number(/^P?(\d+)$/i.exec(x)?.[1]) || -1);
+  if (!ids.length) throw new Error(`${what}: --for names the proposals it settles, as P<n>[,P<n>...]`);
+  const launch = q.latestLaunch(db, p.id)?.id ?? -1;
+  const rows: ProposalRow[] = [];
+  for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
+    const x = one<ProposalRow>(db, 'SELECT * FROM advisor_proposals WHERE id = ? AND client = ?', id, client);
+    if (!x) throw new Error(`${what}: client ${client} has no proposal P${id}`);
+    // A proposal this session applied may be cited again, to split it, until a later one is settled.
+    const later = one<{ id: number }>(db, "SELECT id FROM advisor_proposals WHERE client = ? AND status != 'waiting' AND id > ? LIMIT 1", client, x.id);
+    const again = x.status === 'applied' && x.settled_by === launch && !later;
+    if (x.status !== 'waiting' && !again) throw new Error(`${what}: P${id} is ${x.status} already${x.settled_at ? ` (at ${x.settled_at})` : ''}`);
+    if (x.status === 'waiting' && x.taken_by !== launch) throw new Error(`${what}: P${id} was not given to you; settle the proposals Callboard gave you`);
+    rows.push(x);
+  }
+  const first = one<{ id: number }>(db, `SELECT id FROM advisor_proposals WHERE client = ? AND status = 'waiting' AND id < ? AND id NOT IN (${rows.map(() => '?').join(',')}) ORDER BY id LIMIT 1`,
+    client, rows.at(-1)!.id, ...rows.map((x) => x.id));
+  if (first) throw new Error(`${what}: settle P${first.id} first: proposals are settled in order, or together in one change`);
+  return rows;
+}
+
+/** The memory-maker's change to a note: added, changed, or removed, settling the proposals it cites. */
+/** What prompted a change, when the memory-maker gives no reason of its own: what prompted its proposals. */
+const reasonOf = (cited: readonly ProposalRow[]): string => (cited.length === 1 ? cited[0]!.because : cited.map((x) => `P${x.id}: ${x.because}`).join('; '));
+
+export function ingestMemory(c: Ctx, d: Record<string, unknown>, spool?: string): void {
+  const db = c.db;
+  if (ingested(db, spool)) return;
+  const p = q.participant(db, String(d['participant'] ?? ''));
+  const client = advisorClient(db, p);
+  if (!p || !client) throw new Error("advisor remember and forget come only from a client's memory-maker");
+  if (!isMemoryMaker(db, p)) throw new Error('advisor remember and forget: only the memory-maker writes the memory; propose the change instead: callboard advisor propose');
+  const action = String(d['action'] ?? '');
+  if (action !== 'remember' && action !== 'forget') throw new Error(`unknown advisor memory action "${action}"`);
+  const what = `advisor ${action}`;
+  const cited = citedProposals(db, p, client, d['for'], what);
+  const replaces = noteRef(d['replaces']);
+  const old = replaces ? one<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
+  if (replaces && !old) throw new Error(`${what}: client ${client} has no note N${String(d['replaces']).replace(/^N/i, '')}`);
+  if (action === 'forget' && !old) throw new Error('advisor forget names the note to remove');
+  const developer = cited.some((x) => x.source === 'developer');
+  // The developer's word wins: a note that rests on it changes only with theirs.
+  if (old?.source === 'developer' && !developer) {
+    throw new Error(`${what}: N${old.id} rests on the developer's own words, and ${cited.map((x) => `P${x.id}`).join(', ')} ${cited.length === 1 ? 'is' : 'are'} an advisor's inference; ` +
+      'only a proposal of theirs changes it. Decline the proposal, or add a note beside it');
+  }
+  const note = action === 'remember' ? noteFields(d, what) : null;
+  const because = String(d['because'] ?? '').trim() || reasonOf(cited);
+  const at = String(d['at'] ?? now());
+  const launch = q.latestLaunch(db, p.id)?.id ?? null;
+  const task = cited.find((x) => x.task_id)?.task_id ?? null;
+  const source = developer ? 'developer' : 'advisor';
+  let noteId = old?.id ?? 0;
+  let act = 'add';
+  tx(db, () => {
+    markIngested(db, spool);
+    if (action === 'forget') {
+      run(db, 'UPDATE advisor_notes SET removed_at = ?, updated_at = ? WHERE id = ?', at, at, old!.id);
+      act = 'remove';
+    } else if (old) {
+      run(db, 'UPDATE advisor_notes SET kind = ?, topic = ?, text = ?, source = ?, updated_at = ? WHERE id = ?', note!.kind, note!.topic, note!.text, source, at, old.id);
+      act = 'change';
+    } else {
+      noteId = run(db, 'INSERT INTO advisor_notes (client, kind, topic, text, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', client, note!.kind, note!.topic, note!.text, source, at, at).lastId;
+    }
+    const change = run(db, 'INSERT INTO advisor_memory_log (client, note_id, action, before, after, prompted_by, task_id, launch_id, at, item, briefing_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)',
+      client, noteId, act, old ? show(old) : null, note ? show(note) : null, because, task, launch, at).lastId;
+    for (const x of cited) {
+      run(db, 'INSERT OR IGNORE INTO advisor_change_proposals (change_id, proposal_id) VALUES (?, ?)', change, x.id);
+      if (x.status === 'waiting') run(db, "UPDATE advisor_proposals SET status = 'applied', settled_at = ?, settled_by = ? WHERE id = ?", at, launch, x.id);
+    }
+  });
+  logEvent(db, 'advisor-memory', `N${noteId} ${act === 'add' ? 'added' : act === 'change' ? 'changed' : 'removed'} for ${cited.map((x) => `P${x.id}`).join(', ')}: ${because}`, { task, participant: p.id });
+}
+
+/** The memory-maker declines a proposal: it changes nothing, and why is logged. */
+export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string): void {
+  const db = c.db;
+  if (ingested(db, spool)) return;
+  const p = q.participant(db, String(d['participant'] ?? ''));
+  const client = advisorClient(db, p);
+  if (!p || !client || !isMemoryMaker(db, p)) throw new Error("advisor decline comes only from a client's memory-maker");
+  const because = String(d['because'] ?? '').trim();
+  if (!because) throw new Error('advisor decline: --because says why');
+  const [x] = citedProposals(db, p, client, d['proposal'], 'advisor decline');
+  if (x!.status !== 'waiting') throw new Error(`advisor decline: P${x!.id} is applied already`);
+  const at = String(d['at'] ?? now());
+  tx(db, () => {
+    markIngested(db, spool);
+    run(db, "UPDATE advisor_proposals SET status = 'declined', declined = ?, settled_at = ?, settled_by = ? WHERE id = ?", because, at, q.latestLaunch(db, p.id)?.id ?? null, x!.id);
+  });
+  logEvent(db, 'advisor-memory', `P${x!.id} declined: ${because}`, { task: x!.task_id, participant: p.id });
+}
+
+/** The memory-maker's handoff kind: a batch of proposals. */
+const MEMORY_KIND = 'memory-proposals';
+
+/** Cancels the memory-maker's batches not typed in yet: a fresh session gets what waits. */
+function cancelMemoryHandoffs(db: DB, p: ParticipantRow, why: string): void {
+  for (const h of all<HandoffRow>(db, `SELECT * FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'uncertain')`, p.task_id)) {
+    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
+    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
+  }
+}
+
+/**
+ * A proposal as the memory-maker and the memory log read it. Settled ones
+ * read as they were proposed: the note as it is now is said only of one
+ * still waiting.
+ */
+function proposalView(db: DB, x: ProposalRow, takenBy: number | null = null): ProposalView {
+  const by = q.participant(db, x.proposed_by)?.agent_name ?? x.proposed_by;
+  const n = x.note_id ? one<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE id = ?', x.note_id) : undefined;
+  const latest = x.note_id ? one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM advisor_memory_log WHERE note_id = ?', x.note_id)?.id ?? null : null;
+  return {
+    id: x.id, action: x.action, noteId: x.note_id, kind: x.kind, topic: x.topic, text: x.text, because: x.because, source: x.source, words: x.words, by,
+    during: duringText({ briefing_id: x.briefing_id, item: x.item, task_id: x.task_id }),
+    noteNow: x.status !== 'waiting' ? '' : n && !n.removed_at ? show(n) : null,
+    changedSince: x.status === 'waiting' && (latest ?? 0) > (x.seen_change ?? 0),
+    again: takenBy !== null && x.taken_by === takenBy,
+  };
+}
+
+/**
+ * Moves the client's memory-maker along: started while proposals wait and it
+ * runs not; given the waiting proposals, in order, each time its turn is
+ * over (those it left unsettled again, with the new); and ended once none
+ * wait and its turn is over.
+ */
+function driveMemory(c: Ctx, client: string): void {
+  const db = c.db;
+  const waiting = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", client);
+  let p = memoryMakerOf(db, client);
+  const latest = p ? q.latestLaunch(db, p.id) : undefined;
+  const live = !!latest && LIVE.includes(latest.status) && !['offline', 'failed', 'ended'].includes(p!.status);
+  const task = p ? q.task(db, p.task_id) : undefined;
+  const open = task ? one<{ id: number }>(db, `SELECT id FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, task.id) : undefined;
+  if (!waiting.length) {
+    if (live && !open && deliverable(c, p!).ok) endAdvisorSession(c, p!, latest!, 'no proposals wait');
+    if (!live && p) dropWait(db, p.id);
     return;
   }
-  tx(c.db, () => {
-    const r = run(c.db, 'INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', client, kind, topic, text, at, at);
-    log(r.lastId, 'add', null, after);
-  });
-  logEvent(c.db, 'advisor-memory', `note added (${kind} [${topic}]): ${because}`, { task: taskId, participant: p.id });
+  if (!live) {
+    if (p && waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
+    try {
+      p = ensureMemoryMaker(db, client);
+    } catch (e) {
+      const why = `the memory-maker cannot start: ${(e as Error).message}`;
+      if (getSetting(db, `memory_maker_problem:${client}`, '') !== why) {
+        setSetting(db, `memory_maker_problem:${client}`, why);
+        logEvent(db, 'error', `advisor for ${client}: ${why}`);
+      }
+      return;
+    }
+    setSetting(db, `memory_maker_problem:${client}`, '');
+    // A session that exited keeps its launch's last status: ended here, or the new launch would be refused as one still live.
+    const stale = q.latestLaunch(db, p.id);
+    if (stale && LIVE.includes(stale.status)) endAdvisorSession(c, p, stale, 'the session exited with proposals waiting; a fresh one takes them');
+    const home = advisorHome(client);
+    mkdirSync(home, { recursive: true });
+    run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, p.id);
+    // What an earlier session was given and did not settle goes to this one, in a batch of its own.
+    cancelMemoryHandoffs(db, p, 'a fresh memory-maker session takes the proposals that wait');
+    run(db, "UPDATE advisor_proposals SET taken_by = NULL, taken_at = NULL WHERE client = ? AND status = 'waiting'", client);
+    const r = launchParticipant(db, c.adapter, q.participant(db, p.id)!, { via: 'watcher', by: { by: 'callboard' } });
+    logEvent(db, 'advisor-memory-maker', `${p.agent_name} starts for ${plural(waiting.length, 'proposal')}: ${r.outcome}`, { task: p.task_id, participant: p.id });
+    c.out(`${p.id}: starts for ${plural(waiting.length, 'proposal')} (${r.outcome})`);
+    return;
+  }
+  if (open || !deliverable(c, p!).ok) return;
+  // Its turn is over: everything waiting goes, in order, those it left unsettled again, with what Callboard refused of it.
+  const next = nextBatch(db, client, p!, latest!, waiting);
+  if (!next.due) return;
+  const at = now();
+  run(db, "UPDATE advisor_proposals SET taken_by = ?, taken_at = ? WHERE client = ? AND status = 'waiting' AND (taken_by IS NULL OR taken_by != ?)", latest!.id, at, client, latest!.id);
+  const before = new Set(waiting.filter((x) => x.taken_by === latest!.id).map((x) => x.id));
+  const batch = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", client)
+    .map((x) => ({ ...proposalView(db, x), again: before.has(x.id) }));
+  createHandoff(db, task!, assignmentKey(db, `memory:L${latest!.id}`), MEMORY_KIND, p!, 0,
+    (id) => proposalsPrompt({ id, client, memory: notesOf(db, client), batch, refused: next.refused.map((r) => r.reason) }));
+  // Told to the memory-maker itself, its refused signals leave the developer's attention.
+  for (const r of next.refused) run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', r.id);
+}
+
+/**
+ * Whether the memory-maker, idle at its prompt with proposals waiting, gets
+ * them again now: after its first batch, only when it settled something
+ * since the last, Callboard refused something it sent (told to it with the
+ * batch), or a proposal came that it has not had. A turn that settled
+ * nothing is not answered with the same batch at once, which a session that
+ * will not settle them would loop on; they wait for the next proposal, or a
+ * restart.
+ */
+function nextBatch(db: DB, client: string, p: ParticipantRow, launch: LaunchRow, waiting: readonly ProposalRow[]): { due: boolean; refused: { id: number; reason: string }[]; since: string | null } {
+  const since = one<{ at: string | null }>(db, `SELECT MAX(created_at) AS at FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND to_participant = ? AND created_at >= ?`,
+    p.task_id, p.id, launch.requested_at)?.at ?? null;
+  if (!since) return { due: true, refused: [], since };
+  const refused = all<{ id: number; reason: string; payload: string }>(db, 'SELECT id, reason, payload FROM rejected_signals WHERE dismissed = 0 AND at >= ? ORDER BY id', since)
+    .filter((r) => (JSON.parse(r.payload) as { participant?: string }).participant === p.id);
+  const fresh = waiting.some((x) => x.taken_by !== launch.id);
+  const settled = !!one(db, 'SELECT 1 FROM advisor_proposals WHERE client = ? AND settled_by = ? AND settled_at >= ?', client, launch.id, since);
+  return { due: fresh || settled || refused.length > 0, refused, since };
 }
 
 /** Whether a participant may send this advisor signal at all: the CLI's first check, which ingest repeats. */
@@ -1327,7 +1819,7 @@ export function advisorSignalProblem(db: DB, participant: string | undefined, ta
 
 export function notesOf(db: DB, client: string): Note[] {
   return all<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE client = ? AND removed_at IS NULL ORDER BY kind, id', client)
-    .map((n) => ({ id: n.id, kind: n.kind as MemoryKind, topic: n.topic, text: n.text }));
+    .map((n) => ({ id: n.id, kind: n.kind as MemoryKind, topic: n.topic, text: n.text, source: n.source }));
 }
 
 interface LogRow {
@@ -1335,43 +1827,89 @@ interface LogRow {
   task_id: string | null; at: string; item: string | null; briefing_id: number | null;
 }
 
-/** What the session that made a change was doing, in words: the briefing it wrote, or the item it answered about. */
-function duringText(r: LogRow): string | null {
+/** What the session that made a change or a proposal was doing, in words: the briefing it wrote, or the item it answered about. */
+function duringText(r: { briefing_id: number | null; item: string | null; task_id: string | null }): string | null {
   if (r.briefing_id) return `writing briefing B${r.briefing_id}${r.task_id ? ` on ${r.task_id}` : ''}`;
   if (!r.item) return null;
   const item = parseItem(r.item);
   return r.item.startsWith('briefing:') ? `the briefing on ${r.item.slice('briefing:'.length)}` : `answering your questions about ${item ? itemWords(item) : r.item}`;
 }
 
+/** The proposals a change settled, oldest first. */
+function proposalsOfChange(db: DB, changeId: number): ProposalRow[] {
+  return all<ProposalRow>(db, 'SELECT x.* FROM advisor_proposals x JOIN advisor_change_proposals cp ON cp.proposal_id = x.id WHERE cp.change_id = ? ORDER BY x.id', changeId);
+}
+
+/** The client's proposals in a state, oldest first. */
+export function proposalsOf(db: DB, client: string, status: ProposalRow['status']): ProposalRow[] {
+  return all<ProposalRow>(db, 'SELECT * FROM advisor_proposals WHERE client = ? AND status = ? ORDER BY id', client, status);
+}
+
 export function memoryText(db: DB, client: string, log: boolean): string {
-  const out = [`What the advisor for ${client} remembers (it changes this itself; tell it what is wrong by talking to it):`, '', renderMemory(notesOf(db, client))];
+  const out = [`What the advisor for ${client} remembers (its memory-maker writes it from the advisors' proposals; tell an advisor what is wrong, and it proposes the change):`, '', renderMemory(notesOf(db, client))];
   if (log) {
     const rows = all<LogRow>(db, 'SELECT * FROM advisor_memory_log WHERE client = ? ORDER BY id', client);
     out.push('', `Changes (${rows.length}):`);
     for (const r of rows) {
       out.push(`${r.at.slice(0, 16).replace('T', ' ')}  N${r.note_id} ${r.action}${r.task_id ? ` (${r.task_id})` : ''}: ${r.after ?? r.before}`);
       if (r.action === 'change') out.push(`    was: ${r.before}`);
-      out.push(`    because: ${r.prompted_by}`);
-      const during = duringText(r);
+      const from = proposalsOfChange(db, r.id);
+      // The proposals say why; a reason of the memory-maker's own comes first.
+      if (!from.length || r.prompted_by !== reasonOf(from)) out.push(`    because: ${r.prompted_by}`);
+      for (const x of from) out.push(`    proposal ${proposalLine(proposalView(db, x))}`);
+      const during = from.length ? null : duringText(r);
       if (during) out.push(`    during: ${during}`);
     }
     if (!rows.length) out.push('None yet.');
+    const declined = proposalsOf(db, client, 'declined');
+    if (declined.length) {
+      out.push('', `Declined proposals (${declined.length}):`);
+      for (const x of declined) out.push(`${(x.settled_at ?? '').slice(0, 16).replace('T', ' ')}  ${proposalLine(proposalView(db, x))}`, `    declined: ${x.declined}`);
+    }
+    const waiting = proposalsOf(db, client, 'waiting');
+    if (waiting.length) {
+      out.push('', `Waiting for the memory-maker (${waiting.length}):`);
+      for (const x of waiting) out.push(`${x.proposed_at.slice(0, 16).replace('T', ' ')}  ${proposalLine(proposalView(db, x))}`);
+    }
   }
   return out.join('\n');
 }
 
-/** The memory and its log, for the console's memory view: newest change first. */
+/** A proposal as the console's memory view shows it. */
+export interface ProposalItem {
+  id: number;
+  /** The proposal in words, as the log shows it. */
+  text: string;
+  source: 'advisor' | 'developer';
+  status: ProposalRow['status'];
+  declined: string | null;
+  at: string;
+}
+
+const proposalItem = (db: DB, x: ProposalRow): ProposalItem =>
+  ({ id: x.id, text: proposalLine(proposalView(db, x)), source: x.source, status: x.status, declined: x.declined, at: x.settled_at ?? x.proposed_at });
+
+/** The memory and its log, for the console's memory view: newest change first, each with its proposals, then the declined and waiting proposals. */
 export function memoryView(db: DB, client: string): {
-  client: string; notes: { id: number; kind: MemoryKind; heading: string; topic: string; text: string; updated: string }[];
-  log: { id: number; note: number; action: string; before: string | null; after: string | null; because: string; task: string | null; during: string | null; at: string }[];
+  client: string; notes: { id: number; kind: MemoryKind; heading: string; topic: string; text: string; updated: string; developer: boolean }[];
+  log: { id: number; note: number; action: string; before: string | null; after: string | null; because: string; task: string | null; during: string | null; at: string; proposals: ProposalItem[] }[];
+  declined: ProposalItem[]; waiting: ProposalItem[];
 } {
   const notes = all<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE client = ? AND removed_at IS NULL ORDER BY kind, id', client);
   return {
     client,
-    notes: MEMORY_KINDS.flatMap((k) => notes.filter((n) => n.kind === k).map((n) => ({ id: n.id, kind: k, heading: MEMORY_KIND_HEADING[k], topic: n.topic, text: n.text, updated: n.updated_at }))),
-    log: all<LogRow>(db, 'SELECT * FROM advisor_memory_log WHERE client = ? ORDER BY id DESC', client).map((r) => ({
-      id: r.id, note: r.note_id, action: r.action, before: r.before, after: r.after, because: r.prompted_by, task: r.task_id, during: duringText(r), at: r.at,
-    })),
+    notes: MEMORY_KINDS.flatMap((k) => notes.filter((n) => n.kind === k).map((n) => ({
+      id: n.id, kind: k, heading: MEMORY_KIND_HEADING[k], topic: n.topic, text: n.text, updated: n.updated_at, developer: n.source === 'developer',
+    }))),
+    log: all<LogRow>(db, 'SELECT * FROM advisor_memory_log WHERE client = ? ORDER BY id DESC', client).map((r) => {
+      const from = proposalsOfChange(db, r.id);
+      return {
+        id: r.id, note: r.note_id, action: r.action, before: r.before, after: r.after, because: r.prompted_by, task: r.task_id,
+        during: from.length ? null : duringText(r), at: r.at, proposals: from.map((x) => proposalItem(db, x)),
+      };
+    }),
+    declined: proposalsOf(db, client, 'declined').reverse().map((x) => proposalItem(db, x)),
+    waiting: proposalsOf(db, client, 'waiting').map((x) => proposalItem(db, x)),
   };
 }
 
@@ -1440,31 +1978,81 @@ export function skipBriefing(db: DB, taskId: string): string {
   return `${taskId}: the PR-body prompt goes out without a briefing on the next pass`;
 }
 
+/** The memory-maker's line in status, and the proposals waiting for it. */
+function memoryMakerLines(c: Ctx, client: string): string[] {
+  const db = c.db;
+  const waiting = proposalsOf(db, client, 'waiting');
+  const p = memoryMakerOf(db, client);
+  const launch = p ? q.latestLaunch(db, p.id) : undefined;
+  const out: string[] = [];
+  if (p && launch && LIVE.includes(launch.status)) {
+    const idle = waiting.length && deliverable(c, p).ok && !one(db, `SELECT 1 FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, p.task_id);
+    const held = idle && !nextBatch(db, client, p, launch, waiting).due
+      ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --client ${client}`
+      : '';
+    out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); settling ${plural(waiting.length, 'proposal')}${held}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
+  } else if (p && waitOf(db, p.id)) {
+    out.push(`  memory-maker ${p.agent_name}: its launch waits for memory (${waitOf(db, p.id)!.reason})`);
+  } else {
+    const problem = getSetting(db, `memory_maker_problem:${client}`, '');
+    out.push(`  memory-maker: ${waiting.length ? (problem || 'starts on the next pass') : 'not running; it starts when an advisor proposes a change to the memory'}`);
+  }
+  if (waiting.length) {
+    out.push(`  proposals waiting (${waiting.length}):`);
+    for (const x of waiting) out.push(`    ${proposalLine(proposalView(db, x))}`);
+  }
+  return out;
+}
+
+/** What a slot's live session does, in words: on standby, or what it started for or was handed. */
+function sessionWork(st: ReturnType<typeof slotState>): string {
+  if (!st.ours || !st.s) return 'started between briefings';
+  if (st.s.item === 'standby') return 'on standby: its notes loaded, no case; the next briefing or question takes it';
+  return `serving ${st.s.item.startsWith('briefing:') ? `the briefing on ${st.s.task_id}` : st.s.item}`;
+}
+
+/** How the agents view labels an advisor session: the memory-maker, or a slot on standby or serving. */
+export function advisorLabel(db: DB, p: ParticipantRow): string {
+  if (isMemoryMaker(db, p)) return 'memory-maker';
+  const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
+  const latest = q.latestLaunch(db, p.id);
+  const live = !!latest && LIVE.includes(latest.status) && (s?.launch_id === null || s?.launch_id === latest.id);
+  if (!live || !s) return 'advisor';
+  return s.item === 'standby' ? 'advisor · standby' : `advisor · ${s.task_id ?? s.item}`;
+}
+
 export function statusLines(c: Ctx, client: string): string[] {
   const db = c.db;
   const s = advisorSettings(db, client);
   const off = valueOf(prefsFor(db, { client }), 'advisor') === 'off';
   const max = maxSessions(db, client);
-  const out = [`Advisor for client ${client}: ${s.harness}-advisor on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, up to ${plural(max, 'session')} at once` +
+  const want = standbyWanted(db, client);
+  const out = [`Advisor for client ${client}: ${s.harness}-advisor on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, up to ${plural(max, 'session')} at once, ` +
+    `${want ? `${want} kept on standby` : 'none kept on standby'}` +
     `${off ? '; turned off for this client (callboard pref set --client ' + client + ' advisor on)' : ''}`];
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
   const slots = advisorsOf(db, client);
+  const live = slots.map((p) => ({ p, st: slotState(c, p) })).filter((x) => x.st.live && x.st.launch);
+  const standby = live.filter((x) => onStandby(x.st)).length;
+  out.push(`  pool: ${live.length - standby} serving, ${standby} on standby, of ${max}` +
+    (standbyTarget(c, client).want > standby ? `; standby refills ${(() => { const why = refillBlocked(c, client); return why ? `when it may (now: ${why})` : 'on the next pass'; })()}` : ''));
   if (!slots.length) out.push(`  sessions: none yet; one starts when a briefing is due or you ask the advisor something, or with callboard advisor restart --client ${client}`);
   for (const p of slots) {
     const launch = q.latestLaunch(db, p.id);
-    if (!launch || !LIVE.includes(launch.status)) {
-      out.push(`  ${p.agent_name}: no session${launch ? ` (last: L${launch.id} ${launch.status}${launch.cause ? `, ${launch.cause}` : ''})` : ''}`);
+    const st = slotState(c, p);
+    if (!launch || !LIVE.includes(launch.status) || !st.live) {
+      const last = launch && LIVE.includes(launch.status) ? 'exited' : launch?.status;
+      out.push(`  ${p.agent_name}: no session${launch ? ` (last: L${launch.id} ${last}${launch.cause ? `, ${launch.cause}` : ''})` : ''}`);
       continue;
     }
-    const st = slotState(c, p);
-    const what = st.ours && st.s ? (st.s.item === 'none' ? 'started with its notes only' : `started for ${st.s.item.startsWith('briefing:') ? `the briefing on ${st.s.task_id}` : st.s.item}`) : 'started between briefings';
-    const busy = busyReason(c, p);
-    out.push(`  ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${what}${busy ? `; ${busy}` : ''}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
+    const busy = onStandby(st) ? (typedHold(db, p) ? 'you typed into it; release it to put it back on standby: callboard release ' + p.id : null) : busyReason(c, p);
+    out.push(`  ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${sessionWork(st)}${busy ? `; ${busy}` : ''}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   }
+  out.push(...memoryMakerLines(c, client));
   const notes = notesOf(db, client).length;
   const changes = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_memory_log WHERE client = ?', client)!.n;
-  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')}, shared by every session (callboard advisor memory --client ${client} [--log])`);
+  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')}, read by every session, written by the memory-maker alone (callboard advisor memory --client ${client} [--log])`);
   const open = all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE b.client = ? AND t.closed_at IS NULL
     AND b.id = (SELECT MAX(id) FROM briefings WHERE task_id = b.task_id) ORDER BY b.id`, client);
   out.push(open.length ? '  briefings on open tasks:' : '  briefings on open tasks: none');
@@ -1549,12 +2137,6 @@ export function evidenceText(db: DB, client: string): string {
 }
 
 /**
- * Ends every session of the client's advisors. Each briefing in progress
- * starts again in a fresh session in its slot; your questions and checks
- * that were with a session go back to wait for one; with no work at all,
- * the first slot starts with its notes only.
- */
-/**
  * Every slot of a client is busy and work waits for one: the waiting work,
  * oldest first, why (the busy sessions, as the last pass found them), and
  * the sessions the developer may free. Null otherwise.
@@ -1575,33 +2157,37 @@ export function advisorsFull(db: DB, client: string): { waiting: string[]; why: 
  * session so that the work waiting for one starts in its slot now. What the
  * session was doing goes back to wait, for the next session that is free:
  * a briefing it was writing starts again, and your question or check goes
- * to a fresh session. A briefing it had written keeps; only its notes from
- * it may be missing.
+ * to a fresh session. A briefing it had written keeps; only its proposals
+ * from it may be missing.
  */
 export function freeAdvisor(c: Ctx, ref: string): string {
   const db = c.db;
   const p = q.participant(db, ref);
   const client = p ? advisorClient(db, p) : null;
   if (!p || p.role !== 'advisor' || !client) throw new Error(`no advisor session ${ref}: callboard advisor status lists them`);
+  if (isMemoryMaker(db, p)) throw new Error(`${p.agent_name} is the memory-maker, not one of the pool's sessions: it holds no slot, and ends by itself once no proposal waits`);
   const latest = q.latestLaunch(db, p.id);
-  if (!latest || !LIVE.includes(latest.status)) throw new Error(`${p.agent_name} is not running; nothing to free`);
+  if (!latest || !LIVE.includes(latest.status) || !slotState(c, p).live) throw new Error(`${p.agent_name} is not running; nothing to free`);
+  if (onStandby(slotState(c, p))) return `${p.agent_name} is on standby, so it is free already: the next briefing or question takes it at once.`;
   const was: string[] = [];
   const skip = new Set<string>();
   tx(db, () => {
     for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing'", p.id)) {
       run(db, "UPDATE briefings SET status = 'queued', reason = ?, advisor = NULL, launch_id = NULL, started_at = NULL, case_dir = NULL, checkout = NULL WHERE id = ?",
         'you freed its advisor session for other work; it starts again in the next free one', b.id);
+      cancelOwn(db, `case:B${b.id}`, 'the developer freed its advisor session');
       logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session was freed by the developer`, { task: b.task_id });
       skip.add(`B${b.id}`);
       was.push(`writing your briefing on ${b.task_id}, which starts again in the next free session`);
     }
     for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL", p.id)) {
       run(db, 'UPDATE briefings SET done_at = ? WHERE id = ?', now(), b.id);
-      was.push(`updating its notes after your briefing on ${b.task_id}, which it may not have finished; the briefing keeps`);
+      was.push(`proposing what your briefing on ${b.task_id} taught it, which it may not have finished; the briefing keeps`);
     }
     for (const [t, k] of [['advisor_consults', 'C'], ['advisor_checks', 'K']] as const) {
       for (const r of all<{ id: number }>(db, `SELECT id FROM ${t} WHERE advisor = ? AND status = 'waiting'`, p.id)) {
         cancelOwn(db, `${t === 'advisor_consults' ? 'consult' : 'check'}:${k}${r.id}`, 'the developer freed its advisor session');
+        cancelOwn(db, `case:${k}${r.id}`, 'the developer freed its advisor session');
         run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL, reason = ? WHERE id = ?`, 'you freed its advisor session for other work; it goes to the next free one', r.id);
         skip.add(`${k}${r.id}`);
         was.push(k === 'C' ? `answering your question C${r.id}, which goes to the next free session` : `checking your PR body (K${r.id}), which goes to the next free session`);
@@ -1619,6 +2205,13 @@ export function freeAdvisor(c: Ctx, ref: string): string {
   ].join('\n');
 }
 
+/**
+ * Ends every session of the client's advisors, and its memory-maker. Each
+ * briefing in progress starts again in a fresh session in its slot; your
+ * questions and checks that were with a session go back to wait for one;
+ * with no work at all, the first slot starts on standby, with its notes
+ * only. Proposals the memory-maker had go back to wait for a fresh one.
+ */
 export function restartAdvisor(c: Ctx, client: string): string {
   const db = c.db;
   const first = ensureAdvisor(db, client, 1);
@@ -1628,9 +2221,19 @@ export function restartAdvisor(c: Ctx, client: string): string {
     if (latest && LIVE.includes(latest.status)) endAdvisorSession(c, p, latest, 'restarted by the developer');
     dropWait(db, p.id);
   }
+  // The memory-maker too: the proposals it was given go to the next one, which starts on the next pass.
+  const mm = memoryMakerOf(db, client);
+  const mmLaunch = mm ? q.latestLaunch(db, mm.id) : undefined;
+  if (mm && mmLaunch && LIVE.includes(mmLaunch.status)) endAdvisorSession(c, mm, mmLaunch, 'restarted by the developer');
+  if (mm) {
+    dropWait(db, mm.id);
+    cancelMemoryHandoffs(db, mm, 'the developer restarted the advisor');
+  }
+  run(db, "UPDATE advisor_proposals SET taken_by = NULL, taken_at = NULL WHERE client = ? AND status = 'waiting'", client);
   for (const t of ['advisor_consults', 'advisor_checks']) {
     for (const r of all<{ id: number }>(db, `SELECT id FROM ${t} WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL`, client)) {
       cancelOwn(db, t === 'advisor_consults' ? `consult:C${r.id}` : `check:K${r.id}`, 'the developer restarted the advisor');
+      cancelOwn(db, t === 'advisor_consults' ? `case:C${r.id}` : `case:K${r.id}`, 'the developer restarted the advisor');
       run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL WHERE id = ?`, r.id);
     }
   }
@@ -1650,16 +2253,11 @@ export function restartAdvisor(c: Ctx, client: string): string {
   const queued = one<{ n: number }>(db, "SELECT (SELECT COUNT(*) FROM advisor_consults WHERE client = ?1 AND status = 'waiting') + (SELECT COUNT(*) FROM advisor_checks WHERE client = ?1 AND status = 'waiting') AS n", client)!.n;
   if (queued) lines.push(`${queued} of your questions and checks wait for a fresh session; the watcher starts them on its next pass`);
   if (!lines.length) {
-    const home = advisorHome(client);
-    mkdirSync(home, { recursive: true });
-    run(db, `INSERT INTO advisor_sessions (participant, client, task_id, item, case_dir, checkout, commit_sha, round, assigned_at, launch_id) VALUES (?, ?, NULL, 'none', NULL, NULL, NULL, 0, ?, NULL)
-             ON CONFLICT(participant) DO UPDATE SET task_id = NULL, item = 'none', case_dir = NULL, checkout = NULL, commit_sha = NULL, round = 0, assigned_at = excluded.assigned_at, launch_id = NULL`,
-      first.id, client, now());
-    run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, first.id);
-    const r = launchParticipant(db, c.adapter, q.participant(db, first.id)!, { via: 'start' });
-    if (r.outcome.startsWith('started')) run(db, 'UPDATE advisor_sessions SET launch_id = ? WHERE participant = ?', r.launch, first.id);
-    lines.push(`${first.id}: ${r.outcome} (with its notes only; no briefing is in progress)`);
+    const r = startStandby(c, client, 1, 'developer');
+    lines.push(`${first.id}: ${r} (on standby, with its notes only; no briefing is in progress)`);
   }
+  const want = standbyWanted(db, client);
+  if (want > 1 || (want === 1 && lines.length > 1)) lines.push(`standby (${want}) refills on the watcher's next passes, one session at a time`);
   return lines.join('\n');
 }
 
@@ -1711,7 +2309,8 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
       lines.push(`worktree ${checkout}: kept; git worktree remove failed: ${(e as Error).message.split('\n')[0]}`);
     }
   }
-  rmSync(caseDirOf(task.id), { recursive: true, force: true });
+  if (client) rmSync(caseDirOf(client, task.id), { recursive: true, force: true });
+  rmSync(legacyCaseDir(task.id), { recursive: true, force: true });
   return lines;
 }
 

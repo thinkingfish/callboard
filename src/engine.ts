@@ -36,7 +36,9 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
-import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestMemory, ingestReply } from './advisor.ts';
+import {
+  ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+} from './advisor.ts';
 
 export interface Ctx {
   db: DB;
@@ -79,7 +81,9 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
-      else if (kind === 'advisor-memory') ingestMemory(c, data);
+      else if (kind === 'advisor-memory') ingestMemory(c, data, name);
+      else if (kind === 'advisor-propose') ingestPropose(c, data, name);
+      else if (kind === 'advisor-decline') ingestDecline(c, data, name);
       else if (kind === 'advisor-reply') ingestReply(c, data);
       else if (kind === 'advisor-checked') ingestChecked(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);

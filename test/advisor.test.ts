@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, bySectionOf, checkPrompt, consultPrompt,
-  itemWords, knowsLines, memoryRefusedPrompt, missingSections, parseDocsNote, parseFindings, parseItem, renderMemory, sectionOf, sectionText, type CaseCtx, type Knows,
+  itemWords, knowsLines, memoryMakerStart, missingSections, parseDocsNote, parseFindings, parseItem, proposalsPrompt, renderMemory, sectionOf, sectionText, takePrompt,
+  type CaseCtx, type Knows,
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
@@ -26,8 +27,9 @@ test("a briefing needs every section as a ## heading, in any spelling of the apo
   assert.equal(sectionText('## Why it exists\nx', 'collaborators'), null);
 });
 
-test('memory reads by kind, each note with its number; none says so', () => {
+test("memory reads by kind, each note with its number, and those resting on the developer's words say so; none says so", () => {
   assert.match(renderMemory([]), /^No notes yet/);
+  assert.equal(renderMemory([{ id: 2, kind: 'asks', topic: 'x', text: 'Y.', source: 'developer' }]), "What the developer asks first:\n- N2 [x] Y. (the developer's own words)");
   assert.equal(renderMemory([
     { id: 3, kind: 'project', topic: 'lanes', text: 'Each client is a lane.' },
     { id: 1, kind: 'understands', topic: 'tmux', text: 'Knows the adapter\nwell.' },
@@ -50,15 +52,60 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
   assert.match(b, /callboard advisor ask --task demo\.4 --section <section> "<question>"\n<section> is one of why, insight, behavior, judgment, assurance, risks, open, collaborators\./);
   for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
   assert.match(b, /\[checked\].*\[author\].*\[reviewer\].*\[unverified\]/);
-  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
-  assert.match(b, /callboard advisor remember --task demo\.4 --kind <kind>/);
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md --kind code\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
+  assert.match(b, /callboard advisor propose --task demo\.4 --kind <kind>/);
+  assert.match(b, /callboard advisor propose --task demo\.4 --forget N<n>/);
+  assert.match(b, /add --developer "<their words, quoted>": their word wins over any advisor's inference\. Never use it for what you inferred\./);
+  assert.match(b, /You do not change them yourself: you propose a change, and the client's memory-maker, the one session that writes them, settles each proposal/);
+  assert.doesNotMatch(b, /advisor remember|--over/);
   assert.match(b, /Never run callboard ask, submit, done, derive, or idea/);
-  assert.ok(b.indexOf('briefing submit') < b.indexOf('advisor remember'), 'memory after the briefing');
-  // Between briefings: its notes only, and it waits.
+  assert.ok(b.indexOf('briefing submit') < b.indexOf('advisor propose'), 'proposals after the briefing');
+  // On standby: its notes only, and it waits for work.
   const idle = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null });
-  assert.match(idle, /No briefing is due now\./);
-  assert.doesNotMatch(idle, /--task/);
+  assert.match(idle, /You are on standby: no work is yours yet\. When a briefing is due or the developer asks a question, Callboard gives you its case here/);
+  assert.doesNotMatch(idle, /--task|Callboard task /);
   assert.match(idle, /Reply only with the word ready\.$/);
+});
+
+test('a standby session is handed its case: the briefing without its role again, with its notes when they changed since it started', () => {
+  const b = takePrompt({ id: 12, client: 'acme', agentName: 'codex-advisor-2', memoryNow: null, case: k, conversation: null });
+  assert.match(b, /^\[callboard handoff H12\]\nWork for you, from standby\. You are briefing the developer on Callboard task demo\.4 \("Retry budget"\) in initiative Demo, whose review converged\.\n/);
+  assert.match(b, /Branch: feat\/retry \(base main\)\. \/r\/\.callboard-worktrees\/feat-retry-advisor is a detached checkout of the converged commit abc123 \(round 5\)\./);
+  assert.match(b, /Write the briefing to \/h\/advisors\/acme\/briefing-demo\.4\.md, outside the checkout/);
+  assert.match(b, /callboard advisor propose --task demo\.4/);
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \S+ --depth <short\|normal\|deep> --docs \S+for-docs\.md --kind code\n/, "a standby session gets the depth and the docs note too");
+  assert.doesNotMatch(b, /changed since you started|Guardrails/);
+  const changed = takePrompt({ id: 12, client: 'acme', agentName: 'a', memoryNow: [{ id: 4, kind: 'asks', topic: 'tests', text: 'Asks what ran.' }], case: k, conversation: null });
+  assert.match(changed, /Your notes changed since you started\. They now read:\nWhat the developer asks first:\n- N4 \[tests\] Asks what ran\./);
+  const { draft: _d, ...caseOf } = k;
+  const c = takePrompt({ id: 13, client: 'acme', agentName: 'a', memoryNow: null, case: null, conversation: { item: 'report:R3', caseOf } });
+  assert.match(c, /^\[callboard handoff H13\]\nWork for you, from standby\. The developer is reading report R3 on task demo\.4 in the console and has questions for you\./);
+  assert.match(c, /It belongs to Callboard task demo\.4/);
+  assert.match(c, /Reply only with the word ready\.$/);
+});
+
+test("the memory-maker settles proposals in order, and reads each with who made it, why, and how the note reads now", () => {
+  const start = memoryMakerStart({ client: 'acme', agentName: 'codex-memory-maker', worktree: '/h/advisors/acme' });
+  assert.match(start, /^You are the memory-maker for the advisor of client acme in Callboard: the one session that writes the advisor's memory\./);
+  assert.match(start, /The developer's word wins\./);
+  assert.match(start, /callboard advisor remember --for P<n>\[,P<n>\.\.\.\] --kind <kind>/);
+  assert.match(start, /callboard advisor decline P<n> --because "<why>"/);
+  assert.match(start, /Reply only with the word ready\.$/);
+  const view = { noteId: null, kind: 'asks', topic: 'tests', text: 'Asks what ran.', words: null, during: null, noteNow: null, changedSince: false, again: false } as const;
+  const batch = proposalsPrompt({ id: 21, client: 'acme', memory: [{ id: 1, kind: 'asks', topic: 'tests', text: 'Asks which tests ran.', source: 'developer' }], batch: [
+    { ...view, id: 3, action: 'add', because: 'the briefing on demo.4', source: 'advisor', by: 'codex-advisor', during: 'writing briefing B2 on demo.4' },
+    { ...view, id: 4, action: 'change', noteId: 1, because: 'they said so', source: 'developer', words: 'I care which tests ran', by: 'codex-advisor-2', noteNow: 'asks [tests] Asks which tests ran.', changedSince: true, again: true },
+    { ...view, id: 5, action: 'remove', noteId: 2, because: 'stale', source: 'advisor', by: 'codex-advisor' },
+  ] });
+  assert.match(batch, /^\[callboard handoff H21\]\nProposals for the memory of client acme, in order: P3 to P5\./);
+  assert.match(batch, /- N1 \[tests\] Asks which tests ran\. \(the developer's own words\)/);
+  assert.match(batch, /- P3, from codex-advisor's own inference, writing briefing B2 on demo\.4: add asks \[tests\] Asks what ran\. Because: the briefing on demo\.4\n/);
+  assert.match(batch, /- P4 \(again: not settled last time\), from the developer's own words, "I care which tests ran", via codex-advisor-2: change N1 to asks \[tests\] Asks what ran\. \(N1 changed after it was proposed; it now reads: asks \[tests\] Asks which tests ran\.\)\. Because: they said so\n/);
+  assert.match(batch, /- P5, from codex-advisor's own inference: remove N2 \(N2 is gone now\)\. Because: stale\n/);
+  assert.doesNotMatch(batch, /refused/);
+  // What Callboard refused of its last turn comes with the batch, before the memory.
+  const told = proposalsPrompt({ id: 22, client: 'acme', memory: [], batch: [{ ...view, id: 3, action: 'add', because: 'b', source: 'advisor', by: 'a' }], refused: ['advisor memory: settle P2 first'] });
+  assert.match(told, /in order: P3\.\n\nCallboard refused what you sent last time:\n- advisor memory: settle P2 first\n\nThe memory as it stands:/);
 });
 
 test("the advisor's question reaches the author with its section, and the answer comes back labeled as the author's", () => {
@@ -125,25 +172,20 @@ test("the check asks for each kind of finding with evidence, never wording, and 
   assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
 });
 
-test('in a lane, a question or check names the file Callboard wrote the item to, and the notes say a refused change is typed back, since the read commands are refused there', () => {
+test('in a lane, a question or check names the file Callboard wrote the item to, since advisor item is refused there', () => {
   const c = consultPrompt({ id: 9, cid: 4, item: { kind: 'briefing', id: 'demo.4' }, task: 'demo.4', question: 'q', answerFile: '/h/cases/demo.4/answer-C4.md', canAsk: null, itemFile: '/h/cases/demo.4/item-C4.md' });
   assert.match(c, /Read what they are reading, as Callboard wrote it for you when it gave you this question: \/h\/cases\/demo\.4\/item-C4\.md\n/);
   assert.doesNotMatch(c, /callboard advisor item/);
   const k = checkPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'a', findingsFile: '/f', canAsk: false, itemFile: '/h/cases/demo.4/item-K3.md' });
   assert.match(k, /Read it, and the author's draft it started from: \/h\/cases\/demo\.4\/item-K3\.md, which Callboard wrote for you/);
   assert.doesNotMatch(k, /callboard advisor item/);
-  const laned = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, lane: true });
-  assert.match(laned, /the refusal is typed into this session once your turn ends, naming that change and what the note now reads/);
-  assert.doesNotMatch(laned, /callboard advisor memory/);
-  assert.match(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null }), /read the note again \(callboard advisor memory\)/);
-  assert.match(memoryRefusedPrompt({ id: 11, refusal: 'N1 was changed.' }), /^.*\nCallboard did not save your last change to your notes: N1 was changed\.\n/);
 });
 
-test('in a lane, the briefing prompt passes its kind to briefing submit, which cannot read the task there; outside one it does not', () => {
+test('the briefing prompt passes its kind to briefing submit, which cannot read the task in a lane; a standby session taking a case gets the same', () => {
   const submit = (b: string) => b.split('\n').find((l) => l.includes('callboard briefing submit'))!;
-  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k, lane: true })), / --kind code$/);
-  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' }, lane: true })), / --kind docs$/);
-  assert.doesNotMatch(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k })), /--kind/);
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k })), / --kind code$/);
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } })), / --kind docs$/);
+  assert.match(submit(takePrompt({ id: 12, client: 'acme', agentName: 'codex-advisor-2', memoryNow: null, case: { ...k, kind: 'docs' }, conversation: null })), / --kind docs$/);
 });
 
 test('briefing submit with no database to read, as in a lane, still refuses a briefing missing a heading, so the advisor hears it, not the developer', (t) => {
@@ -175,7 +217,8 @@ test("a session for the developer's questions starts with the item, its task's c
   assert.match(b, /The developer is reading the PR body of question Q7 on task demo\.4 in the console/);
   assert.match(b, /It belongs to Callboard task demo\.4 \("Retry budget"\)/);
   assert.match(b, /\/h\/cases\/demo\.4\/thread\.md/);
-  assert.match(b, /every advisor session of client acme shares/);
+  assert.match(b, /every advisor session of client acme reads/);
+  assert.match(b, /callboard advisor propose --task demo\.4/);
   assert.match(b, /Reply only with the word ready\.$/);
   const idea = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, conversation: { item: 'idea:I2', caseOf: null } });
   assert.match(idea, /The developer is reading idea I2/);
