@@ -19,6 +19,7 @@ import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
+import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
@@ -434,8 +435,10 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
 /**
  * Removes the temp files each of the participant's ended sessions kept, at
  * the path recorded at launch. Only a path of the shape the harness uses
- * for that session (<harness>-<uid>/<worktree slug>/<session id>) is
- * removed, so a wrong record never removes anything else.
+ * for that session (<harness>-<uid>/<worktree slug>/<session id>), or of a
+ * laned session's scratch (lanes/<client>/<tmux session>), is removed, so a
+ * wrong record never removes anything else. A scratch is normally gone
+ * already: the pass after its session ended removed it.
  */
 function removeTempDirs(c: Ctx, task: TaskRow, p: ParticipantRow, lines: string[]): void {
   // A briefing Callboard wrote to a file, being too long for the command line, goes with them.
@@ -451,13 +454,14 @@ function removeTempDirs(c: Ctx, task: TaskRow, p: ParticipantRow, lines: string[
   }
   const launches = all<LaunchRow>(c.db, 'SELECT * FROM launches WHERE participant_id = ? AND temp_dir IS NOT NULL ORDER BY id', p.id);
   const uid = process.getuid?.() ?? 0;
+  const client = q.initiative(c.db, task.initiative_id)!.client;
   for (const l of launches) {
     const path = l.temp_dir!;
     if (!existsSync(path)) continue;
-    const shaped = !!l.harness_session && basename(path) === l.harness_session && basename(dirname(path)) === pathSlug(p.worktree)
+    const shaped = isScratchPath(path, client, l.adapter_ref) || !!l.harness_session && basename(path) === l.harness_session && basename(dirname(path)) === pathSlug(p.worktree)
       && /^(claude|fake)-\d+$/.test(basename(dirname(dirname(path)))) && basename(dirname(dirname(path))).endsWith(`-${uid}`);
     if (!shaped) {
-      lines.push(`temp files of ${p.id} (L${l.id}) at ${path}: kept; the path is not one ${p.harness} uses for that session`);
+      lines.push(`temp files of ${p.id} (L${l.id}) at ${path}: kept; the path is not one ${p.harness} or a lane uses for that session`);
       continue;
     }
     const size = diskUsage([path]).get(path) ?? null;

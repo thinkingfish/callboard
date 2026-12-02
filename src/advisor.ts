@@ -42,6 +42,7 @@ import { dropWait, globalThresholds, launchGate, waitOf } from './gate.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
+import { laneOn } from './lanes.ts';
 import { docsShow, isDocsTask } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
 import { insertProposal, localTime } from './ideas.ts';
@@ -403,6 +404,8 @@ function ensureSeat(db: DB, client: string, ids: { initiative: string; task: str
 
 /** How many of the client's slots to keep on standby: advisor.standby, within advisor.max-sessions. */
 export function standbyWanted(db: DB, client: string): number {
+  // A lane is fixed when its session starts, so a standby session could not write, or even see, the checkout of the work it takes later.
+  if (laneOn(db, client)) return 0;
   const v = Number(valueOf(prefsFor(db, { client }), 'advisor.standby') ?? DEFAULT_ADVISOR_STANDBY);
   return Math.min(Number.isInteger(v) && v >= 0 ? v : DEFAULT_ADVISOR_STANDBY, maxSessions(db, client));
 }
@@ -824,7 +827,9 @@ function trimStandby(c: Ctx, client: string): void {
   const db = c.db;
   const { want, on } = standbyTarget(c, client);
   if (on.length <= want) return;
-  const why = `on standby beyond the ${want} the pool keeps (advisor.standby ${standbyWanted(db, client)}, advisor.max-sessions ${maxSessions(db, client)})`;
+  const why = laneOn(db, client)
+    ? `on standby, which a client in its lane does not keep: a standby session's lane is fixed when it starts, so it would not hold the checkout of the work it took`
+    : `on standby beyond the ${want} the pool keeps (advisor.standby ${standbyWanted(db, client)}, advisor.max-sessions ${maxSessions(db, client)})`;
   for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
     endAdvisorSession(c, x.p, x.st.launch!, why);
     run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', x.p.id);
@@ -938,7 +943,8 @@ function place(c: Ctx, client: string, u: Unit): void {
     if (why) return noteWait(c, u, `waiting for ${target.agent_name}, which serves ${u.task}, to be free: ${why}`);
     return startFresh(c, client, slotOf(client, target), u, task);
   }
-  const standby = standbySessions(c, client)[0];
+  // In a lane, work with a checkout goes to a fresh session, whose lane binds it; a standby session's lane was fixed before the checkout existed.
+  const standby = task && laneOn(db, client) ? undefined : standbySessions(c, client)[0];
   if (standby) return takeStandby(c, client, standby, u, task);
   const free = freeSlot(c, client);
   if ('busy' in free) return noteWait(c, u, `${POOL_FULL}: all ${free.busy.length} are busy (${free.busy.join('; ')})`);
@@ -1041,20 +1047,33 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   const slotTask = q.task(db, p.task_id)!;
   const task = u.task ? q.task(db, u.task) : undefined;
   const author = task ? authorOf(db, task.id) : undefined;
-  const dir = s?.case_dir ?? advisorHome(advisorClient(db, p)!);
+  const client = advisorClient(db, p)!;
+  const dir = s?.case_dir ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
+  // In a lane, advisor item is refused: the item goes in a file beside the answer, where the lane binds the session's case or directory.
+  // A copy as of now; a question typed into a session after the item changed reads it as it was, like the case.
+  let itemFile: string | null = null;
+  if (laneOn(db, client)) {
+    const [ref, name] = u.kind === 'consult' ? [u.x.item, `item-C${u.x.id}.md`] : [`pr-body:Q${u.k.question_id}`, `item-K${u.k.id}.md`];
+    try {
+      itemFile = join(dir, name);
+      writeFileSync(itemFile, `${itemText(db, ref)}\n`);
+    } catch (e) {
+      return failUnit(c, u, `Callboard could not write ${ref} for the advisor's lane: ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
   if (u.kind === 'consult') {
     run(db, 'UPDATE advisor_consults SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.x.id);
     const item = parseItem(u.x.item)!;
     createHandoff(db, slotTask, assignmentKey(db, `consult:C${u.x.id}`), 'advisor-consult', p, 0, (id) => consultPrompt({
-      id, cid: u.x.id, item, task: u.task, question: u.x.question ?? '', answerFile: join(dir, `answer-C${u.x.id}.md`), canAsk: author ? task!.id : null,
+      id, cid: u.x.id, item, task: u.task, question: u.x.question ?? '', answerFile: join(dir, `answer-C${u.x.id}.md`), canAsk: author ? task!.id : null, itemFile,
     }));
     logEvent(db, 'advisor-consult', `C${u.x.id} on ${u.x.item} given to ${p.agent_name}`, { task: u.task, participant: p.id });
     return;
   }
   run(db, 'UPDATE advisor_checks SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.k.id);
   createHandoff(db, slotTask, assignmentKey(db, `check:K${u.k.id}`), 'advisor-check', p, 0, (id) => checkPrompt({
-    id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), canAsk: !!author,
+    id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), canAsk: !!author, itemFile,
   }));
   logEvent(db, 'advisor-check', `K${u.k.id} on Q${u.k.question_id} given to ${p.agent_name}`, { task: u.task, participant: p.id });
 }
@@ -2014,7 +2033,7 @@ export function statusLines(c: Ctx, client: string): string[] {
   const max = maxSessions(db, client);
   const want = standbyWanted(db, client);
   const out = [`Advisor for client ${client}: ${s.harness}-advisor on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, up to ${plural(max, 'session')} at once, ` +
-    `${want ? `${want} kept on standby` : 'none kept on standby'}` +
+    `${want ? `${want} kept on standby` : laneOn(db, client) ? 'none kept on standby in its lane, so each briefing or question starts a session' : 'none kept on standby'}` +
     `${off ? '; turned off for this client (callboard pref set --client ' + client + ' advisor on)' : ''}`];
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
@@ -2238,7 +2257,9 @@ export function restartAdvisor(c: Ctx, client: string): string {
   }
   const queued = one<{ n: number }>(db, "SELECT (SELECT COUNT(*) FROM advisor_consults WHERE client = ?1 AND status = 'waiting') + (SELECT COUNT(*) FROM advisor_checks WHERE client = ?1 AND status = 'waiting') AS n", client)!.n;
   if (queued) lines.push(`${queued} of your questions and checks wait for a fresh session; the watcher starts them on its next pass`);
-  if (!lines.length) {
+  if (!lines.length && laneOn(db, client)) {
+    lines.push(`nothing to start: client ${client} runs in its lane, where no session is kept on standby; the next briefing or question starts one`);
+  } else if (!lines.length) {
     const r = startStandby(c, client, 1, 'developer');
     lines.push(`${first.id}: ${r} (on standby, with its notes only; no briefing is in progress)`);
   }

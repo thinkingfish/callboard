@@ -8,6 +8,7 @@ import { inside } from './paths.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
+import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
@@ -22,7 +23,7 @@ import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
-import { recordPass, sweep, trackMemory } from './gate.ts';
+import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
@@ -63,15 +64,17 @@ export function receiptTimeout(db: DB): number {
 // ---------------------------------------------------------------- spool
 
 export function ingestSpool(c: Ctx): void {
-  for (const { name, data } of readSpool()) {
+  const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
+  for (const { name, data, lane } of readSpool()) {
     const kind = String(data['kind'] ?? '');
     try {
+      if (lane !== undefined) ownClientOnly(c, lanes.get(lane), lane, kind, data);
       if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
       if (kind === 'refused') ingestRefused(c, data);
       else if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
-      else if (kind === 'derive') ingestDerive(c, data);
+      else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'pr') ingestPr(c, data);
       else if (kind === 'idea') ingestIdea(c, data);
@@ -105,6 +108,34 @@ function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
   // An unknown participant is the kind's own check to report.
   if (p && p.task_id !== String(d['task'] ?? '')) {
     throw new Error(`${kind} for ${String(d['task'] ?? '')} came from ${p.id}, a session of task ${p.task_id}; a session sends signals only for its own task`);
+  }
+}
+
+/**
+ * A signal from a lane's spool directory names only that lane's client: its
+ * task, its participant, and the launch a hook reports. A session in a lane
+ * can write nowhere else in the spool, so the directory says which client
+ * sent it, whatever the entry claims. Throws, so the signal is rejected.
+ */
+function ownClientOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
+  if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no client`);
+  const clientOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
+  const other = (what: string) => new Error(`a ${kind} signal from client ${client}'s lane names ${what}, which is not client ${client}'s; a lane sends signals only for its own client`);
+  const task = d['task'];
+  if (typeof task === 'string' && task) {
+    const owner = clientOfTask(task);
+    if (owner !== undefined && owner !== client) throw other(`task ${task}`);
+  }
+  const pid = d['participant'];
+  if (typeof pid === 'string' && pid) {
+    const p = q.participant(c.db, pid);
+    if (p && clientOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
+  }
+  for (const key of ['launch', 'session_launch']) {
+    const id = Number(d[key]);
+    if (!d[key] || !Number.isInteger(id)) continue;
+    const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
+    if (l && clientOfTask(l.task_id) !== client) throw other(`launch L${id}`);
   }
 }
 
@@ -483,11 +514,12 @@ function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { comm
   return { commit, warning: null };
 }
 
-function ingestDerive(c: Ctx, d: Record<string, unknown>): void {
+/** A derive; `lane` is the client whose lane sent it, if one did. */
+function ingestDerive(c: Ctx, d: Record<string, unknown>, lane?: string): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`derive names unknown task "${d['task']}"`);
   refuseClosed(task, 'derive');
-  const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d);
+  const dv = proposeDerivation(c, task, resolveParticipant(c, task, d), d, { lane });
   c.out(`D${dv.id} ${dv.status}${dv.reason ? `: ${dv.reason}` : ` as ${dv.task_id}`}`);
 }
 
@@ -1546,10 +1578,11 @@ export function tick(c: Ctx): void {
       }
     }
   }
-  // Memory: a launch that waits starts once memory is available; the sweep
-  // lists what Callboard does not track; usage reads what sessions appended
+  // Memory: a launch that waits starts once memory is available; a laned
+  // session's scratch goes once it has ended; the sweep lists what Callboard
+  // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

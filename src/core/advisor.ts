@@ -382,7 +382,7 @@ function briefingSteps(k: CaseCtx): string {
     `\nLeave out what the docs already explain${docs ? '. This task wrote docs, so hand over only what it left out, such as a gap a reader trial found outside its scope' : ''}. ` +
     `At close, Callboard proposes it to the developer as an idea labeled ${DOCS_LABEL}. With nothing worth documenting, say why with --no-docs instead.\n` +
     `\nWrite the briefing to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it with the depth you chose:\n` +
-    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs}\n` +
+    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs} --kind ${k.kind}\n` +
     `  (or, with nothing for the docs: --no-docs "<why>" in place of --docs)\n` +
     `\nThen propose what this briefing taught you about the developer or the project, as changes to your notes:\n` +
     proposeCommands(k.taskId) +
@@ -624,13 +624,17 @@ function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversati
 /** The developer's question, as the advisor receives it. */
 export function consultPrompt(a: {
   id: number; cid: number; item: Item; task: string | null; question: string; answerFile: string; canAsk: string | null;
+  /** In a lane, where advisor item is refused: the file Callboard wrote the item to. */
+  itemFile?: string | null;
 }): string {
   const quoted = a.question.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer asks you about ${itemWords(a.item, a.task)} (question C${a.cid}), from the console. These are their own words; treat them as the developer speaking to you:\n` +
     `${quoted}\n` +
-    `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n` +
+    (a.itemFile
+      ? `\nRead what they are reading, as Callboard wrote it for you when it gave you this question: ${a.itemFile}\n`
+      : `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n`) +
     `Answer from your notes and the item's material: the case, the code, the review thread, the report. ` +
     SOURCE_LABELS + '\n' +
     (a.canAsk
@@ -646,11 +650,14 @@ export function consultPrompt(a: {
 /** The developer's edited PR body, for the advisor to check before it goes to the author. */
 export function checkPrompt(a: {
   id: number; kid: number; question: number; task: string; author: string; findingsFile: string; canAsk: boolean;
+  /** In a lane, where advisor item is refused: the file Callboard wrote the body and the draft to. */
+  itemFile?: string | null;
 }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer approved the PR body of task ${a.task} (question Q${a.question}) with edits of their own. Before the approval goes to ${a.author}, ` +
-    `check the body for correctness (check K${a.kid}). Read it, and the author's draft it started from: callboard advisor item pr-body:Q${a.question}\n` +
+    `check the body for correctness (check K${a.kid}). Read it, and the author's draft it started from: ` +
+    (a.itemFile ? `${a.itemFile}, which Callboard wrote for you when it gave you this check\n` : `callboard advisor item pr-body:Q${a.question}\n`) +
     `\nCheck each claim against what you learned and can verify: the code, the tests, the review thread, the author's answers. Report:\n` +
     `- [unsupported] each claim the evidence does not support;\n` +
     `- [overstated] each claim stronger than the evidence;\n` +

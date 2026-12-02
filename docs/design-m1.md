@@ -896,56 +896,195 @@ agent can get past the check by unsetting the variables, by opening
 client's worktrees or profiles, because Claude Code's auto mode and
 Codex's workspace-write sandbox both allow reading across the home
 directory. The check catches mistakes and keeps well-behaved agents in
-their lanes. Real separation needs the operating system, as proposed
-in the next section.
+their lanes. Real separation needs the operating system: a client with
+`lanes.enabled` on gets it from a namespaced lane, described in the next
+section.
 
 A command you type in a session's own shell (for example with `!` in
 Claude Code) carries that session's environment, so it is refused as
 well. Run developer commands from your own shell.
 
-## Proposal: namespaced lanes (for a follow-up task)
+## Namespaced lanes (callboard.48)
 
-This is a proposal; none of it is built. Yao, 2026-11-29: "we can give
-agents the equivalent of namespaces". The checks above ship first. A
-follow-up task runs each client's sessions in a Linux mount namespace
-made by bubblewrap (`bwrap` 0.11.1 at `/usr/bin/bwrap`). Ubuntu's
-`bwrap-userns-restrict` AppArmor profile lets bwrap create the namespace,
-and `bwrap --ro-bind / / --tmpfs ~/.local/share/callboard --dev /dev --proc /proc ls ~/.local/share/callboard`
-shows an empty directory.
+Yao, 2026-11-29: "we can give agents the equivalent of namespaces";
+2026-11-30, on idea I4: "as for I4, we can use bubblewrap". With
+`lanes.enabled` on for a client, each of its sessions runs in a Linux
+mount namespace made by bubblewrap (`bwrap`, found on `PATH` at run time;
+0.11.1 at `/usr/bin/bwrap` on the developer's machine). The preference is
+per client and off by default: a client whose lane is off runs exactly as
+before. Ubuntu's `bwrap-userns-restrict` AppArmor profile lets bwrap
+create the namespace. `src/lanes.ts` gathers what a lane binds;
+`src/core/lanes.ts` builds the bwrap command.
 
 ### What a lane sees
 
-Callboard starts each session for client C as `bwrap <C's lane> -- <harness>`
-in its tmux pane. The tmux server, the watcher, the database, and the
-console stay outside. The lane denies by default: `$HOME` is an empty
-tmpfs, and only the paths below are bound into it. Each path is bound at
-the same location it has outside, so transcript paths, worktree paths,
-and git metadata mean the same thing on both sides.
+Callboard starts each session of client C as
+`sh -c 'f=$1; shift; exec env -i TERM=… "$0" --args 3 -- "$@" 3<"$f"' bwrap <args file> <harness>`
+in its tmux pane. bwrap reads C's lane, every option up to `--chdir`,
+NUL-separated from the arguments file, `bwrap.args` in the session's
+scratch (below), mode 0600. On the command line the options grew by about
+700 bytes per worktree of C, and tmux takes at most 16364 bytes, so a
+client with about 16 worktrees could not launch at all (review round 6).
+The file also keeps `lanes.env` values off the command line. The shell keeps the pane's terminal type and starts bwrap
+with no other variable: bwrap's own `--clearenv` is not enough, because a
+process's starting environment stays readable in `/proc/<pid>/environ`,
+and with `--unshare-pid` the lane's process 1 is a copy of bwrap, so the
+pane's environment (the tmux server's, from whichever shell started it)
+would show inside. The nothing-leaks test found this. The tmux server,
+the watcher, the database, and the console stay outside. The lane denies
+by default: `$HOME` starts empty, and only the paths below are bound
+into it, each at the location it has outside, so transcript paths,
+worktree paths, and git metadata mean the same thing on both sides.
 
 | Path | Inside the lane | Why |
 | --- | --- | --- |
-| `/usr`, `/etc`, `/bin`, `/lib*`, `/opt` | read-only | the system and its tools |
+| `/usr`, `/etc`, `/opt`, `/run/systemd/resolve`; `/bin`, `/sbin`, `/lib*` as the symlinks they are | read-only | the system, its tools, and DNS (`/etc/resolv.conf` points into `/run`) |
 | `/dev`, `/proc` | new (`--dev`, `--proc` with `--unshare-pid`) | `/proc/<pid>/environ`, `cwd`, and `root` of outside processes would reveal other sessions' environments and paths |
-| `/tmp` | a private tmpfs | hides other sessions' files and the tmux socket (`/tmp/tmux-<uid>/`) |
-| C's repositories (its initiatives' and tasks' repos), with their `.callboard-worktrees/` | read-write | a worktree's `.git` file points into the main repository's `.git` |
-| C's profiles (`claude_profile`, `codex_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside |
-| tools: `~/.local/bin`, `~/.cargo/bin`, the Callboard checkout, `~/.gitconfig` | read-only | the harnesses, `callboard`, `git review-note` |
-| `lanes.shared` paths | read-only | see below |
+| `/tmp` and `$HOME` | the session's scratch on disk (below), each empty at start | hides the host's `/tmp` (other sessions' files, the tmux socket in `/tmp/tmux-<uid>/`) and the developer's home |
+| C's repositories (its active initiatives' repos and its open tasks' repos), with their `.git` | read-only | sessions write in their worktrees; anything git or Callboard runs from `.git` stays as the developer left it (below) |
+| in each repository's common `.git`: `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, `review-feedback` (its `bin/` read-only) | read-write | what git writes when a worktree commits or fetches, and the review thread |
+| C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
+| each worktree's `.git` file, its git directory's `commondir` and `config.worktree` | read-only | the pointers git follows from a worktree |
+| `pr-bodies/` beside the worktrees | read-write | where an author writes its PR body |
+| for C's advisor: its directory (`$CALLBOARD_HOME/advisors/<C>`) or the checkout a briefing made, bound like a worktree, and the briefing's case (`$CALLBOARD_HOME/cases/<task>`) | read-write | the advisor launches like any session of C, so it runs in C's lane; its signals go through C's spool |
+| repositories C's docs tasks track | read-only | the tracked worktrees inside them |
+| C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
+| tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
+| the Callboard checkout's `bin/`, `src/`, and `package.json` (and `test/fake-agent.ts` for a fake profile) | read-only | `callboard` and its hooks; never the whole checkout, whose `.callboard-worktrees/` hold other tasks |
+| `lanes.shared` and C's `lanes.paths` | read-only (a `lanes.paths` entry ending in `:rw`, read-write) | see below |
 | `$CALLBOARD_HOME/spool/<C>`, bound at `$CALLBOARD_HOME/spool` | read-write | signals and hook events |
+| `$CALLBOARD_HOME/status/<C>`, bound at `$CALLBOARD_HOME/status` | read-write | the status line's figures (`callboard statusline`) |
+| `$CALLBOARD_HOME/lanes/<C>/cache` | read-write | toolchain caches |
+| the launch's briefing file, when it has one | read-only | the first prompt names it |
 | the rest of `$CALLBOARD_HOME`, other clients' repositories, worktrees, and profiles | absent | |
 
-- **Environment.** `--clearenv`, then only `HOME`, `PATH`, `TERM`,
-  `LANG`, the profile variable, the `CALLBOARD_*` identity, and C's
-  `lanes.env`. A variable in the developer's shell, such as
-  `IOP_VAULT_PATH` or a token, never reaches another client's lane.
+`<C>` is the client's name when it is letters, digits, `.`, `_`, and `-`,
+not starting with `_` or `.`; any other name is `_` and its bytes in hex.
+Binds mount parents first, so a read-only bind inside a read-write one
+(a worktree's `.git` file) stays read-only. A path that no longer exists
+is skipped (bwrap's `-try` forms), except the lane's own directories and
+`pr-bodies/`, which Callboard makes first. A `lanes.shared` or
+`lanes.paths` entry is bound where it really is, links resolved, and when
+the entry itself is a link that the lane would not otherwise see (under
+its empty home), the lane gets the same link.
+
+- **Environment.** Only `HOME`, `PATH`, `TERM`, `TMPDIR=/tmp`, `LANG`,
+  `LC_ALL`, `LC_CTYPE`, `USER`, `LOGNAME`, `SHELL`, and `COLORTERM` from
+  the developer's environment, `CALLBOARD_HOME`, `CALLBOARD_LANE=<C>`, the
+  launch's identity (`CALLBOARD_PARTICIPANT`, `CALLBOARD_TASK`,
+  `CALLBOARD_LAUNCH`) and profile variable, the cache variables
+  (`CARGO_HOME`, `npm_config_cache`, `XDG_CACHE_HOME`, under the lane's
+  cache), and C's `lanes.env`. A variable in the developer's shell, such
+  as `IOP_VAULT_PATH` or a token, never reaches another client's lane.
+  The tmux server's name is not passed: its socket is not there.
 - **Network** stays shared, because the harnesses call their APIs. The
-  lane is not a network boundary.
+  lane is not a network boundary. IPC is unshared (`--unshare-ipc`).
 - **Credentials.** `~/.ssh`, `~/.config/gh`, and git's credential helper
   hold the developer's credentials for every organization, so the lane
-  does not bind them. Pushes then happen from the developer's shell, where
-  `push.policy ask` already sends them. A client that needs pushes from
-  its sessions gets its own credential in its `lanes.paths`. That is a
-  decision for the developer, per client.
+  does not bind them, and a session in it cannot push or open a PR.
+  `plan`, `lanes show`, and the session's briefing say so. A client whose
+  sessions must push gets a credential of its own in its `lanes.paths`,
+  set by the developer. Until then, pushes happen from the developer's
+  shell, where `push.policy ask` already sends them.
+- **Temp files.** A laned session's temp files are in its scratch, which
+  its launch records as its `temp_dir`.
+
+### Scratch on disk
+
+A lane's `/tmp` and `$HOME` were tmpfs mounts at first, with no size, so
+each could grow to half of RAM, and Callboard could neither see nor
+attribute that memory: the gate reads the watcher's own mounts, and a
+session's memory is its process tree's resident memory, which excludes
+tmpfs pages. The developer asked to keep them on disk instead.
+
+- **Where.** Each laned session gets a directory of its own,
+  `<root>/lanes/<C>/<session>`, where `<session>` is its tmux session's
+  name (`cb<home tag>-<task>-<role>-L<launch>`), holding `tmp/` and
+  `home/`, bound with `--bind` at `/tmp` and `$HOME`. The root is
+  `/var/tmp/callboard-<uid>` unless `lanes.scratch` (global only) names
+  another; `/var/tmp`, because `/tmp` is itself a tmpfs on some
+  distributions. Mount points bwrap makes for binds under `$HOME` or
+  `/tmp` land in the scratch too.
+- **Private.** The root, `lanes/`, `lanes/<C>/`, and the session's
+  directories are mode 0700, and each must be a directory the developer
+  owns, not a link: `/var/tmp` is writable by every user, who could
+  otherwise make the root first. A root the developer named keeps its own
+  mode; `lanes/` under it is still 0700. A problem blocks the launch with
+  what to do. No lane binds the root, so no lane sees another session's
+  scratch. `pref set lanes.scratch` refuses a directory inside one that
+  lanes see (a system or tool directory, a shared path, a client's
+  repository, worktree, profile, or `lanes.paths`, Callboard's home) or one
+  holding the home directory, and the launch checks again.
+- **Removed.** Callboard makes the directory just before tmux starts the
+  session and removes it if the start fails. Each pass removes the
+  scratch of this home's sessions that are no longer alive, unless the
+  launch is still being started. The sweep does the same under every root
+  that launches recorded, for a crash or a moved `lanes.scratch`.
+  `close` removes any that remain, like other temp directories. Another
+  home's scratch, told by its tag, is left to that home.
+- **The arguments file** lies in the scratch directory, which no lane
+  binds, and goes with it.
+- **`lanes run`** gets scratch named `cb<home tag>-run-<pid>`, removed
+  when the command exits, or by a later pass once that process is gone.
+
+### What runs outside the lane
+
+A lane is a boundary only if nothing it writes runs outside it. Review
+round 1 found that it did: with the repositories read-write, a session
+could write `.git/hooks/post-checkout`, and Callboard's own
+`git worktree add` for the client's next task ran it as the developer,
+with no namespace. `.git/config` (`core.fsmonitor`, which a plain
+`git status` runs, filter drivers, `core.sshCommand`, aliases) works the
+same way, and so does a `commondir` file, which git honours even in a main
+repository's `.git` and which points git at a config of the lane's
+choosing. The developer's shell is exposed as much as Callboard: a prompt
+that shows git status runs `core.fsmonitor`.
+
+So a repository is read-only in its client's lane, `.git` included, and
+only what git writes is bound read-write (the table above). A worktree's
+`.git` file and its git directory's `commondir` are read-only, so a
+worktree cannot be pointed elsewhere either. A worktree Callboard makes
+after a session started is not in that session's lane at all: it lies
+in the read-only repository, so the running session cannot change it
+before Callboard runs git there. The Callboard checkout itself is one
+client's repository; its `src/` and `bin/`, which the developer's
+`callboard` and the watcher run, are read-only in that client's lane
+like the rest of the checkout. A session cannot run `git worktree add`
+or `git config`, nor commit in a main checkout, inside a lane; `git push
+-u` cannot record its upstream; `git gc` cannot pack refs. Callboard
+makes the worktrees, and pushes happen from the developer's shell.
+
+What remains:
+
+- **The code a session writes.** A session's worktree is read-write, and
+  whoever runs its tests or scripts runs what the lane wrote. That is
+  the review the exchange exists for. A session can also make a
+  repository of its own inside its worktree (`sub/.git` with a hostile
+  config); git run in that directory, by anyone, uses it. Callboard runs
+  git only at a worktree's top.
+- **Submodules.** A worktree's submodules keep their git directories
+  under its git directory, which is read-write, so their config is the
+  lane's. None of this build's clients' repositories has submodules.
+- **Profiles the developer also uses.** A profile is read-write so the
+  harness can log in and write its transcripts. When it is the default
+  (`~/.claude` with `~/.claude.json`, or `~/.codex`, which the
+  developer's own sessions and the lead use outside any lane), the lane
+  can read the transcripts and memory of every project in it, other
+  clients' included, and write settings, hooks, MCP servers, or Codex's
+  `notify` command, which the developer's next session outside a lane
+  runs. The same holds for a profile another client shares whose lane is
+  off. Who binds which profile is the developer's choice; `lanes show`
+  and `plan` warn about both, and a client in a lane should have
+  profiles of its own.
+- **Derived tasks.** `derive` may name any repository, and a started
+  derived task adds its repository to the initiative, which binds it into
+  the lane. A derive from a lane's spool directory into a repository that
+  is not already the client's waits for the developer, whatever the
+  scope and delivery say, and its reason names the other client when the
+  repository is, holds, or lies inside one of that client's.
+- **Status figures.** A session can write any name in its lane's status
+  directory, so Callboard reads a launch's figures only from that
+  launch's own client's directory.
 
 ### A shared layer
 
@@ -953,29 +1092,38 @@ Yao, 2026-11-29: "tools like skills-mcp are open sourced and perfectly
 safe to share, can we make those globally visible?" Yes:
 
 - **`lanes.shared`**, a preference on the global layer only, lists paths
-  that every lane sees read-only, one per line. Examples are open-source
-  tools, the skills-mcp binaries, and toolchains (`~/.rustup`,
-  `~/.cargo/bin`). It is refused on any other layer. Agents cannot change
-  it: `pref set` is already the developer's action, and no lane can reach
-  the database. `pref set` also refuses a shared path that is `$HOME`
-  itself, under `$CALLBOARD_HOME`, or under any client's repository or
-  profile, and says which one.
-- **`lanes.paths`** and **`lanes.env`**, on a client's layer, add the
-  paths and the environment that only that client's lane gets.
-- **Toolchains need somewhere to write.** Shared read-only, cargo and
-  npm still write caches. Each lane gets `CARGO_HOME` (registry and git
-  caches) and npm's cache under its own writable path, or in its `/tmp`.
+  that every lane sees read-only, one per line or comma-separated.
+  Examples are open-source tools, the skills-mcp binaries, and toolchains
+  (`~/.rustup`, `~/.cargo/bin`). It is refused on any other layer, and an
+  entry ending in `:rw` is refused. Agents cannot change it: `pref set`
+  is the developer's action, and no lane can reach the database. `pref
+  set` refuses a shared path that is `$HOME` or holds it, that is or holds
+  or lies under `$CALLBOARD_HOME`, or that is or holds or lies under any
+  client's repository or profile, and says which one. It judges a path
+  where it really is, links resolved, since bwrap follows links: a link
+  to Callboard's home is refused as Callboard's home. A lane checks again
+  when it is built, since a client may add a repository under a shared
+  path later; `lanes show` lists a path skipped that way and why.
+- **`lanes.paths`** and **`lanes.env`**, on a client's layer only, add the
+  paths and the variables only that client's lane gets. `lanes.paths`
+  refuses `$HOME`, `$CALLBOARD_HOME`, and other clients' repositories and
+  profiles. `lanes.env` is `NAME=value` lines; a leading `~/` in a value
+  is expanded, and the lane's own variables (`HOME`, `TMPDIR`, `TERM`,
+  `CALLBOARD_*`, the profile variables) are refused. Its values may be
+  tokens, so the event log and every view but the developer's own `pref
+  show --client C` show its names only.
+- **Toolchains need somewhere to write.** Shared read-only, cargo and npm
+  still write caches; each lane's go under its own cache directory.
 
 **Worked example: a shared tool whose data is not shared.** skills-mcp
 is open source, and its binaries are safe to share: `~/.local/bin/skills-mcp`
-(for Claude) and `~/.cargo/bin/skills-mcp` (for Codex). Its vault tools
-read the knowledge-iop vault, which is iop's company knowledge and not
-open source. They find the vault through `IOP_VAULT_PATH`, or by walking
-up from the working directory to a directory that holds `SCHEMA.md` or a
-`scopes`, `briefs`, or `arcs` directory (`locate_vault`,
-`src/vault/index.rs:298` in skills-mcp). So:
+(for Claude) and `~/.cargo/bin/skills-mcp` (for Codex), both already
+bound as tools. Its vault tools read the knowledge-iop vault, which is
+iop's company knowledge and not open source. They find the vault through
+`IOP_VAULT_PATH`, or by walking up from the working directory to a
+directory that holds `SCHEMA.md` or a `scopes`, `briefs`, or `arcs`
+directory (`locate_vault`, `src/vault/index.rs:298` in skills-mcp). So:
 
-- `lanes.shared` lists both binaries.
 - iop's client layer sets `lanes.paths` to `~/workspace/knowledge-iop`
   (read-only, unless iop's agents write vault notes) and `lanes.env` to
   `IOP_VAULT_PATH=~/workspace/knowledge-iop`.
@@ -988,26 +1136,106 @@ up from the working directory to a directory that holds `SCHEMA.md` or a
   lane sets `IOP_VAULT_PATH`, which takes precedence over the walk.
 
 **Showing it.** `callboard lanes show [<client>]` lists every path a
-lane binds, with its mode and source (system, repository, profile,
-shared, or client), and the names (not the values) of the environment
-variables it sets. `status` shows one line per client, for example
-`Lane     namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
-and the console's client header shows the same with the list
-expandable. The `plan` preview prints the bwrap command line.
+lane binds, with its mode and source (system, tool, Callboard,
+repository, worktree, tracked repository, profile, shared, client path,
+spool, status line, toolchain cache), marks a missing one, and names
+(never the values of) the variables it sets. It says whether the lane is
+on, what the lane cannot do, which shared or client paths it skipped, and
+warns when a repository or profile is also another client's (that client's
+worktrees in the repository, or its transcripts in the profile, are then
+visible), and when a profile is one the developer's own sessions use
+outside lanes. `status` shows one `Lane` line per client, under its first
+initiative, for example
+`Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
+or `off: sessions run as you and can read all your files`. `lanes show`
+gives `/tmp` and the home directory as the session's own, from
+`<root>/lanes/<C>/<session>`. The `plan`
+preview prints the bwrap command as if its options were on the command
+line, with `<session>` in the scratch path, with the harness flags the launch
+sets in a lane and `lanes.env` values as `<from lanes.env>`, and what the
+lane cannot do.
+`callboard lanes run <client> [--cwd DIR] -- <command>` runs a command in
+the client's lane in the developer's terminal, to see what its sessions
+would see; the nothing-leaks test uses it. All three are the developer's
+actions.
+
+**Without bubblewrap.** A launch of a client whose lane is on, on a
+machine where bwrap is missing or cannot make a namespace, is blocked:
+`blocked: client C's sessions start in a lane (lanes.enabled on), but
+bubblewrap is not installed (no bwrap on PATH); install it (on Ubuntu:
+sudo apt install bubblewrap). Fix that, or turn the lane off: callboard
+pref unset --client C lanes.enabled`. Callboard never falls back to
+starting it outside the lane. `plan`, `lanes show`, and `status` say the
+same. `CALLBOARD_BWRAP` names another bwrap (the tests use it).
 
 ### Reads without the database
 
-The database is absent inside a lane, so a read cannot open it. The
-watcher serves one Unix socket per client, `$CALLBOARD_HOME/lanes/<C>.sock`,
-bound into C's lane at a fixed path. Inside a lane, a read sends its
-arguments over the socket. The watcher runs only commands in the read
-lane, scoped to the socket's client, and returns the text. The client
-comes from the socket the request arrived on, never from the request.
-When no watcher is running, a read says: "Callboard's views are not
-available in this session right now; your prompts carry what you need."
-The first build may ship without the socket, with reads refused inside a
-lane and signals working, and add it once agents need `status`. The
-prompts already carry what a turn needs.
+The database is absent inside a lane, so a read cannot open it. This
+build ships without a read socket: `CALLBOARD_LANE` marks a process in a
+lane, and `laneGate` then lets through only the signals (`submit`, `ask`,
+`done`, `derive`, `pr`, `idea propose`, `hook`, `statusline`) and the
+commands that open no database (`help`, `journal`). A read says:
+`status: Callboard's views are not available in this session: it runs in
+client C's lane, which cannot reach Callboard's database. Your prompts
+carry what you need; callboard submit, ask, done, and derive work as
+usual`. `private-check` says to ask the developer to run it before a
+push. A developer action is refused as from any session, and a session in
+a lane cannot act under a delegation, which needs the database. The
+briefing of a session in a lane has a "Your lane" section saying all of
+this. Unsetting `CALLBOARD_LANE` gains nothing: the database is still
+not there.
+
+Two of the advisor's steps need the database, and in a lane Callboard
+carries what they would read instead:
+
+- **The item of a question or check.** Outside a lane, a consult or a
+  PR-body check tells the advisor to run `callboard advisor item`. For a
+  client whose lane is on, `assign` writes that command's text (the
+  item, the author's draft and the developer's edit for a check, and the
+  earlier questions) to `item-C<n>.md` or `item-K<n>.md` beside the
+  answer or findings file, in the session's case or directory, which the
+  lane binds read-write, and the prompt names that file. It is a copy as
+  of the assignment, like the case. This follows `lanes.enabled` when
+  Callboard assigns the work, so a session started before the developer
+  changed it can get the other form until it is relaunched: the file
+  where the command would have worked, or the command where only the
+  file would.
+- **Which sections a briefing needs.** `briefing submit` checks the
+  briefing's `##` headings before it spools, against a code change's
+  sections or a docs task's, which it learns from the task in the
+  database. The briefing prompt, a fresh session's or a standby
+  session's taking the case, passes `--kind code` or `--kind docs`, and
+  in a lane the command checks against that kind. With the database
+  readable, a `--kind` that disagrees with the task is refused. Without
+  `--kind` and without the database, it refuses a briefing that is
+  complete for neither kind; one written for the wrong kind then still
+  reaches ingest, which refuses it for the developer.
+
+**No standby in a lane.** A standby session starts with the advisor's
+home and the client's repositories as they are then, and takes its work
+later. A lane is fixed when its session starts, so a standby session's
+lane would not hold the checkout of that work: not at all when the task
+is in a repository that became the client's after it started, and only
+read-only otherwise, where a fresh session's lane binds the checkout
+read-write like a worktree. A client with its lane on therefore keeps no
+standby: `advisor.standby` counts as 0, a standby session left from
+before the lane was turned on is ended before any work is placed, work
+with a task always starts a fresh session, and `advisor start` with
+nothing in progress starts nothing. `advisor status` says so. Each
+briefing or question then waits for a session to start.
+
+The memory needs nothing more. Advisors propose changes with `advisor
+propose`, a signal, and the client's memory-maker, which runs in the
+client's lane like every advisor session, applies or declines them. Its
+prompt carries the memory as it stands and the proposals, and when
+ingest refuses one of its changes, the next batch says so, so a lane
+loses nothing there. Its start prompt also names `callboard advisor
+memory`, which a lane refuses; the batch carries what it would read.
+
+A later build may add the socket: the watcher serves
+`$CALLBOARD_HOME/lanes/<C>.sock`, bound into C's lane, runs only commands
+in the read lane, scoped to the socket's client (taken from the socket,
+never from the request), and returns the text.
 
 ### Inside the lane: tmux, hooks, and the harnesses' own sandboxes
 
@@ -1017,62 +1245,101 @@ prompts already carry what a turn needs.
   `pane_dead` and `pane_dead_status`. Inside, the tmux socket is hidden
   (a private `/tmp`, and `TMUX` unset), so an agent cannot drive another
   pane. `/exit` ends the harness and then bwrap. `--die-with-parent`
-  also ends the lane when the pane is killed.
+  also ends the lane when the pane is killed. bwrap does not call
+  `setsid` (`--new-session`), because the harness's TUI needs the pane's
+  terminal.
 - **Hooks and signals.** The harness runs `callboard hook ...` inside the
-  lane. It needs node, the Callboard checkout (read-only), and C's spool
-  (read-write), and it opens no database. Ingest reads each client's
-  spool directory and knows the client from the directory, so a signal in
-  Customer's spool that names an iop task is rejected whatever it says.
+  lane; it needs node, the Callboard files above, and C's spool, and it
+  opens no database. Ingest reads the spool and each lane's directory
+  under it (`readSpool` in `src/spool.ts`), and takes the client from the
+  directory: a signal in C's directory that names another client's task,
+  participant, or launch is rejected (`ownClientOnly` in
+  `src/engine.ts`), whatever it says, and so is one in a directory that
+  belongs to no client.
 - **The harnesses' own sandboxes.** Measured on 2026-11-29 on this
   machine (kernel 7.0.0-44, bwrap 0.11.1,
-  `kernel.apparmor_restrict_unprivileged_userns = 1`): a bwrap inside a
-  bwrap fails with "No permissions to create a new namespace". The
-  profile moves bwrap's children into `unpriv_bwrap`, which denies new
-  user namespaces. Codex 0.172's Linux sandbox is bubblewrap too:
-  `codex sandbox -- sh -c '...'` works outside a lane and fails inside
-  one with the same error. With `features.use_legacy_landlock=true` it
-  refuses: "filesystem-restricted execution requires bubblewrap to
-  isolate app-server sockets". Claude Code's sandbox also uses
-  bubblewrap on Linux; this run did not measure it. Inside a lane,
-  neither harness's sandbox can run as configured today. Three ways out:
-  1. **Recommended for the first build:** turn the harness sandboxes off
-     inside a lane and keep their approval prompts (Codex
-     `-s danger-full-access` with its approval policy, and Claude Code
-     without `sandbox.enabled`). The lane is then the only filesystem
-     boundary. Its bindings keep writes inside C's repositories,
-     worktrees, profiles, spool, and `/tmp`, which is at least as tight
-     as workspace-write.
-  2. A local AppArmor profile that lets bwrap's children create user
-     namespaces. This keeps the harness sandboxes, but it loosens a
-     system-wide Ubuntu protection for every bwrap user, needs root,
-     and is the developer's decision.
-  3. One Unix user per client instead of namespaces. The harness
-     sandboxes run unchanged, and file permissions separate clients. It
-     needs a profile, a tmux server, and spool group access for each
-     user.
+  `kernel.apparmor_restrict_unprivileged_userns = 1`), and again on
+  2026-11-30 with `callboard lanes run`: a bwrap inside a bwrap fails with
+  "No permissions to create a new namespace". The profile moves bwrap's
+  children into `unpriv_bwrap`, which denies new user namespaces. Codex
+  0.172's Linux sandbox is bubblewrap too, and fails the same way inside
+  a lane; with `features.use_legacy_landlock=true` it refuses:
+  "filesystem-restricted execution requires bubblewrap to isolate
+  app-server sockets". Claude Code's sandbox also uses bubblewrap on
+  Linux. So, inside a lane, the harness sandboxes are off and their
+  approval prompts stay: Codex runs with `-s danger-full-access` and the
+  plan's approval policy (or the profile's, when the plan names none);
+  Claude Code gets `{"sandbox":{"enabled":false}}` in its flag settings,
+  which win over the profile's. The lane is then the only filesystem
+  boundary. Its binds keep writes inside C's worktrees, the parts of
+  `.git` git writes, its profiles, spool, caches, and `/tmp`; a write
+  anywhere else lands in the session's scratch and is removed when it ends.
+  Unlike workspace-write, it also keeps `.git`'s hooks and config
+  read-only (see "What runs outside the lane"). Two other ways were left
+  for later: a local AppArmor
+  profile that lets bwrap's children make user namespaces (keeps the
+  harness sandboxes, loosens a system-wide protection, needs root), and
+  one Unix user per client.
 
-### Tests before Customer's sessions run this way
+### Tests
 
-1. **Nothing leaks.** From inside a Customer lane, a scripted shell
-   fails to read each of these: `$CALLBOARD_HOME/callboard.db`, another
-   client's repository, worktree, and profile, `~/.ssh`,
-   `~/.config/gh`, `/proc/<pid>/environ` of an outside process, and the
-   tmux socket. `IOP_VAULT_PATH` is unset there, and skills-mcp's vault
-   tools find no vault. This becomes an e2e test that runs on every
-   check wherever bwrap works.
-2. **The exchange still works.** The existing e2e tests pass with the
-   fake harness inside iop's lane: submit, ask, done, derive, hooks,
-   typed-prompt detection, close with `/exit`, and relaunch.
-3. **The real harnesses work.** Claude Code and Codex start in a lane
-   with their profiles: their logins, the trust dialog, MCP servers
-   (skills-mcp), and the transcripts and rollouts Callboard finds from
-   outside.
-4. **The sandbox choice holds.** With option 1, a session cannot write
-   outside its bindings. With option 2, both harnesses' sandboxes run
-   nested.
-5. **git works.** `worktree add` and `remove`, the review bridge writing
-   `.git/review-feedback`, and commits with the expected identity.
-6. **Toolchains work.** Shared toolchains build with per-lane caches.
+`test/e2e-namespace.test.ts` runs wherever bwrap works and skips, saying
+why, where it does not:
+
+1. **Nothing leaks.** From inside a Customer lane, a scripted shell fails
+   to read the database and the rest of `$CALLBOARD_HOME`, iop's
+   repository, worktree, and profile, `~/.ssh`, `~/.config/gh`,
+   `/proc/<pid>/environ` of an outside process (and any process's
+   environment), and the tmux socket; `TMUX`, a marker variable from the
+   launching shell, and `IOP_VAULT_PATH` are unset, while iop's lane gets
+   its `lanes.env`. A write to the lane's home stays there; a write to
+   iop's repository, or to Customer's own outside its worktrees, fails;
+   `ask` reaches Customer's spool directory and ingest takes it; `status`
+   prints the message above.
+2. **git and the bridge work.** In a worktree Callboard made, a commit
+   with the repository's identity, `git review-note` writing
+   `.git/review-feedback`, and a PR body in `pr-bodies/`.
+3. **Nothing planted runs outside.** From the lane, writing a
+   `post-checkout` hook, `core.fsmonitor`, a `commondir` file, the bridge
+   script, a new worktree, a worktree's `.git` file or `commondir`, or
+   `.git/config` fails; Callboard's `git worktree add` afterwards runs no
+   hook of the lane's. This is the reviewer's probe, which read a file in
+   Callboard's home before the fix.
+4. **The exchange still works.** The fake harness, author and reviewer
+   both in Customer's lane, runs to convergence; the panes run bwrap
+   with `--args 3`, its options in a 0600 `bwrap.args` that holds
+   `lanes.env` while the command line does not;
+   every hook event came through Customer's spool directory; nothing is
+   rejected; the briefing carries the lane section.
+5. **The client comes from the directory.** A signal in Customer's spool
+   directory naming iop's task or participant is rejected, and so is one
+   in a directory of no client. This and the next four need no bwrap.
+6. **A derive from the lane** into iop's repository, or into one of no
+   client, waits for the developer, with the lane's reason.
+7. **Status figures** a lane wrote for another client's launch are not
+   read.
+8. **The shared layer's refusals**, a link to Callboard's home or to
+   iop's profile refused where it leads, the default-profile warning, and
+   `lanes.env` kept out of the log.
+9. **No bubblewrap.** The launch is blocked with the message above, and
+   a client whose lane is off still starts.
+10. **Scratch on disk.** A `lanes run` writes `/tmp` and `$HOME`; both
+    land in its directory under the root, every level mode 0700; iop's
+    lane and another Customer lane see neither it nor the root, and each
+    has its own `/tmp`; the lane's `/tmp` holds nothing of the host's; the
+    directory is gone when the run ends. In the exchange (4), each launch
+    records its scratch, the fake agent's temp files are there, a session
+    killed is followed by its scratch's removal on the next pass while
+    the other's stays, and after `lanes.scratch` moves, the sweep removes
+    the old root's ended and crashed scratch but not another home's.
+11. **`lanes.scratch` refusals**: a system directory, a repository,
+    Callboard's home, a shared path, `/home`, and a client layer.
+
+`test/namespace.test.ts` checks the pure parts: mount order, the
+preferences, the refusals, and that inside a lane the harness sandboxes
+are off and the approval prompts stay. Real Claude Code and Codex in a
+lane are checked by hand; see the journal entry
+`docs/journal/2026-11-30-namespaced-lanes.md`.
 
 ## Delegations (decided with Yao)
 
@@ -1157,7 +1424,8 @@ themselves with `--as`.
 runs as the same Unix user, so any process can pass any `--as` name or
 set `CALLBOARD_PARTICIPANT`, and can open the database. A delegation
 keeps well-behaved agents to what the developer allowed and records who
-did what. Namespaced lanes (proposed above) are the real boundary.
+did what. Namespaced lanes (above) are the real boundary, for a client
+whose lane is on.
 
 **Attention.** `markDelegated` marks each item a delegation covers with
 the delegate, the kind, and the delegate's latest status line. A

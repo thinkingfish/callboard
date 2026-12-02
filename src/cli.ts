@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, removeScratch, scratchProblem } from './lanes.ts';
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
@@ -262,7 +263,7 @@ the client's one memory, which the client's memory-maker alone writes from their
   advisor remember --for P<n>[,..] --kind K --topic "<topic>" [--replaces N<n>] [--because "<why>"] "<note>"
   advisor forget N<n> --for P<n>[,..] [--because "<why>"]
   advisor decline P<n> --because "<why>"  the memory-maker settles the proposals in order; each change is logged with them
-  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>")
+  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>") [--kind code|docs]
                                         the advisor's briefing, with its fixed sections, the depth it chose, and its
                                         note for the docs (proposed to you as an idea labeled docs when the task
                                         closes), or why it has none
@@ -408,6 +409,16 @@ Views
                                         into the session yourself (old name: shadow prompt)
   relay done <task> <trigger>           you pasted it; clears that turn's [relay] item in attention
                                         (old name: shadow relayed)
+
+Lanes (namespaced: a client's sessions see only that client's files)
+  lanes show [<client>]                 every path a client's lane binds, with its mode and source, the
+                                        names of the variables it sets, and what it cannot do. A lane is on
+                                        for a client with: callboard pref set --client C lanes.enabled on
+                                        lanes.shared (global: read-only in every lane), lanes.paths and
+                                        lanes.env (per client) add to it. Needs bubblewrap (bwrap)
+  lanes run <client> [--cwd DIR] -- <command> [args...]
+                                        run a command in the client's lane, in this terminal, to see what
+                                        its sessions would see
 
 Resources
   resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
@@ -930,6 +941,8 @@ export const LANES: Record<string, LaneEntry> = {
   journal: { lane: 'read', scope: 'none' },
   // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
+  // Every client's lane: what it binds is the developer's to see, and to try.
+  lanes: DEV,
   // The advisor's status and memory are its client's to read; ask and propose are the advisor's signals, answer the author's;
   // remember, forget, and decline are the memory-maker's. advisor item prints what the developer reads, for the advisor answering
   // about it: its own client's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
@@ -943,6 +956,9 @@ export const LANES: Record<string, LaneEntry> = {
   // A briefing is the developer's to read; only the advisor submits one.
   briefing: { subs: { submit: SIGNAL }, other: DEV },
 };
+
+/** Commands that open no database, so they run in a namespaced lane besides the signals. */
+const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
 const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
@@ -1093,12 +1109,29 @@ function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): ne
  */
 export function laneGate(argv: string[]): string[] {
   const caller = resolveCaller();
-  if (caller.kind === 'developer') return delegateGate(argv);
+  const inLane = process.env[LANE_ENV];
+  if (caller.kind === 'developer' && inLane === undefined) return delegateGate(argv);
   const found = laneOf(argv);
   // A command with no lane is unknown, or new and not yet classed: it never runs for an agent.
   if (!found) die(`unknown command "${argv[0]}"; run callboard help`);
   const { spec, words } = found;
   const shown = commandWords(argv);
+  if (inLane !== undefined) {
+    // In a namespaced lane the database is absent: only signals, which go through the client's spool, and commands that need no database run.
+    if (spec.lane !== 'signal' && !NO_DATABASE.includes(laneCommand(argv[0]))) {
+      const task = caller.kind === 'agent' ? caller.task : '<task>';
+      if (spec.lane === 'developer') {
+        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead`;
+        if (caller.kind === 'agent') refuseAgent(caller, argv, 'developer', plain);
+        die(plain);
+      }
+      die(argv[0] === 'private-check'
+        ? `private-check: this session runs in client ${inLane}'s lane, which cannot reach Callboard's database, where the private names are. Before a push, ask the developer to run it: callboard ask --task ${task} "<what you are about to push>"`
+        : `${shown}: Callboard's views are not available in this session: it runs in client ${inLane}'s lane, which cannot reach Callboard's database. Your prompts carry what you need; callboard submit, ask, done, and derive work as usual`);
+    }
+    if (caller.kind === 'developer') return argv;
+  }
+  if (caller.kind === 'developer') return delegateGate(argv);
   if (spec.lane === 'developer') return agentDelegateGate(caller, argv, shown);
   if (spec.lane === 'signal') {
     if (argv[0] === 'hook') {
@@ -1644,19 +1677,29 @@ function advisorSignal(argv: string[]): void {
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
-    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>")`;
+    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>") [--kind code|docs]`;
     if (!v.task || v.file === undefined) die(usage);
     if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
-    // Which sections it needs: a docs task's, or a code change's. Unknown when the database cannot be read here; ingest checks them then.
+    if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
+    // Which sections it needs: a docs task's, or a code change's. In a lane the database cannot be read here, so the prompt passes --kind.
     let kind: BriefingKind | null = null;
     advisorOnly(v.task, (rdb) => {
       const t = q.task(rdb, v.task!);
       kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
-      return null;
+      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}: its briefing has the ${kind} sections` : null;
     });
+    kind ??= (v.kind as BriefingKind | undefined) ?? null;
     const body = text();
-    const missing = kind ? missingSections(body, kind) : [];
-    if (kind && missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}`);
+    const sectionsLine = (k: BriefingKind) => sectionsFor(k).map((x) => x.title).join('; ');
+    if (kind) {
+      const missing = missingSections(body, kind);
+      if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsLine(kind)}`);
+    } else {
+      // Neither the database nor --kind says which: refuse a briefing complete for neither kind, so the advisor hears it here rather than the developer at ingest.
+      const code = missingSections(body, 'code');
+      const docs = missingSections(body, 'docs');
+      if (code.length && docs.length) die(`the briefing has no ## heading for: ${code.join('; ')} (a code change's sections: ${sectionsLine('code')}); or, for a docs task, ${docs.join('; ')} (${sectionsLine('docs')})`);
+    }
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
     let docs: string | null = null;
     if (v.docs !== undefined) {
@@ -2241,6 +2284,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         } catch (e) {
           die((e as Error).message);
         }
+        if (key.startsWith('lanes.')) {
+          say(`New sessions start ${key === 'lanes.enabled' ? 'in the lane, or out of it, as now set' : 'in a lane with the change'}; a session already running keeps the lane it started in until it is relaunched.`);
+          say(`What the lane binds now: callboard lanes show${scope.layer === 'client' ? ` ${scope.scope}` : ''}`);
+          return;
+        }
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -2271,7 +2319,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       // privacy.names is shown only in the developer's unscoped view.
       const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
       for (const e of eff) {
-        const [first, ...cont] = (e.value === null ? '-' : unscoped ? e.value : maskedValue(e.key, e.value)).split('\n');
+        // lanes.env may hold tokens: its values are shown only to the developer, for one client.
+        const raw = unscoped || (e.key === 'lanes.env' && scope.layer === 'client' && !process.env['CALLBOARD_PARTICIPANT']);
+        const [first, ...cont] = (e.value === null ? '-' : raw ? e.value : maskedValue(e.key, e.value)).split('\n');
         say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
@@ -2468,6 +2518,44 @@ export function main(argv: string[], given: CliIo = {}): void {
       say(`${r.participant}: ${r.outcome}`);
       if (acting) logDelegated(db, acting, `retry of ${r.participant} (${r.outcome})`, q.participant(db, r.participant)?.task_id ?? null, r.participant);
       return;
+    }
+    case 'lanes': {
+      const [sub, ...more] = rest;
+      if (sub === 'show') {
+        const [client, extra] = more;
+        if (extra !== undefined) die('usage: lanes show [<client>]');
+        if (client !== undefined && !q.client(db, client)) die(`no client ${client}`);
+        say(lanesShowText(db, client));
+        return;
+      }
+      if (sub === 'run') {
+        // As the developer, in a terminal: what the client's sessions would see. Its exit status is the command's.
+        const dash = more.indexOf('--');
+        const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
+        const [client] = a.positionals;
+        const cmd = dash < 0 ? [] : more.slice(dash + 1);
+        if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <client> [--cwd DIR] -- <command> [args...]');
+        if (!q.client(db, client)) die(`no client ${client}`);
+        const bw = bwrapStatus();
+        if ('problem' in bw) die(bw.problem);
+        const cwd = resolve(expandHome(a.values.cwd ?? process.cwd()));
+        const scratchWhy = scratchProblem(db, client);
+        if (scratchWhy) die(scratchWhy);
+        // Its scratch is named for this process, so a pass that runs meanwhile leaves it while the run lasts.
+        const lane = laneFor(db, client, { session: `${homeTagOf(callboardHome())}run-${process.pid}` });
+        const launch = inLane(lane, { argv: cmd, env: {}, unset: [], cwd }, bw.path);
+        makeScratch(launch);
+        let r: ReturnType<typeof spawnSync>;
+        try {
+          r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd, stdio: 'inherit' });
+        } finally {
+          removeScratch(lane.scratch);
+        }
+        if (r.error) die(`lanes run: ${r.error.message}`);
+        process.exitCode = r.status ?? 1;
+        return;
+      }
+      die('usage: lanes show [<client>] | lanes run <client> [--cwd DIR] -- <command> [args...]');
     }
     case 'advisor': {
       const [sub] = rest;
