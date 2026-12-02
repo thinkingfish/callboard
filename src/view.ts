@@ -1,4 +1,5 @@
 // The status overview and the attention list.
+import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
 import { nowMs } from './clock.ts';
 import {
@@ -135,9 +136,15 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
   const health = watcherHealth(c.db, v.client);
   if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
+  const laned = new Set<string>();
   for (const ini of inis) {
     out.push(`■ ${ini.name} [${ini.id}]  client ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
     out.push(`  Goal      ${ini.goal || '(not set)'}`);
+    // One line per client, under its first initiative: whether its sessions run in a namespaced lane.
+    if (!laned.has(ini.client)) {
+      laned.add(ini.client);
+      out.push(`  Lane      ${laneStatusLine(c.db, ini.client)}`);
+    }
     if (ini.progress) out.push(`  Progress  ${ini.progress} (noted ${ago(ini.progress_at)})`);
     const scope = scopeOf(c.db, ini.id);
     if (scope.length) out.push(`  Scope     ${scope.join(', ')} (derived tasks start without asking)`);

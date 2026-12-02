@@ -553,3 +553,21 @@ test("a close ingested after the docs label came off keeps the idea's way back",
   labelIdea(db, n, ['docs']);
   assert.deepEqual(collectIdeas(db, 'acme'), [2]);
 });
+
+test('in its client\'s lane the writer is told what the lane holds, and it tracks only its own client\'s repositories', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const p = ensureWriter(db, 'acme');
+  assert.doesNotMatch(writerLaunchText(db, p), /Your lane:/);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
+  const text = writerLaunchText(db, p);
+  assert.match(text, /Your lane:\n- This session runs in client acme's lane, .* this client's repositories \(read-only\), your directory /);
+  assert.match(text, /writer status, and the other views do not: this prompt carries what you need\./);
+
+  // Another client's repository is not the writer's to read, and its lane would bind whatever it tracks.
+  const zrepo = repo(w.dir, 'zrepo', { 'README.md': '# Z\n' });
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", zrepo);
+  assert.throws(() => trackRepo(db, 'acme', zrepo), /zrepo is client zeta's repository: client acme's writer tracks only its own client's repositories/);
+  assert.deepEqual(trackedOf(db, 'acme'), []);
+  assert.match(trackRepo(db, 'zeta', zrepo), /is tracked for drift from main/);
+});

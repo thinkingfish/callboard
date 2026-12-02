@@ -1,0 +1,173 @@
+// Namespaced lanes, the pure parts: the bwrap command's mount order, the
+// lanes.* preferences, the refusals of paths a lane must not see, and the
+// harnesses' own sandboxes inside a lane.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  type Bind, bwrapArgs, bwrapOptions, checkLaneEnv, laneArgsText, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
+} from '../src/core/lanes.ts';
+import { maskedValue, ONLY_ON, prefKey, resolvePrefs, valueOf } from '../src/core/prefs.ts';
+import { buildLaunch, type LaunchSpec } from '../src/adapters/harness.ts';
+import { briefing } from '../src/core/prompts.ts';
+
+test('within: a path is within itself and its parents, never a sibling with a longer name', () => {
+  assert.ok(within('/a/b', '/a/b'));
+  assert.ok(within('/a/b/c', '/a/b'));
+  assert.ok(within('/a/b/c', '/a/b/'));
+  assert.ok(within('/x', '/'));
+  assert.ok(!within('/a/bc', '/a/b'));
+  assert.ok(!within('/a', '/a/b'));
+});
+
+test('binds mount parents first; a path named twice is bound once, read-write if either asks', () => {
+  const binds: Bind[] = [
+    { path: '/w/repo/sub', mode: 'rw', source: 'client' },
+    { path: '/w/repo', mode: 'ro', source: 'tracked' },
+    { path: '/w/repo', mode: 'rw', source: 'repository' },
+    { path: '/w/repo-other', mode: 'ro', source: 'shared' },
+    { path: '/w', mode: 'ro', source: 'shared' },
+  ];
+  const n = normalizeBinds(binds);
+  assert.deepEqual(n.map((b) => [b.at, b.mode]), [['/w', 'ro'], ['/w/repo', 'rw'], ['/w/repo-other', 'ro'], ['/w/repo/sub', 'rw']]);
+});
+
+test('a read-only bind inside a read-write one stays, mounted after it: a worktree\'s .git file stays read-only in a worktree the lane writes', () => {
+  const n = normalizeBinds([
+    { path: '/w/repo/.callboard-worktrees/a/.git', mode: 'ro', source: 'git' },
+    { path: '/w/repo/.callboard-worktrees/a', mode: 'rw', source: 'worktree' },
+    { path: '/w/repo', mode: 'ro', source: 'repository' },
+  ]);
+  assert.deepEqual(n.map((b) => [b.at, b.mode]), [['/w/repo', 'ro'], ['/w/repo/.callboard-worktrees/a', 'rw'], ['/w/repo/.callboard-worktrees/a/.git', 'ro']]);
+  const args = bwrapArgs([{ path: '/real/tools', mode: 'ro', source: 'shared' }, { path: '/home/u/tools', link: '/real/tools', mode: 'ro', source: 'shared' }], '/home/u', '/var/tmp/s', {}, '/', ['x']).join(' ');
+  assert.match(args, /--ro-bind \/real\/tools \/real\/tools /);
+  assert.match(args, /--symlink \/real\/tools \/home\/u\/tools /);
+});
+
+test('the bwrap command: system first, then a new /dev and /proc, /tmp and home from the session\'s scratch on disk, then the binds, the variables, and the command', () => {
+  const args = bwrapArgs([
+    { path: '/usr', mode: 'ro', source: 'system', optional: true },
+    { path: '/bin', link: 'usr/bin', mode: 'ro', source: 'system' },
+    { path: '/tmp/run/repo', mode: 'rw', source: 'repository', optional: true },
+    { path: '/cb/spool/cust', at: '/cb/spool', mode: 'rw', source: 'spool' },
+    { path: '/home/u/.cargo/bin', mode: 'ro', source: 'shared', optional: true },
+  ], '/home/u', '/var/tmp/cb/lanes/cust/s1', { B: '2', A: '1' }, '/tmp/run/repo', ['claude', '--x']);
+  const s = args.join(' ');
+  assert.ok(s.startsWith('--unshare-pid --unshare-ipc --die-with-parent --ro-bind-try /usr /usr --symlink usr/bin /bin --dev /dev --proc /proc '
+    + '--bind /var/tmp/cb/lanes/cust/s1/tmp /tmp --bind /var/tmp/cb/lanes/cust/s1/home /home/u '), s);
+  assert.doesNotMatch(s, /--tmpfs/, 'nothing a session writes is held in memory');
+  // Binds come after the /tmp and home they lie in, or those would hide them.
+  assert.ok(s.indexOf('--bind-try /tmp/run/repo /tmp/run/repo') > s.indexOf(' /tmp --bind'));
+  assert.ok(s.indexOf('--ro-bind-try /home/u/.cargo/bin') > s.indexOf(' /home/u '));
+  // The spool is the client's own directory, bound where the spool is; it must exist, so no -try.
+  assert.match(s, / --bind \/cb\/spool\/cust \/cb\/spool /);
+  assert.ok(s.endsWith('--setenv A 1 --setenv B 2 --chdir /tmp/run/repo -- claude --x'), s);
+});
+
+test('the pane runs bwrap with its options from the lane\'s arguments file, so its command does not grow with what the lane binds', () => {
+  const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['claude', '--x']);
+  assert.deepEqual(argv, ['sh', '-c', 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"', '/usr/bin/bwrap', '/var/tmp/s/bwrap.args', 'claude', '--x']);
+  // A client with many worktrees: four binds each, each naming two long paths.
+  const many: Bind[] = [];
+  for (let i = 0; i < 200; i++) {
+    const wt = `/home/u/workspace/a-rather-long-repository-name/.callboard-worktrees/task-number-${i}-author`;
+    many.push({ path: wt, mode: 'rw', source: 'worktree', optional: true }, { path: `${wt}/.git`, mode: 'ro', source: 'git', optional: true });
+  }
+  const options = bwrapOptions(many, '/home/u', '/var/tmp/s', { TOKEN: 'v' }, '/r');
+  assert.ok(laneArgsText(options).length > 30_000, 'the options are far past what tmux takes on a command line');
+  assert.equal(laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['claude']).join(' ').length < 200, true);
+  // The file holds the options, NUL-ended, and not the command; plan's line is the same options with the command after --.
+  assert.ok(laneArgsText(['--chdir', '/r']) === '--chdir\0/r\0');
+  assert.ok(!options.includes('--') && options.at(-2) === '--chdir');
+  assert.deepEqual(bwrapArgs(many, '/home/u', '/var/tmp/s', { TOKEN: 'v' }, '/r', ['claude']), [...options, '--', 'claude']);
+  assert.throws(() => laneArgsText(['a\0b']), /NUL/);
+});
+
+test('a client directory name is the client name when it is plain, and hex otherwise, so no two clients share one', () => {
+  assert.equal(laneDirName('customer'), 'customer');
+  assert.equal(laneDirName('a.b-c_d'), 'a.b-c_d');
+  assert.equal(laneDirName('../x'), `_${Buffer.from('../x').toString('hex')}`);
+  assert.equal(laneDirName('_x'), `_${Buffer.from('_x').toString('hex')}`);
+  assert.notEqual(laneDirName('ab'), laneDirName(`_${Buffer.from('ab').toString('hex')}`));
+});
+
+test('lanes.shared and lanes.paths: absolute paths or ~, read-only unless a client path asks for :rw', () => {
+  assert.deepEqual(parseLanePaths('~/.cargo/bin, /opt/x:rw\n/y:ro'), [{ path: '~/.cargo/bin', mode: 'ro' }, { path: '/opt/x', mode: 'rw' }, { path: '/y', mode: 'ro' }]);
+  assert.equal(checkLanePaths('lanes.paths', '~/.ssh-cust, ~/notes:rw', { rw: true }), '~/.ssh-cust\n~/notes:rw');
+  assert.throws(() => checkLanePaths('lanes.shared', '~/notes:rw', { rw: false }), /every lane sees these paths read-only/);
+  assert.throws(() => checkLanePaths('lanes.shared', 'relative/dir', { rw: false }), /not an absolute path/);
+  assert.throws(() => checkLanePaths('lanes.shared', ' , ', { rw: false }), /one or more paths/);
+});
+
+test('lanes.scratch: one absolute directory, or one under ~', () => {
+  assert.equal(checkScratchRoot(' /mnt/scratch '), '/mnt/scratch');
+  assert.equal(checkScratchRoot('~/scratch'), '~/scratch');
+  assert.throws(() => checkScratchRoot('scratch'), /not an absolute path/);
+  assert.throws(() => checkScratchRoot('/a,/b'), /one directory/);
+  assert.throws(() => checkScratchRoot('  '), /pref unset lanes.scratch/);
+});
+
+test('lanes.env: NAME=value lines; the lane\'s own variables are refused; readers see only the names', () => {
+  assert.equal(checkLaneEnv('IOP_VAULT_PATH=~/workspace/vault\nTOKEN=abc=def'), 'IOP_VAULT_PATH=~/workspace/vault\nTOKEN=abc=def');
+  for (const bad of ['HOME=/x', 'CALLBOARD_TASK=x', 'CODEX_HOME=/x', 'TMPDIR=/x']) assert.throws(() => checkLaneEnv(bad), /set by Callboard in every lane/);
+  assert.throws(() => checkLaneEnv('1BAD=x'), /not a variable name/);
+  assert.throws(() => checkLaneEnv('A=1\nA=2'), /names A twice/);
+  assert.equal(maskLaneEnv('A=secret\nB=x'), 'A, B (values shown only in your own callboard pref show --client <client>)');
+  assert.doesNotMatch(maskedValue('lanes.env', 'TOKEN=hunter2'), /hunter2/);
+});
+
+test('a lane refuses the home directory, its parents, and anything holding or inside a forbidden path', () => {
+  const o = { home: '/home/u', forbidden: [{ path: '/home/u/.local/share/callboard', what: "Callboard's home" }, { path: '/home/u/w/iop', what: "client iop's repository" }] };
+  assert.match(laneRefusal('/home/u', o)!, /is your home directory/);
+  assert.match(laneRefusal('/home', o)!, /or holds it/);
+  assert.match(laneRefusal('/', o)!, /or holds it/);
+  assert.match(laneRefusal('/home/u/.local/share', o)!, /holds Callboard's home/);
+  assert.match(laneRefusal('/home/u/.local/share/callboard/spool', o)!, /is inside Callboard's home/);
+  assert.match(laneRefusal('/home/u/w', o)!, /holds client iop's repository/);
+  assert.match(laneRefusal('/home/u/w/iop/sub', o)!, /is inside client iop's repository/);
+  assert.equal(laneRefusal('/home/u/.cargo/bin', o), null);
+  assert.equal(laneRefusal('/home/u/w/iop2', o), null);
+});
+
+test('lanes preferences: enabled is per client and off by default; shared is global; paths and env are per client', () => {
+  assert.equal(valueOf(resolvePrefs([]), 'lanes.enabled'), 'off');
+  assert.deepEqual(ONLY_ON['lanes.enabled']!.layers, ['client']);
+  assert.deepEqual(ONLY_ON['lanes.shared']!.layers, ['global']);
+  assert.deepEqual(ONLY_ON['lanes.paths']!.layers, ['client']);
+  assert.deepEqual(ONLY_ON['lanes.env']!.layers, ['client']);
+  assert.deepEqual(ONLY_ON['lanes.scratch']!.layers, ['global']);
+  assert.equal(valueOf(resolvePrefs([]), 'lanes.scratch'), null, 'unset, the scratch goes under /var/tmp/callboard-<uid>');
+  assert.equal(prefKey('lanes.enabled').check(' on '), 'on');
+  assert.throws(() => prefKey('lanes.enabled').check('yes'), /on or off/);
+});
+
+const SPEC: LaunchSpec = {
+  launchId: 7, participantId: 't.1.author', taskId: 't.1', harness: 'claude', model: '', permissionMode: 'workspace-write/on-request',
+  worktree: '/w/repo', repoRoot: '/w/repo', profile: '/p', sessionId: 's', briefing: 'hi', briefingFile: null,
+  callboardBin: '/cb/bin/callboard', callboardHome: '/cb', tmpDir: '/tmp',
+};
+
+test('in a lane, the harnesses\' own sandboxes are off and their approval prompts stay; outside one, nothing changes', () => {
+  const codexOut = buildLaunch({ ...SPEC, harness: 'codex' }).argv;
+  assert.deepEqual(codexOut.slice(codexOut.indexOf('-s'), codexOut.indexOf('-s') + 4), ['-s', 'workspace-write', '-a', 'on-request']);
+  const codexIn = buildLaunch({ ...SPEC, harness: 'codex', lane: true }).argv;
+  assert.deepEqual(codexIn.slice(codexIn.indexOf('-s'), codexIn.indexOf('-s') + 4), ['-s', 'danger-full-access', '-a', 'on-request']);
+  assert.equal(codexIn.filter((a) => a === '-s').length, 1);
+  const bare = buildLaunch({ ...SPEC, harness: 'codex', permissionMode: '', lane: true }).argv;
+  assert.deepEqual(bare.slice(bare.indexOf('-s'), bare.indexOf('-s') + 2), ['-s', 'danger-full-access']);
+  assert.ok(!bare.includes('-a'), 'the profile\'s approval policy applies');
+
+  const settings = (argv: string[]) => JSON.parse(argv[argv.indexOf('--settings') + 1]!) as { sandbox?: { enabled: boolean } };
+  assert.deepEqual(settings(buildLaunch({ ...SPEC, lane: true }).argv).sandbox, { enabled: false });
+  assert.equal(settings(buildLaunch(SPEC).argv).sandbox, undefined);
+  const claudeIn = buildLaunch({ ...SPEC, lane: true }).argv;
+  assert.equal(claudeIn[claudeIn.indexOf('--permission-mode') + 1], 'workspace-write/on-request');
+});
+
+test('a briefing in a lane says what the lane allows; outside one it says nothing about lanes', () => {
+  const t = { taskId: 'c.1', title: 'T', initiative: 'I', goal: '', branch: 'b', base: 'main', brief: 'x', prefs: resolvePrefs([]), journal: false };
+  const p = { role: 'author' as const, agentName: 'a', worktree: '/w', context: [] };
+  assert.doesNotMatch(briefing(t, p), /lane/i);
+  const inLane = briefing({ ...t, lane: { client: 'customer' } }, p);
+  assert.match(inLane, /Your lane:\n- This session runs in client customer's lane/);
+  assert.match(inLane, /ask the developer with callboard ask --task c\.1/);
+});

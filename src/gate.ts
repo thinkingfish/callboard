@@ -6,7 +6,7 @@ import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { type DB, getSetting, now, setSetting, tx } from './db.ts';
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester, type TaskRow, type WaitRow } from './store.ts';
@@ -14,6 +14,7 @@ import { prefsFor, prefsForTask } from './prefs.ts';
 import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
 import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
+import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
 
 // ---------------------------------------------------------------- thresholds
@@ -408,7 +409,8 @@ export function testTemp(db: DB): TestTemp | null {
  * Finds what Callboard does not track, at most every SWEEP_EVERY_S seconds:
  * tmux sessions named like Callboard's that this database never launched,
  * and temp directories at or above resources.cleanup-size. Records test temp
- * space for the report. Lists; never removes.
+ * space for the report. Lists; never removes, except a lane's scratch whose
+ * session has ended (removeEndedScratch).
  */
 export function sweep(c: Ctx, force = false): void {
   const last = getSetting(c.db, SWEPT_AT, '');
@@ -471,6 +473,8 @@ export function sweep(c: Ctx, force = false): void {
       : 'a temp directory Callboard did not create';
     found.push({ key: `temp:${path}`, kind: 'temp', subject: path, size, client: l?.client ?? null, found_at: at, detail: `${what}, last modified ${ago(mod)}` });
   }
+  // A lane's scratch that a crash or a moved root left behind; removed, not listed: nothing reads it once its session has ended.
+  removeEndedScratch(c, scratchLanesDirs(c.db));
   const bytes = tests.reduce((s, p) => s + (sizes.get(p) ?? 0), 0);
   setSetting(c.db, TEST_TEMP, JSON.stringify({ bytes, count: tests.length, roots: tempRoots(), at } satisfies TestTemp));
   if (tests.length && bytes >= min) {
@@ -487,6 +491,76 @@ export function sweep(c: Ctx, force = false): void {
       run(c.db, 'INSERT INTO cleanup_findings (key, kind, subject, size, detail, client, found_at) VALUES (?, ?, ?, ?, ?, ?, ?)', f.key, f.kind, f.subject, f.size, f.detail, f.client, first.get(f.key) ?? f.found_at);
     }
   });
+}
+
+// ---------------------------------------------------------------- lane scratch
+
+/** A lanes run's scratch, after the home tag: run-<pid of the callboard that runs it>. */
+const RUN_SCRATCH = /^run-(\d+)$/;
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** True when a tmux session of that name exists and its pane has not exited; inspect of a missing session gives an empty tag. */
+function sessionAlive(c: Ctx, name: string): boolean {
+  const info = c.adapter.inspect(name);
+  return !!info && info.tag !== '' && info.alive;
+}
+
+/**
+ * Removes this home's lane scratch whose session has ended: under each
+ * lanes directory, <client>/<tmux session> when no live session has that
+ * name and its launch is not still starting, and <client>/<tag>run-<pid>
+ * when that lanes run has exited. Another home's scratch is that home's to
+ * remove. Every pass looks under the current root; the sweep also looks
+ * where earlier launches recorded theirs, should lanes.scratch have moved.
+ */
+export function removeEndedScratch(c: Ctx, lanesDirs: readonly string[]): string[] {
+  const tag = homeTagOf(callboardHome());
+  const removed: string[] = [];
+  for (const lanes of new Set(lanesDirs)) {
+    for (const clientDir of safeList(lanes)) {
+      for (const name of safeList(join(lanes, clientDir))) {
+        if (!name.startsWith(tag)) continue;
+        const dir = join(lanes, clientDir, name);
+        const ran = RUN_SCRATCH.exec(name.slice(tag.length));
+        const l = ran ? undefined : one<{ id: number; status: string; participant_id: string; task_id: string }>(c.db,
+          'SELECT l.id, l.status, l.participant_id, p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.adapter_ref = ? ORDER BY l.id DESC LIMIT 1', name);
+        if (ran ? pidAlive(Number(ran[1])) : l?.status === 'requested' || sessionAlive(c, name)) continue;
+        const size = diskUsage([dir]).get(dir) ?? null;
+        try {
+          removeScratch(dir);
+        } catch (e) {
+          logEvent(c.db, 'error', `lane scratch ${dir}: ${(e as Error).message.split('\n')[0]}`);
+          continue;
+        }
+        removed.push(dir);
+        const whose = ran ? 'its callboard lanes run exited' : l ? `L${l.id}'s session ended` : 'no launch of this home has that session';
+        logEvent(c.db, 'scratch-removed', `${dir} (${fmt(size)}): ${whose}`, l ? { task: l.task_id, participant: l.participant_id } : undefined);
+      }
+    }
+  }
+  return removed;
+}
+
+/** The lanes directories scratch may lie in: the current root's, and those earlier launches recorded. */
+function scratchLanesDirs(db: DB): string[] {
+  const out = [scratchLanesDir(scratchRoot(db))];
+  for (const r of all<{ temp_dir: string; adapter_ref: string }>(db, "SELECT DISTINCT temp_dir, adapter_ref FROM launches WHERE temp_dir LIKE '%/lanes/%'")) {
+    if (basename(r.temp_dir) === r.adapter_ref && basename(dirname(dirname(r.temp_dir))) === 'lanes') out.push(dirname(dirname(r.temp_dir)));
+  }
+  return out;
+}
+
+/** Each pass: removes the scratch of sessions that ended since the last. */
+export function releaseScratch(c: Ctx): void {
+  removeEndedScratch(c, [scratchLanesDir(scratchRoot(c.db))]);
 }
 
 function safeList(dir: string): string[] {

@@ -27,6 +27,7 @@ import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, waitOf } from './gate.ts';
+import { laneOn, otherClientsRepo } from './lanes.ts';
 import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
 import { parseTrack } from './core/docs.ts';
@@ -302,6 +303,9 @@ export function trackRepo(db: DB, client: string, path: string): string {
   } catch {
     throw new Error(`${path} is not a git repository`);
   }
+  // The writer reads only its client's repositories, and its lane binds each one it tracks.
+  const other = otherClientsRepo(db, client, repo);
+  if (other) throw new Error(`${other}: client ${client}'s writer tracks only its own client's repositories`);
   const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
   if (was && !was.untracked_at) return `${repo} is tracked already (${was.why === 'merged' ? `since ${was.task_id}'s PR merged there` : 'you added it'})`;
   const tip = defaultTip(repo);
@@ -1140,7 +1144,7 @@ export function writerLaunchText(db: DB, p: ParticipantRow): string {
   return writerBriefing({
     client, agentName: p.agent_name, worktree: p.worktree, ownTask: p.task_id, memory: writerNotes(db, client), input,
     briefFile: briefFile(client, i?.id ?? 0), initiatives, tracked: trackedOf(db, client).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'the developer added it' })),
-    started, asked, waiting,
+    started, asked, waiting, lane: laneOn(db, client),
   });
 }
 

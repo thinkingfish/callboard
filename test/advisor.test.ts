@@ -10,6 +10,10 @@ import {
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, tempDir } from './helpers.ts';
 
 const full = SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
 
@@ -48,7 +52,7 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
   assert.match(b, /callboard advisor ask --task demo\.4 --section <section> "<question>"\n<section> is one of why, insight, behavior, judgment, assurance, risks, open, collaborators\./);
   for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
   assert.match(b, /\[checked\].*\[author\].*\[reviewer\].*\[unverified\]/);
-  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md --kind code\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
   assert.match(b, /callboard advisor propose --task demo\.4 --kind <kind>/);
   assert.match(b, /callboard advisor propose --task demo\.4 --forget N<n>/);
   assert.match(b, /add --developer "<their words, quoted>": their word wins over any advisor's inference\. Never use it for what you inferred\./);
@@ -69,7 +73,7 @@ test('a standby session is handed its case: the briefing without its role again,
   assert.match(b, /Branch: feat\/retry \(base main\)\. \/r\/\.callboard-worktrees\/feat-retry-advisor is a detached checkout of the converged commit abc123 \(round 5\)\./);
   assert.match(b, /Write the briefing to \/h\/advisors\/acme\/briefing-demo\.4\.md, outside the checkout/);
   assert.match(b, /callboard advisor propose --task demo\.4/);
-  assert.match(b, /callboard briefing submit --task demo\.4 --file \S+ --depth <short\|normal\|deep> --docs \S+for-docs\.md\n/, "a standby session gets the depth and the docs note too");
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \S+ --depth <short\|normal\|deep> --docs \S+for-docs\.md --kind code\n/, "a standby session gets the depth and the docs note too");
   assert.doesNotMatch(b, /changed since you started|Guardrails/);
   const changed = takePrompt({ id: 12, client: 'acme', agentName: 'a', memoryNow: [{ id: 4, kind: 'asks', topic: 'tests', text: 'Asks what ran.' }], case: k, conversation: null });
   assert.match(changed, /Your notes changed since you started\. They now read:\nWhat the developer asks first:\n- N4 \[tests\] Asks what ran\./);
@@ -166,6 +170,45 @@ test("the check asks for each kind of finding with evidence, never wording, and 
   assert.match(p, /Never rewrite for style or suggest wording/);
   assert.match(p, /callboard advisor checked K3 --file \/h\/cases\/demo\.4\/check-K3\.md\n  With nothing to report: callboard advisor checked K3 --none|callboard advisor checked K3 --none/);
   assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
+});
+
+test('in a lane, a question or check names the file Callboard wrote the item to, since advisor item is refused there', () => {
+  const c = consultPrompt({ id: 9, cid: 4, item: { kind: 'briefing', id: 'demo.4' }, task: 'demo.4', question: 'q', answerFile: '/h/cases/demo.4/answer-C4.md', canAsk: null, itemFile: '/h/cases/demo.4/item-C4.md' });
+  assert.match(c, /Read what they are reading, as Callboard wrote it for you when it gave you this question: \/h\/cases\/demo\.4\/item-C4\.md\n/);
+  assert.doesNotMatch(c, /callboard advisor item/);
+  const k = checkPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'a', findingsFile: '/f', canAsk: false, itemFile: '/h/cases/demo.4/item-K3.md' });
+  assert.match(k, /Read it, and the author's draft it started from: \/h\/cases\/demo\.4\/item-K3\.md, which Callboard wrote for you/);
+  assert.doesNotMatch(k, /callboard advisor item/);
+});
+
+test('the briefing prompt passes its kind to briefing submit, which cannot read the task in a lane; a standby session taking a case gets the same', () => {
+  const submit = (b: string) => b.split('\n').find((l) => l.includes('callboard briefing submit'))!;
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k })), / --kind code$/);
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } })), / --kind docs$/);
+  assert.match(submit(takePrompt({ id: 12, client: 'acme', agentName: 'codex-advisor-2', memoryNow: null, case: { ...k, kind: 'docs' }, conversation: null })), / --kind docs$/);
+});
+
+test('briefing submit with no database to read, as in a lane, still refuses a briefing missing a heading, so the advisor hears it, not the developer', (t) => {
+  const home = tempDir(t);
+  const draft = join(home, 'briefing.md');
+  const submit = (body: string, ...more: string[]) => {
+    writeFileSync(draft, body);
+    return spawnSync(join(ROOT, 'bin', 'callboard'), ['briefing', 'submit', '--task', 'demo.4', '--file', draft, '--depth', 'normal', '--no-docs', 'nothing new', ...more], {
+      encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: join(home, 'cb'), CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
+    });
+  };
+  const docsFull = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
+  // Without --kind, a briefing complete for neither kind is refused, naming what each lacks.
+  const none = submit('## Nothing');
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /the briefing has no ## heading for: Why it exists;.*or, for a docs task, /s);
+  // With --kind, it is checked against that kind's sections.
+  const wrong = submit(docsFull, '--kind', 'code');
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /the briefing has no ## heading for: Why it exists/);
+  assert.equal(submit(full, '--kind', 'code').status, 0);
+  assert.equal(submit(docsFull, '--kind', 'docs').status, 0);
+  assert.match(submit(full, '--kind', 'other').stderr, /--kind is code or docs/);
 });
 
 test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {

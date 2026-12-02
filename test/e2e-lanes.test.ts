@@ -278,7 +278,7 @@ const DEVELOPER: string[][] = [
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
-  ['idea', 'done', 'I999'],
+  ['idea', 'done', 'I999'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--client', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'],
   ['writer', 'restart', '--client', 'nosuch'],

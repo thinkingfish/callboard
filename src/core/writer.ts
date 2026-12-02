@@ -179,6 +179,8 @@ export interface WriterCtx {
   asked: { id: number; question: string; answer: string | null }[];
   /** How many more inputs wait after this one. */
   waiting: number;
+  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled). */
+  lane?: boolean;
 }
 
 const SPEAKERS =
@@ -195,6 +197,18 @@ const GUARDRAILS =
   `Never run callboard answer, verdict, docs helped, plan, start, or close, and never merge anything: Callboard refuses them to you.\n` +
   `- You work only in client CLIENT's repositories and ideas.\n` +
   `- Use only the callboard commands named here, and read commands such as callboard status, idea show, docs show, and writer status. Anything that leaves this machine is not yours to do.`;
+
+/**
+ * What a writer in a lane needs to know: the lane binds its directory and
+ * its client's repositories, and Callboard's views are not there.
+ */
+export function writerLane(client: string, dir: string): string {
+  return (
+    `Your lane:\n` +
+    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories (read-only), your directory ${dir}, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- callboard writer task, close, remember, forget, and ask work as usual. callboard status, idea show, docs show, writer status, and the other views do not: this prompt carries what you need.`
+  );
+}
 
 function memoryCommands(): string {
   return (
@@ -230,7 +244,7 @@ function inputSection(i: InputFacts): string {
  * decides; or, with none, its notes while it waits.
  */
 export function writerBriefing(a: WriterCtx): string {
-  const guard = GUARDRAILS.replace('CLIENT', a.client);
+  const guard = GUARDRAILS.replace('CLIENT', a.client) + (a.lane ? `\n\n${writerLane(a.client, a.worktree)}` : '');
   const head =
     `You are the writer for client ${a.client} in Callboard: you keep the client's documentation current, so it stays correct, accessible, and helpful to the readers it names.\n` +
     `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n`;

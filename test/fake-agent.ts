@@ -218,7 +218,18 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     // The writer's input, and where it drafts the docs task's brief.
     .replaceAll('{input}', /This session is for input (W\d+)/.exec(briefing)?.[1] ?? '')
-    .replaceAll('{brief-file}', /--brief-file (\S+) --repo/.exec(briefing)?.[1] ?? '');
+    .replaceAll('{brief-file}', /--brief-file (\S+) --repo/.exec(briefing)?.[1] ?? '')
+    // In a lane, the item a question or check is about, from the file Callboard wrote it to, on one line.
+    .replaceAll('{item-words}', () => itemWords(prompt));
+}
+
+function itemWords(prompt: string): string {
+  const file = /(\S+\/item-[CK]\d+\.md)/.exec(prompt)?.[1];
+  try {
+    return file ? readFileSync(file, 'utf8').replace(/\s+/g, ' ').trim() : '(no item file)';
+  } catch (e) {
+    return `(cannot read ${file}: ${(e as Error).message})`;
+  }
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {

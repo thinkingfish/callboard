@@ -18,6 +18,8 @@ export interface TaskCtx {
   docs?: DocsCtx | null;
   /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
   journal: boolean;
+  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
+  lane?: { client: string } | null;
 }
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
@@ -174,7 +176,27 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
   );
 }
 
+/**
+ * What a session in a lane needs to know: what it can reach, that
+ * Callboard's views are not there, and that a push needs credentials the
+ * lane may not have.
+ */
+export function laneSection(client: string, taskId: string): string {
+  return (
+    `Your lane:\n` +
+    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
+    `- callboard submit, ask, done, derive, pr, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
+    `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
+  );
+}
+
 export function briefing(t: TaskCtx, p: PartCtx): string {
+  const body = briefingBody(t, p);
+  return t.lane ? `${body}\n\n${laneSection(t.lane.client, t.taskId)}` : body;
+}
+
+function briefingBody(t: TaskCtx, p: PartCtx): string {
   if (p.role === 'worker') return workerBriefing(t, p);
   const head =
     `You are the ${p.role} on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +
