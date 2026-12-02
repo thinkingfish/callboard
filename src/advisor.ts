@@ -514,7 +514,7 @@ function failCheck(db: DB, k: CheckRow, why: string): void {
 
 /** Cancels the handoff that would give a question or check to an advisor, wherever it waits. */
 function cancelOwn(db: DB, key: string, why: string): void {
-  for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE trigger_key = ? AND status IN ('pending', 'uncertain')", key)) {
+  for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status IN ('pending', 'uncertain')", key)) {
     run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
     logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
   }
@@ -543,7 +543,7 @@ function place(c: Ctx, client: string, u: Unit): void {
 }
 
 /** The commit a fresh session reads for a unit: the briefing's, the checked body's, the latest briefing's, the latest convergence, or the branch's head. */
-function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: number } {
+function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: number; unstarted?: boolean } {
   if (u.kind === 'briefing') return { commit: u.b.commit_sha, round: u.b.round };
   if (u.kind === 'check') {
     const qn = one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', u.k.question_id);
@@ -559,7 +559,12 @@ function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: nu
   }
   const conv = latestConverged(rounds);
   if (conv) return { commit: conv.commit, round: conv.n };
-  return { commit: git(task.repo, ['rev-parse', '--verify', `${task.branch}^{commit}`]).trim(), round: 0 };
+  try {
+    return { commit: git(task.repo, ['rev-parse', '--verify', `${task.branch}^{commit}`]).trim(), round: 0 };
+  } catch {
+    // A task not started yet has no branch (task add only reserves its name): the advisor reads the base, the code the task will change.
+    return { commit: git(task.repo, ['rev-parse', '--verify', `${task.base || 'HEAD'}^{commit}`]).trim(), round: 0, unstarted: true };
+  }
 }
 
 function briefingAt(db: DB, taskId: string, commit: string): BriefingRow | undefined {
@@ -579,7 +584,7 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
   if (task) {
     try {
       const at = caseCommit(c, task, u);
-      made = { ...prepareCase(db, task, at.commit, at.round), commit: at.commit, round: at.round };
+      made = { ...prepareCase(db, task, at.commit, at.round, !!at.unstarted), commit: at.commit, round: at.round };
     } catch (e) {
       return failUnit(c, u, `Callboard could not prepare its case: ${(e as Error).message.split('\n')[0]}`);
     }
@@ -638,17 +643,28 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   if (u.kind === 'consult') {
     run(db, 'UPDATE advisor_consults SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.x.id);
     const item = parseItem(u.x.item)!;
-    createHandoff(db, slotTask, `consult:C${u.x.id}`, 'advisor-consult', p, 0, (id) => consultPrompt({
+    createHandoff(db, slotTask, assignmentKey(db, `consult:C${u.x.id}`), 'advisor-consult', p, 0, (id) => consultPrompt({
       id, cid: u.x.id, item, task: u.task, question: u.x.question ?? '', answerFile: join(dir, `answer-C${u.x.id}.md`), canAsk: author ? task!.id : null,
     }));
     logEvent(db, 'advisor-consult', `C${u.x.id} on ${u.x.item} given to ${p.agent_name}`, { task: u.task, participant: p.id });
     return;
   }
   run(db, 'UPDATE advisor_checks SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.k.id);
-  createHandoff(db, slotTask, `check:K${u.k.id}`, 'advisor-check', p, 0, (id) => checkPrompt({
+  createHandoff(db, slotTask, assignmentKey(db, `check:K${u.k.id}`), 'advisor-check', p, 0, (id) => checkPrompt({
     id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), canAsk: !!author,
   }));
   logEvent(db, 'advisor-check', `K${u.k.id} on Q${u.k.question_id} given to ${p.agent_name}`, { task: u.task, participant: p.id });
+}
+
+/**
+ * The handoff key of one assignment of a question or check: consult:C<n>
+ * the first time, consult:C<n>#2 when it is given again (its session was
+ * freed or restarted), and so on, so each assignment is typed into the
+ * session that got it, even in the same slot as before.
+ */
+function assignmentKey(db: DB, key: string): string {
+  const n = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM handoffs WHERE trigger_key = ?1 OR trigger_key LIKE ?1 || '#%'", key)!.n;
+  return n ? `${key}#${n + 1}` : key;
 }
 
 /** The session that worked on a task and can answer the advisor: its author, or a solo task's worker. */
@@ -723,7 +739,7 @@ export function caseDirOf(taskId: string): string {
  * change since the branch left its base), and thread.md (every round up to
  * that commit's, or every round when none converged at it).
  */
-function prepareCase(db: DB, task: TaskRow, commit: string, round: number): { caseDir: string; checkout: string } {
+function prepareCase(db: DB, task: TaskRow, commit: string, round: number, unstarted = false): { caseDir: string; checkout: string } {
   const root = repoRoot(task.repo);
   const checkout = checkoutPath(task);
   if (existsSync(checkout)) {
@@ -758,7 +774,9 @@ function prepareCase(db: DB, task: TaskRow, commit: string, round: number): { ca
     `# Task ${task.id}: ${task.title || task.branch}`,
     '',
     `Initiative ${ini.name}${ini.goal ? `: ${ini.goal}` : ''}`,
-    `Branch ${task.branch}, base ${task.base}. ${round ? `Converged at round ${round}, commit ${commit}.` : `At commit ${commit}: no review converged at it.`}`,
+    unstarted
+      ? `Branch ${task.branch} does not exist yet: the task has not started, so nothing has changed. The checkout is its base, ${task.base || 'HEAD'}, at commit ${commit}: the code the task will change.`
+      : `Branch ${task.branch}, base ${task.base}. ${round ? `Converged at round ${round}, commit ${commit}.` : `At commit ${commit}: no review converged at it.`}`,
     `The change is checked out at ${checkout}.`,
     '',
     '## The brief',
@@ -1043,15 +1061,26 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
  * the session decided on what it read then, so its change is refused, and
  * the reason says what the note says now. Null when there is none.
  */
-export function memoryConflict(db: DB, p: ParticipantRow, noteId: number): string | null {
+/**
+ * Another session's change to a note since this session started, which a
+ * change from this session would overwrite unread. over is the change the
+ * session says it read (the number a refusal names): only changes after it,
+ * or after the session's own latest change to the note, conflict, so a
+ * session that read the note again may change it, and a change that came
+ * in between is still refused.
+ */
+export function memoryConflict(db: DB, p: ParticipantRow, noteId: number, over: number | null = null): string | null {
   const launch = q.latestLaunch(db, p.id);
   const since = launch?.started_at ?? launch?.requested_at;
   if (!launch || !since) return null;
-  const other = one<{ prompted_by: string; at: string; launch_id: number | null; after: string | null }>(db,
-    'SELECT prompted_by, at, launch_id, after FROM advisor_memory_log WHERE note_id = ? AND at >= ? AND (launch_id IS NULL OR launch_id != ?) ORDER BY id DESC LIMIT 1', noteId, since, launch.id);
+  // What this session has seen of the note: the change it says it read, or its own latest change to it, which it made knowing the note.
+  const own = one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM advisor_memory_log WHERE note_id = ? AND launch_id = ?', noteId, launch.id)?.id ?? 0;
+  const other = one<{ id: number; prompted_by: string; at: string; launch_id: number | null; after: string | null }>(db,
+    'SELECT id, prompted_by, at, launch_id, after FROM advisor_memory_log WHERE note_id = ? AND at >= ? AND (launch_id IS NULL OR launch_id != ?) AND id > ? ORDER BY id DESC LIMIT 1',
+    noteId, since, launch.id, Math.max(over ?? 0, own));
   if (!other) return null;
-  return `N${noteId} was changed by another advisor session at ${other.at} (because: ${other.prompted_by}), after yours started; it now reads: ${other.after ?? '(removed)'}. ` +
-    'Read your notes again (callboard advisor memory) and decide again';
+  return `N${noteId} was changed by another advisor session at ${other.at} (change ${other.id}, because: ${other.prompted_by}), after ${over ? `change ${over}, which you read` : 'yours started'}; it now reads: ${(other.after ?? '(removed)').replace(/\.$/, '')}. ` +
+    `Read your notes again (callboard advisor memory) and decide again; to make your change over it, run the same command with --over ${other.id}`;
 }
 
 /** What an advisor session's memory change is logged with: the item its session serves, and the briefing it wrote. */
@@ -1076,7 +1105,8 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
   const old = replaces ? one<NoteRow>(c.db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
   if (replaces && !old) throw new Error(`advisor memory: client ${client} has no note N${String(d['replaces']).replace(/^N/, '')}`);
   // Sessions share the memory: a change to a note another one changed since this one started is refused, never applied over it.
-  const conflict = old ? memoryConflict(c.db, p, old.id) : null;
+  const over = d['over'] === null || d['over'] === undefined ? null : Number(d['over']);
+  const conflict = old ? memoryConflict(c.db, p, old.id, Number.isInteger(over) ? over : null) : null;
   if (conflict) throw new Error(`advisor memory: ${conflict}`);
   const work = workOf(c.db, p, launch);
   const log = (noteId: number, act: string, before: string | null, after: string | null) =>
@@ -1663,7 +1693,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
     if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL)) continue;
     // Given to a session: what its handoff waits on, when it waits (a typed hold, a busy session).
-    const held = x.advisor ? one<{ hold_reason: string | null; status: string }>(db, "SELECT hold_reason, status FROM handoffs WHERE trigger_key = ? ORDER BY id DESC LIMIT 1", `consult:C${x.id}`) : undefined;
+    const held = x.advisor ? one<{ hold_reason: string | null; status: string }>(db, "SELECT hold_reason, status FROM handoffs WHERE trigger_key = ?1 OR trigger_key LIKE ?1 || '#%' ORDER BY id DESC LIMIT 1", `consult:C${x.id}`) : undefined;
     const why = x.reason ?? (!x.advisor ? 'waiting for an advisor session'
       : held?.status === 'pending' && held.hold_reason ? `it is not given to ${q.participant(db, x.advisor)?.agent_name ?? 'the advisor'} yet: ${held.hold_reason.replace(/^waiting: /, '')}`
         : `${q.participant(db, x.advisor)?.agent_name ?? 'the advisor'} has not answered`);

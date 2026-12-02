@@ -7,7 +7,7 @@
 // harness throughout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, agentDid, basicInitiative, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
 
@@ -264,4 +264,57 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   await e.tickUntil('the briefing written', () => briefing(e, task)?.status === 'written');
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor'").length, 3, 'the briefing, C1, and the briefing again');
   assert.throws(() => e.cb('advisor', 'free', 'demo.1.author'), /no advisor session demo\.1\.author/);
+});
+
+test('a question whose session was freed or restarted is typed again into the fresh session it goes to, in the same slot too', async (t) => {
+  const e = setup(t);
+  const prof = profile(e, [
+    { match: 'question C1\\)', do: [{ gate: 'c1' }, { cb: ['advisor', 'reply', 'C1', 'First answer.'] }] },
+    { match: 'question C2\\)', do: [{ cb: ['advisor', 'reply', 'C2', 'Second answer.'] }] },
+    { match: 'question C3\\)', do: [{ gate: 'c3' }, { cb: ['advisor', 'reply', 'C3', 'Third answer.'] }] },
+  ]);
+  basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
+  e.cb('idea', 'add', 'First', '--client', 'acme');
+  e.cb('idea', 'add', 'Second', '--client', 'acme');
+  e.cb('advisor', 'consult', 'idea:I1', 'First?');
+  await e.tickUntil('C1 typed into the first session', () => rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C1' AND status = 'sent'").length > 0);
+  e.cb('advisor', 'consult', 'idea:I2', 'Second?');
+  await e.tickUntil('C2 waits for a session', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 2 AND reason LIKE 'waiting for a free advisor session%'").length > 0);
+  // Freed: C2 takes the slot; then C1 goes back to the same slot, in another fresh session, as a handoff of its own.
+  e.cb('advisor', 'free', 'advisor-acme.advisor');
+  await e.tickUntil('the answer to C2', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 2 AND status = 'answered'").length > 0);
+  openGate(prof, 'c1');
+  await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status = 'answered'").length > 0);
+  assert.deepEqual(rows<{ trigger_key: string; status: string }>(e, "SELECT trigger_key, status FROM handoffs WHERE kind = 'advisor-consult' AND trigger_key LIKE 'consult:C1%' ORDER BY id").map((h) => ({ ...h })),
+    [{ trigger_key: 'consult:C1', status: 'sent' }, { trigger_key: 'consult:C1#2', status: 'sent' }]);
+  const [c1] = rows<{ advisor: string; launch_id: number }>(e, 'SELECT advisor, launch_id FROM advisor_consults WHERE id = 1');
+  assert.equal(c1!.advisor, 'advisor-acme.advisor');
+  assert.equal(c1!.launch_id, rows<{ id: number }>(e, "SELECT MAX(id) AS id FROM launches WHERE participant_id = 'advisor-acme.advisor'")[0]!.id, 'answered by the latest session');
+
+  // Restarted: the same, through advisor restart.
+  e.cb('advisor', 'consult', 'idea:I1', 'Third?');
+  await e.tickUntil('C3 typed in', () => rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C3' AND status = 'sent'").length > 0);
+  e.cb('advisor', 'restart', '--client', 'acme');
+  openGate(prof, 'c3');
+  await e.tickUntil('the answer to C3', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 3 AND status = 'answered'").length > 0);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C3#2' AND status = 'sent'").length, 1);
+});
+
+test("a question about a queued task's brief, before its branch exists, is answered from its base", async (t) => {
+  const e = setup(t);
+  const prof = profile(e, [
+    { match: 'about the brief of task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'It writes the draft.'] }] },
+  ]);
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  assert.throws(() => e.git('rev-parse', '--verify', 'feat/demo^{commit}'), 'task add reserves the branch without making it');
+  e.cb('advisor', 'consult', `brief:${task}`, 'What should this do?');
+  await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status IN ('answered', 'failed')").length > 0);
+  const [c] = rows<{ status: string; reason: string | null }>(e, 'SELECT status, reason FROM advisor_consults WHERE id = 1');
+  assert.deepEqual({ ...c }, { status: 'answered', reason: null });
+  const [s] = rows<{ case_dir: string; commit_sha: string }>(e, "SELECT case_dir, commit_sha FROM advisor_sessions WHERE task_id = 'demo.1'");
+  assert.equal(s!.commit_sha, e.git('rev-parse', 'main').trim());
+  assert.match(readFileSync(join(s!.case_dir, 'case.md'), 'utf8'), /Branch feat\/demo does not exist yet: the task has not started, so nothing has changed\. The checkout is its base, main, at commit [0-9a-f]{40}: the code the task will change\./);
 });

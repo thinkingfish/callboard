@@ -42,7 +42,7 @@ test("a note another session changed after this one started is not changed over:
   // Session 1 changes it again after session 2 started.
   remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1', task: 'demo.1' });
   const s2 = q.participant(db, 'advisor-acme-2.advisor')!;
-  assert.match(memoryConflict(db, s2, 1)!, /^N1 was changed by another advisor session at 2026-12-01T10:06:00\.000Z \(because: advisor-acme\.advisor learned it\), after yours started; it now reads: asks \[retries\] Asks how a limit was chosen\./);
+  assert.match(memoryConflict(db, s2, 1)!, /^N1 was changed by another advisor session at 2026-12-01T10:06:00\.000Z \(change 2, because: advisor-acme\.advisor learned it\), after yours started; it now reads: asks \[retries\] Asks how a limit was chosen\. Read your notes again \(callboard advisor memory\) and decide again; to make your change over it, run the same command with --over 2$/);
   assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks about storage.', replaces: 'N1' }), /advisor memory: N1 was changed by another advisor session/);
   assert.throws(() => ingestMemory(c, { participant: 'advisor-acme-2.advisor', action: 'forget', replaces: 'N1', because: 'stale', at: '2026-12-01T10:07:00.000Z' }), /N1 was changed by another advisor session/);
   // The session's own changes, and session 1's, are no conflict to themselves.
@@ -61,4 +61,21 @@ test('once a session starts after a change, it may change that note', (t) => {
   remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
   remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks about limits, and who chose them.', replaces: 'N1' });
   assert.equal((db.prepare("SELECT text FROM advisor_notes WHERE id = 1").get() as { text: string }).text, 'Asks about limits, and who chose them.');
+});
+
+test('a session that read the change it was refused over may make its own, over that change; a change that came in between is still refused', (t) => {
+  const { db, c } = pool(t);
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1' });
+  const s2 = q.participant(db, 'advisor-acme-2.advisor')!;
+  // Refused, naming change 2; read, and decided again: over change 2, it goes in.
+  assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks who chose a limit.', replaces: 'N1' }), /run the same command with --over 2$/);
+  assert.equal(memoryConflict(db, s2, 1, 2), null);
+  // Session 1 changes it again before session 2 sends: over 2 no longer covers it.
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks how a limit was measured.', replaces: 'N1' });
+  assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:09:00.000Z', { text: 'Asks who chose a limit.', replaces: 'N1', over: 2 }), /\(change 3, because: [^)]*\), after change 2, which you read; .*--over 3$/);
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:10:00.000Z', { text: 'Asks who chose a limit, and how it was measured.', replaces: 'N1', over: 3 });
+  assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks who chose a limit, and how it was measured.');
+  ingestMemory(c, { participant: 'advisor-acme-2.advisor', action: 'forget', replaces: 'N1', because: 'the developer said it is wrong', at: '2026-12-01T10:11:00.000Z' });
+  assert.equal((db.prepare('SELECT removed_at FROM advisor_notes WHERE id = 1').get() as { removed_at: string | null }).removed_at, '2026-12-01T10:11:00.000Z', "its own change is no conflict to itself");
 });

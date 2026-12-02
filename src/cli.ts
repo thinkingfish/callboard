@@ -236,8 +236,8 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
   advisor reply C<n> --file F           the advisor answers your question
   advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
-  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"
-  advisor forget N<n> --because "<why>" [--task T]  the advisor changes its own notes; each change is logged
+  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n> [--over <change>]] [--task T] "<note>"
+  advisor forget N<n> --because "<why>" [--over <change>] [--task T]  the advisor changes its own notes; each change is logged
   briefing submit --task T --file F     the advisor's briefing, with its fixed sections
 
 Decisions
@@ -1564,7 +1564,7 @@ function advisorSignal(argv: string[]): void {
   const words = `${cmd} ${sub}`;
   const a = args(rest, {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
-    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' },
+    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, over: { type: 'string' },
     consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
   });
   const v = a.values;
@@ -1654,11 +1654,13 @@ function advisorSignal(argv: string[]): void {
     return;
   }
   if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the briefing on a task, or the developer's own words`);
+  if (v.over !== undefined && !/^\d+$/.test(v.over)) die('--over takes the number of the change you read, as the refusal names it');
+  const over = v.over === undefined ? null : Number(v.over);
   if (sub === 'forget') {
     const note = a.positionals[0];
-    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--task T]');
-    advisorOnly(v.task ?? null, (rdb) => conflictOf(rdb, participant, note));
-    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null });
+    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--over <change>] [--task T]');
+    advisorOnly(v.task ?? null, (rdb) => conflictOf(rdb, participant, note, over));
+    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null, over });
     process.stdout.write(`removing ${note} from your notes; Callboard logs it with why\n`);
     return;
   }
@@ -1666,17 +1668,17 @@ function advisorSignal(argv: string[]): void {
   if (!v.kind || !v.topic || !note) die(`usage: advisor remember --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"`);
   if (!isMemoryKind(v.kind)) die(`--kind is one of ${MEMORY_KINDS.join(', ')}`);
   if (note.length > NOTE_LIMIT) die(`the note is ${note.length} characters; the limit is ${NOTE_LIMIT}: one distilled fact about the developer or the project, never a change's details`);
-  advisorOnly(v.task ?? null, (rdb) => (v.replaces ? conflictOf(rdb, participant, v.replaces) : null));
+  advisorOnly(v.task ?? null, (rdb) => (v.replaces ? conflictOf(rdb, participant, v.replaces, over) : null));
   // note_kind: the spool's own kind field names the signal.
-  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null });
+  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null, over });
   process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} to your memory; Callboard logs it with why\n`);
 }
 
 /** Another advisor session's change to the note since this one started, said for the advisor; null when there is none. */
-function conflictOf(db: DB, participant: string | null, note: string): string | null {
+function conflictOf(db: DB, participant: string | null, note: string, over: number | null): string | null {
   const p = participant ? q.participant(db, participant) : undefined;
   const id = Number(/^N?(\d+)$/.exec(note)?.[1]);
-  return p && id ? memoryConflict(db, p, id) : null;
+  return p && id ? memoryConflict(db, p, id, over) : null;
 }
 
 export function main(argv: string[], given: CliIo = {}): void {

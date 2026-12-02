@@ -152,7 +152,8 @@ function memorySection(a: AdvisorCtx): string {
     `\nWhat you remember of the developer and the project (your notes; only these carry over from one session to the next):\n` +
     `${renderMemory(a.memory)}\n` +
     `These notes are the client's one memory, which every advisor session of client ${a.client} shares; other sessions may change them while you work. ` +
-    `Callboard refuses a change to a note another session changed after you started: read it again (callboard advisor memory) and decide again.\n`
+    `Callboard refuses a change to a note another session changed after you started, and names that change: read the note again (callboard advisor memory) and decide again; ` +
+    `to make your change over what you read, run the same command again with the --over <change> the refusal names.\n`
   );
 }
 

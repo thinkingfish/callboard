@@ -117,8 +117,13 @@ that session.
 
 **The memory, shared.** Notes stay one table per client. A change to a note
 (`--replaces` or `forget`) is refused when another session changed that
-note after this session started (`memoryConflict`): the refusal quotes what
-the note now says and tells the advisor to read again and decide again.
+note after this session started, or after the session's own latest change
+to it (`memoryConflict`): the refusal quotes what the note now says, names
+that change, and tells the advisor to read again and decide again. To make
+its change over what it read, the advisor repeats the command with
+`--over <change>`; a change that came after that one is still refused. (Round
+1 of the review found that without `--over` a refused session could never
+change the note again.)
 The CLI checks it first, so the advisor hears at once, and ingest checks it
 again. Each change is logged with what its session served (`item`) and the
 briefing it wrote (`briefing_id`). Alternative considered: merging both
@@ -144,7 +149,13 @@ starts) or approves `--anyway` (recorded `anyway`). Judgment call: a check
 that fails (no session, the session ended) does not send the approval by
 itself; the dialog says why, and Approve anyway goes on.
 
-**Items.** What the developer reads is named `kind:id`: `briefing:<task>`,
+**Items.** A question about a queued task's brief, before its branch
+exists (`task add` only reserves the name), reads the task's base: the
+case says the branch does not exist yet, and the checkout is the code the
+task will change. Each assignment of a question or check is a handoff of its
+own (`consult:C<n>`, then `consult:C<n>#2`, ...), so one given again after
+its session was freed or restarted is typed into the new session, even in
+the same slot. What the developer reads is named `kind:id`: `briefing:<task>`,
 `brief:<task>`, `report:R<n>`, `pr-body:Q<n>`, `idea:I<n>`
 (`parseItem`). `callboard advisor item` prints one for the advisor, only
 within its client, never echoing another client's identifier. Questions
