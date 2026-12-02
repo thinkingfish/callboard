@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-02
+prs: [57]
 ---
 
 # Give each task a short name, shown beside its ID everywhere
