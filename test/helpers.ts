@@ -347,6 +347,9 @@ export interface AgentEvent {
 }
 
 /** The progress markers of every fake agent run with this profile, oldest first. */
+/** A fake memory-maker's script: it writes each proposal as proposed. */
+export const MEMORY_MAKER = [{ match: 'Proposals for the memory', repeat: true, do: [{ settle: {} }] }];
+
 export function agentEvents(profile: string): AgentEvent[] {
   const dir = join(profile, 'events');
   const out: AgentEvent[] = [];
@@ -357,7 +360,7 @@ export function agentEvents(profile: string): AgentEvent[] {
     return out;
   }
   for (const f of files) {
-    const [, role = '', session = ''] = /^(author|reviewer|worker|advisor|writer|unknown)-(.*)\.log$/.exec(f) ?? [];
+    const [, role = '', session = ''] = /^(author|reviewer|worker|advisor|memory-maker|writer|unknown)-(.*)\.log$/.exec(f) ?? [];
     let text = '';
     try {
       text = readFileSync(join(dir, f), 'utf8');

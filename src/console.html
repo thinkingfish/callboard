@@ -315,7 +315,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read).</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
       <tr><td>:advisor free SESSION</td><td>When every advisor session of a client is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
-      <tr><td>:memory [CLIENT]</td><td>What the client's advisor remembers of you and the project, read only, and each change with what prompted it. You never edit it: tell the advisor, and it changes its own notes. Every advisor session of the client shares it.</td></tr>
+      <tr><td>:memory [CLIENT]</td><td>What the client's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the client reads it; the client's memory-maker alone writes it.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
       <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
@@ -3617,8 +3617,10 @@ function askHere(arg) {
 
 /**
  * :memory: what the client's advisor remembers of you and the project, read
- * only, and each change with what prompted it. You never edit it: tell the
- * advisor (ask it about anything you read), and it changes its own notes.
+ * only, and each change with the proposals behind it; then the proposals
+ * declined and those waiting. You never edit it: tell an advisor (ask it
+ * about anything you read), and it proposes the change as yours, which the
+ * client's memory-maker writes.
  */
 async function openMemory(client) {
   const name = client || (B && B.client) || (() => {
@@ -3642,23 +3644,29 @@ async function openMemory(client) {
     else groups.push({ heading: n.heading, notes: [n] });
   }
   const notes = groups.length
-    ? groups.map((g) => [heading(g.heading.toLowerCase()), g.notes.map((n) => row(`N${n.id}`, [h('span', { class: 'dim' }, `[${n.topic}] `), n.text]))])
-    : h('div', { class: 'dim' }, 'No notes yet: the advisor writes them after each briefing, and when your questions teach it something about you or the project.');
+    ? groups.map((g) => [heading(g.heading.toLowerCase()), g.notes.map((n) => row(`N${n.id}`, [h('span', { class: 'dim' }, `[${n.topic}] `), n.text, n.developer ? h('span', { class: 'dim' }, ' (your own words)') : '']))])
+    : h('div', { class: 'dim' }, 'No notes yet: the advisors propose them after each briefing, and when your questions teach them something about you or the project; the memory-maker writes them.');
+  const proposal = (x, cls) => h('div', { class: cls || '' }, x.text, x.declined ? h('div', { class: 'dim' }, `declined: ${x.declined}`) : '');
   const log = m.log.length
     ? m.log.map((x) => h('div', { class: 'change' },
       h('div', { class: 'detail' }, `${clock(x.at)} · N${x.note} ${x.action === 'add' ? 'added' : x.action === 'change' ? 'changed' : 'removed'}${x.task ? ` · ${tidText(x.task)}` : ''}`),
       x.action === 'change' ? h('div', { class: 'del' }, `− ${x.before}`) : '',
       h('div', { class: x.action === 'remove' ? 'del' : 'add' }, `${x.action === 'remove' ? '−' : '+'} ${x.action === 'remove' ? x.before : x.after}`),
       row('because', x.because, 'dim'),
+      (x.proposals || []).map((p) => row('proposal', proposal(p), 'dim')),
       x.during ? row('during', x.during, 'dim') : ''))
     : h('div', { class: 'dim' }, 'No changes yet.');
+  const more = [
+    ...((m.waiting || []).length ? [heading(`waiting for the memory-maker (${m.waiting.length})`), m.waiting.map((x) => proposal(x, 'change'))] : []),
+    ...((m.declined || []).length ? [heading(`declined (${m.declined.length})`), m.declined.map((x) => proposal(x, 'change'))] : []),
+  ];
   const d = { kind: 'memory', client: name, el: null, keep: () => {}, busy: false };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `What the advisor for ${name} remembers`, tabindex: '-1' },
     h('h2', null, `${name} · what the advisor remembers`),
     beside([h('div', { class: 'report', tabindex: '0', 'aria-label': 'Its notes' }, notes)],
-      [heading(`changes, newest first (${m.log.length})`), h('div', { class: 'report', tabindex: '0', 'aria-label': 'Each change, with what prompted it' }, log)]),
+      [heading(`changes, newest first (${m.log.length})`), h('div', { class: 'report', tabindex: '0', 'aria-label': 'Each change, with the proposals behind it' }, log, more)]),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
-    h('div', { class: 'help-line' }, `Every advisor session of ${name} reads and writes these notes. You never edit them: to correct one, tell the advisor, by asking about anything you read (b), and it changes its notes itself; each change is listed with what prompted it. ` +
+    h('div', { class: 'help-line' }, `Every advisor session of ${name} reads these notes, and proposes changes to them; the memory-maker alone writes them, settling each proposal in order. You never edit them: to correct one, tell an advisor, by asking about anything you read (b), and it proposes the change as yours, which wins over its own inference. Each change is listed with the proposals behind it. ` +
       `Esc or Close closes this. In a terminal: callboard advisor memory --client ${name} --log.`));
   showDialog(d);
   d.el.focus();
