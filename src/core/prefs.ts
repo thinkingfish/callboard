@@ -37,11 +37,15 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
   'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
+  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
+
+/** briefing.depth's values; the advisor's core says what each means. */
+export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
 
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
@@ -214,6 +218,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
       const s = v.trim();
       if (!/^\d+$/.test(s) || Number(s) < 1 || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.max-sessions is a number from 1 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
       return String(Number(s));
+    },
+  },
+  {
+    key: 'briefing.depth',
+    help: "how deep the advisor's briefings go by default: short, normal, or deep. The advisor sets each briefing's depth from what you already know of the change, starting here",
+    default: 'normal',
+    check: (v) => {
+      const s = v.trim();
+      if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
+      return s;
     },
   },
   {

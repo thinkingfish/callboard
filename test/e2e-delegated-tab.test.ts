@@ -39,14 +39,14 @@ test('with four items delegated to lead, attention keeps your items and one line
   for (const [k, id] of four.entries()) e.cb('note', id, `writing the PR body for ${String.fromCharCode(97 + k)}`, '--as', 'lead');
 
   let att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.6 · /, 'the question is yours');
+  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.6 [^·\n]+ · /, 'the question is yours');
   assert.doesNotMatch(att, /\[converged\]/, 'no delegated item is listed in attention');
   assert.match(att, /\n\n4 delegated to lead: see callboard delegated\n?$/);
 
   let del = e.cb('delegated');
   assert.match(del, /^Delegated to lead \(4 items\):\n/);
   for (const [k, id] of four.entries()) {
-    assert.match(del, new RegExp(`- \\[converged\\] Initiative demo · ${id.replace('.', '\\.')} · .*\\n {3}lead: "writing the PR body for ${String.fromCharCode(97 + k)}" \\(\\d+s ago\\)\\n {3}comes back to you in 30 min unless lead posts a status\\n`));
+    assert.match(del, new RegExp(`- \\[converged\\] Initiative demo · ${id.replace('.', '\\.')} [^·\\n]+ · .*\\n {3}lead: "writing the PR body for ${String.fromCharCode(97 + k)}" \\(\\d+s ago\\)\\n {3}comes back to you in 30 min unless lead posts a status\\n`));
   }
   assert.match(del, /lead would run: callboard ack demo\.2 --as lead, once the follow-up is done; callboard close demo\.2 --as lead after the PR merges/);
   assert.match(del, /→ to take it back: callboard delegated take demo\.2/);
@@ -60,10 +60,10 @@ test('with four items delegated to lead, attention keeps your items and one line
   advance(e, 7 * MIN);
   att = e.cb('attention');
   assert.match(att, /\n\n4 delegated to lead \(1 comes back to you within 3 min\): see callboard delegated/);
-  assert.match(e.cb('delegated'), /demo\.5 · .*\n {3}lead: "writing the PR body for d" \(27m ago\)\n {3}comes back to you in 3 min unless lead posts a status \(soon\)/);
+  assert.match(e.cb('delegated'), /demo\.5 [^·\n]+ · .*\n {3}lead: "writing the PR body for d" \(27m ago\)\n {3}comes back to you in 3 min unless lead posts a status \(soon\)/);
   advance(e, 4 * MIN);
   att = e.cb('attention');
-  assert.match(yours(att), /2\. \[converged\] Initiative demo · demo\.5 · .* · delegated to lead, no update for 31 min\n {3}lead: "writing the PR body for d"/);
+  assert.match(yours(att), /2\. \[converged\] Initiative demo · demo\.5 [^·\n]+ · .* · delegated to lead, no update for 31 min\n {3}lead: "writing the PR body for d"/);
   assert.match(att, /\n\n3 delegated to lead: see callboard delegated/);
   del = e.cb('delegated');
   assert.match(del, /^Delegated to lead \(3 items\):/);
@@ -85,7 +85,7 @@ test('you can take a delegated item back: it is yours until the delegate posts a
   assert.match(e.cb('delegated', 'take', a), /\[converged\] demo\.2: taken back from lead; attention lists it as yours, until lead posts a status on demo\.2 again/);
   assert.match(e.cb('log', a), /take-back\s+developer took back \[converged\] from lead/);
   let att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[converged\] Initiative demo · demo\.2 · .* · you took it back from lead\n/);
+  assert.match(yours(att), /^1\. \[converged\] Initiative demo · demo\.2 [^·\n]+ · .* · you took it back from lead\n/);
   assert.match(att, /\n\n1 delegated to lead: see/);
   assert.match(e.cbRaw({}, 'delegated', 'take', a).out, /demo\.2: already yours; you took it back/);
 
@@ -110,7 +110,7 @@ test('callboard ack clears a [round-changed] item, and a later change to the sam
 
   change('Also: the README example is stale.');
   let att = e.cb('attention');
-  assert.match(att, /\[round-changed\] Initiative demo · demo\.2 · .*\n {3}Round 1 content changed after Callboard first read it: what the next agent reads may differ from what you or Callboard saw\.\n {3}→ read the round: git -C .* review-feedback --as callboard-observer --branch feat\/r --all --peek; then callboard ack demo\.2/);
+  assert.match(att, /\[round-changed\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Round 1 content changed after Callboard first read it: what the next agent reads may differ from what you or Callboard saw\.\n {3}→ read the round: git -C .* review-feedback --as callboard-observer --branch feat\/r --all --peek; then callboard ack demo\.2/);
 
   assert.match(e.cb('ack', id), /demo\.2: you have read the change to round 1; a later change to a round is listed again/);
   assert.match(e.cb('log', id), /ack\s+developer acknowledged that round 1 changed after Callboard first read it/);

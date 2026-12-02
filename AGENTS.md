@@ -119,7 +119,11 @@ text. Change it here, not in a harness-specific copy.
   one memory. It briefs the developer on each converged pair task before
   the PR body is drafted, answers the developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
-  a PR body the developer edited before the approval goes. `advisorHold`
+  a PR body the developer edited before the approval goes. Each briefing's
+  depth follows what the developer already knows (`briefing.depth` is the
+  default); a docs task's briefing has sections of its own; at close, the
+  briefing's note for the docs becomes a proposed idea labeled `docs`; and
+  `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`
   names the advisor that has taken in a task, for the attention dialogs. It holds the
   briefings, the questions and checks and the session serving each, the
   advisor's questions to authors, its memory and the memory's log, and the

@@ -24,7 +24,7 @@ git(repo, 'remote', 'add', 'origin', remote);
 
 const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 const task = (branch: string): TaskRow => ({
-  id: 't.1', initiative_id: 't', repo, branch, base: 'main', title: '', origin: '', brief: '', cap: null, derived_from: null,
+  id: 't.1', initiative_id: 't', repo, branch, base: 'main', title: '', name: '', origin: '', brief: '', cap: null, derived_from: null,
   created_at: '', closed_at: null, outcome: null, close_reason: null,
   close_started_at: null, close_progress_at: null, close_finished_at: null, template: null, idea: null, held_at: null,
 });

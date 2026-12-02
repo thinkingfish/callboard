@@ -12,6 +12,7 @@ import {
   BLOCKER_KINDS, LABEL, type BlockerKind, type IdeaStatus, type IdeaTask, type ShownStatus,
   blockerLabel, blockerText, compareIdeas, ideaId, isBlockerKind, parseIdeaId, progressText, shownStatus, stagesText, validDay,
 } from './core/ideas.ts';
+import { taskName, titleBeyond } from './core/names.ts';
 
 /** A proposal's note, which becomes its brief: at most this many bytes. */
 export const IDEA_NOTE_LIMIT = 64 * 1024;
@@ -59,7 +60,8 @@ export interface IdeaView {
   dropReason: string | null;
   parent: string | null;
   children: string[];
-  tasks: { id: string; title: string; stage: string; closed: boolean }[];
+  /** name: shown beside the ID (taskName); tagline: the title when it says more than the name (titleBeyond), else ''. */
+  tasks: { id: string; title: string; name: string; tagline: string; stage: string; closed: boolean }[];
   /** The brief's text, or null when the brief is a document (briefPath) or there is none. */
   brief: string | null;
   briefPath: string | null;
@@ -201,6 +203,19 @@ function checked(db: DB, client: string, f: IdeaFields, self: number | null): Id
 /** Adds an idea; returns its number. proposedBy names the agent that proposed it, which makes it proposed. */
 export function addIdea(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string | null = null): number {
   return tx(db, () => insertIdea(db, client, f, proposedBy));
+}
+
+/**
+ * A proposal Callboard makes on an agent's behalf, with its labels, inside a
+ * transaction the caller holds: the caller records what it proposed in the
+ * same one. Returns its number.
+ */
+export function insertProposal(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string, labels: string[]): number {
+  const bad = labels.filter((l) => !LABEL.test(l));
+  if (bad.length) throw new Error(`${bad.join(', ')}: not a label`);
+  const n = insertIdea(db, client, f, proposedBy);
+  for (const l of labels) run(db, 'INSERT OR IGNORE INTO idea_labels (idea_id, label) VALUES (?, ?)', n, l);
+  return n;
 }
 
 function insertIdea(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string | null): number {
@@ -393,17 +408,17 @@ export function splitIdea(db: DB, n: number, titles: string[]): number[] {
 }
 
 /** Each idea's tasks, as the idea rules read them. */
-export function ideaTasks(db: DB, ns: number[]): Map<number, (IdeaTask & { title: string })[]> {
-  const out = new Map<number, (IdeaTask & { title: string })[]>();
+export function ideaTasks(db: DB, ns: number[]): Map<number, (IdeaTask & { title: string; name: string; tagline: string })[]> {
+  const out = new Map<number, (IdeaTask & { title: string; name: string; tagline: string })[]>();
   if (!ns.length) return out;
-  const rows = all<{ idea: number; id: string; title: string; closed_at: string | null; outcome: string | null; merged: number; started: number }>(db,
-    `SELECT t.idea, t.id, t.title, t.closed_at, t.outcome,
+  const rows = all<{ idea: number; id: string; title: string; name: string; branch: string; closed_at: string | null; outcome: string | null; merged: number; started: number }>(db,
+    `SELECT t.idea, t.id, t.title, t.name, t.branch, t.closed_at, t.outcome,
        EXISTS (SELECT 1 FROM prs p WHERE p.task_id = t.id AND p.state = 'MERGED') AS merged,
        EXISTS (SELECT 1 FROM participants x WHERE x.task_id = t.id AND x.status NOT IN ('planned', 'failed')) AS started
      FROM tasks t WHERE t.idea IN (${ns.map(() => '?').join(',')}) ORDER BY t.created_at, t.id`, ...ns);
   for (const r of rows) {
     const list = out.get(r.idea) ?? [];
-    list.push({ id: r.id, title: r.title, closed: !!r.closed_at, outcome: r.outcome, merged: !!r.merged, started: !!r.started });
+    list.push({ id: r.id, title: r.title, name: taskName(r), tagline: titleBeyond(r), closed: !!r.closed_at, outcome: r.outcome, merged: !!r.merged, started: !!r.started });
     out.set(r.idea, list);
   }
   return out;
@@ -466,7 +481,7 @@ function viewsOf(db: DB, rows: IdeaRow[]): Map<number, IdeaView> {
       blockerKind: r.blocker_kind, blockerRef: r.blocker_ref, blocker: r.blocker, blockerLabel: blockerLabel(r.blocker_kind, r.blocker_ref),
       firstDiscussed: r.first_discussed, source: r.source, proposedBy: r.proposed_by, dropReason: r.drop_reason,
       parent: r.parent === null ? null : ideaId(r.parent), children: children.map((k) => ideaId(k.id)),
-      tasks: ts.map((t) => ({ id: t.id, title: t.title, stage: stageWord(t), closed: t.closed })),
+      tasks: ts.map((t) => ({ id: t.id, title: t.title, name: t.name, tagline: t.tagline, stage: stageWord(t), closed: t.closed })),
       brief: r.brief, briefPath: r.brief_path, hasBrief: !!(r.brief || r.brief_path), updatedAt: r.updated_at,
       answers: answers.get(r.id) ?? [],
     });
@@ -515,7 +530,7 @@ export function ideaShowText(v: IdeaView): string {
     line('dropped because', v.dropReason),
     line('stage of', v.parent),
     line('stages', v.children.join(', ')),
-    ...v.tasks.map((t, i) => `${(i ? '' : 'tasks').padEnd(16)}${t.id} ${t.stage}${t.title ? ` · ${t.title}` : ''}`),
+    ...v.tasks.map((t, i) => `${(i ? '' : 'tasks').padEnd(16)}${t.id} ${t.name} · ${t.stage}${t.tagline ? ` · ${t.tagline}` : ''}`),
     v.briefPath ? `\nbrief: ${v.briefPath}` : v.brief ? `\nbrief:\n${v.brief}` : '\nno brief yet: callboard idea edit ' + v.id + ' --brief-file F',
   ].filter((x) => x !== null).join('\n');
 }

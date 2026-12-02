@@ -28,7 +28,7 @@ test('a queued task, then one queued after it: no hold; the first is [ready] at 
   assert.doesNotMatch(st, /waiting on Yao|missing-role|no participants assigned/);
   // It waits for nothing, so it is [ready], and nothing else.
   let att = e.cb('attention');
-  assert.match(att, /^1\. \[ready\] Initiative demo · demo\.1 · .*\n {3}Task demo\.1 "Task of demo" can start now: nothing to wait for\. It is queued, with no roles planned; Callboard does not start it by itself\.\n {3}→ callboard plan demo\.1, then callboard start demo\.1/m);
+  assert.match(att, /^1\. \[ready\] Initiative demo · demo\.1 [^·\n]+ · .*\n {3}Task demo\.1 "Task of demo" can start now: nothing to wait for\. It is queued, with no roles planned; Callboard does not start it by itself\.\n {3}→ callboard plan demo\.1, then callboard start demo\.1/m);
   assert.doesNotMatch(att, /^2\. /m);
   assert.equal(rows(e, 'SELECT 1 FROM predictions').length, 0, 'a task that has not started has no turn to predict');
 

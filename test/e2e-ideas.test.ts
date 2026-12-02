@@ -78,7 +78,7 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   e.cb('close', 'demo.3', '--abandon', '--reason', 'tried another way');
   list = e.cb('idea', 'list');
   assert.match(list, /I2 {2}open {9}2026-11-02 {2}Shows your ideas in the console\n {4}2 tasks: 2 abandoned/);
-  assert.match(e.cb('idea', 'show', 'I2'), /tasks {11}demo\.2 closed \(abandoned\) · Shows your ideas in the console\n {16}demo\.3 closed \(abandoned\) · Filters the ideas tab/);
+  assert.match(e.cb('idea', 'show', 'I2'), /tasks {11}demo\.2 Shows your ideas in… · closed \(abandoned\) · Shows your ideas in the console\n {16}demo\.3 Filters the ideas tab · closed \(abandoned\)\n/);
 
   // Done is yours to mark; dropped keeps its reason; both hidden unless asked; reopen brings one back.
   assert.match(e.cb('idea', 'done', 'I2'), /^I2 is done$/m);
@@ -94,6 +94,14 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   assert.match(e.cbRaw({}, 'idea', 'queue', 'I2').out, /I2 is done: callboard idea reopen I2 first, then queue it/);
   assert.match(e.cb('idea', 'reopen', 'I2'), /I2 is open again/);
   assert.match(e.cb('idea', 'show', 'I1'), /status {10}done\n[\s\S]*stages {10}I3, I4/);
+
+  // An idea labeled docs, such as the advisor's note for the docs, is queued as a docs task unless --template names another.
+  e.cb('idea', 'add', 'Explains the ideas tab to new users', '--initiative', 'demo');
+  e.cb('idea', 'label', 'I5', 'docs');
+  assert.match(e.cb('idea', 'queue', 'I5', '--branch', 'docs/ideas-tab', '--reader', 'a new user who wants to queue work'),
+    /demo\.\d+ is planned from template docs \(its idea is labeled docs; --template names another\) when you run callboard plan/);
+  e.cb('idea', 'queue', 'I5', '--branch', 'docs/ideas-tab-pair', '--template', 'pair');
+  assert.deepEqual(rows<{ template: string }>(e, 'SELECT template FROM tasks WHERE idea = 5 ORDER BY id').map((r) => r.template), ['docs', 'pair']);
 });
 
 test('an agent proposes an idea in its own client, which the developer accepts or drops; another client is refused', (t) => {

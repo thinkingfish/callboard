@@ -377,7 +377,7 @@ export class Actor {
       }
       case 'brief': {
         writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
-        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file]);
+        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
@@ -462,7 +462,7 @@ export class Actor {
   /** What the agent does with a prompt, as steps. */
   private plan(text: string): Step[] {
     // A client's advisor: each session briefs on one converged task, and that is all it does here.
-    const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write it to (\S+), outside the checkout/.exec(text);
+    const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write the briefing to (\S+), outside the checkout/.exec(text);
     if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }];
     const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);
     if (me) {
