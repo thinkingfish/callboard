@@ -404,6 +404,17 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (sub !== 'read' || !task || !ID.test(task) || a.length !== 2) throw new HttpError(400, 'usage: briefing read <task>');
     return { argv: ['briefing', 'read', task], target: { kind: 'task', id: task } };
   },
+  park: (a) => {
+    const [task, ...flags] = a;
+    if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :park <task> [--now] [--reason=<text>]');
+    for (const f of flags) if (f !== '--now' && !/^--reason=./s.test(f)) throw new HttpError(400, `park does not take ${f} here`);
+    return { argv: ['park', task, ...flags], target: { kind: 'task', id: task } };
+  },
+  resume: (a) => {
+    const [task] = a;
+    if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :resume <task>');
+    return { argv: ['resume', task], target: { kind: 'task', id: task } };
+  },
   close: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');

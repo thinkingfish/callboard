@@ -1,11 +1,12 @@
 // The simulated developer. It acts only as the developer can: it types into
 // sessions (keystrokes, as a person does), and runs callboard commands from
 // its own shell, without a session's identity: answer, release, handoff
-// resolve, verdict, retry, close. It merges a PR on the scripted GitHub. What
+// resolve, verdict, retry, resume, close. It merges a PR on the scripted GitHub. What
 // it knows is what Callboard shows it (attention reads the same database)
 // and what it sees on a session's screen.
 import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
+import { resumeRefusal } from '../../src/park.ts';
 import type { Role } from './harness.ts';
 import type { World } from './scheduler.ts';
 
@@ -18,6 +19,7 @@ export type DevAct =
   | { act: 'resolve'; h: number }
   | { act: 'verdict'; n: number }
   | { act: 'retry'; who: Role }
+  | { act: 'resume' }
   | { act: 'merge' }
   | { act: 'close' };
 
@@ -27,6 +29,7 @@ export function describeDev(a: DevAct): string {
     case 'resolve': return `resolve H${a.h}`;
     case 'verdict': return `verdict round ${a.n}`;
     case 'merge': return 'merge the PR';
+    case 'resume': return 'resume the task';
     case 'close': return 'close the task';
     default: return `${a.act} ${a.who}`;
   }
@@ -57,6 +60,8 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
     if (typedHold(w.db, p) && actor && !actor.busy && !actor.input) out.push({ w: 2, x: { act: 'release', who } });
     if (['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
   }
+  // A task whose sessions ended unexpectedly, as attention shows it: resumed, or a role retried as before.
+  if (!resumeRefusal(w.db, task)) out.push({ w: 2, x: { act: 'resume' } });
   for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", w.taskId)) {
     out.push({ w: 2, x: { act: 'answer', q: qn.id } });
   }
@@ -144,6 +149,9 @@ export function devAct(w: World, a: DevAct): void {
     }
     case 'retry':
       w.dev(['retry', `${w.taskId}.${a.who}`]);
+      return;
+    case 'resume':
+      w.dev(['resume', w.taskId]);
       return;
     case 'merge':
       w.gh.merge();

@@ -20,7 +20,8 @@ import {
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
 import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
-import { REPORT_LIMIT } from './core/prompts.ts';
+import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
+import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
@@ -123,6 +124,8 @@ Setup
                                         as its last argument; '' turns it off
   config set notify-timeout <seconds>   kill a notify-command run after this long (default 30)
   config set close-grace <seconds>      how long close waits for a session to exit after /exit (default 15)
+  config set park-timeout <seconds>     how long park waits for the sessions' handoff notes (default 600)
+  config set lost-grace <seconds>       how long after a task's last session ended unexpectedly it is parked (default 60)
   config set price <model> [input=$] [cache-read=$] [cache-write=$] [cache-write-1h=$] [output=$] [reasoning=$]
                                         what callboard usage estimates a model's cost at, in dollars per
                                         million tokens; it replaces the model's whole entry (a class left
@@ -142,6 +145,12 @@ Sessions
                                         A launch waits while memory is short (see callboard resources) and
                                         starts by itself once it is available; --force starts it at once
   retry <participant> [--force]         relaunch one role whose launch failed
+  park <task> [--reason TEXT] [--now]   end a task's sessions while its work waits, and keep the task and its
+                                        worktrees: each session first writes a handoff note (up to park-timeout);
+                                        --now ends them at once, without notes. Attention then shows one line for it
+  park show <task>                      the task's parked state and its sessions' handoff notes
+  resume <task> [--force]               relaunch a parked task's sessions, or those that ended unexpectedly, as
+                                        start does: each gets its handoff note and the prompt it had not acted on
   launch abandon L<id>                  stop a bad launch so the role can be retried
   assign <task> --role R --agent NAME --harness H --profile DIR
                                         record an externally started session (shadow only)
@@ -162,6 +171,8 @@ Signals (run by agents)
   done --task T [--outcome done|no-go] --note-file F [--as NAME]
                                         a solo task's worker is finished; F is its report (at most 64 KiB).
                                         no-go: it could not do the chore. The default is done
+  handoff-note --task T --file F [--as NAME]
+                                        while the task is being parked: F is your handoff note (at most 64 KiB)
   derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
                                         hand work off to a new task in another repo or branch
   idea propose --task T "<title>" [--note-file F] [--as NAME]
@@ -278,6 +289,7 @@ Decisions
                                         the same for one task that has neither (never with --all)
   reopen <task>                         make a closed task active again; then callboard start <task>
   handoff show H<id> | handoff list [task] | handoff resolve H<id> --delivered|--resend
+                                        --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
@@ -293,6 +305,7 @@ Delegation (the developer's; delegates act with --as <agent>)
                                                    the hold that causes
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
+                                        park       park a task (callboard park) and resume it (never --force)
                                         Never delegated: delivery, client, pref set|unset, answer,
                                         answered, verdict, delegate add|rm, and another client's work
   delegate rm <agent> [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
@@ -870,6 +883,10 @@ export const LANES: Record<string, LaneEntry> = {
   ack: DEV,
   close: DEV,
   reopen: DEV,
+  // park show prints a task's handoff notes: its own client's only. park and resume are the developer's, or a park delegate's.
+  park: { subs: { show: { lane: 'read', scope: parkShowScope } }, other: DEV },
+  resume: DEV,
+  'handoff-note': SIGNAL,
   handoff: DEV,
   signal: DEV,
   status: READ,
@@ -915,7 +932,7 @@ export const LANES: Record<string, LaneEntry> = {
 };
 
 /** The signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr'];
+const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -1009,6 +1026,14 @@ function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): 
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
   if (client !== who.client) return { refuse: `you can read only your own client's tasks; for your own, run: callboard docs show ${who.task}` };
+  return args;
+}
+
+/** park show <task>: only a task of the agent's own client. */
+function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const task = args.find((a) => !a.startsWith('-'));
+  const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
+  if (client !== who.client) return { refuse: `you can read only your own client's tasks; for your own, run: callboard park show ${who.task}` };
   return args;
 }
 
@@ -1778,6 +1803,23 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
+  if (cmd === 'handoff-note') {
+    const a = args(rest, { task: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task || !a.values.file) die('handoff-note needs --task and --file <note>');
+    let text: string;
+    try {
+      text = a.values.file === '-' ? (io.stdin ?? readFileSync(0, 'utf8')) : readFileSync(a.values.file, 'utf8');
+    } catch (e) {
+      die(`cannot read the note: ${(e as Error).message}`);
+    }
+    if (!text.trim()) die('the note is empty: say where you are, what is committed and what is not, what you were about to do, what you wait on, and what to check first');
+    const size = Buffer.byteLength(text);
+    if (size > HANDOFF_NOTE_LIMIT) die(`the note is ${size} bytes; the limit is ${HANDOFF_NOTE_LIMIT}. Shorten it.`);
+    const name = writeSpool('handoff-note', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
+    process.stdout.write(`handoff note queued for ${a.values.task} (${name}). If the task is being parked, stop here: Callboard ends this session once every note is in.\n`);
+    return;
+  }
+
   // Run by agents before they push, possibly from a sandbox that may not write Callboard's home: it only reads.
   if (cmd === 'private-check') {
     const a = args(rest, { task: { type: 'string' }, file: { type: 'string', multiple: true } });
@@ -2240,6 +2282,16 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`close waits up to ${value}s for a session to exit after /exit`);
         return;
       }
+      if (sub === 'set' && key === 'park-timeout' && value && Number(value) > 0) {
+        setSetting(db, PARK_TIMEOUT_SETTING, String(Number(value)));
+        say(`park waits up to ${value}s for the sessions' handoff notes, then ends them without the rest`);
+        return;
+      }
+      if (sub === 'set' && key === 'lost-grace' && value && Number(value) >= 0) {
+        setSetting(db, LOST_GRACE_SETTING, String(Number(value)));
+        say(`a task whose sessions all ended without park is parked ${value}s after the last one ended`);
+        return;
+      }
       if (sub === 'set' && key === 'derive-template' && value) {
         getTemplate(db, value);
         setSetting(db, 'derive_template', value);
@@ -2280,13 +2332,13 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
-        say(`close-grace ${closeGrace(db)}s`);
+        say(`close-grace ${closeGrace(db)}s, park-timeout ${parkTimeout(db)}s, lost-grace ${lostGrace(db)}s`);
         say(`tmux-server ${c.adapter.server || '(default)'}`);
         say(`home ${callboardHome()}`);
         for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -2779,6 +2831,42 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (targets.length > 1 || a.values.all) say(`closed ${plural(closed, 'task')}${failed.length ? `; ${failed.length} failed (${failed.join(', ')})` : ''}`);
       return;
     }
+    case 'park': {
+      if (rest[0] === 'show') {
+        const t = q.task(db, rest[1] ?? '');
+        if (!t) die(`usage: park show <task>; no task ${rest[1] ?? ''}`);
+        say(notesText(c, t, clock));
+        return;
+      }
+      const a = args(rest, { reason: { type: 'string' }, now: { type: 'boolean' } });
+      const t = q.task(db, a.positionals[0] ?? '');
+      if (!t || a.positionals.length !== 1) die(`usage: park <task> [--reason TEXT] [--now]${a.positionals[0] && !t ? `; no task ${a.positionals[0]}` : ''}`);
+      freshenSessions(c);
+      for (const l of attempt(() => parkTask(c, t, { reason: a.values.reason, now: a.values.now, by: acting?.agent }))) say(l);
+      if (acting) logDelegated(db, acting, `park of ${t.id}`, t.id);
+      // Typed in now when the session is free, rather than on the watcher's next pass.
+      const lock = acquireLock();
+      if (!('heldBy' in lock)) {
+        try {
+          const now = q.task(db, t.id)!;
+          if (parkState(now)?.kind === 'parking') parkPass(c, now);
+        } finally {
+          lock.release();
+        }
+      }
+      return;
+    }
+    case 'resume': {
+      const a = args(rest, { force: { type: 'boolean' } });
+      const t = q.task(db, a.positionals[0] ?? '');
+      if (!t || a.positionals.length !== 1) die(`usage: resume <task> [--force]${a.positionals[0] && !t ? `; no task ${a.positionals[0]}` : ''}`);
+      freshenSessions(c);
+      const r = attempt(() => resumeTask(c, q.task(db, t.id)!, { force: a.values.force, by: requester() }));
+      for (const l of r.lines) say(l);
+      for (const x of r.results) say(`${x.participant}: ${x.outcome}`);
+      if (acting) logDelegated(db, acting, `resume of ${t.id}${r.results.length ? ` (${r.results.map((x) => `${x.participant}: ${x.outcome}`).join('; ')})` : ''}`, t.id);
+      return;
+    }
     case 'reopen': {
       const t = q.task(db, rest[0] ?? '');
       if (!t) die(`usage: reopen <task>; no task ${rest[0] ?? ''}`);
@@ -2815,8 +2903,19 @@ export function main(argv: string[], given: CliIo = {}): void {
         const a = args(rest.slice(2), { delivered: { type: 'boolean' }, resend: { type: 'boolean' } });
         // Uncertain (Callboard stopped while typing it), or typed with no evidence yet that it arrived.
         const unconfirmed = h.status === 'sent' && !h.received_at;
+        // Received by a session that has since been replaced: the new session never saw it, so it may be sent again.
+        const current = q.latestLaunch(db, h.to_participant);
+        const elsewhere = h.status === 'sent' && !!h.received_at && h.launch_id !== null && current !== undefined && current.id !== h.launch_id;
+        if (elsewhere && a.values.resend) {
+          tx(db, () => requeueHandoff(db, h, `resend approved by the developer: L${h.launch_id} received it, and L${current.id} is the session now`));
+          logEvent(db, 'handoff-resolved', `H${id} resolved by the developer: resend to L${current.id}`, { task: h.task_id });
+          say(`H${id} will be sent to the current session (L${current.id}) when it is idle`);
+          return;
+        }
         if (h.status !== 'uncertain' && !unconfirmed) {
-          die(h.status === 'sent' ? `H${id} was received (${h.receipt ?? 'before Callboard recorded receipts'}); nothing to resolve` : `H${id} is ${h.status}, not uncertain or unconfirmed`);
+          die(h.status === 'sent'
+            ? `H${id} was received (${h.receipt ?? 'before Callboard recorded receipts'}) by the current session${h.launch_id ? ` (L${h.launch_id})` : ''}; nothing to resolve`
+            : `H${id} is ${h.status}, not uncertain or unconfirmed`);
         }
         if (!!a.values.delivered === !!a.values.resend) die('pass exactly one of --delivered or --resend');
         if (a.values.delivered) {

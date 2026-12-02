@@ -1,0 +1,259 @@
+// callboard park and resume with the fake harness: the handoff notes, the
+// sessions ended and the worktrees kept, the one [parked] line attention
+// shows (and what it still shows beside it), what waits for the resume, the
+// resumed briefing that carries the note and the prompt a session had not
+// finished, sessions lost without park, the park timeout, and the park
+// delegation.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { advance, agentDid, basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { DEFERRED } from '../src/park.ts';
+
+interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
+interface T { parked_at: string | null; parked_how: string | null; park_requested_at: string | null; resumed_at: string | null }
+const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
+const taskRow = (e: Env, id: string) => rows<T>(e, 'SELECT * FROM tasks WHERE id = ?', id)[0]!;
+/** The attention items listed for a task, by kind. */
+const kindsFor = (out: string, task: string) => [...out.matchAll(/^\d+\. \[([^\]]+)\] [^·\n]*· (\S+)/gm)].filter((m) => m[2] === task).map((m) => m[1]);
+
+/** A rule that answers a park's request: writes the note where the prompt says, and signals it. */
+const noteRule = (who: string) => ({
+  match: 'The developer is parking task',
+  do: [
+    { write: { file: '{note-file}', text: `NOTE-${who}: the draft is half done; check draft.md first\n` } },
+    { cb: ['handoff-note', '--task', '{task}', '--file', '{note-file}'] },
+  ],
+});
+
+test('park asks each session for a handoff note, ends the sessions, and keeps the worktrees; attention shows one line; resume starts from the notes and the unfinished prompt', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      // A fresh session's briefing also says "You are the author", so the resume rule comes first.
+      { match: 'This session resumes your part in task[\\s\\S]*NOTE-author: the draft is half done', do: [] },
+      noteRule('author'),
+      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'draft' } }, { submit: { inputs: [] } }] },
+    ],
+    reviewer: [
+      { match: 'This session resumes your part in task[\\s\\S]*NOTE-reviewer[\\s\\S]*Carry it out as if it had just arrived[\\s\\S]*Review request', do: [] },
+      noteRule('reviewer'),
+      // Takes the review request in, and stops without reviewing: the prompt it owes.
+      { match: 'Review request', do: [] },
+    ],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  await e.tickUntil('the reviewer to take the review request in', () => agentDid(prof, 'turn-end', { role: 'reviewer', detail: 'Review request' }));
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+  const owed = rows<{ id: number; status: string }>(e, "SELECT id, status FROM handoffs WHERE kind = 'first-review'")[0]!;
+  assert.equal(owed.status, 'sent');
+  const worktrees = ['author', 'reviewer'].map((r) => part(e, `${task}.${r}`).worktree);
+
+  const asked = e.cb('park', task, '--reason', 'PR #54 awaits review');
+  assert.match(asked, /demo\.1: asked author fake-author and reviewer fake-reviewer for handoff notes\. The watcher ends the sessions once all are in, or at \S+ without the rest, and keeps the worktrees\. To end them now: callboard park demo\.1 --now; to keep them running: callboard resume demo\.1/);
+  assert.match(e.cbRaw({}, 'park', task).out, /demo\.1 is already being parked/);
+  await e.tickUntil('the task parked', () => taskRow(e, task).parked_at);
+
+  // Both notes in; the sessions ended, the worktrees and the task kept; the prompt the reviewer owes still recorded as sent.
+  assert.deepEqual(rows<{ participant_id: string }>(e, 'SELECT participant_id FROM handoff_notes ORDER BY participant_id').map((r) => r.participant_id), [`${task}.author`, `${task}.reviewer`]);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /^parked: every handoff note is in; handoff notes from fake-author, fake-reviewer\. Until it is resumed, attention shows one \[parked\] line/);
+  assert.equal(e.sessions().length, 0, 'both sessions ended');
+  for (const r of ['author', 'reviewer']) assert.equal(part(e, `${task}.${r}`).status, 'ended');
+  for (const w of worktrees) assert.ok(existsSync(w), `${w} kept`);
+  assert.equal(taskRow(e, task).parked_how, 'park');
+  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM handoffs WHERE id = ?', owed.id)[0]!.status, 'sent');
+
+  // Attention: one line for the task, and nothing about its ended sessions or the prompt the reviewer stopped on.
+  let att = e.cb('attention');
+  assert.deepEqual(kindsFor(att, task), ['parked']);
+  assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since \d\d:\d\d; it waits on [^\n]+\n {3}→ callboard resume demo\.1 when it can go on: fresh sessions start from the notes/);
+  assert.doesNotMatch(att, /\[(idle|stopped|typed|handoff-[a-z]+|cleanup)\]/);
+  const status = e.cb('status');
+  assert.match(status, /Parked {2}parked since \d\d:\d\d, by you: PR #54 awaits review; waits on [^\n]+\. Resume: callboard resume demo\.1/);
+  assert.match(status, /note from fake-author, \d\d:\d\d: NOTE-author: the draft is half done; check draft\.md first/);
+  assert.match(status, /session ended \(parked\)/);
+  const show = e.cb('park', 'show', task);
+  assert.match(show, /NOTE-author: the draft is half done/);
+  assert.match(show, /NOTE-reviewer: the draft is half done/);
+
+  // A PR it waits on: its review is said on the parked line, with resume, not as a [pr-review] of its own.
+  e.cb('config', 'set', 'pr-poll', '0');
+  gh.pr(54, { head: '@feat/demo' });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/54');
+  await e.tickUntil('the PR polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length);
+  assert.match(e.cb('attention'), /it waits on PR #54 open/);
+  gh.pr(54, { head: '@feat/demo', review: 'CHANGES_REQUESTED' });
+  await e.tickUntil('the review on the parked line', () => /PR #54: changes are requested/.test(e.cb('attention')));
+  att = e.cb('attention');
+  assert.deepEqual(kindsFor(att, task), ['parked']);
+  assert.match(att, /PR #54: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/54\); the author has not been told\.\n {3}→ read it on GitHub; to have the author address it: callboard resume demo\.1 when it can go on: fresh sessions start from the notes; then callboard pr seen demo\.1/);
+  // Whatever Callboard would tell a session meanwhile waits for the resume.
+  for (const h of rows<{ hold_reason: string | null }>(e, "SELECT hold_reason FROM handoffs WHERE status = 'pending'")) assert.equal(h.hold_reason, DEFERRED);
+
+  // Resume: fresh sessions, each briefed with its note; the reviewer's with the review request it had not finished.
+  const resumed = e.cb('resume', task);
+  assert.match(resumed, /demo\.1\.author: /);
+  await e.tickUntil('the author resumed from its note', () => agentDid(prof, 'turn-end', { role: 'author', detail: /^This session resumes/ }));
+  await e.tickUntil('the reviewer resumed with the prompt it owed', () => agentDid(prof, 'turn-end', { role: 'reviewer', detail: /^This session resumes/ }));
+  assert.match(rows<{ receipt: string }>(e, 'SELECT receipt FROM handoffs WHERE id = ?', owed.id)[0]!.receipt, /^carried in the briefing of L\d+ \(callboard resume\)$/);
+  assert.equal(rows(e, 'SELECT 1 FROM handoff_notes WHERE given_launch IS NOT NULL').length, 2);
+  assert.ok(!/\[parked\]/.test(e.cb('attention')));
+  assert.doesNotMatch(e.cb('status'), /Parked {2}/);
+  // A second resume has nothing to start.
+  assert.match(e.cbRaw({}, 'resume', task).out, /is not parked, and none of its sessions has ended/);
+});
+
+test('sessions that end without park: one [session-ended] line while another runs; parked as lost after the grace; an answer waits for the resume', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'This session resumes your part in task[\\s\\S]*ended unexpectedly at[\\s\\S]*It left no handoff note', do: [] },
+      { match: 'Use British spelling', do: [{ commit: { file: 'draft.md', text: 'colour\n', message: 'draft' } }] },
+      { match: 'You are the author', do: [{ ask: 'Which spelling should the draft use?' }] },
+    ],
+    reviewer: [],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('config', 'set', 'lost-grace', '60');
+  e.cb('start', task);
+  await e.tickUntil('the question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length);
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+
+  // The reviewer's session dies; the author's runs on.
+  e.tmux('kill-session', '-t', `=${part(e, `${task}.reviewer`).adapter_ref}`);
+  await e.tickUntil('the reviewer offline', () => part(e, `${task}.reviewer`).status === 'offline');
+  let att = e.cb('attention');
+  assert.deepEqual(kindsFor(att, task).sort(), ['decision', 'session-ended']);
+  assert.match(att, /demo\.1 "Task of demo": reviewer fake-reviewer's session ended unexpectedly \(fake-reviewer at \d\d:\d\d\)\.\n {3}→ callboard resume demo\.1: a fresh session starts with what Callboard knows/);
+
+  // Then the author's: within the grace, nothing about the sessions; after it, the task is parked as lost.
+  e.tmux('kill-session', '-t', `=${part(e, `${task}.author`).adapter_ref}`);
+  await e.tickUntil('the author offline', () => part(e, `${task}.author`).status === 'offline');
+  assert.deepEqual(kindsFor(e.cb('attention'), task), ['decision']);
+  assert.equal(taskRow(e, task).parked_at, null);
+  advance(e, 61_000);
+  await e.tickUntil('the task parked as lost', () => taskRow(e, task).parked_how === 'lost');
+  att = e.cb('attention');
+  // The question is the developer's to answer whatever the sessions do: still shown beside the parked line.
+  assert.deepEqual(kindsFor(att, task).sort(), ['decision', 'parked']);
+  assert.match(att, /demo\.1 "Task of demo": its sessions ended unexpectedly \(fake-author at \d\d:\d\d, fake-reviewer at \d\d:\d\d\), without handoff notes\. Nothing reaches them until you resume it\. Parked since \d\d:\d\d; it waits on your answer to Q\d+\./);
+  assert.match(e.cb('status'), /Parked {2}parked since \d\d:\d\d, its sessions ended unexpectedly; waits on your answer to Q\d+/);
+
+  // The answer waits for the resume, unshown.
+  const q = rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")[0]!.id;
+  e.cb('answer', `Q${q}`, 'Use British spelling.');
+  e.cb('tick');
+  const answer = rows<{ status: string; hold_reason: string | null }>(e, "SELECT status, hold_reason FROM handoffs WHERE kind = 'answer'")[0]!;
+  assert.deepEqual({ ...answer }, { status: 'pending', hold_reason: DEFERRED });
+  assert.deepEqual(kindsFor(e.cb('attention'), task), ['parked']);
+
+  // Resume: fresh sessions with what Callboard knows; the answer goes to the author once it is idle.
+  e.cb('resume', task);
+  await e.tickUntil('the author resumed', () => agentDid(prof, 'turn-end', { role: 'author', detail: /^This session resumes/ }));
+  await e.tickUntil('the answer delivered after the resume', () => agentDid(prof, 'turn-end', { role: 'author', detail: 'Use British spelling' }));
+  assert.equal(taskRow(e, task).parked_at !== null && taskRow(e, task).resumed_at! > taskRow(e, task).parked_at!, true);
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
+});
+
+test('a session that writes no note is ended at park-timeout; a delegate parks and resumes only under a park delegation, never with --force', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {
+    author: [{ match: 'This session resumes your part in task[\\s\\S]*It left no handoff note', do: [] }],
+    reviewer: [noteRule('reviewer')],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+
+  assert.match(e.cbRaw({}, 'park', task, '--as', 'claude-lead').out, /claude-lead holds no park delegation for demo\.1/);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'park', '--initiative', 'demo');
+  e.cb('park', task, '--as', 'claude-lead');
+  await e.tickUntil("the reviewer's note", () => rows(e, 'SELECT 1 FROM handoff_notes').length === 1);
+  e.cb('tick');
+  assert.equal(taskRow(e, task).parked_at, null, 'the author has until park-timeout');
+  assert.match(e.cb('status'), /Parked {2}being parked since \d\d:\d\d; waiting for handoff notes from fake-author until \d\d:\d\d/);
+
+  advance(e, 601_000);
+  await e.tickUntil('the task parked without the author\'s note', () => taskRow(e, task).parked_at);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /^parked: no handoff note from fake-author within 600s; handoff notes from fake-reviewer\./);
+  assert.equal(e.sessions().length, 0);
+  assert.match(e.cb('status'), /parked since \d\d:\d\d, by claude-lead;/);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'delegated' AND detail LIKE 'park of demo.1 by claude-lead under delegation (park)%'").length, 1);
+
+  assert.match(e.cbRaw({}, 'resume', task, '--force', '--as', 'claude-lead').out, /resume --force: starting past the memory gate stays the developer's/);
+  e.cb('resume', task, '--as', 'claude-lead');
+  await e.tickUntil('the author resumed without a note', () => agentDid(prof, 'turn-end', { role: 'author', detail: /^This session resumes/ }));
+});
+
+test('a relaunch sends again what the previous session took in and never finished; --resend sends one an earlier session received', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {
+    author: [{ match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'draft' } }, { submit: { inputs: [] } }] }],
+    // Each session takes the review request in and stops without reviewing.
+    reviewer: [{ match: 'Review request', do: [] }],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  const reviewer = `${task}.reviewer`;
+  await e.tickUntil('the reviewer to take the review request in', () => agentDid(prof, 'turn-end', { role: 'reviewer', detail: 'Review request' }) === 1);
+  const h = rows<{ id: number; launch_id: number }>(e, "SELECT id, launch_id FROM handoffs WHERE kind = 'first-review'")[0]!;
+
+  // Its session dies; still the current launch, so there is nothing to resend to yet.
+  e.tmux('kill-session', '-t', `=${part(e, reviewer).adapter_ref}`);
+  await e.tickUntil('the reviewer offline', () => part(e, reviewer).status === 'offline');
+  assert.match(e.cbRaw({}, 'handoff', 'resolve', `H${h.id}`, '--resend').out, new RegExp(`H${h.id} was received \\([^)]*\\) by the current session \\(L${h.launch_id}\\); nothing to resolve`));
+
+  // retry: the new session gets the review request again, once it is idle.
+  e.cb('retry', reviewer);
+  await e.tickUntil('the review request sent again', () => agentDid(prof, 'turn-end', { role: 'reviewer', detail: 'Review request' }) === 2);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'handoff-requeued'")[0]!.detail,
+    new RegExp(`^H${h.id} first-review is pending again: requeued: L${h.launch_id} took it in and ended before finishing it, so L\\d+ gets it$`));
+  const again = rows<{ status: string; launch_id: number }>(e, 'SELECT status, launch_id FROM handoffs WHERE id = ?', h.id)[0]!;
+  assert.equal(again.status, 'sent');
+  assert.notEqual(again.launch_id, h.launch_id);
+
+});
+
+test('--resend sends a handoff an earlier session received, and signalled after, to the session now', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'draft' } }, { submit: { inputs: [] } }] },
+      // The author records a PR instead of answering the findings: a signal after them, so a relaunch counts them finished.
+      { match: 'with verdict findings', do: [{ pr: 'https://github.com/acme/demo/pull/7' }] },
+    ],
+    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'findings', body: 'Findings\n1. draft.md:1 wrong' } }] }],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '3600');
+  gh.pr(7, { head: '@feat/demo' });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  const author = `${task}.author`;
+  await e.tickUntil("the author's signal", () => rows(e, 'SELECT 1 FROM prs WHERE recorded_by = ?', author).length);
+  await e.tickUntil('the author idle', () => agentDid(prof, 'turn-end', { role: 'author', detail: 'with verdict findings' }) === 1);
+  const h = rows<{ id: number; launch_id: number }>(e, "SELECT id, launch_id FROM handoffs WHERE kind = 'findings'")[0]!;
+
+  e.tmux('kill-session', '-t', `=${part(e, author).adapter_ref}`);
+  await e.tickUntil('the author offline', () => part(e, author).status === 'offline');
+  e.cb('retry', author);
+  await e.tickUntil('the new author session idle', () => part(e, author).status === 'running' && part(e, author).state === 'idle');
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-requeued' AND detail LIKE ?", `H${h.id} %`).length, 0, 'its signal came after it: counted finished');
+  const now = rows<{ id: number }>(e, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id DESC LIMIT 1', author)[0]!.id;
+  assert.notEqual(now, h.launch_id);
+  assert.match(e.cb('handoff', 'resolve', `H${h.id}`, '--resend'), new RegExp(`H${h.id} will be sent to the current session \\(L${now}\\) when it is idle`));
+  await e.tickUntil('the findings in the new session', () => agentDid(prof, 'turn-end', { role: 'author', detail: 'with verdict findings' }) === 2);
+  assert.equal(rows<{ launch_id: number }>(e, 'SELECT launch_id FROM handoffs WHERE id = ?', h.id)[0]!.launch_id, now);
+});

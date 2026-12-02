@@ -236,6 +236,16 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   return ended(parts.join('; '));
 }
 
+/**
+ * Ends one launched session for callboard park, as close would with
+ * --force: /exit when the session would take it, killed when it does not
+ * exit within close-grace or would not take it. Park checks for a typed
+ * hold first, and asks the session for its note before this.
+ */
+export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow): string {
+  return endSession(c, { p, launch }, { force: true }, closeGrace(c.db)).line;
+}
+
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }

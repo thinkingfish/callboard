@@ -205,7 +205,9 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
-    .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '');
+    .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
+    // Where a park asks the session to write its handoff note.
+    .replaceAll('{note-file}', /handoff-note --task \S+ --file (\S+)/.exec(prompt)?.[1] ?? '');
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {

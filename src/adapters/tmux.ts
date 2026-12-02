@@ -210,6 +210,9 @@ export class TmuxAdapter implements RuntimeAdapter {
       return null;
     }
     const [created, launch, dead, status, width] = line.split('\t');
+    // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
+    // a session has a creation time, so without one there is no session.
+    if (!created) return null;
     let raw = '';
     try {
       // -e keeps colours, which tell a dim placeholder from typed text.

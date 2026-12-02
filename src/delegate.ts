@@ -14,7 +14,7 @@ import { isDocsTask, lastChecked, readOf } from './docs.ts';
 import type { AttentionItem } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
-export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup'] as const;
+export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park'] as const;
 export type DelegationKind = (typeof DELEGATION_KINDS)[number];
 
 export function isDelegationKind(s: string): s is DelegationKind {
@@ -27,6 +27,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
+  park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
 };
 
 /**
@@ -285,6 +286,10 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       const l = launchOfItem(db, i);
       return l ? `callboard launch abandon L${l.id} ${as}, then callboard retry ${l.participant_id} ${as}` : i.action;
     }
+    case 'parked':
+      return i.key.startsWith('parking:') ? i.action : `callboard resume ${i.task} ${as}`;
+    case 'session-ended':
+      return `callboard resume ${i.task} ${as}`;
     case 'cleanup': {
       if (i.key.startsWith('cleanup:idle:')) return `callboard close ${i.task} ${as}`;
       const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
@@ -320,6 +325,7 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return coveringTask(db, 'converged', i.task)[0] ?? null;
   }
   if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;
+  if (i.kind === 'parked' || i.kind === 'session-ended') return coveringTask(db, 'park', i.task)[0] ?? null;
   // A launch problem is the delegate's when the delegate asked for that launch; any other stays the developer's.
   if (i.kind.startsWith('launch-')) {
     const l = launchOfItem(db, i);
@@ -571,6 +577,15 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (other) return none(`${p.id}'s ${other} to retry`);
       if (p.status !== 'failed') return { refuse: `retry: ${p.id} is ${p.status}, and its launch L${l.id} is ${l.status}; a delegate retries only a failed launch (callboard launch abandon L${l.id} --as ${agent} gives one up)` };
       return { agent, kind: 'ready', tasks: [p.task_id], participant: p.id };
+    }
+    case 'park':
+    case 'resume': {
+      if (cmd === 'resume' && hasFlag(rest, 'force')) return { refuse: "resume --force: starting past the memory gate stays the developer's" };
+      if (cmd === 'park' && rest[0] === 'show') return none('park show is a read; run it without --as');
+      const id = positionals(rest)[0];
+      if (!id || !q.task(db, id)) return { refuse: `usage: ${cmd} <task> --as ${agent}${id ? `; no task ${id}` : ''}` };
+      if (!mine('park', id)) return none(`${agent} holds no park delegation for ${id}`);
+      return { agent, kind: 'park', tasks: [id] };
     }
     case 'launch': {
       if (rest[0] !== 'abandon') return none('only launch abandon is a delegate\'s');

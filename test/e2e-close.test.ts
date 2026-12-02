@@ -294,3 +294,38 @@ test('archive --close-tasks does not archive when a close is refused after the f
   assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE lifecycle = 'active'").length, 1);
   assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.2' AND closed_at IS NULL").length, 1);
 });
+
+test('a session that no longer exists counts as ended: close removes its worktree, though other sessions keep tmux running', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
+  await idleBoth(e, task);
+  e.git('merge', '-q', '--no-ff', '-m', 'merge feat/demo', 'feat/demo');
+  const author = part(e, `${task}.author`);
+  const reviewer = part(e, `${task}.reviewer`);
+  // Something else keeps the tmux server up, as the developer's own sessions do; then both of the task's sessions die.
+  const bystander = `bystander-${process.pid}`;
+  e.tmux('new-session', '-d', '-s', bystander, '-c', e.dir, 'sleep', '600');
+  t.after(() => {
+    try {
+      e.tmux('kill-session', '-t', `=${bystander}`);
+    } catch {
+      /* already gone with its server */
+    }
+  });
+  for (const p of [author, reviewer]) e.tmux('kill-session', '-t', `=${p.adapter_ref!}`);
+
+  const out = e.cb('close', task);
+  assert.doesNotMatch(out, /carries another launch/);
+  assert.match(out, /demo\.1\.author \([^)]*\): no session left to end/);
+  assert.match(out, /demo\.1\.reviewer \([^)]*\): no session left to end/);
+  assert.match(out, new RegExp(`worktree ${author.worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
+  assert.match(out, new RegExp(`worktree ${reviewer.worktree}: removed`));
+  assert.ok(!existsSync(author.worktree) && !existsSync(reviewer.worktree));
+  assert.deepEqual(rows<{ status: string }>(e, 'SELECT status FROM participants ORDER BY id').map((r) => r.status), ['ended', 'ended']);
+  assert.match(e.cb('attention'), /Nothing needs your attention/);
+});

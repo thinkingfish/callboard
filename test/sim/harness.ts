@@ -472,6 +472,9 @@ export class Actor {
       const b = /Branch: (\S+) \(base (\S+)\)/.exec(text);
       this.branch = b?.[1] ?? '';
       this.base = b?.[2] ?? 'main';
+      // A resumed session carries out the prompts its predecessor had not finished, quoted in its briefing.
+      const owed = [...text.matchAll(/Carry it out as if it had just arrived:\n<<<\n([\s\S]*?)\n>>>/g)].map((m) => m[1]!);
+      if (owed.length) return owed.flatMap((o) => this.plan(o));
       if (this.role === 'reviewer') return [{ a: 'say', text: 'ready' }];
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];

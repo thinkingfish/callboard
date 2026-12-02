@@ -656,7 +656,7 @@ function closed(w: World): boolean {
 function stallWhy(w: World): string {
   const held = all<{ id: number; kind: string; status: string; hold_reason: string | null }>(w.db,
     "SELECT id, kind, status, hold_reason FROM handoffs WHERE task_id = ? AND status IN ('pending', 'uncertain', 'sending')", w.taskId);
-  const crashed = w.counts['crash'] ? `; a session crashed mid-turn, and the handoff it had taken was not sent to its relaunch` : '';
+  const crashed = w.counts['crash'] ? '; a session crashed mid-turn' : '';
   return (held.length ? `; ${held.map((h) => `H${h.id} ${h.kind} ${h.status}${h.hold_reason ? ` (${h.hold_reason})` : ''}`).join('; ')}` : '') + crashed;
 }
 

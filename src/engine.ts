@@ -35,6 +35,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
+import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestMemory, ingestReply } from './advisor.ts';
 
 export interface Ctx {
@@ -71,6 +72,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'ask') ingestAsk(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data);
       else if (kind === 'done') ingestDone(c, data);
+      else if (kind === 'handoff-note') ingestNote(c, data);
       else if (kind === 'pr') ingestPr(c, data);
       else if (kind === 'idea') ingestIdea(c, data);
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
@@ -88,7 +90,7 @@ export function ingestSpool(c: Ctx): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -505,6 +507,26 @@ function ingestDone(c: Ctx, d: Record<string, unknown>): void {
   const r = run(c.db, 'INSERT INTO reports (task_id, by_participant, text, at, outcome) VALUES (?, ?, ?, ?, ?)', task.id, by.id, text, String(d['at'] ?? now()), outcome);
   logEvent(c.db, 'done', `R${r.lastId}: ${by.agent_name} signalled done, outcome ${outcome} (${size} bytes): ${reportSummary(text, 120)}`, { task: task.id, participant: by.id });
   c.out(`report R${r.lastId} (${outcome}) recorded for ${task.id}`);
+}
+
+/**
+ * callboard handoff-note: a session's note for the session that resumes its
+ * part (callboard park asks for one). Kept with the launch that wrote it.
+ */
+function ingestNote(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`handoff-note names unknown task "${d['task']}"`);
+  refuseClosed(task, 'handoff-note');
+  const by = resolveParticipant(c, task, d);
+  if (!by || by.task_id !== task.id) throw new Error(`a handoff note for ${task.id} must come from one of that task's sessions`);
+  const text = String(d['text'] ?? '');
+  if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
+  const size = Buffer.byteLength(text);
+  if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
+  const launch = q.latestLaunch(c.db, by.id);
+  const r = run(c.db, 'INSERT INTO handoff_notes (task_id, participant_id, launch_id, text, at) VALUES (?, ?, ?, ?, ?)', task.id, by.id, launch?.id ?? null, text, String(d['at'] ?? now()));
+  logEvent(c.db, 'handoff-note', `N${r.lastId}: ${by.agent_name} wrote a handoff note (${size} bytes)${launch ? ` in L${launch.id}` : ''}`, { task: task.id, participant: by.id });
+  c.out(`handoff note N${r.lastId} recorded for ${by.id}`);
 }
 
 /** callboard pr: the task's pull request, which the watcher polls from now on. */
@@ -1311,11 +1333,15 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
  * handoff was typed, so whatever it sends after that answers a prompt. Each
  * is compared by the time its sender wrote it, not when a pass read it.
  */
-export function signalSince(db: DB, target: ParticipantRow, since: string | null): string | null {
+export function signalSince(db: DB, target: ParticipantRow, since: string | null, o: { notes?: boolean; questions?: boolean } = {}): string | null {
   if (!since) return null;
+  // questions: false leaves out a plain question to the developer: it pauses a prompt, it does not finish it. A PR body to approve still counts.
+  const asked = o.questions === false ? ' AND kind IS NOT NULL' : '';
+  // A handoff note answers park's request for one; it says where the session stopped, not that it finished an earlier prompt.
+  const notes = o.notes === false ? '' : "UNION ALL SELECT 'handoff note N' || id, at FROM handoff_notes WHERE participant_id = ?1 AND at >= ?2";
   const found = one<{ what: string }>(db, `
     SELECT 'submission S' || id AS what, created_at AS at FROM submissions WHERE by_participant = ?1 AND created_at >= ?2
-    UNION ALL SELECT 'question Q' || id, created_at FROM questions WHERE raised_by = ?1 AND created_at >= ?2
+    UNION ALL SELECT 'question Q' || id, created_at FROM questions WHERE raised_by = ?1 AND created_at >= ?2${asked}
     UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at >= ?2
     UNION ALL SELECT 'PR #' || number, recorded_at FROM prs WHERE recorded_by = ?1 AND recorded_at >= ?2
     UNION ALL SELECT 'derivation D' || id, at FROM derivations WHERE by_participant = ?1 AND at >= ?2
@@ -1324,6 +1350,7 @@ export function signalSince(db: DB, target: ParticipantRow, since: string | null
     UNION ALL SELECT 'briefing B' || b.id, b.written_at FROM briefings b JOIN launches l ON l.id = b.launch_id WHERE l.participant_id = ?1 AND b.written_at >= ?2
     UNION ALL SELECT 'answer to C' || id, answered_at FROM advisor_consults WHERE advisor = ?1 AND answered_at >= ?2
     UNION ALL SELECT 'check K' || id, done_at FROM advisor_checks WHERE advisor = ?1 AND done_at >= ?2 AND status IN ('clean', 'findings')
+    ${notes}
     ORDER BY at LIMIT 1`, target.id, since);
   return found?.what ?? null;
 }
@@ -1406,7 +1433,7 @@ export function receiptOverdue(db: DB, h: HandoffRow): boolean {
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
-    if (h.kind === 'answer' || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind)) continue;
+    if (h.kind === 'answer' || h.kind === PARK_NOTE || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind)) continue;
     const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
     if (acted) {
       run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
@@ -1429,7 +1456,10 @@ function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
 function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string>): void {
   const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id);
   const openQ = q.openQuestions(c.db, task.id);
+  // A task being parked or parked: what its sessions would get waits for the resume. The park's own requests are its pass's to send.
+  const parked = deferring(task);
   for (const h of pending) {
+    if (h.kind === PARK_NOTE) continue;
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them.
@@ -1443,6 +1473,10 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       continue;
     }
     if (h.hold_reason && h.hold_reason.startsWith('the first review needs')) continue;
+    if (parked) {
+      setHold(c, h, DEFERRED);
+      continue;
+    }
     sendHandoff(c, task, h);
   }
 }
@@ -1529,7 +1563,10 @@ export function tick(c: Ctx): void {
     for (const task of q.tasksOf(c.db, ini.id)) {
       if (task.closed_at) continue; // callboard close: no predictions, handoffs, or derive proposals.
       try {
-        processTask(c, task, ini.delivery === 1);
+        // Parking first: a park that ends the sessions now, or a task found lost, defers this pass's handoffs.
+        // Park is the developer's explicit step, as close is, so it types its requests and /exit with delivery off too.
+        parkPass(c, task);
+        processTask(c, q.task(c.db, task.id)!, ini.delivery === 1);
       } catch (e) {
         logEvent(c.db, 'error', (e as Error).message, { task: task.id });
         c.out(`error on ${task.id}: ${(e as Error).message}`);
