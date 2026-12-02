@@ -1,7 +1,7 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # One memory-maker per client, and advisors on standby
@@ -178,19 +178,38 @@ harness, and the simulator its simulated harnesses).
 
 ## Outcome
 
-Open: in review. Round 1 found seven defects (another client's seat taken
-by ID, an exited memory-maker never replaced, shedding a session the
-developer typed into, a replayed memory signal applied twice, an exited
-standby session counted and given work, a lowered `advisor.standby` never
-reconciled, and cases written before they moved left behind at close); each
-is fixed above, with a test. Round 3 found that lowering
-`advisor.max-sessions` left a standby session above the limit; the
-standby target now counts the sessions serving. Round 5 found the reverse
-slot order still left room: an empty slot below the maximum took new work
-while a later slot served; a fresh session now starts only when the whole
-pool's count allows it.
+Shipped on branch `advisor-pool`. The review converged in round 7 at
+e47f57b, and `npm run check` passed there (433, 145, and 1 tests; 0
+failures), after `main` was merged at 27a6870. Each criterion holds:
 
-Tests so far:
+1. Only the memory-maker's signals (`advisor remember`, `forget`,
+   `decline`) change the memory, each change logged with the proposals it
+   cites, settled strictly in order.
+2. A note from a developer proposal carries `source = 'developer'`, and
+   Callboard refuses a change to it that cites only advisors.
+3. A standby session takes the next briefing or question in the launch it
+   started on standby, and another starts in its place.
+4. Standby is shed first when memory runs short, and refills only when
+   there is room, within the pool's count.
+5. Lanes and initiative-checked seat lookups keep each client's pool,
+   memory-maker, and memory apart.
+6. `advisor status`, `advisor memory --log`, the console's `:memory`, and
+   the agents view show the pool, the memory-maker, and the proposals.
+7. The simulator's `memory` and `pool` invariants hold after every event.
+
+Review found the pool's edges. Round 1 found seven defects (another
+client's seat taken by ID, an exited memory-maker never replaced, shedding
+a session the developer typed into, a replayed memory signal applied twice,
+an exited standby session counted and given work, a lowered
+`advisor.standby` never reconciled, and cases written before they moved
+left behind at close). Round 3 found that lowering `advisor.max-sessions`
+left a standby session above the limit; the standby target now counts the
+sessions serving. Round 5 found the reverse slot order still left room: an
+empty slot below the maximum took new work while a later slot served; a
+fresh session now starts only when the whole pool's count allows it. Each
+is fixed above, with a test.
+
+Tests:
 
 - `test/advisor-memory.test.ts`: proposals applied once each in order with
   no lost update, merges and splits, the developer's word winning, the
@@ -203,8 +222,9 @@ Tests so far:
   `advisor.standby` retiring the rest (and, in `test/advisor-memory.test.ts`,
   a lowered `advisor.max-sessions` ending the standby session of a mixed
   pool before a question can take it, and, with the work in a later
-  slot, the question waiting rather than starting a fresh session); a memory-maker that exits with
-  proposals waiting replaced, the next settling them once.
+  slot, the question waiting rather than starting a fresh session); a
+  memory-maker that exits with proposals waiting replaced, the next
+  settling them once.
 - `test/advisor-memory.test.ts` also: a replayed memory signal doing
   nothing, another client's seat never taken by ID, and a case in the old
   place kept writable and removed at close.
@@ -237,4 +257,4 @@ Tests so far:
 The session's context was compacted during the work; this roster is what
 its record shows.
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened, updated, and closed.
