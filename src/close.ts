@@ -13,7 +13,7 @@ import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, endingOf, endingText } from './view.ts';
-import { composerDraft, withoutDraft } from './adapters/tmux.ts';
+import { composerDraft } from './adapters/tmux.ts';
 import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
@@ -163,9 +163,9 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   if (!d.ok) {
     if (o.force) {
       c.adapter.kill(ref);
-      return ended(`killed with --force without /exit (${withoutDraft(d.why)})`);
+      return ended(`killed with --force without /exit (${d.why})`);
     }
-    const how = `not ended: ${withoutDraft(d.why)}; left running`;
+    const how = `not ended: ${d.why}; left running`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
   }

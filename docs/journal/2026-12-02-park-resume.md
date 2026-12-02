@@ -152,6 +152,13 @@ which for a draft in the input box includes the start of the draft. The
 stored reasons (that event, and close's causes for a session it kills or
 leaves) now say only that the input box holds unsent text.
 
+### Review round 11 (codex-reviewer)
+
+One finding, fixed: the same quoted draft reached a held note request's
+`hold_reason` and its `handoff-held` event, through delivery's hold. The
+fix moved to the source: the tmux adapter's reason for a draft no longer
+quotes it, so no hold, event, or cause can store it.
+
 ## Outcome
 
 Open: implemented, in review.

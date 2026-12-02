@@ -149,3 +149,19 @@ test('a session left running for a draft in its input box: the event log says so
   assert.match(logged, /claude-reviewer left running for now: it is busy \(input box holds unsent text\) with nothing Callboard sent it in progress/);
   assert.doesNotMatch(logged, /private draft marker/);
 });
+
+test('a note request held for a draft in the input box: the hold says so without the draft', (t) => {
+  const f = pair(t, { r1: 'alive', r2: 'draft' });
+  // Both confirmed and idle by their hooks; the reviewer's input box holds a draft.
+  for (const [n, role] of [[1, 'author'], [2, 'reviewer']] as const) {
+    run(f.db, "UPDATE participants SET verified = 1, harness_session = ?, adapter_tag = 't' WHERE id = ?", `s${n}`, `demo.1.${role}`);
+    run(f.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'claude', 'Stop', ?, '{}')", `h${n}`, AT, n, `demo.1.${role}`, `s${n}`);
+  }
+  parkTask(f.ctx, q.task(f.db, 'demo.1')!);
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  const h = f.db.prepare("SELECT status, hold_reason FROM handoffs WHERE kind = 'park-note' AND to_participant = 'demo.1.reviewer'").get() as { status: string; hold_reason: string };
+  assert.deepEqual({ ...h }, { status: 'pending', hold_reason: 'waiting: claude-reviewer: input box holds unsent text' });
+  assert.ok(!f.typed.some((x) => x.startsWith('r2:')), 'nothing typed into the reviewer');
+  const stored = [h.hold_reason, ...(f.db.prepare('SELECT detail FROM events').all() as { detail: string }[]).map((r) => r.detail)].join('\n');
+  assert.doesNotMatch(stored, /private draft marker/);
+});

@@ -233,16 +233,14 @@ export class TmuxAdapter implements RuntimeAdapter {
     };
   }
 
-  /** screenLooksIdle's reason for a draft in the input box, which quotes the start of it. */
-  static readonly UNSENT = 'input box holds unsent text';
-
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {
     if (!info.alive) return { idle: false, why: 'session exited' };
     for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
     for (const re of DIALOG) if (re.test(info.screen)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
-    if (draft) return { idle: false, why: `${TmuxAdapter.UNSENT} ("${draft.slice(0, 40)}")` };
+    // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
+    if (draft) return { idle: false, why: 'input box holds unsent text' };
     return { idle: true, why: 'empty input prompt with no dialog' };
   }
 
@@ -310,14 +308,4 @@ export class TmuxAdapter implements RuntimeAdapter {
     }
     return out;
   }
-}
-
-/**
- * A screen reason (screenLooksIdle's, or deliverable's that carries it)
- * without the unsent text it quotes, for what is stored: the event log and
- * a launch's cause. The developer's draft is theirs until they submit it.
- */
-export function withoutDraft(why: string): string {
-  const at = why.indexOf(`${TmuxAdapter.UNSENT} (`);
-  return at < 0 ? why : `${why.slice(0, at)}${TmuxAdapter.UNSENT}`;
 }

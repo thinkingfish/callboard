@@ -1722,7 +1722,9 @@ hooks say nothing Callboard sent is in progress: Codex reports a typed
 prompt only when that turn ends, so until then the busy screen is the
 only sign of it, and so is a draft in its input box. The `[parked]` line
 names such a session and how to exit it sooner; it is ended once the turn
-ends. What the event log stores of the reason never quotes a draft. The `[parked]` line says to release a held
+ends. The adapter's reason for a draft says only that the input box
+holds unsent text, never what, since Callboard stores its reasons (a held
+handoff, the event log). The `[parked]` line says to release a held
 session, and resume refuses until it has ended. A session from before the
 park whose harness had already exited is ended too, which kills the tmux
 session its dead pane kept. Ending a session records its participant as
