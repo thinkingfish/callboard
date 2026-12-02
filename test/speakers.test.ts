@@ -416,6 +416,12 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     assert.ok(typedHold(w.db, author(w.db)), 'its untagged prompt holds while its thread is unknown');
     // Written whole: the next pass finds it a subagent's; its turn end stays out, and the hold it caused is dropped.
     copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    // A pass that fails while it rebuilds the hold leaves the classification undone too, so the next pass does both.
+    w.db.exec("CREATE TEMP TRIGGER fail_hold BEFORE UPDATE OF typed_hook ON participants BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+    assert.throws(() => tick(w.c), /injected failure/);
+    w.db.exec('DROP TRIGGER fail_hold');
+    assert.equal(one<{ s: string }>(w.db, "SELECT json_extract(payload, '$.source') AS s FROM hook_events WHERE session_id = 'sub-1'")!.s, 'unknown', 'rolled back with the hold');
+    assert.ok(typedHold(w.db, author(w.db)));
     tick(w.c);
     assert.equal(author(w.db).harness_session, null);
     assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'the child, now identified, is not the session');

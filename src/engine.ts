@@ -213,22 +213,26 @@ function threadSource(c: Ctx, launch: LaunchRow, session: string): RolloutSource
  */
 function classifyAgain(c: Ctx, launch: LaunchRow): void {
   if (launch.harness_session) return;
-  let child = false;
+  // The rollouts are read first; the classifications and the hold they change are then written together, so an
+  // interrupted pass leaves both as they were and the next pass does it all again.
+  const decided: { spool: string; source: RolloutSource }[] = [];
   for (const r of all<{ spool_name: string; session_id: string; flag: number | null }>(c.db,
     `SELECT spool_name, session_id, json_extract(payload, '$.subagent') AS flag FROM hook_events
      WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id IS NOT NULL
        AND COALESCE(json_extract(payload, '$.source'), 'unknown') = 'unknown'`, launch.id)) {
     const now = r.flag === 1 ? 'subagent' : threadSource(c, launch, r.session_id);
-    if (!now || now === 'unknown') continue;
-    run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.source', ?) WHERE spool_name = ?", now, r.spool_name);
-    if (now === 'subagent') child = true;
+    if (now && now !== 'unknown') decided.push({ spool: r.spool_name, source: now });
   }
-  const p = child ? q.participant(c.db, launch.participant_id) : undefined;
-  if (p) {
-    rebuildHold(c, launch, p,
-      "event = 'said' OR (event = 'agent-turn-complete' AND json_extract(payload, '$.typed') = 1 AND COALESCE(json_extract(payload, '$.source'), 'unknown') <> 'subagent')",
-      [], 'the prompts that caused it were a subagent\'s');
-  }
+  if (!decided.length) return;
+  tx(c.db, () => {
+    for (const d of decided) run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.source', ?) WHERE spool_name = ?", d.source, d.spool);
+    const p = decided.some((d) => d.source === 'subagent') ? q.participant(c.db, launch.participant_id) : undefined;
+    if (p) {
+      rebuildHold(c, launch, p,
+        "event = 'said' OR (event = 'agent-turn-complete' AND json_extract(payload, '$.typed') = 1 AND COALESCE(json_extract(payload, '$.source'), 'unknown') <> 'subagent')",
+        [], 'the prompts that caused it were a subagent\'s');
+    }
+  });
 }
 
 /**

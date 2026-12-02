@@ -241,8 +241,12 @@ an event now counts as unknown, and the pass classifies it, keeping the
 flag. And a hold that an unknown thread's prompt caused stayed in force
 after the pass found the thread a subagent's; the pass now rebuilds the
 hold from the prompts that may still hold (`rebuildHold`, which
-confirmation's `otherThreadHold` now shares). How often live Codex forks
-report the briefing was not measured.
+confirmation's `otherThreadHold` now shares). Round 19 found the pass
+committed the classification before rebuilding the hold, so a pass
+interrupted between them left a hold the next pass would not revisit; the
+pass now reads the rollouts first and writes the classifications and the
+hold in one transaction. How often live Codex forks report the briefing
+was not measured.
 
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
