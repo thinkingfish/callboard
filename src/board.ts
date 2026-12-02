@@ -635,7 +635,7 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       const one = /^callboard advisor free ([\w.-]+)(;|$)/.exec(i.action);
       return { command: `advisor free ${one ? one[1] : ''}`, run: null };
     }
-    case 'text-only':
+    case 'behavior-change':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };
     default:

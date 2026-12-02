@@ -110,6 +110,32 @@ test('openDb fills in the delivery a prediction was made under, from the deliver
   again.close();
 });
 
+test("openDb carries the docs check once called text-only over to behavior-change: its rows, pushed keys, taken-back items, and handoff triggers", (t) => {
+  const path = join(tempDir(t), 'callboard.db');
+  const db = openDb(path);
+  db.exec("INSERT INTO clients (name) VALUES ('acme')");
+  db.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
+  db.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
+  db.exec("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name) VALUES ('i.1.author', 'i.1', 'author', 'fake', '/w', 'fake-author')");
+  // As a version before the rename stored them; a skills row is left alone.
+  db.exec("INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at, identity) VALUES ('i.1', 'text-only', 'c1', 0, 'src/a.ts: changes code', 't1', 'h1'), ('i.1', 'skills', 'S1', 1, 'ok', 't1', NULL)");
+  db.exec("INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('i.1', 'text-only', 'c1', 'return', 'keep it', 't2')");
+  db.exec("INSERT INTO notified (key, kind, task_id, at, how) VALUES ('text-only:i.1:c1', 'text-only', 'i.1', 't1', 'pushed')");
+  db.exec("INSERT INTO take_backs (item_key, task_id, agent, at) VALUES ('text-only:i.1:c1', 'i.1', 'lead', 't1')");
+  db.exec("INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('i.1', 'docs-return:text-only:c1,skills:S1', 'docs-return', 'i.1.author', 'b', 1, 'p', 'sent', 't2')");
+  db.close();
+  for (let pass = 0; pass < 2; pass++) {
+    const again = openDb(path);
+    const col = (sql: string) => again.prepare(sql).all().map((r) => Object.values(r).join(' '));
+    assert.deepEqual(col('SELECT kind, subject, identity FROM docs_checks ORDER BY kind'), ['behavior-change c1 h1', 'skills S1 '], `open ${pass + 1}`);
+    assert.deepEqual(col('SELECT kind, decision, note FROM docs_decisions'), ['behavior-change return keep it']);
+    assert.deepEqual(col('SELECT key, kind, how FROM notified'), ['behavior-change:i.1:c1 behavior-change pushed']);
+    assert.deepEqual(col('SELECT item_key FROM take_backs'), ['behavior-change:i.1:c1']);
+    assert.deepEqual(col('SELECT trigger_key FROM handoffs'), ['docs-return:behavior-change:c1,skills:S1']);
+    again.close();
+  }
+});
+
 /** Every table's columns and explicit indexes, independent of column order. */
 function shape(db: DatabaseSync): Record<string, string[]> {
   const out: Record<string, string[]> = {};

@@ -1,6 +1,6 @@
 // Docs tasks end to end, with the fake harness: a docs task that tracks
 // another repository converges on a comment-only change, with skills
-// observed and declared; a code change fails the text-only check until the
+// observed and declared; a code change fails the behavior-change check until the
 // developer accepts it; a missing always skill holds the editor's
 // convergence until the developer decides; and a change to a tracked
 // worktree is flagged.
@@ -102,14 +102,19 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.match(status, /\n {4}editor {3}fake-reviewer/);
   assert.match(status, /Read {4}did it help the readers it names\? callboard docs helped demo\.1/);
   const att = e.cb('attention');
-  assert.doesNotMatch(att, /\[text-only\]|\[skills\]|\[docs-scope\]/);
+  assert.doesNotMatch(att, /\[behavior-change\]|\[skills\]|\[docs-scope\]/);
   assert.match(att, new RegExp(`\\[converged\\][^]*Checked against lib@${lib.head.slice(0, 7)}\\. Read it as its reader \\(${READER}\\): did it help\\?`));
   assert.match(att, /record your read: callboard docs helped demo\.1 yes\|partly\|no/);
   assert.match(e.cb('docs', 'helped', task, 'partly', '--note', 'the trial needed a sandbox'), /helped their readers: partly/);
   assert.match(e.cb('status'), /Read {4}you said it helped: partly \(the trial needed a sandbox\)/);
-  assert.match(e.cb('docs', 'show', task), /text-only [0-9a-f]{7}: passed/);
-  // Nothing failed, so nothing can be sent back.
-  assert.match(e.cbRaw({}, 'verdict', task, 'text-only', 'return').out, /has no code changes listed in attention; nothing to send back/);
+  assert.match(e.cb('docs', 'show', task), /behavior-change [0-9a-f]{7}: passed/);
+  // Nothing failed, so nothing can be rejected; reject is behavior-change's verb, and return its old one.
+  assert.match(e.cbRaw({}, 'verdict', task, 'behavior-change', 'reject').out, /^callboard: demo\.1 has no behavior changes listed in attention; nothing to send back\n$/);
+  assert.match(e.cbRaw({}, 'verdict', task, 'behavior-change', 'return').out, /^callboard: usage: verdict <task> behavior-change accept\|reject \[--note TEXT\]\n$/);
+  // text-only return, the old name, still runs as behavior-change reject, and names the new form.
+  const old = e.cbRaw({}, 'verdict', task, 'text-only', 'return');
+  assert.equal(old.status, 2);
+  assert.match(old.out, /^text-only is now behavior-change; next time run: callboard verdict demo\.1 behavior-change reject\ncallboard: demo\.1 has no behavior changes listed in attention; nothing to send back\n$/);
 
   // Close removes the tracked worktrees Callboard created, since they are unchanged.
   const closed = e.cb('close', task);
@@ -145,16 +150,16 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
   await e.tickUntil('the docs-check hold on convergence', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = ? AND next = 'waiting-on-yao' AND reason LIKE '%converged, but%'", task).length > 0);
   const att = e.cb('attention');
   assert.match(att, /\[docs-scope\] Docs · demo\.1[^]*S1 of demo\.1: a session changed a tracked repository[^]*lib worktree of the author at .*track-demo-1-author: 1 changed or untracked path: NOTES\.md/);
-  assert.match(att, /\[text-only\] Docs · demo\.1[^]*changes more than documentation and comments, so the editor cannot converge past it:\n {3}src\/app\.ts: changes code, not only comments\n {5}@@ -1 \+1 @@\n {5}-export const answer = 42; \/\/ the answer\n {5}\+export const answer = 43; \/\/ the answer/);
-  assert.match(att, /→ if the change belongs in this docs task: callboard verdict demo\.1 text-only accept; to have the author revert it: callboard verdict demo\.1 text-only return/);
+  assert.match(att, /\[behavior-change\] Docs · demo\.1[^]*demo\.1 changes behavior \(code or configuration\) in commit [0-9a-f]{7}, which a docs task normally doesn't, so the editor cannot converge past it:\n {3}src\/app\.ts: changes code, not only comments\n {5}@@ -1 \+1 @@\n {5}-export const answer = 42; \/\/ the answer\n {5}\+export const answer = 43; \/\/ the answer/);
+  assert.match(att, /→ accept it here with callboard verdict demo\.1 behavior-change accept, or reject it to have the author revert it: callboard verdict demo\.1 behavior-change reject \[--note TEXT\]/);
   assert.match(att, /\[skills\] Docs · demo\.1[^]*submission S1 by fake-author \(author\) misses technical-prose \(observed: none; declared: none\)\. A round without an always skill holds the editor's convergence\./);
   assert.doesNotMatch(att, /\[hold-docs-check\]/);
-  assert.match(e.cb('status'), /Next {4}nobody, waiting on Yao \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes more than documentation and comments; submission S1 by fake-author \(author\) misses technical-prose/);
+  assert.match(e.cb('status'), /Next {4}nobody, waiting on Yao \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes behavior \(code or configuration\); submission S1 by fake-author \(author\) misses technical-prose/);
 
   // Accepting the code change leaves the missing skill holding.
-  assert.match(e.cb('verdict', task, 'text-only', 'accept'), /accepted the code changes in commit [0-9a-f]{7}; recorded/);
+  assert.match(e.cb('verdict', task, 'behavior-change', 'accept'), /accepted the behavior changes in commit [0-9a-f]{7}; recorded/);
   e.cb('tick');
-  assert.doesNotMatch(e.cb('attention'), /\[text-only\]/);
+  assert.doesNotMatch(e.cb('attention'), /\[behavior-change\]/);
   assert.match(e.cb('status'), /waiting on Yao \(docs-check\): reviewer round 1 converged, but submission S1 by fake-author \(author\) misses technical-prose/);
 
   // Sent back: the author invokes the skill and submits again; the editor converges, and the accepted change stays accepted.
@@ -166,5 +171,5 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
   const status = e.cb('status');
   assert.match(status, /Stage {3}review converged at round 2/);
   assert.match(status, /Skills {2}submission S2 by fake-author \(author\): observed: technical-prose/);
-  assert.match(e.cb('docs', 'show', task), /text-only [0-9a-f]{7}: FAILED; you accepted it at/);
+  assert.match(e.cb('docs', 'show', task), /behavior-change [0-9a-f]{7}: FAILED; you accepted it at/);
 });

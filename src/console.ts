@@ -212,8 +212,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   verdict: (a) => {
     const [task, n, v] = a;
     // A docs task's failed check: accept it, or send it back.
-    if (task && ID.test(task) && (n === 'text-only' || n === 'skills')) {
-      if (v !== 'accept' && v !== 'return') throw new HttpError(400, `usage: :verdict <task> ${n} accept|return`);
+    // text-only accept|return is behavior-change's old name: the CLI runs it and says the new form.
+    if (task && ID.test(task) && (n === 'behavior-change' || n === 'skills' || n === 'text-only')) {
+      const verbs = n === 'behavior-change' ? ['accept', 'reject'] : ['accept', 'return'];
+      if (!v || !verbs.includes(v)) throw new HttpError(400, `usage: :verdict <task> ${n} ${verbs.join('|')}`);
       return { argv: ['verdict', task, n, v], target: { kind: 'task', id: task } };
     }
     if (!task || !ID.test(task) || !/^\d+$/.test(n ?? '') || (v !== 'converged' && v !== 'findings')) throw new HttpError(400, 'usage: :verdict <task> <round> converged|findings');

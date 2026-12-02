@@ -231,6 +231,17 @@ base); and a refused memory change could never be made, even after the
 advisor read the note again (`--over`, and a session's own latest change
 counts as read).
 
+main was then merged in (#52, #53). The conflicts, in `src/board.ts` and
+`src/console.html`, kept both sides: `[advisor-full]`'s console command
+beside #53's `behavior-change` (the old `text-only`); the help rows for
+`a`, `:brief`, and the advisor's commands; the PR-body dialog's help with
+#53's preview-first drafts; and the brief dialog opening rendered (#53)
+with the advisor's panel and `b` beside it, and a started task's brief
+opening to read (this branch). Under #53 a conversation pane closes once
+its question is answered, so a clean check now closes the PR-body dialog
+and says the approval went, instead of opening a conversation that would
+close at once.
+
 Against the decision criteria:
 
 1. Met. The panel sits beside the briefing, a report, the PR-body dialog,

@@ -644,7 +644,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         });
       }
       items.push(...docsItems(c, t, snap.rounds, p));
-      // A docs check that holds convergence is listed as its own [text-only] or [skills] item.
+      // A docs check that holds convergence is listed as its own [behavior-change] or [skills] item.
       if (p.next === 'waiting-on-yao' && p.why !== 'question' && p.why !== 'docs-check') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
           p.why === 'round-cap' && snap.cap ? roundCapAction(t.id, snap.cap) :
@@ -737,8 +737,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
 
 /**
  * A docs task's failed checks: [docs-scope] when a session changed a
- * tracked worktree, [text-only] when a commit changes more than
- * documentation and comments, [skills] when a round misses a skill its
+ * tracked worktree, [behavior-change] when a commit changes behavior
+ * (more than documentation and comments), [skills] when a round misses a skill its
  * role always uses. The last two hold the editor's convergence.
  */
 function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p: Prediction): AttentionItem[] {
@@ -755,14 +755,14 @@ function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p
         brief: `${ch.subject} of ${t.id}: a session changed a tracked repository`,
         action: `look at the change with git -C <worktree> status and git -C <worktree> log; tell the session in its terminal to move what belongs in the docs to the task branch and leave the tracked worktree as it was. The item clears when the next submission finds every tracked worktree unchanged`,
       });
-    } else if (ch.kind === 'text-only') {
+    } else if (ch.kind === 'behavior-change') {
       items.push({
-        key: `text-only:${t.id}:${ch.subject}`, kind: 'text-only', initiative: t.ini_name, task: t.id, at: ch.at,
-        text: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments, so the ${editor} cannot converge past it:\n   ${ch.detail.split('\n').join('\n   ')}`,
-        brief: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments`,
+        key: `behavior-change:${t.id}:${ch.subject}`, kind: 'behavior-change', initiative: t.ini_name, task: t.id, at: ch.at,
+        text: `${t.id} changes behavior (code or configuration) in commit ${short(ch.subject)}, which a docs task normally doesn't, so the ${editor} cannot converge past it:\n   ${ch.detail.split('\n').join('\n   ')}`,
+        brief: `${t.id} changes behavior (code or configuration) in commit ${short(ch.subject)}`,
         action: atHold
-          ? `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; to have the author revert it: callboard verdict ${t.id} text-only return [--note TEXT]`
-          : `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; otherwise wait: once the ${editor} converges you can send it back with callboard verdict ${t.id} text-only return`,
+          ? `accept it here with callboard verdict ${t.id} behavior-change accept, or reject it to have the author revert it: callboard verdict ${t.id} behavior-change reject [--note TEXT]`
+          : `accept it here with callboard verdict ${t.id} behavior-change accept; or wait until the ${editor} converges, then reject it to have the author revert it: callboard verdict ${t.id} behavior-change reject`,
       });
     } else if (ch.kind === 'skills') {
       items.push({
