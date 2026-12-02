@@ -188,7 +188,7 @@ and 8 converged.
   reads had cases left, which rounds 3 and 6 found.
 - Round 3 (two): another Codex thread's prompt counted as the developer's,
   and a console read could be credited to a newer briefing than the one
-  shown. Fixed in 6b83648. Round 5 converged on the merge of `main`.
+  shown. Fixed in 6b83648.
 - Round 6 (one), after the merge of `main` with #56 (8a8ca77): before a
   Codex launch is confirmed, a subagent's turn end counted as the
   developer's. Fixed in 62d5cfe through `ownThreadOf`.
