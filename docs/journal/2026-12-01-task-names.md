@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Give each task a short name, shown beside its ID everywhere
@@ -165,12 +165,24 @@ in amber. The line updates on each board while the dialog is open (a
 session that ends, a task that closes, a question answered elsewhere),
 without touching the drafts.
 
+Merging main brought in the advisor's dialogs (the briefing, the ask
+panel beside a question, a report, a brief, and an idea), whose headings
+now name the task as the others do. `[advisor-waiting]` and the other
+advisor items take the name in their headers like any attention item.
+
+A later request from the developer, added to the brief on 2026-12-02: the
+"ask the advisor" box is five lines tall in every dialog (`ASK_ROWS`),
+where it was three by default and two in the question, brief, and idea
+dialogs. Nothing shrinks it; a dialog taller than the window scrolls in
+its overlay.
+
 ## Outcome
 
 Shipped: branch `task-names` merges it. All six decision criteria are met.
 
 Verification: `npm run check` passes at the converged revision 9e57578
-(400 unit tests, 127 end-to-end tests, and the leftover check). New
+(400 unit tests, 127 end-to-end tests, and the leftover check). After the merge with main and the taller ask box, it passes again
+(423 unit tests, 135 end-to-end tests, and the leftover check). New
 tests:
 
 - `test/names.test.ts`: the rule, `titleBeyond`, and the push summary.

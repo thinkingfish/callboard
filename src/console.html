@@ -1563,7 +1563,7 @@ function openIdeaAnswer(x) {
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
-  const panel = askPanel(`idea:${x.id}`, { rows: 2 });
+  const panel = askPanel(`idea:${x.id}`);
   const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer ${x.id}`, tabindex: '-1' },
     h('h2', null, `${x.id} · needs you: ${x.blocker || 'a decision of yours'}`),
     h('div', { class: 'v' }, x.title),
@@ -2626,7 +2626,7 @@ function openDialog(item) {
   // Any other question: the advisor beside it only when one has taken in the task.
   const held = !doc && t && t.advisor ? t.advisor : null;
   const askKey = doc ? `pr-body:Q${qn.id}` : held ? held.item : null;
-  const panel = askKey ? askPanel(askKey, { rows: 2 }) : null;
+  const panel = askKey ? askPanel(askKey) : null;
   const hold = askKey ? advisorHoldBlock(item.task, askKey) : null;
   const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
   const drawBriefing = () => {
@@ -3217,7 +3217,7 @@ function openBrief(id) {
   const ed = Editor({ label: 'Brief', value: t.brief, original: t.brief, rows: 18, draft: BRIEF_KEY + id, preview: true, opens: 'preview' });
   const err = h('div', { class: 'err bad', role: 'alert' });
   const save = h('button', { type: 'button', class: 'primary' }, 'Save');
-  const panel = askPanel(`brief:${id}`, { rows: 2 });
+  const panel = askPanel(`brief:${id}`);
   const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
     h('h2', null, `${tidText(id)} · edit the brief`), h('div', { class: 'v' }, t.title),
     beside(ed.el, panel.el), err,
@@ -3312,6 +3312,8 @@ function openName(id) {
 // something itself. b, or :advisor, opens the focused thing with its panel.
 
 const ASK_KEY = 'callboard.ask.';
+/** The ask box's height in lines, the same in every dialog: a dialog taller than the window scrolls instead of shrinking it. */
+const ASK_ROWS = 5;
 const consultsOf = (key) => (B && B.advice && B.advice.consults[key]) || [];
 
 function consultRow(x) {
@@ -3335,7 +3337,7 @@ function consultRows(key) {
 function askPanel(key, o = {}) {
   const list = h('div', { class: 'asks' });
   const box = Editor({
-    label: 'Ask the advisor', rows: o.rows || 3, draft: ASK_KEY + key, onInput: () => sync(),
+    label: 'Ask the advisor', rows: ASK_ROWS, draft: ASK_KEY + key, onInput: () => sync(),
     placeholder: o.placeholder || 'What you want to know about it. The advisor answers from the code, the review, and what it knows of you, and asks the author when it cannot settle something.',
   });
   box.area.setAttribute('data-ask', key);

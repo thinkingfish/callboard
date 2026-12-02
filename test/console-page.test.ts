@@ -708,7 +708,9 @@ test("the diff view names the commit and its base, lists the files with counts, 
 test("a queued task's brief dialog opens the brief rendered, edits with i, and shows your edits with e, as the approval dialog does", () => {
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: '# Brief\n\nWrite it.\n' }, BOARD.tasks[1]] })}; openBrief('demo.1');`);
-  const [area] = areas(p);
+  const [area, ask] = areas(p);
+  assert.equal(ask!.attrs['data-ask'], 'brief:demo.1');
+  assert.equal(ask!.attrs['rows'], '5', 'the ask box beside the brief is five lines tall too');
   assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
   assert.deepEqual(rendered(p, 'H1'), ['Brief']);
   assert.match(dialog(p).text, /The brief opens rendered\. In the dialog: i edits it, p shows it rendered again/);
@@ -2104,6 +2106,7 @@ test('a opens the answer dialog only on an open idea that needs you: the questio
   // Your answer, and beside it the advisor's box for a question about the idea.
   assert.equal(areas(p).length, 2);
   assert.equal(areas(p)[1]!.attrs['data-ask'], 'idea:I3');
+  assert.equal(areas(p)[1]!.attrs['rows'], '5', 'the ask box is five lines tall in every dialog');
   assert.equal(areas(p)[0]!.dataset['edit'], '', "the page's keys leave the box alone");
   for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: nothing written yet`);
   type(areas(p)[0]!, 'One table, with a labels table beside it.');
@@ -2651,6 +2654,7 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   // One box, for a question to the advisor about this briefing.
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'briefing:demo.2');
+  assert.equal(areas(p)[0]!.attrs['rows'], '5');
   assert.match(d.text, /No questions to the advisor about it yet\./);
   // Read before: not recorded again. :briefing opens it too.
   const q = withBriefing({ read: true });
@@ -2691,6 +2695,7 @@ test("the PR-body dialog shows your briefing beside the body; an edited body you
   assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
   const [body, , ask] = areas(p);
   assert.equal(ask!.attrs['data-ask'], 'pr-body:Q7', 'the advisor, for this PR body');
+  assert.equal(ask!.attrs['rows'], '5');
   assert.equal(button(p, 'Approve anyway')!.hidden, true, 'no check yet');
 
   // Approve with your edits: the advisor checks them first, so the dialog stays.
@@ -2736,6 +2741,7 @@ test('a report shows the advisor beside it, and its pane lists your questions ab
   p.run("key('a');");
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'report:R2');
+  assert.equal(areas(p)[0]!.attrs['rows'], '5');
   assert.ok(dialog(p).all().some((e) => e.dataset['consult'] === 'C4'));
   // i writes a question for the advisor.
   assert.equal(p.run("DLG.keys({ key: 'i', preventDefault() {} })"), true);
