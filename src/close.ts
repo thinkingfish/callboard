@@ -139,7 +139,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
     tx(c.db, () => {
       // A launch that already failed or was superseded keeps its own record.
       run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ? AND status NOT IN ('failed', 'superseded')", how, now(), launch.id);
-      run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+      // The participant only while this launch is still its latest: a shutdown that finishes late never ends the session that replaced it.
+      run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM launches WHERE participant_id = ? AND id > ?)", now(), p.id, p.id, launch.id);
       logEvent(c.db, 'session-ended', `L${launch.id} ${p.role} ${p.harness} ${ref}: ${how}`, { task: p.task_id, participant: p.id });
     });
     return { participant: p.id, ended: true, line: `${who}: ${how}` };
@@ -237,12 +238,6 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
 }
 
 /**
- * Ends one launched session for callboard park, as close would with
- * --force: /exit when the session would take it, killed when it does not
- * exit within close-grace or would not take it. Park checks for a typed
- * hold first, and asks the session for its note before this.
- */
-/**
  * Kills the tmux session a launch left behind once its harness exited: a
  * dead pane holds nothing, and a fresh launch, or a parked task, does not
  * need it. A session that is live, gone, or another launch's is left alone.
@@ -253,6 +248,12 @@ export function clearDeadPane(c: Ctx, launch: LaunchRow): void {
   logEvent(c.db, 'session-cleared', `killed ${launch.adapter_ref}: L${launch.id}'s harness had exited, leaving an empty session`, { participant: launch.participant_id });
 }
 
+/**
+ * Ends one launched session for callboard park, as close would with
+ * --force: /exit when the session would take it, killed when it does not
+ * exit within close-grace or would not take it. Park checks for a typed
+ * hold first, and asks the session for its note before this.
+ */
 export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow): string {
   return endSession(c, { p, launch }, { force: true }, closeGrace(c.db)).line;
 }

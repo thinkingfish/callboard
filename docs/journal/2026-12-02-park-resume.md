@@ -127,6 +127,17 @@ settles a note request against a park called off; a note counts only for
 the park it was written for; the here-document's closing marker starts
 its line.
 
+### Review round 5 (codex-reviewer)
+
+Four findings, all fixed, each a narrower interleaving than round 3's:
+a typed prompt still in the spool while another session was being ended;
+two shutdowns of the same launch, the later one marking the participant's
+replacement ended; a note request created by a pass that read the task
+before a resume called the park off; and an offline role's dead pane left
+by an explicit park. `test/park-shutdown.test.ts` drives these with rows
+written directly and a recording adapter, since tmux cannot be paused at
+those points.
+
 ## Outcome
 
 Open: implemented, in review.

@@ -1,0 +1,112 @@
+// Park's shutdown under interleavings the tmux tests cannot pause at: a
+// typed prompt still in the spool, a late shutdown of a session a resume
+// has replaced, a pass that read the task before a resume called its park
+// off, and a session whose harness had exited before the park. No tmux: the
+// rows written directly, and an adapter that records what it is asked.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { openDb, type DB } from '../src/db.ts';
+import { q, run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import { removeSpool, writeSpool } from '../src/spool.ts';
+import { parkPass, parkTask } from '../src/park.ts';
+import { endLaunchedSession } from '../src/close.ts';
+import { tempDir } from './helpers.ts';
+
+const AT = '2026-12-01T10:00:00.000Z';
+
+interface Fake { ctx: Ctx; db: DB; inspected: string[]; killed: string[]; typed: string[] }
+
+/**
+ * A pair task with an author (L1, ref r1) and a reviewer (L2, ref r2), both
+ * running. sessions maps a ref to what inspect says of it: alive, an exited
+ * pane, or no session (absent).
+ */
+function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, 'alive' | 'dead'> = {}): Fake {
+  const dir = tempDir(t);
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  const db = openDb(join(dir, 'callboard.db'));
+  t.after(() => {
+    db.close();
+    if (was === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = was;
+  });
+  run(db, "INSERT INTO clients (name) VALUES ('acme')");
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?)", AT);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/x', 'main', '', ?)", AT);
+  for (const [n, role] of [[1, 'author'], [2, 'reviewer']] as const) {
+    run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES (?, 'demo.1', ?, 'claude', '/w', ?, 'running', ?)", `demo.1.${role}`, role, `claude-${role}`, `r${n}`);
+    run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (?, ?, 'confirmed', ?, ?, ?)", n, `demo.1.${role}`, `r${n}`, AT, AT);
+  }
+  const f: Fake = { ctx: undefined as never, db, inspected: [], killed: [], typed: [] };
+  const adapter = {
+    inspect: (ref: string) => {
+      f.inspected.push(ref);
+      const s = sessions[ref];
+      return s ? { launchId: Number(ref.slice(1)), alive: s === 'alive', exitStatus: s === 'dead' ? 0 : null, screen: '', rawScreen: '', tag: 't' } : null;
+    },
+    kill: (ref: string) => void f.killed.push(ref),
+    deliver: (ref: string, text: string) => {
+      f.typed.push(`${ref}: ${text}`);
+      return { accepted: true, detail: '' };
+    },
+  };
+  f.ctx = { db, adapter: adapter as unknown as Ctx['adapter'], out: () => {} };
+  return f;
+}
+
+const status = (db: DB, id: string) => q.participant(db, id)!.status;
+
+test('shutdown leaves a session running while a prompt hook of its launch waits in the spool, and ends it once that is read', (t) => {
+  const f = pair(t);
+  // Parked, its shutdown not yet begun; the author is ended already.
+  run(f.db, "UPDATE tasks SET park_requested_at = ?, parked_at = ?, parked_how = 'park' WHERE id = 'demo.1'", AT, '2026-12-01T10:05:00.000Z');
+  run(f.db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.author'");
+  // The developer's typing into the reviewer, not yet ingested.
+  const typed = writeSpool('hook', { launch: 2, harness: 'claude', event: 'UserPromptSubmit', typed: true, at: AT });
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'running');
+  assert.deepEqual(f.inspected, [], 'not touched');
+
+  // Once it is read (here, removed as ingestion would), a Callboard prompt's hook (tagged, typed false) does not keep it.
+  removeSpool(typed);
+  writeSpool('hook', { launch: 2, harness: 'claude', event: 'UserPromptSubmit', typed: false, nonces: ['[callboard handoff H9]'], at: AT });
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'ended');
+});
+
+test('a shutdown that finishes after a resume replaced its session ends only its own launch', (t) => {
+  const f = pair(t);
+  const stale = q.participant(f.db, 'demo.1.author')!;
+  const l1 = q.latestLaunch(f.db, stale.id)!;
+  // A resume, meanwhile: L3 replaces L1 and runs.
+  run(f.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (3, 'demo.1.author', 'started', 'r3', ?, ?)", '2026-12-01T10:10:00.000Z', '2026-12-01T10:10:00.000Z');
+  run(f.db, "UPDATE participants SET status = 'running', adapter_ref = 'r3', verified = 1 WHERE id = 'demo.1.author'");
+  endLaunchedSession(f.ctx, stale, l1);
+  assert.equal((f.db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
+  const p = q.participant(f.db, 'demo.1.author')!;
+  assert.deepEqual({ status: p.status, verified: p.verified, ref: p.adapter_ref }, { status: 'running', verified: 1, ref: 'r3' });
+});
+
+test('a pass that read the task before a resume called its park off creates no note request', (t) => {
+  const f = pair(t);
+  const requested = new Date().toISOString();
+  run(f.db, 'UPDATE tasks SET park_requested_at = ? WHERE id = \'demo.1\'', requested);
+  const stale = q.task(f.db, 'demo.1')!;
+  // The resume, after that read.
+  run(f.db, 'UPDATE tasks SET resumed_at = ? WHERE id = \'demo.1\'', new Date(Date.parse(requested) + 1000).toISOString());
+  parkPass(f.ctx, stale);
+  assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE kind = 'park-note'").get() as { n: number }).n, 0);
+  assert.deepEqual(f.typed, []);
+});
+
+test('park ends a role whose harness had exited before it, killing the tmux session its dead pane kept', (t) => {
+  const f = pair(t, { r2: 'dead' });
+  run(f.db, "UPDATE participants SET status = 'offline' WHERE id = 'demo.1.reviewer'");
+  parkTask(f.ctx, q.task(f.db, 'demo.1')!, { now: true });
+  assert.deepEqual(f.killed, ['r2']);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'ended');
+  assert.equal(status(f.db, 'demo.1.author'), 'ended', 'the author: no session left to end');
+});

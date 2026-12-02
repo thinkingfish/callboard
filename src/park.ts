@@ -17,6 +17,7 @@ import { prSummary } from './prwatch.ts';
 import { labelOf } from './docs.ts';
 import { launchParticipant, type LaunchOpts, type StartResult } from './launch.ts';
 import { waitOf } from './gate.ts';
+import { readSpool } from './spool.ts';
 import type { AttentionItem } from './view.ts';
 
 export const PARK_TIMEOUT_SETTING = 'park_timeout_s';
@@ -181,15 +182,26 @@ export function parkTask(c: Ctx, t: TaskRow, o: ParkOpts = {}): string[] {
     + `To end them now: callboard park ${t.id} --now; to keep them running: callboard resume ${t.id}`];
 }
 
-/** Creates the handoff that asks one session for its note, unless it has one for this park. */
+/** The trigger key of this park's note requests: one per participant per park. */
+const noteKey = (t: TaskRow, p: ParticipantRow) => `park-note:${p.id}:${t.park_requested_at}`;
+
+/**
+ * Creates the handoff that asks one session for its note, unless it has one
+ * for this park. The insert is conditional on this park still being the
+ * task's, unended and not called off, so a pass that read the task before a
+ * resume called the park off creates nothing.
+ */
 function askForNote(c: Ctx, t: TaskRow, p: ParticipantRow): void {
-  const key = `park-note:${p.id}:${t.park_requested_at}`;
+  const key = noteKey(t, p);
   if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', t.id, key)) return;
   const until = new Date(parkDeadline(c.db, t)).toISOString();
   tx(c.db, () => {
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, 0, '', 'pending', ?)`, t.id, key, PARK_NOTE, p.id, t.branch, now());
+       SELECT ?, ?, ?, ?, ?, NULL, 0, '', 'pending', ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND park_requested_at = ?
+         AND parked_at IS NULL AND (resumed_at IS NULL OR resumed_at < park_requested_at))`,
+      t.id, key, PARK_NOTE, p.id, t.branch, now(), t.id, t.park_requested_at ?? '');
+    if (!r.changes) return;
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', P.parkNotePrompt(taskCtx(c.db, t), { id: r.lastId, reason: t.park_reason, until }), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${PARK_NOTE} to ${p.agent_name}`, { task: t.id, participant: p.id });
   });
@@ -214,7 +226,7 @@ function parkingPass(c: Ctx, t: TaskRow): void {
   if (missing.length && nowMs() < parkDeadline(c.db, t)) {
     for (const p of missing) askForNote(c, t, p);
     // A resume that calls the park off cancels these; sendHandoff claims only a pending one, so the two agree on whether it went.
-    for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND kind = ? AND status = \'pending\' ORDER BY id', t.id, PARK_NOTE)) sendHandoff(c, t, h);
+    for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND kind = ? AND status = 'pending' AND trigger_key LIKE ? ORDER BY id", t.id, PARK_NOTE, `park-note:%:${t.park_requested_at}`)) sendHandoff(c, t, h);
     return;
   }
   const why = missing.length ? `no handoff note from ${missing.map((p) => p.agent_name).join(', ')} within ${parkTimeout(c.db)}s` : 'every handoff note is in';
@@ -253,24 +265,43 @@ function stillRunning(db: DB, t: TaskRow): { p: ParticipantRow; launch: LaunchRo
   return t.parked_at ? launched(db, t).filter(({ p, launch }) => isLive(p) && launch.requested_at <= t.parked_at!) : [];
 }
 
+/** Those, and the sessions from before the park whose harness had exited (offline): their tmux sessions may linger with a dead pane. */
+function toEnd(db: DB, t: TaskRow): { p: ParticipantRow; launch: LaunchRow }[] {
+  return t.parked_at ? launched(db, t).filter(({ p, launch }) => (isLive(p) || isLost(db, p)) && launch.requested_at <= t.parked_at!) : [];
+}
+
+/**
+ * Whether a prompt hook of this launch waits in the spool, not yet read:
+ * it may be the developer's typing, which only ingestion can tell (a Codex
+ * turn's is judged from its thread). Read only; the watcher ingests it.
+ */
+function promptQueued(launchId: number): boolean {
+  return readSpool().some(({ data }) => data['kind'] === 'hook' && Number(data['launch']) === launchId
+    && (data['harness'] === 'codex' ? data['event'] === 'agent-turn-complete' : data['event'] === 'UserPromptSubmit')
+    && !(data['typed'] === false && !Array.isArray(data['messages'])));
+}
+
 /** Of those, the ones the developer typed into: left running until released. */
 function heldOpen(db: DB, t: TaskRow): ParticipantRow[] {
   return stillRunning(db, t).filter(({ p }) => typedHold(db, p)).map(({ p }) => p);
 }
 
 /**
- * Ends each session of a parked task that still runs from before the park,
- * reading each one afresh first: ending one can take close-grace, and the
- * developer may type into the next meanwhile. A session they typed into is
- * left running until they release it; a later pass ends it.
+ * Ends each session of a parked task from before the park, reading each one
+ * afresh first: ending one can take close-grace, and the developer may type
+ * into the next meanwhile. A session they typed into is left running until
+ * they release it, and so is one with a prompt hook still in the spool,
+ * until a pass has read it; a later pass ends either. A session whose
+ * harness had exited is ended too, which kills the tmux session it left.
  */
 function shutdown(c: Ctx, t: TaskRow): string[] {
   const lines: string[] = [];
-  for (const { p: was } of stillRunning(c.db, t)) {
+  for (const { p: was } of toEnd(c.db, t)) {
     const p = q.participant(c.db, was.id)!;
     const launch = q.latestLaunch(c.db, p.id)!;
-    if (!isLive(p) || launch.requested_at > t.parked_at!) continue;
-    if (typedHold(c.db, p)) continue;
+    if (launch.requested_at > t.parked_at!) continue;
+    if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id))) continue;
+    if (!isLive(p) && !isLost(c.db, p)) continue;
     lines.push(endLaunchedSession(c, p, launch));
   }
   return lines;
@@ -295,7 +326,7 @@ function lostPass(c: Ctx, t: TaskRow): void {
       return;
     }
     // A shutdown a stopped watcher left partway, or one waiting for a release.
-    for (const line of shutdown(c, t)) c.out(line);
+    if (s.how === 'park') for (const line of shutdown(c, t)) c.out(line);
     return;
   }
   if (s) return;
@@ -422,8 +453,12 @@ export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: 
     p.id, t.resumed_at ?? since, CARRIED);
   const owed = [...carried, ...owedHandoffs(c.db, p, prev.id)];
   const parkedByPark = t.parked_how === 'park' && prev.status === 'ended';
+  // A session whose harness had already exited when the park ended it (close.ts's words for a dead or gone session).
+  const exitedFirst = parkedByPark && /^(the harness had already exited|no session left to end)/.test(prev.cause ?? '');
   const at = (iso: string | null) => (iso ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : 'an unknown time');
-  const ended = parkedByPark
+  const ended = exitedFirst
+    ? `had already ended by itself when ${t.park_by && t.park_by !== 'developer' ? t.park_by : 'the developer'} parked the task at ${at(t.parked_at)}${t.park_reason ? ` (${t.park_reason})` : ''}`
+    : parkedByPark
     ? `was ended when ${t.park_by && t.park_by !== 'developer' ? t.park_by : 'the developer'} parked the task at ${at(t.parked_at)}${t.park_reason ? ` (${t.park_reason})` : ''}`
     : prev.status === 'ended' ? `was ended at ${at(prev.resolved_at)}` : `ended unexpectedly at ${at(p.state_at)}`;
   const waiting = one<{ n: number }>(c.db, "SELECT COUNT(*) AS n FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind <> ?", p.id, PARK_NOTE)!.n - carried.length;

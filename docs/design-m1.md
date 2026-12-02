@@ -1708,15 +1708,21 @@ written calls the park off, and the sessions keep running. The watcher and
 resume each take that step with one conditional write, so whichever comes
 first wins: a park called off never ends a session, and a resume that
 comes after shutdown began says to run it again once the sessions have
-ended. The same holds for each note request: delivery claims only a
-request still pending, and calling the park off cancels the pending ones
-in the same transaction, so a request is either sent (the session writes
+ended. The same holds for each note request: one is created only while
+its park is still the task's, delivery claims only a request still
+pending, the watcher sends only the current park's requests, and calling
+the park off cancels the pending ones in the same transaction, so a request is either sent (the session writes
 its note and stops, and resume says so) or never typed in. Once the park
 is recorded, each watcher pass ends whatever session from before it still
 runs, so a watcher stopped partway leaves none behind. Each session is
 read afresh before it is ended: one the developer typed into meanwhile is
-left running, the `[parked]` line says to release it, and resume refuses
-until it has ended. A role waiting for memory keeps its place in the
+left running, and so is one with a prompt hook still unread in the spool,
+until a pass has read it. The `[parked]` line says to release a held
+session, and resume refuses until it has ended. A session from before the
+park whose harness had already exited is ended too, which kills the tmux
+session its dead pane kept. Ending a session records its participant as
+ended only while that launch is still its latest, so a shutdown that
+finishes late never marks the session that replaced it. A role waiting for memory keeps its place in the
 queue while the task is parked or being parked, and the watcher starts it
 once the park is over, either way.
 
