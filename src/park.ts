@@ -10,7 +10,7 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
-import { type Ctx, describePrediction, handoffText, isSolo, releaseHold, sendHandoff, signalSince, taskCtx, taskSnapshot, typedHold } from './engine.ts';
+import { type Ctx, describePrediction, eventState, handoffText, isSolo, releaseHold, sendHandoff, signalSince, taskCtx, taskSnapshot, typedHold } from './engine.ts';
 import * as P from './core/prompts.ts';
 import { clearDeadPane, endLaunchedSession } from './close.ts';
 import { prSummary } from './prwatch.ts';
@@ -287,6 +287,23 @@ function heldOpen(db: DB, t: TaskRow): ParticipantRow[] {
 }
 
 /**
+ * Whether the session is busy with work Callboard cannot account for: its
+ * hooks last said it was idle (nothing Callboard sent is in progress), yet
+ * its screen shows it working or asking something. Codex reports a prompt
+ * the developer typed only when that turn ends, so until then this is the
+ * only sign of it. Recorded once per park (park-busy), for the views.
+ */
+function busyUnaccounted(c: Ctx, t: TaskRow, p: ParticipantRow): boolean {
+  if (eventState(c.db, p).state === 'working') return false;
+  const s = c.adapter.settledIdle(p.adapter_ref!);
+  if (!s.info || s.idle) return false;
+  if (!one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!)) {
+    logEvent(c.db, 'park-busy', `${p.agent_name} left running for now: it is busy (${s.why}) with nothing Callboard sent it in progress, perhaps a prompt the developer typed; it is ended once that turn ends`, { task: t.id, participant: p.id });
+  }
+  return true;
+}
+
+/**
  * Ends each session of a parked task from before the park, reading each one
  * afresh first: ending one can take close-grace, and the developer may type
  * into the next meanwhile. A session they typed into is left running until
@@ -300,7 +317,7 @@ function shutdown(c: Ctx, t: TaskRow): string[] {
     const p = q.participant(c.db, was.id)!;
     const launch = q.latestLaunch(c.db, p.id)!;
     if (launch.requested_at > t.parked_at!) continue;
-    if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id))) continue;
+    if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id) || busyUnaccounted(c, t, p))) continue;
     if (!isLive(p) && !isLost(c.db, p)) continue;
     lines.push(endLaunchedSession(c, p, launch));
   }
@@ -570,17 +587,23 @@ export function parkLine(c: Ctx, t: TaskRow, clock: (iso: string) => string): st
     return `being parked since ${clock(s.since)}${s.reason ? ` (${s.reason})` : ''}; ${missing.length ? `waiting for handoff notes from ${missing.map((p) => p.agent_name).join(', ')} until ${clock(new Date(parkDeadline(c.db, t)).toISOString())}` : 'its sessions end on the next pass'}`;
   }
   const who = s.how === 'lost' ? 'its sessions ended unexpectedly' : `by ${s.by && s.by !== 'developer' ? s.by : 'you'}${s.reason ? `: ${s.reason}` : ''}`;
-  return `parked since ${clock(s.since)}, ${who}; ${endingWords(c.db, t) ?? `waits on ${waitsOn(c, t)}. Resume: callboard resume ${t.id}`}`;
+  return `parked since ${clock(s.since)}, ${who}; ${endingWords(c, t) ?? `waits on ${waitsOn(c, t)}. Resume: callboard resume ${t.id}`}`;
 }
 
 /** What a parked task's shutdown still has to do, in words, or null once its sessions have ended. */
-function endingWords(db: DB, t: TaskRow): string | null {
-  const running = stillRunning(db, t).map(({ p }) => p);
+function endingWords(c: Ctx, t: TaskRow): string | null {
+  const running = stillRunning(c.db, t).map(({ p }) => p);
   if (!running.length) return null;
-  const held = heldOpen(db, t);
-  return held.length
-    ? `you typed into ${held.map((p) => p.agent_name).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`
-    : `ending ${running.map((p) => p.agent_name).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
+  const held = heldOpen(c.db, t);
+  if (held.length) {
+    return `you typed into ${held.map((p) => p.agent_name).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
+  }
+  const busy = running.filter((p) => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!));
+  if (busy.length) {
+    return `${busy.map((p) => p.agent_name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
+      + `to end ${busy.length === 1 ? 'it' : 'them'} sooner, exit in ${busy.map((p) => c.adapter.attachCommand(p.adapter_ref!)).join(' and ')}`;
+  }
+  return `ending ${running.map((p) => p.agent_name).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
 }
 
 /**
@@ -609,7 +632,7 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
       action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : `nothing; to end the sessions now: callboard park ${t.id} --now; to keep them: callboard resume ${t.id}`,
     };
   }
-  const ending = endingWords(c.db, t);
+  const ending = endingWords(c, t);
   if (ending) {
     const held = heldOpen(c.db, t);
     return {

@@ -23,7 +23,7 @@ interface Fake { ctx: Ctx; db: DB; inspected: string[]; killed: string[]; typed:
  * running. sessions maps a ref to what inspect says of it: alive, an exited
  * pane, or no session (absent).
  */
-function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, 'alive' | 'dead'> = {}): Fake {
+function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, 'alive' | 'busy' | 'dead'> = {}): Fake {
   const dir = tempDir(t);
   const was = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = dir;
@@ -41,11 +41,15 @@ function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, '
     run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (?, ?, 'confirmed', ?, ?, ?)", n, `demo.1.${role}`, `r${n}`, AT, AT);
   }
   const f: Fake = { ctx: undefined as never, db, inspected: [], killed: [], typed: [] };
-  const adapter = {
+  const adapter: { inspect: (ref: string) => object | null; [k: string]: unknown } = {
     inspect: (ref: string) => {
       f.inspected.push(ref);
       const s = sessions[ref];
-      return s ? { launchId: Number(ref.slice(1)), alive: s === 'alive', exitStatus: s === 'dead' ? 0 : null, screen: '', rawScreen: '', tag: 't' } : null;
+      return s ? { launchId: Number(ref.slice(1)), alive: s !== 'dead', exitStatus: s === 'dead' ? 0 : null, screen: '', rawScreen: '', tag: 't' } : null;
+    },
+    settledIdle: (ref: string) => {
+      const info = adapter.inspect(ref);
+      return sessions[ref] === 'busy' ? { idle: false, why: 'working', info } : { idle: true, why: 'idle at input', info };
     },
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (ref: string, text: string) => {
@@ -109,4 +113,25 @@ test('park ends a role whose harness had exited before it, killing the tmux sess
   assert.deepEqual(f.killed, ['r2']);
   assert.equal(status(f.db, 'demo.1.reviewer'), 'ended');
   assert.equal(status(f.db, 'demo.1.author'), 'ended', 'the author: no session left to end');
+});
+
+test('shutdown leaves a Codex session running while it works on something Callboard did not send, and ends it once that turn ends', (t) => {
+  const sessions: Record<string, 'alive' | 'busy' | 'dead'> = { r2: 'busy' };
+  const f = pair(t, sessions);
+  run(f.db, "UPDATE participants SET harness = 'codex' WHERE id = 'demo.1.reviewer'");
+  run(f.db, "UPDATE tasks SET park_requested_at = ?, parked_at = ?, parked_how = 'park' WHERE id = 'demo.1'", AT, '2026-12-01T10:05:00.000Z');
+  run(f.db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.author'");
+  // Its last turn ended (idle, by its hooks); the developer has since typed a prompt Codex reports only when this turn ends.
+  run(f.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', ?, 2, 'demo.1.reviewer', 'codex', 'agent-turn-complete', NULL, '{}')", AT);
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'running');
+  assert.deepEqual(f.killed, []);
+  assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'park-busy'").get() as { n: number }).n, 1);
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal((f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'park-busy'").get() as { n: number }).n, 1, 'recorded once');
+
+  // The turn ends: idle again, and ended.
+  sessions['r2'] = 'alive';
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'ended');
 });

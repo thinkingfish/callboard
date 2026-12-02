@@ -138,6 +138,13 @@ by an explicit park. `test/park-shutdown.test.ts` drives these with rows
 written directly and a recording adapter, since tmux cannot be paused at
 those points.
 
+### Review round 7 (codex-reviewer)
+
+One finding, fixed: a Codex session working on a prompt the developer
+typed has neither a typed hold nor a queued hook until its turn ends, so
+shutdown could kill it. Shutdown now leaves a session alone whose screen
+is busy while its hooks say it is idle, until that turn ends.
+
 ## Outcome
 
 Open: implemented, in review.
