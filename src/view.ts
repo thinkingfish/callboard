@@ -65,6 +65,10 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
 export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
   const task = q.task(db, part.task_id);
   const park = task ? parkState(task) : null;
+  if (park?.kind === 'parked' && ['launching', 'running', 'unconfirmed', 'ambiguous'].includes(part.status)) {
+    const held = typedHold(db, part);
+    return held ? 'parked, but you typed into it: Callboard ends this session once you release it' : 'parked: Callboard is ending this session';
+  }
   if (park?.kind === 'parked') {
     const deferred = pending.filter((h) => h.to_participant === part.id && h.hold_reason === DEFERRED);
     return `session ended (parked)${deferred.length ? `; ${deferred.map((h) => `H${h.id} (${h.kind})`).join(', ')} waits for the resume` : ''}`;
@@ -137,7 +141,10 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const held = typedHold(db, part);
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: callboard release ${part.id}` : '';
   const w = waitOf(db, part.id);
-  const waiting = w ? ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}` : '';
+  const task = w ? q.task(db, part.task_id) : undefined;
+  const waiting = !w ? ''
+    : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
+      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -725,8 +732,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
     });
   }
-  // A parked task's sessions have ended: nothing of theirs is left to clean up or start.
-  const parkedIds = new Set(tasks.filter((t) => parkState(t)?.kind === 'parked').map((t) => t.id));
+  // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.
+  const parkedIds = new Set(tasks.filter((t) => parkState(t)).map((t) => t.id));
   items.push(...resourceItems(c, client).filter((i) => !parkedIds.has(i.task)));
   // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
   for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {

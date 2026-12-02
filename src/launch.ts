@@ -1,5 +1,5 @@
 // Launch plans, the explicit Start, and single-role retry.
-import { markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
+import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
 import { clearDeadPane } from './close.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -624,6 +624,8 @@ export function startWaiting(c: Ctx): void {
       dropWait(c.db, w.participant_id);
       continue;
     }
+    // A parked task's roles keep their place in the queue, and start once it is resumed or the park is called off.
+    if (deferring(task)) continue;
     const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
     if (r.outcome.startsWith('waiting:')) return; // Oldest first: the rest wait behind it.
     logEvent(c.db, 'launch-resumed', `${p.role}: ${r.outcome}`, { task: p.task_id, participant: p.id });

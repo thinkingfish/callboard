@@ -1708,8 +1708,17 @@ written calls the park off, and the sessions keep running. The watcher and
 resume each take that step with one conditional write, so whichever comes
 first wins: a park called off never ends a session, and a resume that
 comes after shutdown began says to run it again once the sessions have
-ended. A role still waiting for memory to start does not start while the
-task is parked; resume starts it.
+ended. The same holds for each note request: delivery claims only a
+request still pending, and calling the park off cancels the pending ones
+in the same transaction, so a request is either sent (the session writes
+its note and stops, and resume says so) or never typed in. Once the park
+is recorded, each watcher pass ends whatever session from before it still
+runs, so a watcher stopped partway leaves none behind. Each session is
+read afresh before it is ended: one the developer typed into meanwhile is
+left running, the `[parked]` line says to release it, and resume refuses
+until it has ended. A role waiting for memory keeps its place in the
+queue while the task is parked or being parked, and the watcher starts it
+once the park is over, either way.
 
 **Resume.** Resume relaunches every role whose session ended, under the
 same launch rules and memory gate as start. The first launch of each role
@@ -1728,7 +1737,9 @@ briefing tells the session to read the note and wait for them, in place
 of "reply only with ready". A launch that fails to start leaves them
 pending and the note unused: the next launch of the role, by `retry` or
 the watcher, gets both, since the previous session is the latest one that
-ran, not the latest launch.
+ran, not the latest launch. Only a note written for the park that ended
+the session counts: one written for a park that was called off is not a
+handoff, and sessions lost without park have none.
 
 **Any other relaunch.** `start` and `retry` of a role whose previous
 session received a prompt and never finished it put that handoff back to

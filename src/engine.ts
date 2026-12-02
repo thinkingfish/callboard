@@ -1452,7 +1452,8 @@ function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
 
 function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
   if (h.hold_reason === why) return;
-  run(c.db, 'UPDATE handoffs SET hold_reason = ? WHERE id = ?', why, h.id);
+  // Only a pending handoff's reason: one cancelled meanwhile keeps the reason it was cancelled for.
+  if (!run(c.db, "UPDATE handoffs SET hold_reason = ? WHERE id = ? AND status = 'pending'", why, h.id).changes) return;
   if (why) logEvent(c.db, 'handoff-held', `H${h.id} held: ${why}`, { task: h.task_id, participant: h.to_participant });
 }
 
@@ -1502,7 +1503,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
   const into = q.latestLaunch(c.db, target.id)!;
   const sendingAt = now();
-  run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
+  // The claim: only a handoff still pending is sent. One cancelled since it was read (a park called off) stays cancelled.
+  if (!run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ? AND status = 'pending'", sendingAt, prefs, into.id, h.id).changes) return false;
   const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
   const sentAt = now();
   crashPoint('after-send', target.role);

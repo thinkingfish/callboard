@@ -113,6 +113,20 @@ for memory waits for the resume; the note is recorded against the launch
 that sent it; a closed PR the developer saw no longer hides the parked
 line; dead tmux sessions are killed.
 
+### Review round 3 (codex-reviewer)
+
+Six findings, all fixed. Round 1's split of park into one conditional
+write and then the shutdown left two gaps: a watcher stopped after the
+write left sessions running with nothing to end them, and a session typed
+into during the shutdown was killed. Shutdown is now taken up again on
+each pass, and each session is read afresh before it is ended. The other
+four: a park called off no longer loses a role's place in the memory
+queue (the watcher skips it instead of the park dropping it); delivery's
+claim on a handoff is conditional on its still being pending, which also
+settles a note request against a park called off; a note counts only for
+the park it was written for; the here-document's closing marker starts
+its line.
+
 ## Outcome
 
 Open: implemented, in review.

@@ -586,10 +586,10 @@ export function parkNotePrompt(t: TaskCtx, a: { id: number; reason: string | nul
     `- What you were about to do next.\n` +
     `- What you are waiting on: a review round, the developer's answer to a question, a PR review, a check.\n` +
     `- What to check first on resuming.\n` +
-    `Send it on standard input, so you write no file:\n` +
-    `  callboard handoff-note --task ${t.taskId} --file - <<'HANDOFF_NOTE'\n` +
-    `  <the note>\n` +
-    `  HANDOFF_NOTE\n` +
+    `Send it on standard input, so you write no file. The closing HANDOFF_NOTE must start its line:\n` +
+    `callboard handoff-note --task ${t.taskId} --file - <<'HANDOFF_NOTE'\n` +
+    `<the note>\n` +
+    `HANDOFF_NOTE\n` +
     `Then stop, and start nothing new. Callboard ends this session once the note is in, or at ${a.until} without it.`
   );
 }
