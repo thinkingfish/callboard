@@ -2605,4 +2605,9 @@ test(':name and :title with a task ID that is closed or mistyped change nothing 
   // Without an ID, the text is for the task in view.
   p.run("runCommand(':name lanes and bubblewrap');");
   assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.1', 'lanes and bubblewrap'] });
+  // A first word the board's names map inherits from Object is an ordinary word, not a closed task.
+  for (const cmd of ['name', 'title']) {
+    p.run(`runCommand(':${cmd} constructor cleanup');`);
+    assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: [cmd, 'demo.1', 'constructor cleanup'] });
+  }
 });

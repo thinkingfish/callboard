@@ -679,7 +679,7 @@ const TASK_ID = /^[\w.-]+\.\d+$/;
 /** The longest task name task name takes (src/core/names.ts). */
 const NAME_MAX = 32;
 /** The name shown beside a task's ID: an open task's own, else the board's names of every task in view; '' when it has none to show. */
-const nameOf = (id) => { const t = task(id); return t && t.name ? t.name : (B && B.names && B.names[id]) || ''; };
+const nameOf = (id) => { const t = task(id); return t && t.name ? t.name : (B && B.names && Object.hasOwn(B.names, id) && B.names[id]) || ''; };
 /** A task's ID with its name after it, dim: "demo.4 lanes". */
 const tid = (id, name) => { const n = name === undefined ? nameOf(id) : name; return n ? [id, h('span', { class: 'tname' }, ` ${n}`)] : id; };
 /** The same as text, for headings and messages that take no markup. */
