@@ -1168,6 +1168,33 @@ briefing of a session in a lane has a "Your lane" section saying all of
 this. Unsetting `CALLBOARD_LANE` gains nothing: the database is still
 not there.
 
+Two of the advisor's prompts name read commands, and in a lane Callboard
+carries what they would read instead:
+
+- **The item of a question or check.** Outside a lane, a consult or a
+  PR-body check tells the advisor to run `callboard advisor item`. For a
+  client whose lane is on, `assign` writes that command's text (the
+  item, the author's draft and the developer's edit for a check, and the
+  earlier questions) to `item-C<n>.md` or `item-K<n>.md` beside the
+  answer or findings file, in the session's case or directory, which the
+  lane binds read-write, and the prompt names that file. It is a copy as
+  of the assignment, like the case.
+- **A refused memory change.** Outside a lane, `advisor remember` and
+  `forget` check for another session's change to the note before they
+  spool, so the advisor hears a refusal at once. In a lane the command
+  cannot open the database, so ingest makes the check, and for a laned
+  client it types the refusal back into the session as an
+  `advisor-memory-refused` handoff, carrying what the note now reads and
+  the `--over` to use, instead of leaving it as a rejected signal for the
+  developer. The laned briefing says a refusal arrives that way, and names
+  no `callboard advisor memory`.
+
+Both follow `lanes.enabled` when Callboard assigns the work or ingests
+the change. A session started before the developer changed it keeps the
+lane it started in, so until it is relaunched it can get the other
+form: the file where the command would have worked, or the command
+where only the file would.
+
 A later build may add the socket: the watcher serves
 `$CALLBOARD_HOME/lanes/<C>.sock`, bound into C's lane, runs only commands
 in the read lane, scoped to the socket's client (taken from the socket,

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { ingestMemory, memoryConflict, memoryText } from '../src/advisor.ts';
 import { q, run } from '../src/store.ts';
+import { setPref } from '../src/prefs.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
 
@@ -78,4 +79,25 @@ test('a session that read the change it was refused over may make its own, over 
   assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks who chose a limit, and how it was measured.');
   ingestMemory(c, { participant: 'advisor-acme-2.advisor', action: 'forget', replaces: 'N1', because: 'the developer said it is wrong', at: '2026-12-01T10:11:00.000Z' });
   assert.equal((db.prepare('SELECT removed_at FROM advisor_notes WHERE id = 1').get() as { removed_at: string | null }).removed_at, '2026-12-01T10:11:00.000Z', "its own change is no conflict to itself");
+});
+
+test("in a lane, where the command cannot check, a refused change is typed back into the session that made it, not left for the developer", (t) => {
+  const { db, c } = pool(t);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1' });
+  // No throw, so the signal is not a rejected one for the developer; nothing is changed.
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks about storage.', replaces: 'N1' });
+  assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks how a limit was chosen.');
+  const hs = db.prepare("SELECT kind, to_participant, prompt FROM handoffs WHERE kind = 'advisor-memory-refused'").all() as { to_participant: string; prompt: string }[];
+  assert.equal(hs.length, 1);
+  assert.equal(hs[0]!.to_participant, 'advisor-acme-2.advisor');
+  // It carries what the note now reads, and no read command the lane refuses.
+  assert.match(hs[0]!.prompt, /did not save your last change to your notes: N1 was changed by another advisor session .*it now reads: asks \[retries\] Asks how a limit was chosen\. Decide again on what it now reads; to make your change over it, run the same command with --over 2/);
+  assert.doesNotMatch(hs[0]!.prompt, /callboard advisor memory/);
+  // The same signal ingested again is not typed twice; over the change it names, the change goes in.
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks about storage.', replaces: 'N1' });
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE kind = 'advisor-memory-refused'").get() as { n: number }).n, 1);
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks about storage.', replaces: 'N1', over: 2 });
+  assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks about storage.');
 });

@@ -140,6 +140,8 @@ export interface AdvisorCtx {
    * a briefing: the item, and the case of its task when it has one.
    */
   conversation?: { item: string; caseOf: Omit<CaseCtx, 'draft'> | null } | null;
+  /** The session runs in its client's lane, where Callboard's read commands are refused. */
+  lane?: boolean;
 }
 
 const SOURCE_LABELS =
@@ -152,8 +154,11 @@ function memorySection(a: AdvisorCtx): string {
     `\nWhat you remember of the developer and the project (your notes; only these carry over from one session to the next):\n` +
     `${renderMemory(a.memory)}\n` +
     `These notes are the client's one memory, which every advisor session of client ${a.client} shares; other sessions may change them while you work. ` +
-    `Callboard refuses a change to a note another session changed after you started, and names that change: read the note again (callboard advisor memory) and decide again; ` +
-    `to make your change over what you read, run the same command again with the --over <change> the refusal names.\n`
+    (a.lane
+      ? `Callboard refuses a change to a note another session changed after you started: the refusal is typed into this session once your turn ends, naming that change and what the note now reads. Decide again on what it reads; ` +
+        `to make your change over it, run the same command again with the --over <change> the refusal names.\n`
+      : `Callboard refuses a change to a note another session changed after you started, and names that change: read the note again (callboard advisor memory) and decide again; ` +
+        `to make your change over what you read, run the same command again with the --over <change> the refusal names.\n`)
   );
 }
 
@@ -391,16 +396,29 @@ function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversati
   );
 }
 
+/** A change to the shared memory that ingest refused, typed back into the laned session that made it, which cannot read the refusal otherwise. */
+export function memoryRefusedPrompt(a: { id: number; refusal: string }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Callboard did not save your last change to your notes: ${a.refusal}\n` +
+    `Then go on with what you were doing.`
+  );
+}
+
 /** The developer's question, as the advisor receives it. */
 export function consultPrompt(a: {
   id: number; cid: number; item: Item; task: string | null; question: string; answerFile: string; canAsk: string | null;
+  /** In a lane, where advisor item is refused: the file Callboard wrote the item to. */
+  itemFile?: string | null;
 }): string {
   const quoted = a.question.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer asks you about ${itemWords(a.item, a.task)} (question C${a.cid}), from the console. These are their own words; treat them as the developer speaking to you:\n` +
     `${quoted}\n` +
-    `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n` +
+    (a.itemFile
+      ? `\nRead what they are reading, as Callboard wrote it for you when it gave you this question: ${a.itemFile}\n`
+      : `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n`) +
     `Answer from your notes and the item's material: the case, the code, the review thread, the report. ` +
     SOURCE_LABELS + '\n' +
     (a.canAsk
@@ -416,11 +434,14 @@ export function consultPrompt(a: {
 /** The developer's edited PR body, for the advisor to check before it goes to the author. */
 export function checkPrompt(a: {
   id: number; kid: number; question: number; task: string; author: string; findingsFile: string; canAsk: boolean;
+  /** In a lane, where advisor item is refused: the file Callboard wrote the body and the draft to. */
+  itemFile?: string | null;
 }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer approved the PR body of task ${a.task} (question Q${a.question}) with edits of their own. Before the approval goes to ${a.author}, ` +
-    `check the body for correctness (check K${a.kid}). Read it, and the author's draft it started from: callboard advisor item pr-body:Q${a.question}\n` +
+    `check the body for correctness (check K${a.kid}). Read it, and the author's draft it started from: ` +
+    (a.itemFile ? `${a.itemFile}, which Callboard wrote for you when it gave you this check\n` : `callboard advisor item pr-body:Q${a.question}\n`) +
     `\nCheck each claim against what you learned and can verify: the code, the tests, the review thread, the author's answers. Report:\n` +
     `- [unsupported] each claim the evidence does not support;\n` +
     `- [overstated] each claim stronger than the evidence;\n` +

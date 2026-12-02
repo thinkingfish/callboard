@@ -167,7 +167,16 @@ Merged with main again at 0bdf4ce (#55, the advisor console and pool):
 the pool's sessions are advisor participants that each start through
 `launchParticipant`, so each runs in its client's lane with its checkout
 or home and its case bound as before; `advisor.max-sessions` sits beside
-the `lanes.*` preferences.
+the `lanes.*` preferences. Review round 9 found what the merge left out:
+main's consult and check prompts tell the advisor to run
+`callboard advisor item`, which the lane refuses, so a laned advisor
+would have checked a PR body it never saw; and a memory change refused
+at ingest became a rejected signal for the developer while the session
+believed it saved. For a laned client the item now goes in
+`item-C<n>.md` or `item-K<n>.md` in the session's case, named by the
+prompt, and a refused memory change is typed back into the session as a
+handoff carrying what the note now reads ("Reads without the database"
+in the design note).
 
 Scratch on disk (2026-12-01, added to the brief by the developer through
 the lead after review converged): "for `/tmp`, I'm more worried about

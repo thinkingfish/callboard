@@ -348,6 +348,45 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
   assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
 });
 
+test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
+  const { e, custProfile, custRepo } = twoClients(t);
+  const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
+    "Questions the advisor couldn't settle", 'What collaborators need to know'];
+  writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
+    { match: 'You are the advisor', do: [
+      { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
+      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+    ] },
+    { match: '\\(check K1\\)', do: [
+      { write: { file: '{findings-file}', text: '- [overstated] What I read: {item-words}' } },
+      { cb: ['advisor', 'checked', '{check}', '--file', '{findings-file}'] },
+    ] },
+  ]));
+  const bodies = join(custRepo, '.callboard-worktrees', 'pr-bodies');
+  mkdirSync(bodies, { recursive: true });
+  writeFileSync(join(custProfile, 'author.script.json'), JSON.stringify([
+    ...AUTHOR_STD,
+    { match: 'draft the PR body', do: [{ askDoc: { file: join(bodies, 'feat-cust.md'), text: '## Summary\n\nThe author drafted this.\n', question: 'Approve the PR body?' } }] },
+  ]));
+  e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  e.cb('delivery', 'on', 'custwork');
+  e.cb('start', 'custwork.1');
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
+
+  const mine = join(e.dir, 'mine.md');
+  writeFileSync(mine, '## Summary\n\nThe developer says it is fully tested.\n');
+  assert.match(e.cb('answer', 'Q1', '--approve', '--body', mine), /\(K1\)/);
+  await e.tickUntil('the findings', () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND status = 'findings'").length > 0);
+  // The prompt names the file, not the read command the lane refuses; the advisor read the edited body and the author's draft from it.
+  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'advisor-check'");
+  assert.doesNotMatch(h!.prompt, /callboard advisor item/);
+  assert.match(h!.prompt, /\/item-K1\.md, which Callboard wrote for you/);
+  const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 1');
+  assert.match(k!.findings, /^- \[overstated\] What I read: .*The developer says it is fully tested\..*The author drafted this\./);
+  assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
+});
+
 test('plan shows a lane\'s harness flags as the launch sets them: Codex in full access and Claude Code with its sandbox off, approval prompts kept', { skip: noBwrap }, (t) => {
   const { e } = twoClients(t);
   for (const h of ['codex', 'claude']) {

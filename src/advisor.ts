@@ -29,9 +29,10 @@ import { latestConverged } from './core/codediff.ts';
 import { dropWait, waitOf } from './gate.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
+import { laneOn } from './lanes.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isMemoryKind, itemKey, itemWords, missingSections,
+  advisorAnswerPrompt, advisorBriefing, memoryRefusedPrompt, advisorQuestionPrompt, checkPrompt, consultPrompt, isMemoryKind, itemKey, itemWords, missingSections,
   parseFindings, parseItem, renderMemory, sectionOf, sectionText,
   type AskedFor, type BriefingNote, type CaseCtx, type Item, type MemoryKind, type Note, type SectionKey,
 } from './core/advisor.ts';
@@ -638,20 +639,33 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   const slotTask = q.task(db, p.task_id)!;
   const task = u.task ? q.task(db, u.task) : undefined;
   const author = task ? authorOf(db, task.id) : undefined;
-  const dir = s?.case_dir ?? advisorHome(advisorClient(db, p)!);
+  const client = advisorClient(db, p)!;
+  const dir = s?.case_dir ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
+  // In a lane, advisor item is refused: the item goes in a file beside the answer, where the lane binds the session's case or directory.
+  // A copy as of now; a question typed into a session after the item changed reads it as it was, like the case.
+  let itemFile: string | null = null;
+  if (laneOn(db, client)) {
+    const [ref, name] = u.kind === 'consult' ? [u.x.item, `item-C${u.x.id}.md`] : [`pr-body:Q${u.k.question_id}`, `item-K${u.k.id}.md`];
+    try {
+      itemFile = join(dir, name);
+      writeFileSync(itemFile, `${itemText(db, ref)}\n`);
+    } catch (e) {
+      return failUnit(c, u, `Callboard could not write ${ref} for the advisor's lane: ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
   if (u.kind === 'consult') {
     run(db, 'UPDATE advisor_consults SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.x.id);
     const item = parseItem(u.x.item)!;
     createHandoff(db, slotTask, assignmentKey(db, `consult:C${u.x.id}`), 'advisor-consult', p, 0, (id) => consultPrompt({
-      id, cid: u.x.id, item, task: u.task, question: u.x.question ?? '', answerFile: join(dir, `answer-C${u.x.id}.md`), canAsk: author ? task!.id : null,
+      id, cid: u.x.id, item, task: u.task, question: u.x.question ?? '', answerFile: join(dir, `answer-C${u.x.id}.md`), canAsk: author ? task!.id : null, itemFile,
     }));
     logEvent(db, 'advisor-consult', `C${u.x.id} on ${u.x.item} given to ${p.agent_name}`, { task: u.task, participant: p.id });
     return;
   }
   run(db, 'UPDATE advisor_checks SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.k.id);
   createHandoff(db, slotTask, assignmentKey(db, `check:K${u.k.id}`), 'advisor-check', p, 0, (id) => checkPrompt({
-    id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), canAsk: !!author,
+    id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), canAsk: !!author, itemFile,
   }));
   logEvent(db, 'advisor-check', `K${u.k.id} on Q${u.k.question_id} given to ${p.agent_name}`, { task: u.task, participant: p.id });
 }
@@ -835,7 +849,7 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
     }
   }
   mkdirSync(advisorHome(client), { recursive: true });
-  return advisorBriefing({ client, agentName: p.agent_name, worktree: p.worktree, memory: notesOf(db, client), case: k, conversation });
+  return advisorBriefing({ client, agentName: p.agent_name, worktree: p.worktree, memory: notesOf(db, client), case: k, conversation, lane: laneOn(db, client) });
 }
 
 /**
@@ -867,7 +881,7 @@ export function advisorRoot(p: ParticipantRow): string {
 // ---------------------------------------------------------------- handoffs
 
 /** The handoff kinds between the advisor and an author, and to the advisor for the developer, which no turn of the review supersedes. */
-export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check']);
+export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-memory-refused']);
 
 type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null; holder: string | null };
 
@@ -1080,7 +1094,8 @@ export function memoryConflict(db: DB, p: ParticipantRow, noteId: number, over: 
     noteId, since, launch.id, Math.max(over ?? 0, own));
   if (!other) return null;
   return `N${noteId} was changed by another advisor session at ${other.at} (change ${other.id}, because: ${other.prompted_by}), after ${over ? `change ${over}, which you read` : 'yours started'}; it now reads: ${(other.after ?? '(removed)').replace(/\.$/, '')}. ` +
-    `Read your notes again (callboard advisor memory) and decide again; to make your change over it, run the same command with --over ${other.id}`;
+    // In a lane, advisor memory is refused; the note's text above is what the session decides on.
+    `${laneOn(db, advisorClient(db, p) ?? '') ? 'Decide again on what it now reads' : 'Read your notes again (callboard advisor memory) and decide again'}; to make your change over it, run the same command with --over ${other.id}`;
 }
 
 /** What an advisor session's memory change is logged with: the item its session serves, and the briefing it wrote. */
@@ -1107,7 +1122,14 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
   // Sessions share the memory: a change to a note another one changed since this one started is refused, never applied over it.
   const over = d['over'] === null || d['over'] === undefined ? null : Number(d['over']);
   const conflict = old ? memoryConflict(c.db, p, old.id, Number.isInteger(over) ? over : null) : null;
-  if (conflict) throw new Error(`advisor memory: ${conflict}`);
+  if (conflict) {
+    // Outside a lane the command refused it already, so the session heard; a laned session's command could not check, so it hears it here.
+    if (!laneOn(c.db, client)) throw new Error(`advisor memory: ${conflict}`);
+    const slotTask = q.task(c.db, p.task_id)!;
+    createHandoff(c.db, slotTask, `advisor-memory-refused:N${old!.id}@${String(d['at'] ?? '')}`, 'advisor-memory-refused', p, 0, (id) => memoryRefusedPrompt({ id, refusal: conflict }));
+    logEvent(c.db, 'advisor-memory-refused', `${p.agent_name}'s change to N${old!.id} refused: another session changed it; the refusal goes back to the session`, { task: taskId, participant: p.id });
+    return;
+  }
   const work = workOf(c.db, p, launch);
   const log = (noteId: number, act: string, before: string | null, after: string | null) =>
     run(c.db, 'INSERT INTO advisor_memory_log (client, note_id, action, before, after, prompted_by, task_id, launch_id, at, item, briefing_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',

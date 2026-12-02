@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, checkPrompt, consultPrompt, itemWords, missingSections, parseFindings,
+  SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, checkPrompt, consultPrompt, itemWords, memoryRefusedPrompt, missingSections, parseFindings,
   parseItem, renderMemory, sectionText, type CaseCtx,
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
@@ -118,6 +118,20 @@ test("the check asks for each kind of finding with evidence, never wording, and 
   assert.match(p, /Never rewrite for style or suggest wording/);
   assert.match(p, /callboard advisor checked K3 --file \/h\/cases\/demo\.4\/check-K3\.md\n  With nothing to report: callboard advisor checked K3 --none|callboard advisor checked K3 --none/);
   assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
+});
+
+test('in a lane, a question or check names the file Callboard wrote the item to, and the notes say a refused change is typed back, since the read commands are refused there', () => {
+  const c = consultPrompt({ id: 9, cid: 4, item: { kind: 'briefing', id: 'demo.4' }, task: 'demo.4', question: 'q', answerFile: '/h/cases/demo.4/answer-C4.md', canAsk: null, itemFile: '/h/cases/demo.4/item-C4.md' });
+  assert.match(c, /Read what they are reading, as Callboard wrote it for you when it gave you this question: \/h\/cases\/demo\.4\/item-C4\.md\n/);
+  assert.doesNotMatch(c, /callboard advisor item/);
+  const k = checkPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'a', findingsFile: '/f', canAsk: false, itemFile: '/h/cases/demo.4/item-K3.md' });
+  assert.match(k, /Read it, and the author's draft it started from: \/h\/cases\/demo\.4\/item-K3\.md, which Callboard wrote for you/);
+  assert.doesNotMatch(k, /callboard advisor item/);
+  const laned = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, lane: true });
+  assert.match(laned, /the refusal is typed into this session once your turn ends, naming that change and what the note now reads/);
+  assert.doesNotMatch(laned, /callboard advisor memory/);
+  assert.match(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null }), /read the note again \(callboard advisor memory\)/);
+  assert.match(memoryRefusedPrompt({ id: 11, refusal: 'N1 was changed.' }), /^.*\nCallboard did not save your last change to your notes: N1 was changed\.\n/);
 });
 
 test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {
