@@ -24,17 +24,19 @@
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
 // (waitFor in test/helpers.ts) stretch their budgets by it. After the
-// suite it kills every tmux server the tests made (test/tmux-server.ts).
+// suite it kills every tmux server the tests made (sweepRun in
+// test/tmux-server.ts), and touches the default server only for homes that
+// shared it.
 //
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
-import { killServer, testServer } from './tmux-server.ts';
+import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
@@ -95,24 +97,6 @@ async function stopTests(sig: NodeJS.Signals, graceMs = 15000): Promise<void> {
   // The leader may exit before its file processes do: end the whole group either way.
   signalGroup(a.child, 'SIGKILL');
   if (timedOut) await a.exited;
-}
-
-/**
- * Kills the tmux servers of the Callboard homes this run's tests made, and
- * their sessions on the default server (CALLBOARD_TEST_SHARED_TMUX=1), and
- * removes the root.
- */
-function sweepRun(root: string): void {
-  let tags: string[] = [];
-  try {
-    tags = readFileSync(join(root, 'tags.txt'), 'utf8').split('\n').filter(Boolean);
-  } catch {
-    tags = [];
-  }
-  for (const t of tags) killServer(testServer(t));
-  const names = (spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).stdout ?? '').split('\n');
-  for (const n of names) if (n && tags.some((t) => n.startsWith(t))) spawnSync('tmux', ['kill-session', '-t', `=${n}`]);
-  rmSync(root, { recursive: true, force: true });
 }
 
 /** Runnable processes per core, from /proc/stat. */

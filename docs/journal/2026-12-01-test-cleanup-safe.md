@@ -1,0 +1,125 @@
+---
+status: open
+opened: 2026-12-01
+updated: 2026-12-01
+---
+
+# Make test cleanup unable to kill a real Callboard session
+
+## Goal
+
+Twice a test run's cleanup ended every real Callboard session on the
+machine: on 2026-11-30 at 15:01:58, and on 2026-12-02 at 02:30:27Z, five
+seconds after a full `npm test` run finished. Every session of the
+developer's real home went offline at once, across clients; the watcher
+and consoles, which have other names, survived. Agents lost their
+conversations, and retried sessions started cold.
+
+This is Callboard task `callboard.67` (idea I7). Lifecycle mode: single-PR.
+
+## Decision Criteria
+
+Written after the work started, from the task brief:
+
+1. A run that shared no home's sessions with the default tmux server
+   never kills a session on it. Refuted by a session on a scratch default
+   server, named with a tag the run recorded, that a run's sweep or a
+   test's cleanup ends.
+2. A test home never takes a real home's tag or the tag of a session on
+   the default server when the test starts. Refuted by `takenTags` missing
+   one of them, or by `freeHomeDir` keeping a directory whose home's tag
+   is taken.
+3. On a shared default server (`CALLBOARD_TEST_SHARED_TMUX=1`), cleanup
+   still ends the test's own sessions and only those. Refuted by a test
+   session left behind, or by a same-tag session working elsewhere that
+   cleanup ends.
+4. Real homes' tags and session names do not change: `homeTagOf` in
+   `src/gate.ts` is untouched.
+
+## Scope
+
+In: `test/tmux-server.ts`, `test/helpers.ts`, `test/run.ts`,
+`test/leftovers.check.ts`, a new `test/e2e-cleanup.test.ts`, and
+`defaultHome()` in `src/paths.ts`. Out: `callboard cleanup` and the
+attention sweep in `src/gate.ts`, which list or kill only on the
+developer's request.
+
+## Evidence
+
+The mechanism, read from the code before the change:
+
+- A home's session tag is `cb` plus 4 hex digits of a hash of its path
+  (`homeTagOf`, `src/gate.ts`): 65,536 values. `setup` in
+  `test/helpers.ts` made each test home with `mkdtemp` and wrote its tag
+  to the run's `tags.txt`.
+- `sweepRun` in `test/run.ts` killed each tag's test server, then listed
+  the default tmux server and killed every session whose name started
+  with any recorded tag, whether or not the run shared that server.
+- `setup`'s cleanup did the same on the default server when the home had
+  no server of its own.
+- So a test home whose tag equaled the real home's (`cb44dd-` in the
+  second incident) made the run's sweep kill every real session.
+
+Derived, not measured: with about 100 homes per run, a run collides with
+one given tag with probability about 100 / 65,536, about 1 in 650 runs.
+
+## Design and Implementation
+
+Three layers, each enough alone for the incidents seen:
+
+1. **The default server only when shared.** `setup` records a home that
+   runs its sessions on the default server in the run's `shared.txt`
+   (tag and directory). `sweepRun` (moved to `test/tmux-server.ts` so a
+   test can call it) kills each recorded tag's own server by its exact
+   name, and lists the default server only for the homes in
+   `shared.txt`. Its decision rests on what the run recorded, not on the
+   sweeping process's environment, so an orphaned run's root is swept the
+   way it ran. A test's cleanup kills only its own server unless it shared.
+2. **No real home's tag.** `freeHomeDir` makes the test directory and
+   rejects it, removes it, and makes another, while its home's tag is
+   taken: the tag of the developer's `CALLBOARD_HOME` (as the test
+   process started with it), of the default home (`defaultHome()`, now
+   exported from `src/paths.ts`), of any Callboard-named session on the
+   default server, or of a test server whose socket exists. Real homes'
+   tags are unchanged; `tagOf` in `test/tmux-server.ts` mirrors
+   `homeTagOf`, and a test checks they agree.
+3. **Exact identity on the shared server.** `ownSharedSessions` names a
+   shared home's own sessions: named with its tag, and either recorded as
+   a launch's `adapter_ref` in that home's database or working inside the
+   test's directory. A session of a real home's tag is never named, since
+   a real session's name can equal a test's launch name exactly (both are
+   `<tag><task>-<n>-<role>-L<launch>`). Each is killed by exact name
+   (`kill-session -t =<name>`).
+
+`test/leftovers.check.ts` now counts a default-server session as left by
+the run only when it works inside the run's root, so a real session that
+shares a recorded tag is not reported as the run's.
+
+`test/e2e-cleanup.test.ts` runs every case against a scratch default
+server: it unsets `TMUX` and points `TMUX_TMPDIR` at a directory of its
+own before any tmux call, and checks the scratch server starts empty.
+
+## Outcome
+
+Implemented; the entry stays open until the change merges.
+
+Verification:
+
+- `test/e2e-cleanup.test.ts`, 6 tests, pass. With the old prefix kill put
+  back into `sweepRun` and into `setup`'s cleanup, three of them fail:
+  the real session is killed by a test's cleanup, by a run's sweep, and
+  by a shared run's sweep naming a real home's tag.
+- `npm run check` on 2026-12-01: typecheck clean; 410 unit and 140
+  end-to-end tests pass; the leftover check passes.
+
+## Derived Documents
+
+`AGENTS.md`'s test notes say what cleanup touches.
+
+## Deferred or Reopen Items
+
+None yet.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

@@ -1,8 +1,13 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+/** The Callboard home when CALLBOARD_HOME is not set. */
+export function defaultHome(): string {
+  return join(homedir(), '.local', 'share', 'callboard');
+}
+
 export function callboardHome(): string {
-  return process.env['CALLBOARD_HOME'] ?? join(homedir(), '.local', 'share', 'callboard');
+  return process.env['CALLBOARD_HOME'] ?? defaultHome();
 }
 
 export function dbPath(): string {
