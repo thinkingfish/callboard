@@ -233,8 +233,16 @@ subagent, or unknown), each pass before confirmation classifies unknown
 ones again (`classifyAgain`), and before confirmation a turn end counts
 only when its thread is a session's. Within one launch only the
 session's own thread has a rollout that is not a subagent's (the title
-generation writes none), so this replaces the nonce rule. How often live
-Codex forks report the briefing was not measured.
+generation writes none), so this replaces the nonce rule. Round 17
+found two edges. An event stored before ingest classified threads had
+no `source` and counted as the session's, including one an earlier
+revision of this branch had flagged `subagent`; before confirmation such
+an event now counts as unknown, and the pass classifies it, keeping the
+flag. And a hold that an unknown thread's prompt caused stayed in force
+after the pass found the thread a subagent's; the pass now rebuilds the
+hold from the prompts that may still hold (`rebuildHold`, which
+confirmation's `otherThreadHold` now shares). How often live Codex forks
+report the briefing was not measured.
 
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
