@@ -34,7 +34,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
-import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestMemory } from './advisor.ts';
+import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestMemory, ingestReply } from './advisor.ts';
 
 export interface Ctx {
   db: DB;
@@ -76,6 +76,8 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
       else if (kind === 'advisor-memory') ingestMemory(c, data);
+      else if (kind === 'advisor-reply') ingestReply(c, data);
+      else if (kind === 'advisor-checked') ingestChecked(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -1201,6 +1203,8 @@ export function signalSince(db: DB, target: ParticipantRow, since: string | null
     UNION ALL SELECT 'advisor question A' || id, asked_at FROM advisor_questions WHERE asked_by = ?1 AND asked_at >= ?2
     UNION ALL SELECT 'answer to A' || id, answered_at FROM advisor_questions WHERE answered_by = ?1 AND answered_at >= ?2
     UNION ALL SELECT 'briefing B' || b.id, b.written_at FROM briefings b JOIN launches l ON l.id = b.launch_id WHERE l.participant_id = ?1 AND b.written_at >= ?2
+    UNION ALL SELECT 'answer to C' || id, answered_at FROM advisor_consults WHERE advisor = ?1 AND answered_at >= ?2
+    UNION ALL SELECT 'check K' || id, done_at FROM advisor_checks WHERE advisor = ?1 AND done_at >= ?2 AND status IN ('clean', 'findings')
     ORDER BY at LIMIT 1`, target.id, since);
   return found?.what ?? null;
 }
@@ -1320,42 +1324,58 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       continue;
     }
     if (h.hold_reason && h.hold_reason.startsWith('the first review needs')) continue;
-    const target = q.participant(c.db, h.to_participant)!;
-    const d = deliverable(c, target);
-    if (!d.ok) {
-      setHold(c, h, `waiting: ${d.why}`);
-      continue;
-    }
-    // A preference set since the session last heard from Callboard reaches it here, and only here.
-    // deliverable() checked that the latest launch is the confirmed one we type into.
-    // The advisor works for the developer across the client's tasks: no task's preferences reach it.
-    const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
-    const into = q.latestLaunch(c.db, target.id)!;
-    const sendingAt = now();
-    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
-    const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
-    const sentAt = now();
-    crashPoint('after-send', target.role);
-    if (!res.accepted) {
-      run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
-      continue;
-    }
-    // Whether the prompt arrived is not judged here, from the screen a moment
-    // later: a busy machine can leave a submitted prompt on screen for
-    // seconds. Each pass looks for evidence instead (confirmReceipts), and
-    // attention says when none has come within the receipt timeout.
-    tx(c.db, () => {
-      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
-      // Stamped when typing began: everything the session does about this
-      // prompt (its prompt hook, its Stop) comes after that, however long
-      // this process took to get here.
-      run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
-        `delivered-H${h.id}`, sendingAt, into.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
-      run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
-      logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
-    });
-    c.out(`H${h.id} sent to ${target.agent_name}`);
+    sendHandoff(c, task, h);
   }
+}
+
+/**
+ * Types one pending handoff into its recipient's session when every check
+ * passes, and records it as sent; otherwise records why it waits. Returns
+ * whether it was sent.
+ */
+export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
+  const target = q.participant(c.db, h.to_participant)!;
+  const d = deliverable(c, target);
+  if (!d.ok) {
+    setHold(c, h, `waiting: ${d.why}`);
+    return false;
+  }
+  // A preference set since the session last heard from Callboard reaches it here, and only here.
+  // deliverable() checked that the latest launch is the confirmed one we type into.
+  // The advisor works for the developer across the client's tasks: no task's preferences reach it.
+  const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
+  const into = q.latestLaunch(c.db, target.id)!;
+  const sendingAt = now();
+  run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
+  const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
+  const sentAt = now();
+  crashPoint('after-send', target.role);
+  if (!res.accepted) {
+    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
+    return false;
+  }
+  // Whether the prompt arrived is not judged here, from the screen a moment
+  // later: a busy machine can leave a submitted prompt on screen for
+  // seconds. Each pass looks for evidence instead (confirmReceipts), and
+  // attention says when none has come within the receipt timeout.
+  tx(c.db, () => {
+    run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
+    // Stamped when typing began: everything the session does about this
+    // prompt (its prompt hook, its Stop) comes after that, however long
+    // this process took to get here.
+    run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
+      `delivered-H${h.id}`, sendingAt, into.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
+    run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
+    logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
+  });
+  c.out(`H${h.id} sent to ${target.agent_name}`);
+  return true;
+}
+
+/** Receipts for a task that has no review thread (an advisor's own): interrupted sends resolved, and evidence of arrival recorded. */
+export function settleHandoffs(c: Ctx, task: TaskRow): void {
+  reconcileSending(c, task, []);
+  confirmReceipts(c, task, []);
 }
 
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
