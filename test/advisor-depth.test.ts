@@ -99,6 +99,12 @@ test('the developer last looked at a task when they last answered, read, asked, 
   hook('typed', '2026-12-01T10:30:00.000Z', { nonces: [], typed: true });
   hook('said', '2026-12-01T10:35:00.000Z', { nonces: ['[callboard say M1]'], typed: false });
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' });
+  // Another thread of the harness, such as Codex's title generation, is not the developer typing.
+  run(db, "UPDATE launches SET harness_session = 'thread-1' WHERE id = 2");
+  run(db, "UPDATE hook_events SET session_id = 'thread-1'");
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('title', '2026-12-01T10:36:00.000Z', 2, 'demo.1.author', 'fake', 'UserPromptSubmit', 'thread-hidden', ?)",
+    JSON.stringify({ nonces: [], typed: true }));
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' }, 'the hidden thread is not theirs');
   run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', '2026-12-01T10:40:00.000Z', 'waiting')");
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:40:00.000Z', what: 'asked the advisor C1' });
 });
@@ -116,6 +122,22 @@ test('a reread counts as looking when it happened, not when the briefing was fir
   assert.equal(b.reads, 2);
   assert.ok(b.last_read_at > AT);
   assert.equal(lastLooked(db, 'demo.1')!.at, b.last_read_at);
+});
+
+test("the console's read counts against the briefing it showed, though a newer one has come since its board was read", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1', 1);
+  submit(c, 'demo.1', { text: CODE, depth: 'normal', no_docs: 'nothing new' });
+  // Round 3's briefing is queued, then written; the console still shows round 1 (B1).
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at) VALUES ('demo.1', 3, 'c3', 'acme', 'queued', ?)", AT);
+  const reads = () => db.prepare("SELECT round, reads FROM briefings WHERE task_id = 'demo.1' ORDER BY round").all().map((r) => [(r as { round: number }).round, (r as { reads: number }).reads]);
+  showBriefing(db, 'demo.1', { developer: true, id: 1 });
+  assert.deepEqual(reads(), [[1, 1], [3, 0]]);
+  run(db, "UPDATE briefings SET status = 'briefing', advisor = 'advisor-acme.advisor', launch_id = 1 WHERE round = 3");
+  ingestBriefing(c, { participant: 'advisor-acme.advisor', task: 'demo.1', at: '2026-12-01T12:00:00.000Z', text: CODE, depth: 'short', no_docs: 'nothing new' });
+  showBriefing(db, 'demo.1', { developer: true, id: 1 });
+  assert.deepEqual(reads(), [[1, 2], [3, 0]], 'round 3 is not credited with a read of round 1');
+  assert.throws(() => showBriefing(db, 'demo.2', { developer: true, id: 1 }), /demo\.2 has no briefing B1/);
 });
 
 test("at close, the note for the docs becomes the developer's proposed idea, labeled docs, once; none says why; an abandoned task proposes nothing", (t) => {

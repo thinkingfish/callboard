@@ -2433,7 +2433,7 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
   assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
   await settle();
-  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }], 'the read is recorded');
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }], 'the read is recorded, of the briefing shown');
   // One box, for a question to the advisor about this briefing.
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'briefing:demo.2');
@@ -2447,13 +2447,13 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   // A later convergence's briefing, first shown while the dialog is open, is read then.
   p.run(`applyBoard(${refreshed({ id: 4, round: 3 })});`);
   await settle();
-  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }, { cmd: 'briefing', args: ['read', 'demo.2'] }]);
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }, { cmd: 'briefing', args: ['read', 'demo.2', 'B4'] }]);
   // Read before: opening it again is another read, which counts. :briefing opens it too.
   const q = withBriefing({ read: true });
   q.run("runCommand(':briefing demo.2');");
   await settle();
   assert.equal(q.run('DLG.kind'), 'briefing');
-  assert.deepEqual(q.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }]);
+  assert.deepEqual(q.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }]);
 });
 
 test('Ask sends your question about what you read through advisor consult; the answer shows beside it once the board has it', async () => {

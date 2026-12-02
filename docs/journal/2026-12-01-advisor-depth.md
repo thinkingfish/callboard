@@ -68,7 +68,10 @@ delegate that acknowledged a convergence; acknowledgements made before the
 column existed take it from the `ack` event's text. Typing is read from the
 sessions' prompt hooks (`developerTypedLast` in `src/speakers.ts`), not from
 `participants.typed_at`: that column also moves on a delegate's `callboard
-say` and is cleared on release (review round 1, finding 4).
+say` and is cleared on release (review round 1, finding 4). As for a hold,
+only the launch's own harness session counts, so a prompt from another thread
+of the harness, such as Codex's title generation, does not (round 3,
+finding 1).
 
 The advisor decides the depth, not Callboard: Callboard gives it the facts,
 and `briefing submit --depth` is required and stored. `briefing show` and the
@@ -125,7 +128,9 @@ from the docs template for such an idea.
 first, `last_read_at` the latest); briefings read before this change count as
 read once. The console counts each opening of the briefing pane, and a
 briefing first shown while the pane is open, but not a redraw on a board
-refresh (finding 2). `advisor
+refresh (finding 2). It names the briefing it shows (`briefing read <task>
+B<n>`), so a read counts for that briefing even when a newer one has come
+since the board was read (round 3, finding 2). `advisor
 briefings [--client C]` lists each written briefing with its depth, reads, the
 developer's questions about it (a question about `briefing:<task>` counts for
 the latest briefing on that task when it was asked), the questions to the
@@ -150,7 +155,9 @@ Tests:
   prompt's note instructions.
 - `test/advisor-depth.test.ts` (new): `ingestBriefing` refusals and storage,
   a docs task's sections, `depthDefault` by layer, `lastLooked` (a delegate's
-  ack and say do not count; a reread moves it), the close proposal (once,
+  ack and say, and another harness thread's prompt, do not count; a reread
+  moves it), a console read of a briefing older than the latest, the close
+  proposal (once,
   labeled, in the client and initiative, and once again when a second close
   read the briefing before the first deleted it; `--no-docs`; abandoned; an
   earlier round's note beside a later `--no-docs`), and the evidence counts,

@@ -1340,10 +1340,12 @@ export function briefingLine(db: DB, b: BriefingRow): string {
 }
 
 /** The briefing as the developer reads it. Each read is counted, and the first recorded. */
-export function showBriefing(db: DB, taskId: string, opts: { developer: boolean }): string {
+export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; id?: number }): string {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
-  const b = latestBriefing(db, taskId);
+  // The console names the briefing it shows: a newer one may have come since its board was read.
+  const b = opts.id === undefined ? latestBriefing(db, taskId) : one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ? AND task_id = ?', opts.id, taskId);
+  if (!b && opts.id !== undefined) throw new Error(`${taskId} has no briefing B${opts.id}`);
   if (!b) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges`);
   if (b.deleted_at) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
   if (b.status !== 'written' || !b.text) return `${taskId}: ${briefingLine(db, b)}`;

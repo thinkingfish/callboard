@@ -3352,7 +3352,7 @@ function openBriefing(id) {
     const b = (task(id) && task(id).briefing) || t.briefing;
     if (b.text && counted !== b.id) {
       counted = b.id;
-      runAction('briefing', ['read', id]);
+      runAction('briefing', ['read', id, `B${b.id}`]);
     }
     meta.replaceChildren(...briefingMeta(id, b));
     body.replaceChildren(b.text ? MD.render(b.text) : h('div', { class: 'dim' }, `No briefing to read: ${b.line}`));

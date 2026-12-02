@@ -211,7 +211,7 @@ Advisor (your coworker: it briefs you on each converged pair task before its PR 
 about what you read. Up to advisor.max-sessions sessions per client at once, sharing the client's one memory)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
                                         It is yours alone, kept while the task is open and deleted when it closes
-  briefing read <task>                  record that you read it, without printing it (the console's)
+  briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
@@ -2470,12 +2470,14 @@ export function main(argv: string[], given: CliIo = {}): void {
       die('usage: advisor status|memory|briefings|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
     }
     case 'briefing': {
-      const [sub, task] = rest;
-      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die('usage: briefing show <task> | briefing read <task> | briefing skip <task>');
+      const [sub, task, which] = rest;
+      const usage = 'usage: briefing show <task> | briefing read <task> [B<n>] | briefing skip <task>';
+      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die(usage);
+      if (rest.length > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
       try {
         if (sub === 'read') {
-          // The console's: counts your read, as show does, without printing the briefing it already shows.
-          const out = showBriefing(db, task, { developer: true });
+          // The console's: counts your read of the briefing it shows (B<n>), as show does, without printing it.
+          const out = showBriefing(db, task, { developer: true, id: which ? Number(which.slice(1)) : undefined });
           say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
           return;
         }

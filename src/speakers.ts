@@ -94,13 +94,17 @@ export function promptsOf(db: DB, p: ParticipantRow): Prompt[] {
 /**
  * The last prompt the developer typed into any of a task's sessions, and
  * which session: from the prompt hooks, so a release does not erase it and
- * a delegate's callboard say never counts as the developer's.
+ * a delegate's callboard say never counts as the developer's. Only the
+ * launch's own harness session counts, as for a hold: another thread of
+ * the harness, such as Codex's title generation, is not the developer.
  */
 export function developerTypedLast(db: DB, taskId: string): { at: string; agent: string } | null {
   const rows = all<{ at: string; event: string; payload: string; harness: string; agent: string }>(db,
     `SELECT h.at, h.event, h.payload, p.harness, p.agent_name AS agent FROM hook_events h
      JOIN launches l ON l.id = h.launch_id JOIN participants p ON p.id = l.participant_id
-     WHERE p.task_id = ? AND h.event IN ('UserPromptSubmit', 'agent-turn-complete') ORDER BY h.at DESC, h.spool_name DESC`, taskId);
+     WHERE p.task_id = ? AND h.event IN ('UserPromptSubmit', 'agent-turn-complete')
+       AND (l.harness_session IS NULL OR h.session_id IS NULL OR h.session_id = l.harness_session)
+     ORDER BY h.at DESC, h.spool_name DESC`, taskId);
   for (const r of rows) if (speakerOf(db, r.harness, r)?.who === 'developer') return { at: r.at, agent: r.agent };
   return null;
 }
