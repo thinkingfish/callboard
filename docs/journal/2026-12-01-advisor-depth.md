@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-02
 ---
@@ -176,7 +176,27 @@ Tests:
 
 ## Outcome
 
-Open: implemented, in review.
+Shipped from branch `advisor-depth`, which merges it. The review converged
+at round 8 on 62d5cfe after four rounds of findings:
+
+- Round 1 (five findings): close resolved only the latest briefing's note;
+  the console counted only a first read; depth read the first read, not the
+  latest; a delegate's ack or say, and a release, misattributed when the
+  developer last looked; and two overlapping closes could propose a note
+  twice. All fixed in 228da79.
+- Round 3 (two): another Codex thread's prompt counted as the developer's,
+  and a console read could be credited to a newer briefing than the one
+  shown. Fixed in 6b83648.
+- Round 6 (one), after the merge of `main` with #56 (8a8ca77): before a
+  Codex launch is confirmed, a subagent's turn end counted as the
+  developer's. Fixed in 62d5cfe through `ownThreadOf`.
+
+Verified by `npm run check` on 62d5cfe: 437 unit and 141 end-to-end tests
+passed, and the run left nothing behind. All four parts of the goal are
+visible from the developer's side (`briefing show`, the console's briefing
+pane, close's output, `advisor briefings`) and covered by the tests listed
+under Evidence. The prompt-length figure in "Prompt length" was measured
+before review and not measured again.
 
 ## Deferred or Reopen Items
 
@@ -188,6 +208,7 @@ Open: implemented, in review.
 
 - `engineering-journal` — this entry.
 
-The implementation was resumed in a second author session; the roster above
-covers the first session as the entry recorded it, and the second session
-invoked `engineering-journal` again to check the entry.
+The implementation was resumed in a second and then a third author session;
+the roster above covers the first session as the entry recorded it, and each
+later session invoked `engineering-journal` again, the third to close the
+entry.
