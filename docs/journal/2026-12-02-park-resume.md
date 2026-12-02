@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-02
 updated: 2026-12-02
 ---
@@ -161,7 +161,33 @@ quotes it, so no hold, event, or cause can store it.
 
 ## Outcome
 
-Open: implemented, in review.
+Shipped on branch `park-resume`, which merges this entry. Review converged
+at round 13 (codex-reviewer, commit `b64dc36`), after six author rounds
+answering 22 findings, all fixed. The last full `npm run check` on
+`b64dc36` passed 432 unit and 153 end-to-end tests. The last simulator run
+(`npm run sim -- --seeds 300`, on `5e294ec`) had no failures. Its four
+stalled seeds (76, 88, 122, 147) stall the same way on main.
+
+Against the decision criteria:
+
+1. Met. `test/e2e-park.test.ts` covers notes in, the park-timeout without
+   a note, the sessions ended, and the worktrees kept. A session the
+   developer typed into, or one busy with work Callboard did not send, is
+   left running until released or idle (`test/e2e-park.test.ts`,
+   `test/park-shutdown.test.ts`).
+2. Met. The first e2e test asserts that the `[parked]` item is the task's
+   only attention item, including while a PR review arrives. Only the
+   kinds the design note lists stay beside it, such as `[decision]` for an
+   open question.
+3. Met. An answer given while parked waits as deferred and reaches the
+   resumed author once it is idle (second e2e test).
+4. Met, with a changed mechanism. The briefing carries the note and names
+   the unfinished prompts, and those prompts are delivered again as
+   pending handoffs, not quoted (review round 1). A resume launch that
+   fails to start loses neither (first e2e test).
+5. Met. Sessions that all end are parked as lost after `lost-grace`, their
+   dead panes are killed, and resume starts them without notes (second
+   e2e test).
 
 ## Derived Documents
 
@@ -172,8 +198,15 @@ Open: implemented, in review.
 
 - `callboard park` of several tasks at once, or of every task of an
   initiative.
+- Typing that reaches a session in the moment between shutdown's last
+  check and its `/exit` keystroke can still be lost, as with `close`.
+  Reopen if a developer loses typing that way.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry. The record before a context
-  compaction in this session may be incomplete.
+- `engineering-journal` — this entry, opened, updated each review round,
+  and closed.
+- `review-exchange` — the review rounds with codex-reviewer.
+
+The record before a context compaction in this session may be
+incomplete.
