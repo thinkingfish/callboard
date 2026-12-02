@@ -1187,7 +1187,14 @@ carries what they would read instead:
   `advisor-memory-refused` handoff, carrying what the note now reads and
   the `--over` to use, instead of leaving it as a rejected signal for the
   developer. The laned briefing says a refusal arrives that way, and names
-  no `callboard advisor memory`.
+  no `callboard advisor memory`. The refusal is for the session that made
+  the change, named by its launch in the handoff's key. While it is
+  pending, that session's slot counts as busy, so no other unit takes the
+  slot first. If the session has ended or been replaced anyway, the
+  refusal is cancelled, and a refused change ingested after its session
+  was replaced creates none. The change is then lost the way a change
+  that was never ingested would be, and no session that did not make it
+  is told to redo it.
 
 Both follow `lanes.enabled` when Callboard assigns the work or ingests
 the change. A session started before the developer changed it keeps the

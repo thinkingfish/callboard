@@ -438,7 +438,7 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
 }
 
 /** Why a slot's session cannot take other work now, or null when it is free. */
-function busyReason(c: Ctx, p: ParticipantRow): string | null {
+export function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const db = c.db;
   const b = one<BriefingRow>(db, `SELECT * FROM briefings WHERE advisor = ? AND (status = 'briefing' OR (status = 'written' AND done_at IS NULL AND deleted_at IS NULL)) ORDER BY id LIMIT 1`, p.id);
   if (b) return b.status === 'briefing' ? `it is writing the briefing on ${b.task_id}` : `it is updating its notes after the briefing on ${b.task_id}`;
@@ -449,6 +449,10 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   if (waitOf(db, p.id)) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
+  // A refusal has no row of its own behind it: the session it is for keeps its slot until it has read it.
+  if (one(db, "SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = 'advisor-memory-refused' AND status IN ('pending', 'sending')", p.id)) {
+    return 'it has a refused change to your notes to read';
+  }
   return null;
 }
 
@@ -592,6 +596,7 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
   }
   const latest = q.latestLaunch(db, p.id);
   if (latest && LIVE.includes(latest.status)) endAdvisorSession(c, p, latest, `replaced by a fresh session for ${u.kind === 'briefing' ? `the briefing on ${u.task}` : u.item}`);
+  dropStaleRefusals(db, p);
   dropWait(db, p.id);
   const dir = made.checkout ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
@@ -717,8 +722,25 @@ function deliverOwn(c: Ctx, client: string): void {
   for (const p of advisorsOf(db, client)) {
     const task = q.task(db, p.task_id);
     if (!task) continue;
+    dropStaleRefusals(db, p);
     settleHandoffs(c, task);
     for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
+  }
+}
+
+/**
+ * A memory refusal is for the session that made the change, named in its
+ * key (#L<launch>). Once that session has ended, or a fresh one holds the
+ * slot, it is cancelled, never typed into a session that made no change;
+ * the change is lost as one never ingested would be.
+ */
+export function dropStaleRefusals(db: DB, p: ParticipantRow): void {
+  const latest = q.latestLaunch(db, p.id);
+  for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND kind = 'advisor-memory-refused' AND status = 'pending'", p.id)) {
+    const forLaunch = Number(/#L(\d+)$/.exec(h.trigger_key)?.[1]);
+    if (latest && latest.id === forLaunch && LIVE.includes(latest.status)) continue;
+    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: the session L${forLaunch || '?'} it was for has ended`, h.id);
+    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled; the advisor session it was for has ended`, { task: h.task_id, participant: p.id });
   }
 }
 
@@ -1115,7 +1137,8 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
   const taskId = d['task'] ? String(d['task']) : null;
   if (taskId && clientOfTask(c.db, taskId) !== client) throw new Error(`advisor memory: ${taskId} is not a task of client ${client}`);
   const at = String(d['at'] ?? now());
-  const launch = q.latestLaunch(c.db, p.id)?.id ?? null;
+  const latest = q.latestLaunch(c.db, p.id);
+  const launch = latest?.id ?? null;
   const replaces = d['replaces'] ? Number(/^N?(\d+)$/.exec(String(d['replaces']))?.[1]) : null;
   const old = replaces ? one<NoteRow>(c.db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
   if (replaces && !old) throw new Error(`advisor memory: client ${client} has no note N${String(d['replaces']).replace(/^N/, '')}`);
@@ -1125,8 +1148,13 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
   if (conflict) {
     // Outside a lane the command refused it already, so the session heard; a laned session's command could not check, so it hears it here.
     if (!laneOn(c.db, client)) throw new Error(`advisor memory: ${conflict}`);
+    // Made by a session the slot's latest launch replaced: nobody is left to hear it (dropStaleRefusals).
+    if (!latest || !LIVE.includes(latest.status) || (latest.requested_at && latest.requested_at > at)) {
+      logEvent(c.db, 'advisor-memory-refused', `${p.agent_name}'s change to N${old!.id} refused (another session changed it), and the session that made it has ended`, { task: taskId, participant: p.id });
+      return;
+    }
     const slotTask = q.task(c.db, p.task_id)!;
-    createHandoff(c.db, slotTask, `advisor-memory-refused:N${old!.id}@${String(d['at'] ?? '')}`, 'advisor-memory-refused', p, 0, (id) => memoryRefusedPrompt({ id, refusal: conflict }));
+    createHandoff(c.db, slotTask, `advisor-memory-refused:N${old!.id}@${String(d['at'] ?? '')}#L${launch ?? 0}`, 'advisor-memory-refused', p, 0, (id) => memoryRefusedPrompt({ id, refusal: conflict }));
     logEvent(c.db, 'advisor-memory-refused', `${p.agent_name}'s change to N${old!.id} refused: another session changed it; the refusal goes back to the session`, { task: taskId, participant: p.id });
     return;
   }

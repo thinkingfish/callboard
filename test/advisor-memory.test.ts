@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { ingestMemory, memoryConflict, memoryText } from '../src/advisor.ts';
+import { busyReason, dropStaleRefusals, ingestMemory, memoryConflict, memoryText } from '../src/advisor.ts';
 import { q, run } from '../src/store.ts';
 import { setPref } from '../src/prefs.ts';
 import type { Ctx } from '../src/engine.ts';
@@ -100,4 +100,30 @@ test("in a lane, where the command cannot check, a refused change is typed back 
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE kind = 'advisor-memory-refused'").get() as { n: number }).n, 1);
   remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks about storage.', replaces: 'N1', over: 2 });
   assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks about storage.');
+});
+
+test("a laned refusal keeps its session's slot until read, and is never typed into a fresh session that replaced it", (t) => {
+  const { db, c } = pool(t);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1' });
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks about storage.', replaces: 'N1' });
+  const s2 = () => q.participant(db, 'advisor-acme-2.advisor')!;
+  const refusals = () => db.prepare("SELECT trigger_key, status FROM handoffs WHERE kind = 'advisor-memory-refused'").all() as { trigger_key: string; status: string }[];
+  assert.match(refusals()[0]!.trigger_key, /#L2$/, 'it names the launch that made the change');
+  // Pending, it keeps the slot busy, so no waiting unit takes the slot first.
+  assert.equal(busyReason(c, s2()), 'it has a refused change to your notes to read');
+  dropStaleRefusals(db, s2());
+  assert.equal(refusals()[0]!.status, 'pending', 'its own session is still live');
+  // The slot's session is replaced (it exited, or the developer restarted it): the refusal is cancelled, not typed into L3.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 2");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (3, 'advisor-acme-2.advisor', 'confirmed', 'r3', '2026-12-01T10:09:00.000Z', '2026-12-01T10:09:00.000Z')");
+  dropStaleRefusals(db, s2());
+  assert.deepEqual(refusals().map((h) => h.status), ['cancelled']);
+  assert.equal(busyReason(c, s2()), null);
+  // A refused change ingested only after its session was replaced types nothing at all.
+  remember(c, 'advisor-acme.advisor', '2026-12-01T10:10:00.000Z', { text: 'Asks how a limit was measured.', replaces: 'N1' });
+  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks about storage.', replaces: 'N1' });
+  assert.equal(refusals().length, 1);
+  assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks how a limit was measured.');
 });

@@ -176,7 +176,10 @@ believed it saved. For a laned client the item now goes in
 `item-C<n>.md` or `item-K<n>.md` in the session's case, named by the
 prompt, and a refused memory change is typed back into the session as a
 handoff carrying what the note now reads ("Reads without the database"
-in the design note).
+in the design note). Round 11 found the refusal could reach the wrong
+session: it went to the slot, and the slot could be given a fresh session
+for other work first. It now names the launch that made the change, keeps
+that slot busy until read, and is cancelled if that session has ended.
 
 Scratch on disk (2026-12-01, added to the brief by the developer through
 the lead after review converged): "for `/tmp`, I'm more worried about
