@@ -647,14 +647,20 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => n.p.agent_name).join(', ')}` : 'no handoff notes'}`;
   const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
   const news = review ? ` PR #${review.number}: ${review.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented'} (${review.url}); the author has not been told.` : '';
+  // The advisor's questions to the parked author: its advisor session waits on them, and the developer can answer for the author.
+  const asks = all<{ trigger_key: string }>(c.db, "SELECT trigger_key FROM handoffs WHERE task_id = ? AND kind = 'advisor-question' AND status = 'pending' ORDER BY id", t.id)
+    .map((h) => /:(A\d+)$/.exec(h.trigger_key)?.[1]).filter((a): a is string => !!a);
+  const asked = asks.length
+    ? ` The advisor asks the author ${asks.join(', ')} and waits for ${asks.length === 1 ? 'the answer' : 'the answers'}; to answer yourself: ${asks.map((a) => `callboard advisor answer --task ${t.id} --question ${a} "<answer>"`).join('; ')}.`
+    : '';
   const resume = s.how === 'lost'
     ? `callboard resume ${t.id}: fresh sessions start with what Callboard knows (the latest submission, the thread, any prompt they had not finished)`
     : `callboard resume ${t.id} when it can go on: fresh sessions start from the notes`;
   return {
-    key: `parked:${t.id}:${s.since}${review ? `:${review.review_at}` : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: review?.review_at ?? s.since,
-    // Parking is the developer's own step; a review that needs the author, or sessions lost, is news.
-    noPush: s.how === 'park' && !review,
-    text: `${how}. Parked since ${clock(s.since)}; it waits on ${waitsOn(c, t)}.${news}`,
+    key: `parked:${t.id}:${s.since}${review ? `:${review.review_at}` : ''}${asks.length ? `:${asks.join(',')}` : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: review?.review_at ?? s.since,
+    // Parking is the developer's own step; a review that needs the author, the advisor waiting on it, or sessions lost, is news.
+    noPush: s.how === 'park' && !review && !asks.length,
+    text: `${how}. Parked since ${clock(s.since)}; it waits on ${waitsOn(c, t)}.${news}${asked}`,
     action: review ? `read it on GitHub; to have the author address it: ${resume}; then callboard pr seen ${t.id}` : resume,
   };
 }

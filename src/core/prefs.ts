@@ -1,6 +1,7 @@
 // Developer preferences: the one list of keys, how each value is checked,
 // how layers resolve, and the "Developer preferences" text agents receive.
 // Adding a key is a change to PREF_KEYS, so it goes through review.
+import { checkLaneEnv, checkLanePaths, checkScratchRoot, maskLaneEnv } from './lanes.ts';
 
 /** Kinds of work a skills.<work> preference names a skill for, with the words briefings use. */
 export const SKILL_WORK = {
@@ -31,15 +32,27 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'advisor.harness': { layers: ['global', 'client'], why: "a client's advisors run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
   'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
   'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
+  'advisor.standby': { layers: ['global', 'client'], why: "standby sessions are a client's, ready for its next briefing or question: callboard pref set [--client <client>] advisor.standby 2" },
+  'lanes.enabled': { layers: ['client'], why: 'each client has its own lane: callboard pref set --client <client> lanes.enabled on' },
+  'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one client goes in its lanes.paths: callboard pref set --client <client> lanes.paths <path>' },
+  'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
+  'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
+  'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
+  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
 
+/** briefing.depth's values; the advisor's core says what each means. */
+export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
+
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
 export const MAX_ADVISOR_SESSIONS = 10;
+/** advisor.standby when no layer sets it: sessions kept started and idle, within advisor.max-sessions. */
+export const DEFAULT_ADVISOR_STANDBY = 2;
 
 /** Longest list of private names, and longest name. */
 const NAMES_LIMIT = 50;
@@ -211,6 +224,26 @@ export const PREF_KEYS: readonly PrefKey[] = [
     },
   },
   {
+    key: 'advisor.standby',
+    help: "how many of a client's advisor sessions to keep started and idle, with its memory loaded, so a briefing or your question starts at once; within advisor.max-sessions, and the first ended when memory runs short",
+    default: String(DEFAULT_ADVISOR_STANDBY),
+    check: (v) => {
+      const s = v.trim();
+      if (!/^\d+$/.test(s) || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.standby is a number from 0 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
+      return String(Number(s));
+    },
+  },
+  {
+    key: 'briefing.depth',
+    help: "how deep the advisor's briefings go by default: short, normal, or deep. The advisor sets each briefing's depth from what you already know of the change, starting here",
+    default: 'normal',
+    check: (v) => {
+      const s = v.trim();
+      if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
+      return s;
+    },
+  },
+  {
     key: 'repos.roots',
     help: 'directories, comma-separated, where the console\'s repository search (/) also finds git repositories, at most two levels down',
     default: null,
@@ -220,6 +253,40 @@ export const PREF_KEYS: readonly PrefKey[] = [
       for (const r of roots) if (!/^(~|\/)/.test(r)) throw new Error(`repos.roots: ${r} is not an absolute path or one under ~`);
       return roots.join(',');
     },
+  },
+  {
+    key: 'lanes.enabled',
+    help: "on: the client's sessions run in a bubblewrap lane that sees only its own repositories, worktrees, profiles, and the shared paths (callboard lanes show). Set only with --client",
+    default: 'off',
+    check: (v) => {
+      const s = v.trim();
+      if (s !== 'on' && s !== 'off') throw new Error(`lanes.enabled is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'lanes.shared',
+    help: 'paths every lane sees read-only, one per line or comma-separated, such as open-source tools and toolchains. Set only globally',
+    default: null,
+    check: (v) => checkLanePaths('lanes.shared', v, { rw: false }),
+  },
+  {
+    key: 'lanes.paths',
+    help: "paths only this client's lane sees, read-only unless one ends in :rw, such as a credential of the client's own. Set only with --client",
+    default: null,
+    check: (v) => checkLanePaths('lanes.paths', v, { rw: true }),
+  },
+  {
+    key: 'lanes.env',
+    help: "variables only this client's lane gets, NAME=value one per line; shown by name only. Set only with --client",
+    default: null,
+    check: (v) => checkLaneEnv(v),
+  },
+  {
+    key: 'lanes.scratch',
+    help: "the directory, on disk, under which each laned session gets its /tmp and home directory, removed when the session ends; unset, /var/tmp/callboard-<uid>. Set only globally",
+    default: null,
+    check: (v) => checkScratchRoot(v),
   },
 ];
 
@@ -310,8 +377,9 @@ export function privateNames(eff: readonly Effective[]): string[] {
   return (valueOf(eff, 'privacy.names') ?? '').split('\n').filter(Boolean);
 }
 
-/** How a preference's value is shown where its readers may not see it: privacy.names only as a count. */
+/** How a preference's value is shown where its readers may not see it: privacy.names only as a count, lanes.env by its names. */
 export function maskedValue(key: string, value: string): string {
+  if (key === 'lanes.env') return maskLaneEnv(value);
   if (key !== 'privacy.names') return value;
   const n = value.split('\n').filter(Boolean).length;
   return `${n} name${n === 1 ? '' : 's'} (shown only in callboard pref show with no scope)`;

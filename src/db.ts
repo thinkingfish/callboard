@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   branch        TEXT NOT NULL,
   base          TEXT NOT NULL DEFAULT 'main',
   title         TEXT NOT NULL DEFAULT '',
+  name          TEXT NOT NULL DEFAULT '',   -- a few words shown beside the ID (task name); '' falls back to the title
   origin        TEXT NOT NULL DEFAULT '',
   brief         TEXT NOT NULL DEFAULT '',
   cap           INTEGER,            -- reviewer-round cap override set by the developer
@@ -390,6 +391,7 @@ CREATE TABLE IF NOT EXISTS acks (
   commit_sha TEXT NOT NULL,
   at         TEXT NOT NULL,
   via        TEXT,                -- ack | close; NULL before Callboard recorded it
+  by_agent   TEXT,                -- the delegate that acknowledged it; NULL for the developer
   PRIMARY KEY (task_id, round)
 );
 
@@ -679,7 +681,14 @@ CREATE TABLE IF NOT EXISTS briefings (
   written_at  TEXT,
   done_at     TEXT,                  -- its session's turn ended after it was written: its memory updates are in
   read_at     TEXT,                  -- the developer first read it (callboard briefing show)
+  last_read_at TEXT,                 -- and last read it
   deleted_at  TEXT,
+  depth       TEXT,                  -- short | normal | deep: what the advisor chose for it
+  reads       INTEGER NOT NULL DEFAULT 0, -- how many times the developer read it
+  docs_note   TEXT,                  -- the advisor's "for the docs" note: an idea's brief, proposed at close
+  docs_none   TEXT,                  -- or why it had nothing for the docs
+  docs_idea   INTEGER,               -- the idea close proposed from docs_note
+  docs_dropped TEXT,                 -- or why close did not propose it
   UNIQUE (task_id, round)
 );
 
@@ -763,8 +772,9 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
 );
 
 -- The advisor's memory of the developer and the project, per client: never
--- code, never a change's details. Only the advisor changes it; each change
--- is in advisor_memory_log with what prompted it.
+-- code, never a change's details. Only the client's memory-maker changes
+-- it, from the advisors' proposals (advisor_proposals); each change is in
+-- advisor_memory_log with what prompted it and the proposals behind it.
 CREATE TABLE IF NOT EXISTS advisor_notes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   client      TEXT NOT NULL REFERENCES clients(name),
@@ -773,7 +783,53 @@ CREATE TABLE IF NOT EXISTS advisor_notes (
   text        TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
-  removed_at  TEXT
+  removed_at  TEXT,
+  source      TEXT NOT NULL DEFAULT 'advisor'  -- developer: its text rests on the developer's own words, which only their word changes
+);
+
+-- A change to the memory an advisor session proposes: a note to add, change
+-- (note_id), or remove (action remove), with what prompted it. The client's
+-- memory-maker settles each, in order: applied by the changes that cite it
+-- (advisor_change_proposals), or declined with why.
+CREATE TABLE IF NOT EXISTS advisor_proposals (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  action      TEXT NOT NULL,         -- add | change | remove
+  note_id     INTEGER,               -- the note it changes or removes
+  seen_change INTEGER,               -- the note's latest change when it was proposed: what the advisor read
+  kind        TEXT,
+  topic       TEXT,
+  text        TEXT,
+  because     TEXT NOT NULL,         -- what prompted it, in the advisor's words
+  source      TEXT NOT NULL,         -- advisor (its own inference) | developer (the developer told it so)
+  words       TEXT,                  -- the developer's own words, quoted, when source is developer
+  proposed_by TEXT NOT NULL,         -- the advisor participant
+  launch_id   INTEGER,
+  task_id     TEXT,
+  item        TEXT,                  -- what the proposing session served
+  briefing_id INTEGER,               -- the briefing it wrote, if it was one
+  proposed_at TEXT NOT NULL,
+  status      TEXT NOT NULL,         -- waiting | applied | declined
+  taken_by    INTEGER,               -- the memory-maker launch it was given to
+  taken_at    TEXT,
+  settled_at  TEXT,
+  settled_by  INTEGER,               -- the memory-maker launch that settled it
+  declined    TEXT                   -- why it was declined
+);
+
+-- The memory signals (propose, remember, forget, decline) already ingested,
+-- each written with what it did: a spool entry replayed after a crash
+-- between that and its removal does nothing again.
+CREATE TABLE IF NOT EXISTS advisor_memory_signals (
+  spool_name TEXT PRIMARY KEY,
+  at         TEXT NOT NULL
+);
+
+-- Which proposals each change to the memory settled.
+CREATE TABLE IF NOT EXISTS advisor_change_proposals (
+  change_id   INTEGER NOT NULL REFERENCES advisor_memory_log(id),
+  proposal_id INTEGER NOT NULL REFERENCES advisor_proposals(id),
+  PRIMARY KEY (change_id, proposal_id)
 );
 
 CREATE TABLE IF NOT EXISTS advisor_memory_log (
@@ -905,6 +961,7 @@ export function openDb(path: string): DB {
   addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
   addColumn(db, 'tasks', 'held_at', 'TEXT');
   for (const col of ['park_requested_at', 'parked_at', 'parked_how', 'park_reason', 'park_by', 'resumed_at']) addColumn(db, 'tasks', col, 'TEXT');
+  addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
@@ -929,6 +986,23 @@ export function openDb(path: string): DB {
   backfillPredictionDelivery(db);
   relaxAdvisorQuestions(db);
   for (const col of ['item', 'briefing_id']) addColumn(db, 'advisor_memory_log', col, col === 'item' ? 'TEXT' : 'INTEGER');
+  addColumn(db, 'advisor_notes', 'source', "TEXT NOT NULL DEFAULT 'advisor'");
+  // A session with its notes only, from before standby: standby now.
+  db.exec("UPDATE advisor_sessions SET item = 'standby' WHERE item = 'none'");
+  for (const col of ['depth', 'docs_note', 'docs_none', 'docs_dropped', 'last_read_at']) addColumn(db, 'briefings', col, 'TEXT');
+  // Who acknowledged a convergence: a delegate's ack is not the developer looking. Earlier ones are read from the event log.
+  if (!(db.prepare('PRAGMA table_info(acks)').all() as { name: string }[]).some((c) => c.name === 'by_agent')) {
+    addColumn(db, 'acks', 'by_agent', 'TEXT');
+    db.exec(`UPDATE acks SET by_agent = (SELECT substr(e.detail, 1, instr(e.detail, ' under delegation acknowledged') - 1) FROM events e
+      WHERE e.task_id = acks.task_id AND e.kind = 'ack' AND e.detail LIKE '% under delegation acknowledged convergence at round ' || acks.round || ' (%'
+      ORDER BY e.id DESC LIMIT 1) WHERE via = 'ack'`);
+  }
+  addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // Briefings read before reads were counted were read once.
+  if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
+    addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');
+    db.exec('UPDATE briefings SET reads = 1 WHERE read_at IS NOT NULL');
+  }
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

@@ -21,6 +21,8 @@ export type DevAct =
   | { act: 'retry'; who: Role }
   | { act: 'resume' }
   | { act: 'merge' }
+  /** Asks the advisor about an idea of the client's, as from the console: a session on standby takes it, or one starts. */
+  | { act: 'consult' }
   | { act: 'close' };
 
 export function describeDev(a: DevAct): string {
@@ -30,6 +32,7 @@ export function describeDev(a: DevAct): string {
     case 'verdict': return `verdict round ${a.n}`;
     case 'merge': return 'merge the PR';
     case 'resume': return 'resume the task';
+    case 'consult': return 'ask the advisor about idea I1';
     case 'close': return 'close the task';
     default: return `${a.act} ${a.who}`;
   }
@@ -39,6 +42,9 @@ const ROLES: Role[] = ['author', 'reviewer'];
 
 /** How many prompts the developer types into sessions in one run, at most. */
 export const TYPED_LIMIT = 3;
+
+/** How many questions the developer asks the advisor in one run, at most. */
+export const CONSULT_LIMIT = 2;
 
 /** The developer's possible actions now, each with how likely it is to be taken. */
 export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
@@ -73,6 +79,9 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
   const shown = one<{ next: string; key: string }>(w.db, 'SELECT next, key FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', w.taskId);
   const noVerdict = /^yao\|no-verdict\|(\d+)$/.exec(shown?.key ?? '');
   if (noVerdict) out.push({ w: 2, x: { act: 'verdict', n: Number(noVerdict[1]) } });
+  // Once the advisor is set up (it briefed), the developer may ask it about an idea.
+  if (!essentialOnly && one(w.db, "SELECT 1 FROM briefings WHERE status = 'written'")
+    && (one<{ n: number }>(w.db, 'SELECT COUNT(*) AS n FROM advisor_consults')?.n ?? 0) < CONSULT_LIMIT) out.push({ w: 0.5, x: { act: 'consult' } });
   const pr = w.gh.open();
   if (pr && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
@@ -155,6 +164,10 @@ export function devAct(w: World, a: DevAct): void {
       return;
     case 'merge':
       w.gh.merge();
+      return;
+    case 'consult':
+      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--client', 'acme']);
+      w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
       return;
     case 'close': {
       const r = w.dev(['close', w.taskId]);

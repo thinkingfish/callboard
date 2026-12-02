@@ -24,7 +24,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   assert.equal(e.sessions().length, 0, 'nothing started');
 
   const att = e.cb('attention');
-  assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 · \d+s ago\n {3}author fake-author of demo\.1 waits to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once memory is available, oldest first\./);
+  assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 [^·\n]+ · \d+s ago\n {3}author fake-author of demo\.1 waits to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once memory is available, oldest first\./);
   assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.1 --role author --force/);
   assert.match(e.cb('status'), /author {3}fake-author .* · waiting to start since \d\d:\d\d: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\); starts by itself once memory is available, or now with: callboard start demo\.1 --role author --force/);
 
@@ -112,7 +112,7 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
   // An ended task idle for longer than idle-after (30 min by default) is listed for cleanup.
   // The advance may cross midnight, and then the idle time carries its date.
   advance(e, 31 * 60_000);
-  assert.match(e.cb('attention'), /\[cleanup\] Initiative demo · demo\.1 · [^\n]*\n {3}demo\.1 is finished, and its 1 session has been idle since (\d{4}-\d\d-\d\d )?\d\d:\d\d, holding [\d.]+ [KMG]iB\.\n {3}→ if you are done with it: callboard close demo\.1/);
+  assert.match(e.cb('attention'), /\[cleanup\] Initiative demo · demo\.1 [^·\n]+ · [^\n]*\n {3}demo\.1 is finished, and its 1 session has been idle since (\d{4}-\d\d-\d\d )?\d\d:\d\d, holding [\d.]+ [KMG]iB\.\n {3}→ if you are done with it: callboard close demo\.1/);
   assert.match(e.cb('close', 'demo.1'), /temp files of demo\.1\.worker \(L1\): removed /);
   assert.doesNotMatch(e.cb('attention'), /\[cleanup\]/);
 });

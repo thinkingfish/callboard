@@ -18,6 +18,8 @@ export interface TaskCtx {
   docs?: DocsCtx | null;
   /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
   journal: boolean;
+  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
+  lane?: { client: string } | null;
 }
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
@@ -174,25 +176,38 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
 }
 
 /**
- * A briefing. A session callboard resume starts gets the resume section
- * too: what its predecessor's handoff note says, or what Callboard knows
- * without one, and the prompts it had not finished. A resumed reviewer
- * goes on from there, instead of waiting for a review request.
+ * What a session in a lane needs to know: what it can reach, that
+ * Callboard's views are not there, and that a push needs credentials the
+ * lane may not have.
+ */
+export function laneSection(client: string, taskId: string): string {
+  return (
+    `Your lane:\n` +
+    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
+    `- callboard submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
+    `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
+  );
+}
+
+/**
+ * A briefing: its body, the lane section for a session in a lane, and, for
+ * a session callboard resume starts, the resume section: what its
+ * predecessor's handoff note says, or what Callboard knows without one, and
+ * the prompts it had not finished. A resumed reviewer goes on from there,
+ * instead of waiting for a review request.
  */
 export function briefing(t: TaskCtx, p: PartCtx, resume?: ResumeCtx): string {
-  if (!resume) return freshBriefing(t, p);
-  if (p.role === 'reviewer') return `${freshBriefing(t, p).replace(REVIEWER_WAIT, '').trimEnd()}
-
-${resumeSection(t, p, resume)}`;
-  return `${freshBriefing(t, p)}
-
-${resumeSection(t, p, resume)}`;
+  let body = briefingBody(t, p);
+  if (resume && p.role === 'reviewer') body = body.replace(REVIEWER_WAIT, '').trimEnd();
+  if (t.lane) body = `${body}\n\n${laneSection(t.lane.client, t.taskId)}`;
+  return resume ? `${body}\n\n${resumeSection(t, p, resume)}` : body;
 }
 
 /** The last line of a fresh reviewer's briefing: it waits for the first review request. */
 const REVIEWER_WAIT = 'Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.';
 
-function freshBriefing(t: TaskCtx, p: PartCtx): string {
+function briefingBody(t: TaskCtx, p: PartCtx): string {
   if (p.role === 'worker') return workerBriefing(t, p);
   const head =
     `You are the ${p.role} on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +

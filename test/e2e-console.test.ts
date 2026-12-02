@@ -108,7 +108,7 @@ function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => b
 interface Board {
   streams: { id: string }[];
   tasks: { id: string; sessions: { id: string; typed: unknown; release: string | null; canType: boolean }[] }[];
-  attention: { key: string; kind: string; task: string; act: { command: string | null }; question: { id: number; kind: string; asker: string | null; doc: { path: string; text: string } | null } | null }[];
+  attention: { key: string; kind: string; task: string; act: { command: string | null }; question: { id: number; kind: string; asker: string | null; doc: { path: string; text: string } | null } | null; participant?: string | null; attach: { command: string | null; note: string } | null }[];
   counts: { decisions: number; typed: number };
 }
 
@@ -282,6 +282,9 @@ test('with delivery off, attention shows the relay and its commands; the shadow 
   const relay = board.attention.find((i) => i.kind === 'relay')! as Board['attention'][number] & { act: { run: string | null } };
   assert.equal(relay.key, 'relay:demo.1:submission:1');
   assert.equal(relay.act.run, "callboard relay show demo.1, paste it into codex-reviewer's session, then: callboard relay done demo.1 submission:1");
+  // A dialog opened on it (b) names the reviewer's session, whose turn it is, not the author's.
+  assert.equal(relay.participant, 'demo.1.reviewer');
+  assert.match(relay.attach!.note, /^reviewer codex-reviewer is an external session/);
   // Nothing of the shadow view is left on the board, the server, or its actions.
   assert.deepEqual(['shadow', 'shadowAll'].filter((k) => k in board), []);
   assert.deepEqual(['shadow', 'shadowHidden'].filter((k) => k in board.counts), []);
@@ -792,13 +795,17 @@ test("the advisor beside what you read: your question about an item, the memory 
     const n = db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at) VALUES (?, 'asks', 'retries', ?, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')").run(client, text);
     db.prepare("INSERT INTO advisor_memory_log (client, note_id, action, after, prompted_by, at, item) VALUES (?, ?, 'add', ?, 'the developer said so', '2026-12-01T10:00:00.000Z', 'idea:I1')").run(client, Number(n.lastInsertRowid), `asks [retries] ${text}`);
   }
+  // And a proposal waiting for acme's memory-maker, the developer's own words.
+  db.prepare(`INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, words, proposed_by, proposed_at, status)
+              VALUES ('acme', 'add', 'decided', 'retries', 'Three tries, never five.', 'the developer said so', 'developer', 'three, never five', 'advisor-acme.advisor', '2026-12-01T11:00:00.000Z', 'waiting')`).run();
   db.close();
 
   const c = await startConsole(e, 'console', '--client', 'acme');
-  const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[] } }>(c, '/api/memory');
+  const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[]; waiting: { text: string; source: string }[] } }>(c, '/api/memory');
   assert.equal(mem.status, 200);
   assert.deepEqual([mem.memory.client, mem.memory.notes.map((n) => n.text), mem.memory.log.map((l) => `${l.because} · ${l.during}`)],
     ['acme', ['Asks how a limit was chosen.'], ['the developer said so · answering your questions about idea I1']]);
+  assert.deepEqual(mem.memory.waiting.map((x) => `${x.source}: ${x.text}`), [`developer: P1, from the developer's own words, "three, never five", via advisor-acme.advisor: add decided [retries] Three tries, never five. Because: the developer said so`]);
   const theirs = await getJson<{ error: string }>(c, '/api/memory?client=globex');
   assert.deepEqual([theirs.status, theirs.error], [404, 'no client globex for client acme']);
 
@@ -821,6 +828,8 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for client acme']);
   assert.equal((await action(c, 'advisor', ['consult', 'brief:hush.1', '--question=leak?'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1'])).status, 404);
+  assert.equal((await action(c, 'briefing', ['read', 'hush.1', 'B1'])).status, 404);
+  assert.equal((await action(c, 'briefing', ['read', 'demo.1', '1'])).status, 400, 'the briefing is named B<n>');
   const none = await action(c, 'advisor', ['consult', 'briefing:demo.1', '--question=Why?']);
   assert.equal(none.ok, false);
   assert.match(none.output!, /demo\.1 has no briefing to read/);

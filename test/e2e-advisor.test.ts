@@ -1,14 +1,17 @@
-// The advisor: one standing session per client briefs the developer on each
+// The advisor: a session of the client's pool briefs the developer on each
 // converged pair task before the author drafts the PR body. Its questions
 // reach the author and the answers come back; its briefing is stored, shown,
-// and deleted at close; its memory is logged and carried, alone, into a
+// and deleted at close; what it learned goes as a proposal to the client's
+// memory-maker, which writes the memory, logged, and carried alone into a
 // fresh session for the next briefing; and each client's advisor and memory
-// stay apart. Fake harness throughout.
+// stay apart. Standby is off here (advisor.standby 0), so each session starts
+// for its work; e2e-advisor-standby.test.ts covers standby. Fake harness
+// throughout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentDid, basicInitiative, fakeGh, openGate, rows, setup, type Env } from './helpers.ts';
+import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, setup, type Env } from './helpers.ts';
 import { writeSpool } from '../src/spool.ts';
 
 const BRIEFING = [
@@ -20,6 +23,20 @@ const BRIEFING = [
   '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
   "## Questions the advisor couldn't settle", 'None.',
   '## What collaborators need to know', 'Lead with the retry budget for {task}; name the three-try limit.',
+].join('\n');
+
+/** The advisor set up for client acme on the fake harness, standby off. */
+function fakeAdvisor(e: Env, client = 'acme'): void {
+  e.cb('pref', 'set', '--client', client, 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', client, 'advisor.standby', '0');
+}
+
+const FOR_DOCS = [
+  '# Explain retry budgets to operators',
+  '## The key insight', 'A budget per operation bounds the work a failure costs.',
+  '## The behavior, as users and agents see it', 'A failing operation gives up after three tries.',
+  '## Concepts the docs do not explain', 'The retry budget: docs/operations.md, under "Failures".',
+  '## Readers', 'Operators who want to know why an operation gave up.',
 ].join('\n');
 
 /** A converging author and reviewer, and an advisor that briefs (asking the author first when asked to). */
@@ -35,15 +52,17 @@ function profiles(e: Env, opts: { ask?: boolean; gate?: string } = {}): string {
   const brief = [
     ...(opts.gate ? [{ gate: opts.gate }] : []),
     { write: { file: '{draft}', text: BRIEFING } },
-    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
-    { cb: ['advisor', 'remember', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
+    { write: { file: '{for-docs}', text: FOR_DOCS } },
+    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'short', '--docs', '{for-docs}'] },
+    { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
   ];
+  writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify(opts.ask
     ? [
-      { match: 'You are the advisor', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries and not five?'] }] },
+      { match: 'You are briefing the developer', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries and not five?'] }] },
       { match: 'answered your question A', do: brief },
     ]
-    : [{ match: 'You are the advisor', do: brief }]));
+    : [{ match: 'You are briefing the developer', do: brief }]));
   return prof;
 }
 
@@ -56,7 +75,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const e = setup(t);
   const prof = profiles(e, { ask: true, gate: 'brief' });
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  fakeAdvisor(e);
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
@@ -75,9 +94,11 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const b0 = briefing(e, task)!;
   assert.equal(b0.status, 'briefing');
   assert.equal(e.git('-C', b0.checkout!, 'rev-parse', 'HEAD'), e.git('rev-parse', 'feat/demo'));
-  const caseDir = join(e.home, 'cases', task);
+  const caseDir = join(e.home, 'advisors', 'acme', 'cases', task);
   assert.match(String(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-acme.advisor'")[0]!.detail), /requested by Callboard/);
   for (const f of ['case.md', 'diff.patch', 'thread.md']) assert.ok(existsSync(join(caseDir, f)), f);
+  // The case says what the developer already knows, for the depth the advisor sets: here, nothing looked at yet.
+  assert.match(readFileSync(join(caseDir, 'case.md'), 'utf8'), /## What the developer already knows\n\n- Your default depth: normal \(briefing\.depth, the default\): .*\n- Their questions on this task: none answered; .*\n- They have not looked at this task since it was added, /);
 
   // The PR-body prompt waits for the briefing.
   for (let i = 0; i < 2; i++) e.cb('tick');
@@ -98,18 +119,41 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
   assert.match(e.cbRaw(agent, 'briefing', 'show', task).out, /briefing show: this is the developer's action/);
   const shown = e.cb('briefing', 'show', task);
-  assert.match(shown, /^Briefing on demo\.1 "Task of demo", round 1 \(commit [0-9a-f]{10}\), written .* by fake-advisor\.\nIt asked the author 1 question \(Judgment calls: 1\)\.\n\n## Why it exists\nThe developer asked for demo\.1/);
+  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor\\.\n' +
+    'Depth: short \\(your default is normal\\), chosen by the advisor from what you already know of this change\\. For more: callboard advisor consult briefing:demo\\.1 "<question>"\n' +
+    'It asked the author 1 question \\(Judgment calls: 1\\)\\.\n' +
+    'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n\n## Why it exists\nThe developer asked for demo\\.1'));
   assert.ok(briefing(e, task)!.read_at, 'the read is recorded');
+  e.cb('briefing', 'show', task);
+  assert.equal(rows<{ reads: number }>(e, 'SELECT reads FROM briefings WHERE task_id = ?', task)[0]!.reads, 2, 'each read counts');
+  assert.match(e.cb('advisor', 'briefings', '--client', 'acme'), /1 briefing written; you read 1 of them, 2 times in all; questioned 0; they took 1 question to authors\.\n\nTask +Round +Written +Depth +Reads +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +0 +1 +at close/);
 
-  // Memory: the advisor's own update, logged with what prompted it; the developer cannot write it.
+  // Memory: the advisor's proposal, written by the client's memory-maker and logged with it; the developer cannot write it.
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  assert.match(e.cb('advisor', 'memory', '--client', 'acme', '--log'), /What the developer asks first:\n- N1 \[retries\] Asks first how a retry limit was chosen\.\n\nChanges \(1\):\n.*N1 add \(demo\.1\): asks \[retries\] Asks first how a retry limit was chosen\.\n    because: the briefing on demo\.1/);
-  assert.match(e.cbRaw({}, 'advisor', 'remember', '--kind', 'asks', '--topic', 'x', '--because', 'y', 'z').out, /only a client's advisor runs this/);
-  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /Advisor for client acme: fake-advisor on fake, up to 3 sessions at once\n  fake-advisor \(advisor-acme\.advisor\): L\d+ confirmed, idle .*; started for the briefing on demo\.1; attach: [^\n]*\n  memory: 1 note, 1 change, shared by every session/);
+  assert.match(e.cb('advisor', 'memory', '--client', 'acme', '--log'), /What the developer asks first:\n- N1 \[retries\] Asks first how a retry limit was chosen\.\n\nChanges \(1\):\n.*N1 add \(demo\.1\): asks \[retries\] Asks first how a retry limit was chosen\.\n    proposal P1, from fake-advisor's own inference, writing briefing B1 on demo\.1: add asks \[retries\] Asks first how a retry limit was chosen\. Because: the briefing on demo\.1\n?$/);
+  assert.deepEqual(rows<{ participant_id: string }>(e, 'SELECT l.participant_id FROM advisor_memory_log m JOIN launches l ON l.id = m.launch_id').map((r) => r.participant_id), ['advisor-acme-memory.advisor'], "the memory-maker's launch wrote it");
+  assert.match(e.cbRaw({}, 'advisor', 'remember', '--for', 'P1', '--kind', 'asks', '--topic', 'x', 'z').out, /only a client's advisor runs this/);
+  // Its work done and none waiting, the memory-maker ends.
+  await e.tickUntil('the memory-maker ended', () => rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme-memory.advisor' AND status IN ('requested', 'started', 'confirmed')").length === 0);
+  assert.match(e.cb('advisor', 'status', '--client', 'acme'), new RegExp([
+    'Advisor for client acme: fake-advisor on fake, up to 3 sessions at once, none kept on standby',
+    '  pool: 1 serving, 0 on standby, of 3',
+    '  fake-advisor \\(advisor-acme\\.advisor\\): L\\d+ confirmed, idle [^;]*; serving the briefing on demo\\.1; attach: [^\\n]*',
+    '  memory-maker: not running; it starts when an advisor proposes a change to the memory',
+    '  memory: 1 note, 1 change, read by every session, written by the memory-maker alone \\(callboard advisor memory --client acme \\[--log\\]\\)',
+  ].join('\n')));
 
   // Close: the briefing text goes (its record stays), the advisor's session in this task's checkout ends, and the checkout goes.
   const closed = e.cb('close', task, '--force');
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
+  // Before it went, its note for the docs became the developer's idea to take or leave, labeled docs, in the task's client and initiative.
+  assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs; accept, drop, or queue it \(queued, it is a docs task\): callboard idea show I1/);
+  const [idea] = rows<{ client: string; initiative: string; status: string; proposed_by: string; brief: string; source: string }>(e, 'SELECT * FROM ideas');
+  assert.deepEqual([idea!.client, idea!.initiative, idea!.status, idea!.proposed_by], ['acme', 'demo', 'proposed', 'fake-advisor']);
+  assert.equal(idea!.brief, FOR_DOCS.split('\n').slice(1).join('\n'));
+  assert.equal(idea!.source, 'proposed by fake-advisor (advisor, from its briefing on demo.1, round 1)');
+  assert.deepEqual(rows<{ label: string }>(e, 'SELECT label FROM idea_labels WHERE idea_id = 1').map((r) => r.label), ['docs']);
+  assert.match(e.cb('advisor', 'briefings', '--client', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
   assert.equal(after.text, null);
@@ -121,13 +165,16 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.deepEqual(advisorLaunches(e).map((l) => l.status), ['ended']);
 });
 
-/** The first prompt a launch's session submitted, from the fake harness's transcript. */
+/** The briefing a launch's session started with: its first prompt, from the fake harness's transcript, or the file that prompt names when the briefing was too long to pass inline. */
 function firstPrompt(e: Env, prof: string, launchId: number): string {
   const [l] = rows<{ harness_session: string }>(e, 'SELECT harness_session FROM launches WHERE id = ?', launchId);
   const projects = join(prof, 'projects');
   for (const d of readdirSync(projects)) {
     const f = join(projects, d, `${l!.harness_session}.jsonl`);
-    if (existsSync(f)) return (JSON.parse(readFileSync(f, 'utf8').split('\n')[0]!) as { prompt: string }).prompt;
+    if (!existsSync(f)) continue;
+    const prompt = (JSON.parse(readFileSync(f, 'utf8').split('\n')[0]!) as { prompt: string }).prompt;
+    const file = /Callboard wrote it to (\S+)\.\n/.exec(prompt)?.[1];
+    return file ? readFileSync(file, 'utf8') : prompt;
   }
   throw new Error(`no transcript for L${launchId}`);
 }
@@ -138,18 +185,20 @@ test('with a pool of one, one advisor serves every briefing of its client, each 
   const one = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task', '--brief', 'Write the second draft.');
   const two = 'demo.2';
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  fakeAdvisor(e);
   e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
   e.cb('delivery', 'on', 'demo');
-  for (const task of [one, two]) {
-    e.cb('plan', task, '--template', 'fakepair');
-    e.cb('start', task);
-  }
+  // The second task starts once the memory-maker has written what the first briefing taught, so its session starts with the note.
+  e.cb('plan', one, '--template', 'fakepair');
+  e.cb('start', one);
+  await e.tickUntil("the first briefing's note in", () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
+  e.cb('plan', two, '--template', 'fakepair');
+  e.cb('start', two);
   await e.tickUntil('both PR-body prompts sent and both briefings\' notes in', () => prBody(e, one)?.status === 'sent' && prBody(e, two)?.status === 'sent'
     && rows(e, 'SELECT 1 FROM advisor_memory_log').length === 2);
 
   // One advisor participant, launched once per briefing: the first session ended for the second briefing.
-  assert.deepEqual(rows<{ id: string }>(e, "SELECT id FROM participants WHERE role = 'advisor'").map((p) => p.id), ['advisor-acme.advisor']);
+  assert.deepEqual(rows<{ id: string }>(e, "SELECT id FROM participants WHERE role = 'advisor'").map((p) => p.id), ['advisor-acme.advisor', 'advisor-acme-memory.advisor'], 'one advisor slot, and the memory-maker');
   const launches = advisorLaunches(e);
   assert.equal(launches.length, 2);
   const [first, second] = rows<{ task_id: string; launch_id: number; done_at: string | null }>(e, 'SELECT task_id, launch_id, done_at FROM briefings ORDER BY id');
@@ -173,7 +222,7 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   const prof = profiles(e);
   // acme's advisor is off for initiative demo; beta has no profile for the advisor's default harness, codex.
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  fakeAdvisor(e);
   e.cb('pref', 'set', '--initiative', 'demo', 'advisor', 'off');
   e.cb('client', 'set', 'beta', '--fake', prof);
   e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Other', '--repo', e.repo);
@@ -191,30 +240,33 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   assert.match(e.cb('attention'), /No briefing: the advisor cannot start: client beta has no codex profile binding\./);
 
   // acme's advisor, started by hand between briefings: it reads and writes only its own client's notes.
-  assert.match(e.cb('advisor', 'restart', '--client', 'acme'), /advisor-acme\.advisor: started .*\(with its notes only; no briefing is in progress\)/);
+  assert.match(e.cb('advisor', 'restart', '--client', 'acme'), /advisor-acme\.advisor: started .*\(on standby, with its notes only; no briefing is in progress\)/);
   const adv = { CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_TASK: 'advisor-acme', CALLBOARD_LAUNCH: String(advisorLaunches(e)[0]!.id) };
   assert.match(e.cbRaw(adv, 'advisor', 'memory', '--client', 'beta').out, /you can read only your own client's work \(client acme\)/);
   assert.match(e.cbRaw(adv, 'advisor', 'ask', '--task', 'other.1', '--section', 'why', 'Why?').out, /advisor ask: you advise client acme; other\.1 is not one of its tasks/);
   assert.match(e.cbRaw(adv, 'ask', '--task', 'advisor-acme', 'Anything?').out, /ask: the advisor sends no task signals/);
-  assert.match(e.cbRaw(adv, 'advisor', 'remember', '--kind', 'project', '--topic', 'lanes', '--because', 'the developer said so', 'Each client is a lane of its own.').out, /adding a note/);
+  // It proposes; only the memory-maker writes.
+  assert.match(e.cbRaw(adv, 'advisor', 'remember', '--for', 'P1', '--kind', 'project', '--topic', 'lanes', 'Each client is a lane of its own.').out, /only the memory-maker writes the memory; propose the change instead: callboard advisor propose/);
+  assert.match(e.cbRaw(adv, 'advisor', 'propose', '--kind', 'project', '--topic', 'lanes', '--because', 'the developer said so', '--developer', 'each client is its own lane', 'Each client is a lane of its own.').out, /proposed: a new note/);
   // An author is not an advisor, and answers only for its own task.
   const author = { CALLBOARD_PARTICIPANT: 'other.1.author', CALLBOARD_TASK: 'other.1', CALLBOARD_LAUNCH: '1' };
-  assert.match(e.cbRaw(author, 'advisor', 'remember', '--kind', 'project', '--topic', 'x', '--because', 'y', 'z').out, /only a client's advisor sends this/);
+  assert.match(e.cbRaw(author, 'advisor', 'propose', '--kind', 'project', '--topic', 'x', '--because', 'y', 'z').out, /only a client's advisor sends this/);
   assert.match(e.cbRaw(author, 'advisor', 'answer', '--task', task, '--question', 'A1', 'no').out, /a session sends signals only for its own task, other\.1/);
   // A signal that never went through the command's check (a session that cannot read the database) is refused when Callboard reads it.
   const home = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = e.home;
   try {
-    writeSpool('advisor-memory', { participant: 'advisor-acme.advisor', action: 'remember', note_kind: 'project', topic: 'beta', text: 'Beta ships weekly.', because: 'its briefing', task: 'other.1', at: new Date().toISOString() });
+    writeSpool('advisor-propose', { participant: 'advisor-acme.advisor', note_kind: 'project', topic: 'beta', text: 'Beta ships weekly.', because: 'its briefing', task: 'other.1', at: new Date().toISOString() });
   } finally {
     if (home === undefined) delete process.env['CALLBOARD_HOME'];
     else process.env['CALLBOARD_HOME'] = home;
   }
-  e.cb('tick');
-  assert.match(String(rows<{ reason: string }>(e, "SELECT reason FROM rejected_signals WHERE spool_name NOT LIKE 'lane:%'")[0]?.reason), /advisor memory: other\.1 is not a task of client acme/);
-  assert.match(e.cb('advisor', 'memory', '--client', 'acme'), /The project:\n- N1 \[lanes\] Each client is a lane of its own\.\n?$/);
+  // acme's memory-maker writes the proposal, the developer's own words; beta's memory gets nothing.
+  await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
+  assert.match(String(rows<{ reason: string }>(e, "SELECT reason FROM rejected_signals WHERE spool_name NOT LIKE 'lane:%'")[0]?.reason), /advisor propose: other\.1 is not a task of client acme/);
+  assert.match(e.cb('advisor', 'memory', '--client', 'acme'), /The project:\n- N1 \[lanes\] Each client is a lane of its own\. \(the developer's own words\)\n?$/);
   assert.match(e.cb('advisor', 'memory', '--client', 'beta'), /No notes yet/);
-  assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex, up to 3 sessions at once\n  cannot start: client beta has no codex profile binding/);
+  assert.match(e.cb('advisor', 'status', '--client', 'beta'), /Advisor for client beta: codex-advisor on codex, up to 3 sessions at once, 2 kept on standby\n  cannot start: client beta has no codex profile binding/);
 });
 
 test('a convergence with a PR open is briefed too, without holding the push, a journal-only change included', async (t) => {
@@ -232,7 +284,7 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
   gh.pr(7, { head: '@refs/remotes/origin/feat/demo', checks: 'pending' });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  fakeAdvisor(e);
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
@@ -247,5 +299,5 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
   assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the fix after the PR opened is briefed');
   assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
-  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 "Task of demo", round ${bs.at(-1)!.round} `));
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${bs.at(-1)!.round} `));
 });

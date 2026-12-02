@@ -28,6 +28,8 @@ export interface TaskRow {
   branch: string;
   base: string;
   title: string;
+  /** The few words shown beside the ID, as set (task add --name, task name); '' for none. taskName gives what is shown. */
+  name: string;
   origin: string;
   brief: string;
   cap: number | null;

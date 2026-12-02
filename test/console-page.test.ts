@@ -449,7 +449,8 @@ test("a PR-body question's pane shows its summary, its task, the path as a detai
   assert.equal(pane.dataset['key'], 'att:decision:Q7');
   assert.match(pane.text, /\[PR body\] demo\.1/);
   assert.match(pane.text, /PR body ready for b-demo\.1: the answer dialog/);
-  assert.match(pane.text, /demo\.1 "demo\.1"/);
+  // The task's row: its ID (this board names no task), then its title.
+  assert.match(pane.text, /taskdemo\.1demo\.1/);
   const detail = pane.all().find((e) => e.className === 'detail')!;
   assert.match(detail.text, /\/home\/cb\/documents\/Q7\/v1-agent\.md · copied from \/w\/pr\.md/);
   const md = pane.all().find((e) => e.className === 'md')!;
@@ -707,7 +708,9 @@ test("the diff view names the commit and its base, lists the files with counts, 
 test("a queued task's brief dialog opens the brief rendered, edits with i, and shows your edits with e, as the approval dialog does", () => {
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: '# Brief\n\nWrite it.\n' }, BOARD.tasks[1]] })}; openBrief('demo.1');`);
-  const [area] = areas(p);
+  const [area, ask] = areas(p);
+  assert.equal(ask!.attrs['data-ask'], 'brief:demo.1');
+  assert.equal(ask!.attrs['rows'], '5', 'the ask box beside the brief is five lines tall too');
   assert.deepEqual(views(p), { pressed: ['preview'], shown: ['preview'] });
   assert.deepEqual(rendered(p, 'H1'), ['Brief']);
   assert.match(dialog(p).text, /The brief opens rendered\. In the dialog: i edits it, p shows it rendered again/);
@@ -1401,7 +1404,8 @@ function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?
       const u = new URL(url, 'http://x');
       let body: unknown = { ok: false, error: 'no' };
       if (u.pathname === '/api/branch') {
-        const name = u.searchParams.get('name') || (u.searchParams.get('title') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 3).join('-') || 'demo-3';
+        const name = u.searchParams.get('name') || (u.searchParams.get('taskname') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 4).join('-')
+          || (u.searchParams.get('title') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 3).join('-') || 'demo-3';
         body = { ok: true, name, suggested: !u.searchParams.get('name'), valid: !name.startsWith('-'), where: o.taken?.[name] ?? null, remoteChecked: true };
       } else if (u.pathname === '/api/repos') {
         const q = u.searchParams.get('q') ?? '';
@@ -1411,9 +1415,10 @@ function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?
     },
   });
   p.run(`B = ${JSON.stringify(o.board ?? NEW_BOARD)}; S.mode = 'repos';`);
-  // task add prints the ID it made; plan prints the plan.
-  p.run(`runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve(
-    cmd === 'task' && args[0] === 'add' ? { ok: true, output: 'task demo.3 added in /w/app (branch adds-the-form; review bridge v3)' }
+  // task add prints the ID it made and what the task is shown as, as the CLI does; plan prints the plan.
+  p.run(`const flag = (args, k) => (args.find((a) => a.startsWith('--' + k + '=')) || '').slice(k.length + 3);
+  runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve(
+    cmd === 'task' && args[0] === 'add' ? { ok: true, output: 'task demo.3 added in /w/app (branch ' + flag(args, 'branch') + '; review bridge v3)\\ndemo.3 shows as "' + (flag(args, 'name') || flag(args, 'title') || flag(args, 'branch')) + '" beside its ID' }
     : cmd === 'plan' ? { ok: true, output: 'Launch plan for demo.3\\nAUTHOR  demo.3.author  [planned]\\n  client profile   /p/claude' }
     : { ok: true, output: 'done' }); };`);
   return Object.assign(p, { asked });
@@ -1495,7 +1500,7 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   ]);
   assert.equal(p.run('DLG.kind'), 'plan');
   const text = p.byId('dialog').text;
-  assert.match(text, /demo\.3 added · review the launch plan/);
+  assert.match(text, /demo\.3 Adds the form added · review the launch plan/, 'named from task add\'s reply, before the board has the task');
   assert.match(text, /client profile {3}\/p\/claude/);
   assert.match(text, /Until you choose, it is held, so no delegate starts it\. Queue releases it \(callboard task unhold\), planned and waiting for demo\.1, then \[ready\] once demo\.1 closes or merges: start it with :start demo\.3, or a delegate with ready may/);
   assert.match(text, /Hold leaves it planned and held: not \[ready\], and no delegate starts it, until you release it with :unhold demo\.3/);
@@ -1875,7 +1880,7 @@ const IDEAS = [
   ideaView(5, { status: 'proposed', shown: 'proposed', proposedBy: 'fake-reviewer', title: 'Pages the list', firstDiscussed: '2026-11-29', source: 'proposed by fake-reviewer (reviewer on demo.1)', hasBrief: true }),
   ideaView(4, { shown: 'in progress', progress: '2 tasks: 1 merged, 1 running', title: 'Shows ideas in the console', labels: ['console', 'soon'], firstDiscussed: '2026-11-20',
     blockerKind: 'task', blockerRef: 'demo.2', blockerLabel: 'waits on demo.2', hasBrief: true, initiative: 'demo',
-    tasks: [{ id: 'demo.1', title: 'Shows ideas', stage: 'merged', closed: true }, { id: 'demo.2', title: 'Filters', stage: 'running', closed: false }] }),
+    tasks: [{ id: 'demo.1', title: 'Shows ideas in the console', name: 'Shows ideas', tagline: 'Shows ideas in the console', stage: 'merged', closed: true }, { id: 'demo.2', title: 'Filters the ideas', name: 'Filters', tagline: '', stage: 'running', closed: false }] }),
   ideaView(3, { title: 'Keeps ideas in Callboard', firstDiscussed: '2026-11-10', blockerKind: 'decision', blocker: 'which table', blockerLabel: 'needs you', briefPath: '/w/design.md', hasBrief: true, labels: ['soon'] }),
   ideaView(2, { status: 'done', shown: 'done', firstDiscussed: '2026-11-05' }),
   ideaView(1, { status: 'dropped', shown: 'dropped', dropReason: 'not needed', firstDiscussed: '2026-11-01' }),
@@ -1942,7 +1947,7 @@ test('the picked idea shows its brief rendered, or its document\'s path, with it
   assert.equal(p.run('S.ideas.pick'), 'I4');
   assert.match(detail.text, /progress2 tasks: 1 merged, 1 running/);
   assert.match(detail.text, /blockerwaits on demo\.2/);
-  assert.match(detail.text, /tasks \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(detail.text, /tasks \(2\)demo\.1Shows ideas · mergedShows ideas in the consoledemo\.2Filters · running/, 'the tagline under the name when it says more');
   // The brief, drawn by the Markdown renderer.
   const md = detail.all().find((e) => e.className === 'md')!;
   assert.ok(md, 'the brief is rendered');
@@ -2101,6 +2106,7 @@ test('a opens the answer dialog only on an open idea that needs you: the questio
   // Your answer, and beside it the advisor's box for a question about the idea.
   assert.equal(areas(p).length, 2);
   assert.equal(areas(p)[1]!.attrs['data-ask'], 'idea:I3');
+  assert.equal(areas(p)[1]!.attrs['rows'], '5', 'the ask box is five lines tall in every dialog');
   assert.equal(areas(p)[0]!.dataset['edit'], '', "the page's keys leave the box alone");
   for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: nothing written yet`);
   type(areas(p)[0]!, 'One table, with a labels table beside it.');
@@ -2177,7 +2183,7 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   assert.equal(p.run('DLG.kind'), 'idea-answer');
   const d = dialog(p);
   assert.match(d.text, /^I4 · needs you: which order/);
-  assert.match(d.text, /tasks so far \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(d.text, /tasks so far \(2\)demo\.1Shows ideas · mergedShows ideas in the consoledemo\.2Filters · running/);
   assert.match(d.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\.\nBefore agents\./);
   assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
   p.run('closeDialog(); render();');
@@ -2296,11 +2302,12 @@ test(':accept, :done, :drop, :reopen, :label, :split, and :e I<n> do what the id
 
 const REPORT_MD = '## Done\n\nRotated the keys with `rotate.sh`; see [the runbook](https://example.com/run).\n\n- one\n- two\n';
 const reportView = (id: number, o: Record<string, unknown> = {}) => ({
-  id, task: 'solo.1', title: 'Rotate the keys', worker: 'fake-worker', outcome: 'done', at: '', when: '14:02',
+  id, task: 'solo.1', title: 'Rotate the keys', name: 'key rotation', worker: 'fake-worker',
+  attach: { command: "tmux attach -t '=cb-solo-1-worker'", note: 'worker fake-worker\'s session' }, outcome: 'done', at: '', when: '14:02',
   state: 'not acknowledged yet', acked: false, superseded: false, text: REPORT_MD, cut: 0, ...o,
 });
 const soloTask = (reports: ReturnType<typeof reportView>[]) => ({
-  ...taskView('solo.1'), title: 'Rotate the keys', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
+  ...taskView('solo.1'), title: 'Rotate the keys', name: 'key rotation', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
   thread: reports.map((r) => ({ label: `R${r.id}`, text: 'report from the worker', tone: 'go', at: null, report: r })),
 });
 function withReport(o: Parameters<typeof loadPage>[0] = {}, reports = [reportView(2)]): Page {
@@ -2317,8 +2324,8 @@ test('a on a [finished] item opens the report rendered, with its header; Acknowl
   assert.equal(dialog(p).hidden, false);
   assert.equal(p.run('DLG.kind'), 'report');
   const d = dialog(p);
-  assert.match(d.text, /R2 · report on solo\.1/);
-  for (const [k, v] of [['task', 'solo.1 "Rotate the keys"'], ['worker', 'fake-worker'], ['outcome', 'done'], ['when', '14:02'], ['state', 'not acknowledged yet']]) {
+  assert.match(d.text, /R2 · report on solo\.1 key rotation/);
+  for (const [k, v] of [['task', 'solo.1 key rotationRotate the keys'], ['worker', 'fake-worker'], ['outcome', 'done'], ['when', '14:02'], ['state', 'not acknowledged yet']]) {
     assert.ok(d.all().some((e) => e.className === 'row' && e.text === `${k}${v}`), `the header shows ${k}: ${v}`);
   }
   // The report itself, as Markdown: a heading, code, a link that opens in a new tab, a list.
@@ -2402,6 +2409,216 @@ test('a report the board cut short says how to read all of it', () => {
   assert.match(dialog(p).text, /goes on for 5000 more characters\. To read all of it, run: callboard report show solo\.1/);
 });
 
+// ---------------------------------------------------------------- task names beside IDs, and the attach command in attention's dialogs
+
+const NAMED = {
+  ...BOARD,
+  tasks: BOARD.tasks.map((t) => ({ ...t, name: t.id === 'demo.1' ? 'advisor console' : 'lanes', ownName: t.id === 'demo.1' ? 'advisor console' : '', title: `Tagline of ${t.id}.` })),
+  // demo.0 is closed: only the board's names know it.
+  names: { 'demo.0': 'old work', 'demo.1': 'advisor console', 'demo.2': 'lanes' },
+};
+/** A pane's title row: [number, ID part, name, tag], as text. */
+const titleRow = (pane: El) => pane.children[0]!.children.map((e) => ({ cls: e.className, text: e.text }));
+
+test('every pane that names a task shows its name after the ID, set apart; the ID never shrinks, the name gives way first', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(NAMED)}; runCommand(':attention'); render();`);
+  const heads = p.panes().map(titleRow);
+  // Attention: the kind and ID, then the name, dim and apart; a closed task's name comes from the board's names.
+  assert.deepEqual(heads.map((h) => h.slice(1, 3).map((x) => x.text)), [
+    ['[typed] demo.1', 'advisor console'], ['[close-left] demo.0', 'old work'], ['[converged] demo.2', 'lanes'],
+  ].sort((a, b) => heads.findIndex((h) => h[1]!.text === a[0]) - heads.findIndex((h) => h[1]!.text === b[0])));
+  for (const h of heads) {
+    assert.match(h[1]!.cls, /\bname id\b/, 'the ID part does not shrink');
+    assert.equal(h[2]!.cls, 'sub', 'the name is apart, and the part that is cut');
+  }
+  // The CSS: the ID part never shrinks, the name is cut with an ellipsis before the tag gives way.
+  const css = /<style>([\s\S]*?)<\/style>/.exec(pageSource())![1]!;
+  assert.match(css, /\.pane-title \.name\.id \{ flex: none; \}/);
+  assert.match(css, /\.pane-title \.sub \{[^}]*text-overflow: ellipsis;[^}]*flex: 0 1000 auto;/);
+  assert.match(css, /\.pane-title \{[^}]*white-space: nowrap;/, 'one line');
+
+  // The workstream's rows, the task pane and its thread pane, the crumbs, and the status line.
+  p.run("runCommand(':streams'); render();");
+  const stream = p.panes()[0]!;
+  assert.match(stream.text, /● 1advisor console/);
+  assert.match(stream.text, /● 2lanes/);
+  p.run("S.stream = 'demo'; S.level = 1; render();");
+  const taskHead = p.panes().map(titleRow).find((h) => h[1]!.text === 'demo.1')!;
+  assert.deepEqual(taskHead.slice(1).map((x) => x.text), ['demo.1', 'advisor console', 'pair · b-demo.1']);
+  assert.match(p.panes().find((e) => e.dataset['key'] === 'task:demo.1')!.text, /Tagline of demo\.1\./, 'the tagline stays in the task pane');
+  p.run("openTask('demo.1', 'streams'); render();");
+  const shown = p.panes().map(titleRow);
+  assert.ok(shown.some((h) => h[1]!.text === 'thread · demo.1' && h[2]!.text === 'advisor console'));
+  assert.match(p.byId('crumbs').text, /demo\.1 advisor console/);
+  p.run('S.focus = 2; render();');
+  assert.match(p.byId('status').text, /thread · demo\.1 advisor console/, 'the status line names the focused pane, with its name');
+});
+
+test('repository rows, idea task rows, agents rows, usage labels, and the brief and title dialogs name the task too', () => {
+  const p = loadPage();
+  const board = {
+    ...NAMED,
+    repos: [{ key: 'app', path: '/w/app', name: 'app', remote: null, initiatives: ['demo'], bridge: 3, worktrees: [], sessions: [], quiet: false, defaultBranch: 'main',
+      primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null },
+      prs: { yours: { status: 'ok', note: '', prs: [{ number: 9, title: 'Lanes', branch: 'b-demo.2', draft: false, ci: 'passing', url: '', task: 'demo.2' }] }, review: { status: 'ok', note: '', prs: [] } },
+      tasks: [{ id: 'demo.2', initiative: 'demo', title: 'Tagline of demo.2.', name: '', branch: 'b-demo.2', state: 'live', next: 'author', template: 'pair' }] }],
+    tasks: NAMED.tasks.map((t) => ({ ...t, brief: 'A brief.', ownTitle: t.title })),
+  };
+  p.run(`B = ${JSON.stringify(board)}; runCommand(':repos'); render();`);
+  const repo = p.panes()[0]!.text;
+  assert.match(repo, /● demo\.2lanes · b-demo\.2 · pair · demo/);
+  assert.match(repo, /#9Lanes · b-demo\.2 · demo\.2 lanes/);
+  assert.equal(p.run("useLabel('task', 'demo.0')"), 'demo.0 old work');
+  assert.equal(p.run("useLabel('task', 'other')"), 'other');
+  p.run("openBrief('demo.1');");
+  assert.equal(dialog(p).children[0]!.children.find((e) => e.tagName === 'H2')!.text, 'demo.1 advisor console · edit the brief');
+});
+
+test(':name names a task through task name, or opens a box; the new-task form takes a name and names the branch from it', async () => {
+  const p = withRepos({ board: { ...NEW_BOARD, tasks: NEW_BOARD.tasks.map((t) => ({ ...t, name: t.id, ownName: '' })) } });
+  p.run("runCommand(':name demo.1 advisor console');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.1', 'advisor console'] });
+  p.run("runCommand(':name demo.2');");
+  assert.equal(p.run('DLG.kind'), 'name');
+  assert.match(dialog(p).text, /demo\.2 demo\.2 · edit the name/);
+  const input = dialog(p).all().find((e) => e.tagName === 'INPUT')!;
+  input.value = 'x'.repeat(33);
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'Save')!.fire('click');
+  await settle();
+  assert.match(dialog(p).text, /The name is 33 characters: keep it to two to four words, at most 32\./);
+  input.value = '  lanes  ';
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'Save')!.fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.2', 'lanes'] });
+  assert.equal(p.run('DLG'), null);
+
+  p.run("render(); S.focus = 0; key('n');");
+  await settle(); await settle();
+  setField(p, 'title', 'Shows each task by name beside its ID');
+  setField(p, 'tname', 'task names');
+  await p.run('DLG.checkBranch()');
+  assert.equal(p.run('DLG.fields.branch.value'), 'task-names', 'named from the name, not the title');
+  assert.match(p.byId('dialog').text, /named from the name; free here and on origin/);
+  p.run("DLG.fields.brief.set('Name the tasks.');");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent.find((x) => x.args[0] === 'add')!.args.filter((a) => /^--(name|title|branch)=/.test(a)),
+    ['--branch=task-names', '--title=Shows each task by name beside its ID', '--name=task names']);
+  // The named task's reply still gives the form its ID, so it plans the task; the plan's heading names it, though the board has no row for it yet.
+  assert.deepEqual(p.sent.at(-1), { cmd: 'plan', args: ['demo.3', '--template=pair'] });
+  assert.equal(p.run('DLG.kind'), 'plan');
+  assert.equal(dialog(p).children[0]!.children.find((e) => e.tagName === 'H2')!.text, 'demo.3 task names added · review the launch plan');
+});
+
+/** A question or report board whose asker's or worker's session is live, or has ended. */
+const attachOf = (live: boolean, who: string, part: string) => (live
+  ? { command: `tmux attach -t '=cb-${part.replace(/\./g, '-')}'`, note: `${who}'s session` }
+  : { command: null, note: `${who}'s session has ended (ended), so there is nothing to attach to; to start it again: callboard retry ${part}` });
+
+for (const live of [true, false]) {
+  test(`a question's dialog shows, beside the task's ID and name, ${live ? 'the command to attach to the asker\'s session, with copy' : 'that the asker\'s session has ended, instead of a command'}`, async () => {
+    const copied: string[] = [];
+    const p = loadPage();
+    p.run('navigator.clipboard = { writeText: (t) => { globalThis.__copied.push(t); return Promise.resolve(); } };');
+    p.run(`globalThis.__copied = [];`);
+    const q = prItem(8, 'plain');
+    const board = { ...NAMED, attention: [{ ...q, question: { ...q.question, attach: attachOf(live, 'author fake-author', 'demo.1.author') } }] };
+    p.run(`B = ${JSON.stringify(board)}; runCommand(':attention'); S.focus = 0; render(); key('a');`);
+    assert.equal(p.run('DLG.kind'), 'answer');
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    assert.equal(d.children[h2]!.text, 'Q8 · answer fake-author on demo.1 advisor console');
+    const line = d.children[h2 + 1]!;
+    assert.match(line.className, /\battach\b/);
+    if (live) {
+      assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-1-author'");
+      assert.match(line.text, /^author fake-author's session: /);
+      line.all().find((e) => e.tagName === 'BUTTON' && e.text === 'copy')!.fire('click', { stopPropagation() {} });
+      await settle();
+      copied.push(...(p.run('globalThis.__copied') as string[]));
+      assert.deepEqual(copied, ["tmux attach -t '=cb-demo-1-author'"]);
+      assert.match(line.text, /copied$/);
+    } else {
+      assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'no dead command');
+      assert.match(line.text, /author fake-author's session has ended \(ended\), so there is nothing to attach to; to start it again: callboard retry demo\.1\.author/);
+    }
+  });
+
+  test(`a report's dialog shows ${live ? 'the command to attach to the worker\'s session' : 'that the worker\'s session has ended'} under its heading`, () => {
+    const p = withReport({}, [reportView(2, { attach: attachOf(live, 'worker fake-worker', 'solo.1.worker') })]);
+    p.run("key('a');");
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    assert.equal(d.children[h2]!.text, 'R2 · report on solo.1 key rotation');
+    const line = d.children[h2 + 1]!;
+    if (live) assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-solo-1-worker'");
+    else assert.match(line.text, /^worker fake-worker's session has ended \(ended\).*callboard retry solo\.1\.worker$/);
+  });
+}
+
+test('an open dialog keeps its attach line current: a session that ends, a task that closes, or a question that goes, takes the command away and keeps your draft', () => {
+  // The report dialog.
+  const p = withReport({}, [reportView(2)]);
+  p.run("key('a');");
+  const line = () => dialog(p).all().find((e) => /\battach\b/.test(e.className))!;
+  const copy = () => line().all().find((e) => e.tagName === 'BUTTON' && e.text === 'copy');
+  assert.ok(copy(), 'live: the command and its copy button');
+  const refresh = (reports: ReturnType<typeof reportView>[] | null) => p.run(`applyBoard(${JSON.stringify({
+    ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: reports ? ['solo.1'] : [] }], tasks: reports ? [soloTask(reports)] : [], attention: [],
+  })});`);
+  refresh([reportView(2, { attach: attachOf(false, 'worker fake-worker', 'solo.1.worker') })]);
+  assert.equal(copy(), undefined);
+  assert.match(line().text, /^worker fake-worker's session has ended \(ended\)/);
+  refresh([reportView(2)]);
+  assert.ok(copy(), 'started again: offered again');
+  refresh(null);
+  assert.equal(copy(), undefined);
+  assert.equal(line().text, "solo.1 is not open any more, so its worker's session is not offered here");
+
+  // The question dialog: the comment you were writing stays.
+  const q = loadPage();
+  const item = prItem(8, 'plain');
+  const withAttach = (live: boolean) => ({ ...NAMED, attention: [{ ...item, question: { ...item.question, attach: attachOf(live, 'author fake-author', 'demo.1.author') } }] });
+  q.run(`B = ${JSON.stringify(withAttach(true))}; runCommand(':attention'); S.focus = 0; render(); key('a');`);
+  const qline = () => dialog(q).all().find((e) => /\battach\b/.test(e.className))!;
+  type(areas(q)[0]!, 'Per request.');
+  q.run(`applyBoard(${JSON.stringify(withAttach(false))});`);
+  assert.match(qline().text, /author fake-author's session has ended/);
+  assert.equal(qline().all().find((e) => e.tagName === 'BUTTON'), undefined);
+  q.run(`applyBoard(${JSON.stringify({ ...NAMED, attention: [] })});`);
+  assert.equal(qline().text, 'Q8 is no longer open, so its asker\'s session is not offered here any more');
+  assert.equal(areas(q)[0]!.value, 'Per request.', 'the draft is untouched');
+});
+
+test(':name and :title with a task ID that is closed or mistyped change nothing and say why; they never fall back to the task in view', () => {
+  // An initiative's ID may hold dots (the new-initiative form takes them), so ops.eu.3 is a task ID too.
+  const tasks = NEW_BOARD.tasks.map((t) => ({ ...t, name: t.id, ownName: '' }));
+  const p = withRepos({ board: { ...NEW_BOARD, tasks: [...tasks, { ...tasks[0]!, id: 'ops.eu.3', name: 'ops.eu.3' }], names: { 'demo.0': 'old work' } } });
+  p.run("runCommand(':e demo.1');");
+  for (const cmd of ['name', 'title']) {
+    const before = p.sent.length;
+    for (const missing of ['demo.9', 'ops.eu.9']) {
+      p.run(`runCommand(':${cmd} ${missing} lanes');`);
+      assert.equal(p.sent.length, before, `:${cmd} sends nothing for ${missing}, which is not there`);
+      assert.match(String(p.run('S.msg')), new RegExp(`^E474: no open task ${missing.replace(/\./g, '\\.')}, so nothing was changed`));
+    }
+    p.run(`runCommand(':${cmd} demo.0 lanes');`);
+    assert.equal(p.sent.length, before);
+    assert.match(String(p.run('S.msg')), new RegExp(`^E474: demo\\.0 is closed: :${cmd} changes open tasks only; in a terminal: callboard task ${cmd} demo\\.0`));
+    // An open task named by ID gets the text, with demo.1 still in view.
+    p.run(`runCommand(':${cmd} ops.eu.3 Update access');`);
+    assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: [cmd, 'ops.eu.3', 'Update access'] });
+  }
+  // Without an ID, the text is for the task in view.
+  p.run("runCommand(':name lanes and bubblewrap');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.1', 'lanes and bubblewrap'] });
+  // A first word the board's names map inherits from Object is an ordinary word, not a closed task.
+  for (const cmd of ['name', 'title']) {
+    p.run(`runCommand(':${cmd} constructor cleanup');`);
+    assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: [cmd, 'demo.1', 'constructor cleanup'] });
+  }
+});
+
 // ---------------------------------------------------------------- the advisor beside what you read
 
 const BRIEFING_MD = '## Why it exists\n\nThe retries never stopped.\n\n## The key insight\n\nA budget per operation.';
@@ -2422,7 +2639,7 @@ function withBriefing(o: { read?: boolean } = {}): Page {
   return p;
 }
 
-test('b on a [converged] item opens the briefing, rendered with its round and questions, the advisor beside it; opening records your first read', async () => {
+test('b on a [converged] item opens the briefing, rendered with its round and questions, the advisor beside it; each opening counts as a read', async () => {
   const p = withBriefing();
   assert.match(p.panes()[0]!.text, /briefingb reads it, with the advisor beside it/);
   p.run("key('b');");
@@ -2433,17 +2650,115 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
   assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
   await settle();
-  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }], 'the read is recorded');
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }], 'the read is recorded, of the briefing shown');
   // One box, for a question to the advisor about this briefing.
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'briefing:demo.2');
+  assert.equal(areas(p)[0]!.attrs['rows'], '5');
   assert.match(d.text, /No questions to the advisor about it yet\./);
-  // Read before: not recorded again. :briefing opens it too.
+  // A board refresh while it is open redraws it: not another read.
+  const refreshed = (o: Record<string, unknown>) =>
+    JSON.stringify({ ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing: briefed({ read: true, ...o }) }], advice: NO_ADVICE });
+  p.run(`applyBoard(${refreshed({})});`);
+  await settle();
+  assert.equal(p.sent.length, 1, 'a refresh is not a read');
+  // A later convergence's briefing, first shown while the dialog is open, is read then.
+  p.run(`applyBoard(${refreshed({ id: 4, round: 3 })});`);
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }, { cmd: 'briefing', args: ['read', 'demo.2', 'B4'] }]);
+  // Read before: opening it again is another read, which counts. :briefing opens it too.
   const q = withBriefing({ read: true });
   q.run("runCommand(':briefing demo.2');");
   await settle();
   assert.equal(q.run('DLG.kind'), 'briefing');
-  assert.deepEqual(q.sent, []);
+  assert.deepEqual(q.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }]);
+});
+
+test("b from an attention item shows that item's session under the heading, for the briefing and for the brief, and keeps it current", async () => {
+  const live = attachOf(true, 'author fake-author', 'demo.2.author');
+  const ended = attachOf(false, 'author fake-author', 'demo.2.author');
+  const conv = (attach: unknown) => ({ ...item('converged', 'converged:demo.2:3', 'demo.2', 'ack demo.2'), attach });
+  const board = (attach: unknown, o: { briefing?: boolean; brief?: string | null } = {}) => ({
+    ...BOARD, names: { 'demo.2': 'retry limits' }, advice: NO_ADVICE,
+    tasks: [taskView('demo.1'), { ...taskView('demo.2'), name: 'retry limits', state: 'converged', brief: o.brief === undefined ? null : o.brief, briefing: o.briefing === false ? null : briefed({ read: true }) }],
+    attention: attach === undefined ? [] : [conv(attach)],
+  });
+  const lineAfterHeading = (p: Page) => {
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    return { heading: d.children[h2]!.text, line: d.children[h2 + 1]! };
+  };
+
+  // The briefing: the author's session, live, then ended, then the item gone once acknowledged.
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(board(live))}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(p.run('DLG.kind'), 'briefing');
+  let { heading, line } = lineAfterHeading(p);
+  assert.equal(heading, 'demo.2 retry limits · your briefing from the advisor');
+  assert.match(line.className, /\battach\b/);
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+  p.run(`applyBoard(${JSON.stringify(board(ended))});`);
+  ({ line } = lineAfterHeading(p));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'no dead command');
+  assert.match(line.text, /^author fake-author's session has ended \(ended\).*callboard retry demo\.2\.author$/);
+  p.run(`applyBoard(${JSON.stringify(board(undefined))});`);
+  ({ line } = lineAfterHeading(p));
+  assert.match(line.text, /^The attention item this opened from is gone/);
+
+  // The brief, before any session starts (no briefing yet): the same line.
+  const q = loadPage();
+  q.run(`B = ${JSON.stringify(board(ended, { briefing: false, brief: '# Brief' }))}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(q.run('DLG.kind'), 'brief');
+  ({ heading, line } = lineAfterHeading(q));
+  assert.equal(heading, 'demo.2 retry limits · edit the brief');
+  assert.match(line.text, /^author fake-author's session has ended/);
+  q.run(`applyBoard(${JSON.stringify(board(live, { briefing: false, brief: '# Brief' }))});`);
+  ({ line } = lineAfterHeading(q));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+
+  // The brief of a task that has started, read from the server.
+  const r = loadPage();
+  r.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle(); await settle(); await settle();
+  assert.equal(r.run('DLG.kind'), 'brief-read');
+  ({ heading, line } = lineAfterHeading(r));
+  assert.equal(heading, 'demo.2 retry limits · the brief');
+  assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
+
+  // A board that comes while the brief is read: the dialog opens with that board's line, never the one from before.
+  const w = loadPage();
+  w.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; var release; fetch = () => new Promise((ok) => { release = () => ok({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle();
+  w.run(`applyBoard(${JSON.stringify(board(ended, { briefing: false, brief: null }))});`);
+  w.run('release();');
+  await settle(); await settle(); await settle();
+  assert.equal(w.run('DLG.kind'), 'brief-read');
+  ({ line } = lineAfterHeading(w));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'the ended session: no command');
+  assert.match(line.text, /^author fake-author's session has ended/);
+  // And when the item went in the meantime.
+  const g = loadPage();
+  g.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; var release; fetch = () => new Promise((ok) => { release = () => ok({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle();
+  g.run(`applyBoard(${JSON.stringify(board(undefined, { briefing: false, brief: null }))});`);
+  g.run('release();');
+  await settle(); await settle(); await settle();
+  ({ line } = lineAfterHeading(g));
+  assert.match(line.text, /^The attention item this opened from is gone/);
+
+  // A queued task with no roles planned: its [ready] item's line says so (the board's note), and b shows it.
+  const n = loadPage();
+  const none = { command: null, note: 'demo.2 has no session yet, so there is nothing to attach to; to give it one: callboard plan demo.2, then callboard start demo.2' };
+  n.run(`B = ${JSON.stringify({ ...board(undefined, { briefing: false, brief: '# Brief' }), attention: [{ ...item('ready', 'ready:demo.2', 'demo.2', 'start demo.2'), attach: none }] })}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(n.run('DLG.kind'), 'brief');
+  ({ line } = lineAfterHeading(n));
+  assert.equal(line.text, none.note);
+
+  // Opened from a task, not an item: no line.
+  const t = loadPage();
+  t.run(`B = ${JSON.stringify(board(live))}; runCommand(':briefing demo.2');`);
+  ({ line } = lineAfterHeading(t));
+  assert.doesNotMatch(line.className, /\battach\b/);
 });
 
 test('Ask sends your question about what you read through advisor consult; the answer shows beside it once the board has it', async () => {
@@ -2477,6 +2792,7 @@ test("the PR-body dialog shows your briefing beside the body; an edited body you
   assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
   const [body, , ask] = areas(p);
   assert.equal(ask!.attrs['data-ask'], 'pr-body:Q7', 'the advisor, for this PR body');
+  assert.equal(ask!.attrs['rows'], '5');
   assert.equal(button(p, 'Approve anyway')!.hidden, true, 'no check yet');
 
   // Approve with your edits: the advisor checks them first, so the dialog stays.
@@ -2522,6 +2838,7 @@ test('a report shows the advisor beside it, and its pane lists your questions ab
   p.run("key('a');");
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'report:R2');
+  assert.equal(areas(p)[0]!.attrs['rows'], '5');
   assert.ok(dialog(p).all().some((e) => e.dataset['consult'] === 'C4'));
   // i writes a question for the advisor.
   assert.equal(p.run("DLG.keys({ key: 'i', preventDefault() {} })"), true);
@@ -2625,7 +2942,8 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
       { id: 1, note: 1, action: 'add', before: null, after: 'asks [retries] Asks about limits.', because: 'the briefing on demo.1', task: 'demo.1', during: 'writing briefing B1 on demo.1', at: '2026-12-01T09:00:00Z' },
     ],
   };
-  p.run(`B.clients = [{ name: 'acme', profiles: [] }]; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
+  // A change made on a task names it as everywhere else, with its name.
+  p.run(`B.clients = [{ name: 'acme', profiles: [] }]; B.names = { 'demo.1': 'advisor console' }; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
   p.run("runCommand(':memory');");
   await settle(); await settle(); await settle();
   assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?client=acme']);
@@ -2636,7 +2954,7 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   const changes = d.all().filter((e) => e.className === 'change').map((e) => e.text);
   assert.equal(changes.length, 2);
   assert.match(changes[0]!, /N1 changed− asks \[retries\] Asks about limits\.\+ asks \[retries\] Asks how a limit was chosen\.becausethe developer said soduringanswering your questions about idea I2/);
-  assert.match(changes[1]!, /N1 added · demo\.1\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
+  assert.match(changes[1]!, /N1 added · demo\.1 advisor console\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
   assert.equal(areas(p).length, 0, 'read only');
   // With several clients and none in view, it asks which.
   const q = withBoard();

@@ -182,3 +182,41 @@ test('task discard removes a task no session has worked on, and its ID is never 
   assert.equal(started.status, 2);
   assert.match(started.out, /demo\.1 cannot be discarded: demo\.1\.author has started .*\. Close it instead: callboard close demo\.1 --abandon --reason "<why>"/);
 });
+
+test('task add --name and task name give a task a short name, shown beside its ID in status, attention, and log; without one, the title\'s first words', (t) => {
+  const e = setup(t);
+  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  // The branch is named from the name when one is given.
+  const named = e.cb('task', 'add', 'demo', '--name', 'advisor  console', '--title', 'Runs one standing session per client that briefs you on each change.');
+  assert.match(named, /^task demo\.1 added in .* \(branch advisor-console \(new, named from the name\);.*\ndemo\.1 shows as "advisor console" beside its ID\n/);
+  const plain = e.cb('task', 'add', 'demo', '--title', "Runs each client's sessions in a bubblewrap namespace, so no agent reads another's files.");
+  assert.match(plain, /^task demo\.2 added .*\(branch runs-each-client \(new, named from the title\);.*\ndemo\.2 shows as "Runs each client's sessions…" beside its ID; to name it: callboard task name demo\.2 "<two to four words>"\n/);
+  const long = e.cbRaw({}, 'task', 'add', 'demo', '--name', 'a name far longer than any pane header has room for');
+  assert.equal(long.status, 2);
+  assert.match(long.out, /--name: the name is 51 characters; keep it to two to four words, at most 32 characters/);
+
+  const st = e.cb('status');
+  assert.match(st, /▸ demo\.1 {2}advisor console {2}\(.*branch advisor-console.*\)\n {4}Title {3}Runs one standing session per client that briefs you on each change\.\n/);
+  assert.match(st, /▸ demo\.2 {2}Runs each client's sessions… {2}\(/);
+  // Attention's headers: a queued task is [ready].
+  assert.match(e.cb('attention'), /\[ready\] Demo · demo\.1 advisor console/);
+
+  // task name sets, changes, and clears it, at any time; the branch keeps its name.
+  assert.equal(e.cb('task', 'name', 'demo.2', 'lanes').trim(), 'demo.2 is now named lanes');
+  assert.equal(e.cb('task', 'name', 'demo.2', 'lanes').trim(), "demo.2's name is unchanged: lanes");
+  assert.match(e.cb('attention'), /\[ready\] Demo · demo\.2 lanes/);
+  assert.match(e.cb('log', 'demo.2'), /^demo\.2 lanes: Runs each client's sessions in a bubblewrap namespace, so no agent reads another's files\.\n.*name {16} name set to "lanes" by the developer/s);
+  assert.equal(e.cb('task', 'name', 'demo.2', '--clear').trim(), "demo.2's name is cleared; it shows as Runs each client's sessions…");
+  assert.match(e.cbRaw({}, 'task', 'name', 'demo.2', 'x'.repeat(40)).out, /the name is 40 characters/);
+  assert.match(e.cbRaw({}, 'task', 'name', 'demo.9', 'lanes').out, /no task demo\.9/);
+  assert.equal(rows<{ branch: string; name: string }>(e, "SELECT branch, name FROM tasks WHERE id = 'demo.2'")[0]!.branch, 'runs-each-client');
+
+  // A delegate whose delegation covers the task may name it; one with none is refused.
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');
+  assert.equal(e.cb('task', 'name', 'demo.2', 'lanes', '--as', 'claude-lead').trim(), 'demo.2 is now named lanes');
+  assert.match(e.cb('log', 'demo.2'), /name set to "lanes" by claude-lead under delegation \(ready\)/);
+  const stranger = e.cbRaw({}, 'task', 'name', 'demo.2', 'other', '--as', 'claude-other');
+  assert.equal(stranger.status, 2);
+  assert.equal(rows<{ name: string }>(e, "SELECT name FROM tasks WHERE id = 'demo.2'")[0]!.name, 'lanes');
+});

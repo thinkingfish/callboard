@@ -86,6 +86,10 @@ text. Change it here, not in a harness-specific copy.
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/lanes.ts` gathers what a client's bubblewrap lane binds
+  (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
+  `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
+  preferences.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
   discussed but not yet scheduled, the tasks queued from each, the
   developer's answers to those that need them, and an agent's proposals;
@@ -111,17 +115,26 @@ text. Change it here, not in a harness-specific copy.
   price table, a task's phases, turns, the pivot).
 - `src/advisor.ts` is the advisor: a pool of up to `advisor.max-sessions`
   sessions per client, each slot a participant in a task of its own in the
-  client's advisor initiative (lifecycle `advisor`), sharing the client's
-  one memory. It briefs the developer on each converged pair task before
+  client's advisor initiative (lifecycle `advisor`), `advisor.standby` of
+  them kept started and idle with no case, all reading the client's one
+  memory. It briefs the developer on each converged pair task before
   the PR body is drafted, answers the developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
-  a PR body the developer edited before the approval goes. `advisorHold`
+  a PR body the developer edited before the approval goes. Each briefing's
+  depth follows what the developer already knows (`briefing.depth` is the
+  default); a docs task's briefing has sections of its own; at close, the
+  briefing's note for the docs becomes a proposed idea labeled `docs`; and
+  `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`
   names the advisor that has taken in a task, for the attention dialogs. It holds the
   briefings, the questions and checks and the session serving each, the
-  advisor's questions to authors, its memory and the memory's log, and the
-  case each session reads; `src/core/advisor.ts` holds its prompt text, the
-  briefing's sections, the items and the check's findings, and how memory
-  reads.
+  advisor's questions to authors, standby (its refill, and its shedding
+  when memory runs short), and the case each session reads. The memory is
+  written only by the client's memory-maker, a session beside the pool in
+  the same initiative, which settles the advisors' proposals in order; the
+  proposals, the memory, and its log, each change with the proposals behind
+  it, are here too. `src/core/advisor.ts` holds its prompt text (the
+  memory-maker's too), the briefing's sections, the items and the check's
+  findings, and how memory and proposals read.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);

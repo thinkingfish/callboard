@@ -1,14 +1,22 @@
 // A directory of JSON files that sandboxed agents and harness hooks can write
 // without opening the database. Writes are atomic (temp file + rename).
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { type Dirent, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { spoolDir } from './paths.ts';
 import { nowIso, nowMs } from './clock.ts';
 
 export interface SpoolEntry {
+  /** The file's name, under its lane's directory (<dir>/<file>) for a lane's entry. */
   name: string;
   data: Record<string, unknown>;
+  /**
+   * The spool directory of the lane that wrote it (laneDirName of its
+   * client), or undefined for the spool itself. A session in a lane sees
+   * only its client's directory, bound where the spool is, so the
+   * directory, not the entry, says which client sent it.
+   */
+  lane?: string;
 }
 
 export function writeSpool(kind: string, data: Record<string, unknown>): string {
@@ -21,22 +29,41 @@ export function writeSpool(kind: string, data: Record<string, unknown>): string 
   return name;
 }
 
+/** Every entry in the spool and in each lane's directory under it, oldest first. */
 export function readSpool(): SpoolEntry[] {
   const dir = spoolDir();
-  let names: string[];
+  let top: Dirent[];
   try {
-    names = readdirSync(dir).filter((n) => n.endsWith('.json') && !n.startsWith('.'));
+    top = readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
   }
-  names.sort();
-  const out: SpoolEntry[] = [];
-  for (const name of names) {
-    try {
-      out.push({ name, data: JSON.parse(readFileSync(join(dir, name), 'utf8')) });
-    } catch {
-      out.push({ name, data: { kind: 'unreadable' } });
+  const found: { file: string; lane?: string }[] = [];
+  const isEntry = (n: string) => n.endsWith('.json') && !n.startsWith('.');
+  for (const d of top) {
+    if (d.isFile() && isEntry(d.name)) found.push({ file: d.name });
+    else if (d.isDirectory()) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(join(dir, d.name)).filter(isEntry);
+      } catch {
+        /* removed meanwhile */
+      }
+      for (const n of names) found.push({ file: n, lane: d.name });
     }
+  }
+  // Names start with the time they were written, so this is the order they were sent, across lanes.
+  found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const out: SpoolEntry[] = [];
+  for (const f of found) {
+    const name = f.lane === undefined ? f.file : `${f.lane}/${f.file}`;
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+    } catch {
+      data = { kind: 'unreadable' };
+    }
+    out.push(f.lane === undefined ? { name, data } : { name, data, lane: f.lane });
   }
   return out;
 }

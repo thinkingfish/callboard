@@ -8,6 +8,7 @@
 // initiative's scope and delivery is on. Anything else waits for the
 // developer, who can approve it and widen the scope in one step.
 import { nextTaskId } from './tasks.ts';
+import { isClientRepo, otherClientsRepo } from './lanes.ts';
 import { execFileSync } from 'node:child_process';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { type DerivationRow, type ParticipantRow, type Requester, type TaskRow, all, one, q, run } from './store.ts';
@@ -93,7 +94,7 @@ function resolves(repo: string, ref: string): boolean {
  * task when the repo is in scope, delivery is on, and the source task is under
  * its limit; otherwise leaves it proposed for the developer.
  */
-export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | null, d: Record<string, unknown>): DerivationRow {
+export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | null, d: Record<string, unknown>, from: { lane?: string } = {}): DerivationRow {
   if (!by || by.task_id !== source.id || by.role !== 'author') {
     throw new Error(`derive for ${source.id} must come from that task's author${by ? `, not ${by.id}` : ' (pass --as <name>)'}`);
   }
@@ -125,7 +126,13 @@ export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | 
   const match = scopeMatch(c.db, ini.id, repo, remote);
   const limit = Number(getSetting(c.db, 'derive_limit', '2'));
   const started = one<{ n: number }>(c.db, "SELECT COUNT(*) AS n FROM derivations WHERE source_task = ? AND status = 'started'", source.id)!.n;
-  const reason = !match
+  // From a lane, a repository that is not yet the client's would be bound into its lane once the task starts.
+  const other = from.lane ? otherClientsRepo(c.db, from.lane, repo) : null;
+  const reason = other
+    ? `this derive came from client ${from.lane}'s lane, and ${other}: starting it would bind that repository into the lane`
+    : from.lane && !isClientRepo(c.db, from.lane, repo)
+    ? `this derive came from client ${from.lane}'s lane, and ${repo} is not one of client ${from.lane}'s repositories: starting it would bind ${repo} into the lane`
+    : !match
     ? `${remote ?? repo} is outside the scope of ${ini.id}`
     : !ini.delivery
       ? `${ini.id} is in shadow mode; Callboard starts derived tasks only when delivery is on`

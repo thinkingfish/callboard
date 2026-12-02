@@ -10,7 +10,7 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
+import { PR_LIMIT, attachOf, buildBoard, itemParticipant, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
 import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
@@ -27,8 +27,9 @@ execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: '
 writeFileSync(join(repo, '.git', 'info', 'exclude'), '.callboard-worktrees/\n');
 const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
-// Sessions are not real here: no tmux session exists for any ref.
-const adapter = { name: 'tmux', inspect: () => null, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+// Sessions are not real here: no tmux session exists for a ref unless a test puts it in `live`.
+const live = new Map<string, { launchId: number | null; alive: boolean }>();
+const adapter = { name: 'tmux', inspect: (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null), attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 
@@ -251,7 +252,7 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
   // The console's report dialog: the item and the timeline row carry the report, whole, with where it stands.
   assert.deepEqual({ ...item.report!, when: '', at: '' }, {
-    id: 2, task: 'two.1', title: two.title, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
+    id: 2, task: 'two.1', title: two.title, name: two.name, attach: { command: null, note: "worker fake-worker's session has not started, so there is nothing to attach to yet; to start it: callboard start two.1" }, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
     state: 'not acknowledged yet', acked: false, superseded: false, text: 'Could not build: cargo fails.\nMechanism: E0433.', cut: 0,
   });
   assert.deepEqual(two.thread.map((r) => [r.report!.id, r.report!.superseded, r.report!.state.split(' at ')[0]]), [[1, true, 'superseded when the task reopened'], [2, false, 'not acknowledged yet']]);
@@ -283,4 +284,73 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   assert.deepEqual({ tasks: busy.tasks, quiet: busy.quiet }, { tasks: ['calm.2'], quiet: false });
   assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
+});
+
+test('an attention item is about the session its producer names; else the task\'s author or worker; a dialog opened on it always has a line', () => {
+  const it = (task: string, key: string, participant?: string | null) => ({ key, kind: key.split(':')[0]!, initiative: 'x', task, text: '', action: '', at: null, ...(participant === undefined ? {} : { participant }) });
+  assert.equal(itemParticipant(c, it('one.1', 'converged:one.1:3')), 'one.1.author', 'the task as a whole: its author, who acts next');
+  assert.equal(itemParticipant(c, it('one.1', 'relay:one.1:submission:1', 'one.1.reviewer')), 'one.1.reviewer', 'a relay names the session whose turn it is');
+  assert.equal(itemParticipant(c, it('one.1', 'advisor-waiting:C9', null)), null, 'work no session has taken up');
+  assert.equal(itemParticipant(c, it('two.1', 'ready:two.1')), 'two.1.worker', 'a solo task: its worker');
+  assert.equal(itemParticipant(c, it('-', 'watcher:never')), undefined);
+
+  // The board: a reviewer's relay, advisor work given to a session and not yet, and a queued task with no roles planned.
+  const old = new Date(Date.now() - 31 * 60_000).toISOString();
+  // A stand-in for an advisor session: any participant other than the task's author shows the session is the one named.
+  const given = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status, advisor) VALUES ('acme', 'briefing:one.1', 'one.1', 'Why?', ?, 'waiting', 'one.1.reviewer')", old).lastId;
+  const unassigned = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'briefing:one.1', 'one.1', 'And?', ?, 'waiting')", old).lastId;
+  task('two.2', 'two', 'feat/two-2', 'Second of two');
+  try {
+    const b = buildBoard(c, { client: 'acme' });
+    const of = (key: string) => b.attention.find((i) => i.key === key)!;
+    assert.match(of(`advisor-waiting:C${given}`).attach!.note, /^reviewer fake-reviewer's session has not started/, 'the advisor it was given to, not the author');
+    assert.deepEqual(of(`advisor-waiting:C${unassigned}`).attach, { command: null, note: 'No session has taken this up yet, so there is nothing to attach to' });
+    assert.deepEqual(of('ready:two.2').attach, { command: null, note: 'two.2 has no session yet, so there is nothing to attach to; to give it one: callboard plan two.2, then callboard start two.2' });
+    // Every item of a task carries a line; an item of no task, none.
+    for (const i of b.attention) assert.equal(i.attach === null, i.task === '-' && i.participant == null, i.key);
+  } finally {
+    run(db, 'DELETE FROM advisor_consults WHERE id IN (?, ?)', given, unassigned);
+    run(db, "DELETE FROM events WHERE task_id = 'two.2'");
+    run(db, "DELETE FROM tasks WHERE id = 'two.2'");
+  }
+});
+
+test("the board names every task in view, and an attention dialog's attach line is the live session's command or why there is none", () => {
+  run(db, "UPDATE tasks SET name = 'one first' WHERE id = 'one.1'");
+  const launch = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('one.1.author', 'confirmed', 'cbxx-one-1-author-L1', ?)", now()).lastId;
+  const ref = 'cbxx-one-1-author-L1';
+  try {
+    live.set(ref, { launchId: launch, alive: true });
+    const b = buildBoard(c, { client: 'acme' });
+    assert.equal(b.tasks.find((t) => t.id === 'one.1')!.name, 'one first');
+    assert.equal(b.tasks.find((t) => t.id === 'two.1')!.name, 'First of two', 'no name: the title, short enough to show whole');
+    // Closed tasks too, for agents and usage; never another client's.
+    assert.equal(b.names['one.2'], 'Old work');
+    assert.equal(b.names['hush.1'], undefined);
+    const qn = b.attention.find((i) => i.kind === 'decision')!;
+    assert.equal(qn.name, 'one first');
+    assert.deepEqual(qn.question!.attach, { command: `tmux attach -t '=${ref}'`, note: "author fake-author's session" });
+    // The row still says running, but the session went away, its harness exited, or its name now carries another launch: no command.
+    live.delete(ref);
+    assert.deepEqual(attachOf(c, 'one.1.author', 'author'), { command: null, note: `author fake-author's session is gone (tmux has no session ${ref}), so there is nothing to attach to; once Callboard records that on its next pass: callboard retry one.1.author` });
+    live.set(ref, { launchId: launch, alive: false });
+    assert.match(attachOf(c, 'one.1.author', 'author').note, /^author fake-author's harness exited with status 1, so there is nothing to attach to;/);
+    live.set(ref, { launchId: launch + 1, alive: true });
+    assert.deepEqual(attachOf(c, 'one.1.author', 'author'), { command: null, note: `tmux session ${ref} now carries launch L${launch + 1}, not author fake-author's L${launch}, so attaching would reach another session` });
+    live.set(ref, { launchId: null, alive: true });
+    assert.equal(attachOf(c, 'one.1.author', 'author').command, null);
+  } finally {
+    live.delete(ref);
+    run(db, 'DELETE FROM launches WHERE id = ?', launch);
+    run(db, "UPDATE tasks SET name = '' WHERE id = 'one.1'");
+  }
+  assert.deepEqual(attachOf(c, 'one.2.author', 'author'), { command: null, note: "author fake-author's session has ended (ended), so there is nothing to attach to; one.2 is closed (abandoned)" });
+  assert.deepEqual(attachOf(c, 'two.1.worker', 'worker'), { command: null, note: "worker fake-worker's session has not started, so there is nothing to attach to yet; to start it: callboard start two.1" });
+  run(db, "UPDATE participants SET status = 'ended' WHERE id = 'two.1.worker'");
+  try {
+    assert.match(attachOf(c, 'two.1.worker', 'worker').note, /has ended \(ended\), so there is nothing to attach to; to start it again: callboard retry two\.1\.worker$/);
+  } finally {
+    run(db, "UPDATE participants SET status = 'planned' WHERE id = 'two.1.worker'");
+  }
+  assert.equal(attachOf(c, null, 'the asker').command, null);
 });
