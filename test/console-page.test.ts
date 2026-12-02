@@ -2715,6 +2715,35 @@ test("b from an attention item shows that item's session under the heading, for 
   assert.equal(heading, 'demo.2 retry limits · the brief');
   assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-2-author'");
 
+  // A board that comes while the brief is read: the dialog opens with that board's line, never the one from before.
+  const w = loadPage();
+  w.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; var release; fetch = () => new Promise((ok) => { release = () => ok({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle();
+  w.run(`applyBoard(${JSON.stringify(board(ended, { briefing: false, brief: null }))});`);
+  w.run('release();');
+  await settle(); await settle(); await settle();
+  assert.equal(w.run('DLG.kind'), 'brief-read');
+  ({ line } = lineAfterHeading(w));
+  assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'the ended session: no command');
+  assert.match(line.text, /^author fake-author's session has ended/);
+  // And when the item went in the meantime.
+  const g = loadPage();
+  g.run(`B = ${JSON.stringify(board(live, { briefing: false, brief: null }))}; var release; fetch = () => new Promise((ok) => { release = () => ok({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) }); }); runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  await settle();
+  g.run(`applyBoard(${JSON.stringify(board(undefined, { briefing: false, brief: null }))});`);
+  g.run('release();');
+  await settle(); await settle(); await settle();
+  ({ line } = lineAfterHeading(g));
+  assert.match(line.text, /^The attention item this opened from is gone/);
+
+  // A queued task with no roles planned: its [ready] item's line says so (the board's note), and b shows it.
+  const n = loadPage();
+  const none = { command: null, note: 'demo.2 has no session yet, so there is nothing to attach to; to give it one: callboard plan demo.2, then callboard start demo.2' };
+  n.run(`B = ${JSON.stringify({ ...board(undefined, { briefing: false, brief: '# Brief' }), attention: [{ ...item('ready', 'ready:demo.2', 'demo.2', 'start demo.2'), attach: none }] })}; runCommand(':attention'); S.focus = 0; render(); key('b');`);
+  assert.equal(n.run('DLG.kind'), 'brief');
+  ({ line } = lineAfterHeading(n));
+  assert.equal(line.text, none.note);
+
   // Opened from a task, not an item: no line.
   const t = loadPage();
   t.run(`B = ${JSON.stringify(board(live))}; runCommand(':briefing demo.2');`);

@@ -178,15 +178,25 @@ So does each change in `:memory`'s list that names a task (review round
 
 Those advisor dialogs open from an attention item too (`b`), so each
 `AttentionView` now carries `attach`, the line for the session the item is
-about (round 9). `itemParticipant` finds it: the participant the item's
-key names, by ID (`stopped:one.1.reviewer:…`), launch (`L<n>`), or
-handoff (`H<n>`); else, for an item about the task as a whole
-(converged, ready, a PR), its author or worker, who acts on it next. A
-question's is its asker's and a report's its worker's, as before; an item
-of no task has none. The briefing, the brief, and the read-only brief
-show it under the heading when they open while an attention item of their
-task is focused (`itemFor`), and not when opened from a task. Each board
-updates it, and once the item is gone (acknowledged or resolved) the line
+about (round 9). The item's producer names that session in its
+`participant` field wherever it knows it: a relay names the participant
+whose turn it is, advisor work the advisor session it was given to (or
+the author whose answer a briefing waits on), and session items (stopped,
+typed, permission, a launch, a handoff, idle, close-left) their session.
+Reading it from the item's key instead picked the author for a reviewer's
+relay (round 11). `itemParticipant` falls back to the task's author or
+worker, who acts next, for an item about the task as a whole (converged,
+ready, a PR). A question's line is its asker's and a report's its
+worker's, as before. Where there is no session, the line says why: advisor
+work no session has taken up yet, or a queued task with no roles planned
+(`callboard plan`, then `start`). Only an item with no task and no
+session has no line. The briefing, the brief, and the read-only brief
+show the line under the heading when they open while an attention item of
+their task is focused (`itemFor`), and not when opened from a task. They
+keep the item's key and read its line from the latest board when they
+draw it. So a board that arrives while the read-only brief is still
+loading is not overridden by an older line (round 11). Each board updates
+the line, and once the item is gone (acknowledged or resolved) the line
 says so instead of offering a command.
 
 A later request from the developer, added to the brief on 2026-12-02: the
@@ -239,6 +249,9 @@ findings, all fixed.
 - Round 9, after the merge with main: the briefing or brief opened with
   `b` from an attention item had no attach line, and `:memory`'s changes
   named tasks by ID alone.
+- Round 11: that line chose the author for a reviewer's relay and for
+  advisor work, gave no line for a task with no sessions, and the
+  read-only brief could open with a line older than the latest board.
 
 ## Deferred or Reopen Items
 

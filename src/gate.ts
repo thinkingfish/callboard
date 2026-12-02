@@ -577,7 +577,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
       .map((k) => `callboard pref set ${k} <${k === 'resources.max-sessions' ? 'more sessions' : k === 'resources.max-pressure' ? 'higher percentage' : 'smaller size'}>`).join(' or ');
     const state = g.ok ? 'the thresholds are met now; the next pass starts it' : g.reasons.join('; ');
     items.push({
-      key: `waiting:${p.id}:${w.since}`, kind: 'waiting: memory', initiative: ini.name, task: task.id, at: w.since,
+      key: `waiting:${p.id}:${w.since}`, kind: 'waiting: memory', initiative: ini.name, task: task.id, at: w.since, participant: p.id,
       text: `${p.role} ${p.agent_name} of ${task.id} waits to start (${w.via}): ${state}. Largest consumers: ${consumersLine(v, m!.tasks, m!.tmpfs, m!.mem)}. Callboard starts it by itself once memory is available, oldest first.`,
       action: [...freeingActions(m!.tasks), ...(raise ? [`raise the threshold: ${raise}`] : []), `start it now: ${forceCommand(p)}`].join('; or '),
     });

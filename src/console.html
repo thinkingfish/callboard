@@ -2440,17 +2440,27 @@ function attachLine(a) {
   return el;
 }
 
-/** The focused attention item, when it is about task id: a dialog on the task opened from it (b, :brief, :briefing) shows its session. */
+/** The focused attention item's key, when it is about task id: a dialog on the task opened from it (b, :brief, :briefing) shows its session. */
 function itemFor(id) {
   const i = focusedItem();
-  return i && i.task === id && i.attach ? i : null;
+  return i && i.task === id && i.attach ? i.key : null;
 }
 
-/** A dialog's attach line for the item it opened from, or '' when it opened elsewhere; applyBoard keeps it current (d.itemAttach). */
-function itemAttachLine(item) {
-  if (!item) return '';
-  const el = attachLine(item.attach);
-  el.itemKey = item.key;
+/** The attach line of the attention item with this key, as the latest board has it; once the item is gone, why nothing is offered. */
+function itemAttachNow(key) {
+  const now = B ? B.attention.find((i) => i.key === key) : null;
+  return now && now.attach ? now.attach : { command: null, note: 'The attention item this opened from is gone (acknowledged or resolved), so its session is not offered here any more' };
+}
+
+/**
+ * A dialog's attach line for the item it opened from (by key, read from the
+ * board when the dialog is drawn), or '' when it opened elsewhere; applyBoard
+ * keeps it current (d.itemAttach).
+ */
+function itemAttachLine(key) {
+  if (!key) return '';
+  const el = attachLine(itemAttachNow(key));
+  el.itemKey = key;
   return el;
 }
 
@@ -3511,7 +3521,7 @@ function openIdeaAsk(x) {
  * the text out once it cannot change, so it is read from GET /api/brief.
  */
 async function openBriefRead(id) {
-  // Read before the wait: by then the focus may have moved.
+  // Which item it opened from, read before the wait (by then the focus may have moved); its session is read from the board when the dialog is drawn.
   const item = itemFor(id);
   say(`reading ${id}'s brief…`, 'dim');
   renderCmd();
@@ -4466,10 +4476,7 @@ function applyBoard(board) {
     if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
   }
   // A dialog opened from an attention item: that item's session as it stands now, or why it is not offered once the item is gone.
-  if (DLG && DLG.itemAttach) {
-    const now = board.attention.find((i) => i.key === DLG.itemAttach.itemKey);
-    DLG.itemAttach.update(now && now.attach ? now.attach : { command: null, note: 'The attention item this opened from is gone (acknowledged or resolved), so its session is not offered here any more' });
-  }
+  if (DLG && DLG.itemAttach) DLG.itemAttach.update(itemAttachNow(DLG.itemAttach.itemKey));
   // Your questions to the advisor, its answers, and its check, beside what the dialog shows.
   if (DLG && DLG.refreshAdvice) DLG.refreshAdvice();
   // The report in the report dialog was acknowledged, superseded, or followed by another somewhere else.

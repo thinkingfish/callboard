@@ -723,37 +723,36 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
 const NOTES_SHOWN = 3;
 
 /**
- * The participant an attention item is about: the one its key names (by ID,
- * by a launch L<n>, or by a handoff H<n>); else, for an item about the task
- * as a whole (converged, ready, a PR), the session that acts on it next, its
- * author or worker.
+ * The participant an attention item is about: the one its producer named
+ * (null when no session has taken the work up yet); else, for an item about
+ * the task as a whole (converged, ready, a PR), the session that acts on it
+ * next, its author or worker; undefined when the task has no session at all.
  */
-export function itemParticipant(c: Ctx, i: AttentionItem): string | null {
-  if (i.task === '-') return null;
+export function itemParticipant(c: Ctx, i: AttentionItem): string | null | undefined {
+  if (i.participant !== undefined) return i.participant;
+  if (i.task === '-') return undefined;
   const parts = q.participantsOf(c.db, i.task);
-  for (const seg of i.key.split(':')) {
-    const p = parts.find((x) => x.id === seg);
-    if (p) return p.id;
-    const l = /^L(\d+)$/.exec(seg);
-    const byLaunch = l ? one<{ participant_id: string }>(c.db, 'SELECT participant_id FROM launches WHERE id = ?', Number(l[1])) : undefined;
-    if (byLaunch) return byLaunch.participant_id;
-    const hm = /^H(\d+)$/.exec(seg);
-    const byHandoff = hm ? one<{ to_participant: string }>(c.db, 'SELECT to_participant FROM handoffs WHERE id = ?', Number(hm[1])) : undefined;
-    if (byHandoff) return byHandoff.to_participant;
-  }
-  return (parts.find((p) => p.role === 'author') ?? parts.find((p) => p.role === 'worker') ?? parts[0])?.id ?? null;
+  return (parts.find((p) => p.role === 'author') ?? parts.find((p) => p.role === 'worker') ?? parts[0])?.id;
 }
 
-/** The attach line of the session an item is about: a question's asker, a report's worker, else itemParticipant's. */
+/**
+ * The attach line of the session an item is about: a question's asker, a
+ * report's worker, else itemParticipant's; when there is none, why. null
+ * only for an item of no task and no session.
+ */
 function itemAttach(c: Ctx, i: AttentionItem, question: QuestionView | null, report: ReportView | null, seen: Map<string, AttachView>): AttachView | null {
   if (question) return question.attach;
   if (report) return report.attach;
   const pid = itemParticipant(c, i);
-  if (!pid) return null;
+  if (pid === null) return { command: null, note: 'No session has taken this up yet, so there is nothing to attach to' };
+  if (pid === undefined) {
+    return i.task === '-' ? null : { command: null, note: `${i.task} has no session yet, so there is nothing to attach to; to give it one: callboard plan ${i.task}, then callboard start ${i.task}` };
+  }
   let a = seen.get(pid);
   if (!a) {
-    const p = q.participant(c.db, pid)!;
-    a = attachOf(c, pid, labelOf(c.db, q.task(c.db, p.task_id)!, p.role));
+    const p = q.participant(c.db, pid);
+    const t = p ? q.task(c.db, p.task_id) : undefined;
+    a = attachOf(c, pid, p && t ? labelOf(c.db, t, p.role) : 'the session');
     seen.set(pid, a);
   }
   return a;

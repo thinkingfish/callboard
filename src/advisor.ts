@@ -1679,9 +1679,10 @@ export function checkText(db: DB, questionId: number): string {
 }
 
 /** Advisor work that has waited longer than FLAG_AFTER_MS, for attention: what it is and what it waits for. */
-export function overdueWork(db: DB, nowMs: number): { key: string; task: string | null; client: string; text: string; at: string }[] {
+/** Each piece of advisor work that has waited too long, with the session it waits on (null: none has taken it up yet). */
+export function overdueWork(db: DB, nowMs: number): { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] {
   const old = (at: string | null) => !!at && nowMs - Date.parse(at) > FLAG_AFTER_MS;
-  const out: { key: string; task: string | null; client: string; text: string; at: string }[] = [];
+  const out: { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] = [];
   for (const b of all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE t.closed_at IS NULL AND b.status IN ('queued', 'briefing') ORDER BY b.id`)) {
     if (!old(b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
     const waitsOn = one<{ id: number; asked_at: string }>(db, 'SELECT id, asked_at FROM advisor_questions WHERE briefing_id = ? AND answered_at IS NULL ORDER BY id LIMIT 1', b.id);
@@ -1689,7 +1690,8 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     const why = b.status === 'queued' ? (b.reason ?? 'waiting for an advisor session')
       : waitsOn ? `it waits for ${author?.agent_name ?? 'the author'}'s answer to A${waitsOn.id}, asked ${ago(waitsOn.asked_at)}${author ? authorState(db, author) : ''}`
         : b.reason ?? 'the advisor is still writing it';
-    out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To go on without it: callboard briefing skip ${b.task_id}` });
+    // Waiting on the author's answer: the author's session, where a typed hold would be released; else the advisor writing it.
+    out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: waitsOn && author ? author.id : b.advisor, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To go on without it: callboard briefing skip ${b.task_id}` });
   }
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
     if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL)) continue;
@@ -1698,11 +1700,11 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     const why = x.reason ?? (!x.advisor ? 'waiting for an advisor session'
       : held?.status === 'pending' && held.hold_reason ? `it is not given to ${q.participant(db, x.advisor)?.agent_name ?? 'the advisor'} yet: ${held.hold_reason.replace(/^waiting: /, '')}`
         : `${q.participant(db, x.advisor)?.agent_name ?? 'the advisor'} has not answered`);
-    out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
+    out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, participant: x.advisor, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' ORDER BY id")) {
     if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL)) continue;
-    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
+    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
   }
   return out;
 }

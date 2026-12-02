@@ -286,22 +286,33 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
 });
 
-test('an attention item is about the session its key names, by ID, launch, or handoff; else the task\'s author or worker', () => {
-  const it = (task: string, key: string) => ({ key, kind: key.split(':')[0]!, initiative: 'x', task, text: '', action: '', at: null });
+test('an attention item is about the session its producer names; else the task\'s author or worker; a dialog opened on it always has a line', () => {
+  const it = (task: string, key: string, participant?: string | null) => ({ key, kind: key.split(':')[0]!, initiative: 'x', task, text: '', action: '', at: null, ...(participant === undefined ? {} : { participant }) });
   assert.equal(itemParticipant(c, it('one.1', 'converged:one.1:3')), 'one.1.author', 'the task as a whole: its author, who acts next');
-  assert.equal(itemParticipant(c, it('one.1', 'stopped:one.1.reviewer:000-spool')), 'one.1.reviewer');
+  assert.equal(itemParticipant(c, it('one.1', 'relay:one.1:submission:1', 'one.1.reviewer')), 'one.1.reviewer', 'a relay names the session whose turn it is');
+  assert.equal(itemParticipant(c, it('one.1', 'advisor-waiting:C9', null)), null, 'work no session has taken up');
   assert.equal(itemParticipant(c, it('two.1', 'ready:two.1')), 'two.1.worker', 'a solo task: its worker');
-  assert.equal(itemParticipant(c, it('-', 'watcher:never')), null);
-  const launch = run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('one.1.reviewer', 'failed', 'cbxx-r', ?)", now()).lastId;
+  assert.equal(itemParticipant(c, it('-', 'watcher:never')), undefined);
+
+  // The board: a reviewer's relay, advisor work given to a session and not yet, and a queued task with no roles planned.
+  const old = new Date(Date.now() - 31 * 60_000).toISOString();
+  // A stand-in for an advisor session: any participant other than the task's author shows the session is the one named.
+  const given = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status, advisor) VALUES ('acme', 'briefing:one.1', 'one.1', 'Why?', ?, 'waiting', 'one.1.reviewer')", old).lastId;
+  const unassigned = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'briefing:one.1', 'one.1', 'And?', ?, 'waiting')", old).lastId;
+  task('two.2', 'two', 'feat/two-2', 'Second of two');
   try {
-    assert.equal(itemParticipant(c, it('one.1', `launch-failed:L${launch}`)), 'one.1.reviewer');
+    const b = buildBoard(c, { client: 'acme' });
+    const of = (key: string) => b.attention.find((i) => i.key === key)!;
+    assert.match(of(`advisor-waiting:C${given}`).attach!.note, /^reviewer fake-reviewer's session has not started/, 'the advisor it was given to, not the author');
+    assert.deepEqual(of(`advisor-waiting:C${unassigned}`).attach, { command: null, note: 'No session has taken this up yet, so there is nothing to attach to' });
+    assert.deepEqual(of('ready:two.2').attach, { command: null, note: 'two.2 has no session yet, so there is nothing to attach to; to give it one: callboard plan two.2, then callboard start two.2' });
+    // Every item of a task carries a line; an item of no task, none.
+    for (const i of b.attention) assert.equal(i.attach === null, i.task === '-' && i.participant == null, i.key);
   } finally {
-    run(db, 'DELETE FROM launches WHERE id = ?', launch);
+    run(db, 'DELETE FROM advisor_consults WHERE id IN (?, ?)', given, unassigned);
+    run(db, "DELETE FROM events WHERE task_id = 'two.2'");
+    run(db, "DELETE FROM tasks WHERE id = 'two.2'");
   }
-  // Every item of a task carries its session's line on the board; an item of no task carries none.
-  const b = buildBoard(c, { client: 'acme' });
-  assert.ok(b.attention.some((i) => i.task !== '-' && !i.question && i.attach), 'an item other than a question carries one');
-  for (const i of b.attention) assert.equal(i.attach === null, i.task === '-', i.key);
 });
 
 test("the board names every task in view, and an attention dialog's attach line is the live session's command or why there is none", () => {
