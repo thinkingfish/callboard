@@ -24,8 +24,8 @@
 // Per-role behaviour lives in the profile directory, so the launch command is
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
-//                       (<role> is author, reviewer, a solo task's worker, or
-//                       a client's advisor)
+//                       (<role> is author, reviewer, a solo task's worker,
+//                       a client's advisor, or its memory-maker)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
@@ -78,7 +78,7 @@ if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
 }
-const role = /You are the (author|reviewer|worker|advisor)/.exec(briefing)?.[1] ?? 'unknown';
+const role = /You are the (author|reviewer|worker|advisor|memory-maker)/.exec(briefing)?.[1] ?? 'unknown';
 const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
 if (existsSync(roleFile('fail'))) {
   process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
@@ -91,6 +91,8 @@ mkdirSync(join(transcript, '..'), { recursive: true });
 interface Rule {
   match: string;
   do: Action[];
+  /** Matches every prompt it fits, not only the first. */
+  repeat?: boolean;
   used?: boolean;
 }
 type Action =
@@ -125,6 +127,12 @@ type Action =
   | { background: string }
   /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, ...); a failure is an error marker. */
   | { cb: string[] }
+  /**
+   * The memory-maker's move: each proposal the prompt lists, in order, written
+   * as proposed (a remember or forget citing it), or declined when its note is
+   * gone or its text is in this list.
+   */
+  | { settle: { decline?: string[] } }
   /** Writes a file (placeholders filled in its path and text). */
   | { write: { file: string; text: string } };
 
@@ -200,7 +208,8 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '')
     // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
     .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
-    .replaceAll('{draft}', /Write it to (\S+), outside the checkout/.exec(briefing)?.[1] ?? '')
+    // A standby advisor is handed its case in a later prompt, not its first.
+    .replaceAll('{draft}', (/Write it to (\S+), outside the checkout/.exec(prompt) ?? /Write it to (\S+), outside the checkout/.exec(briefing))?.[1] ?? '')
     // The developer's question to the advisor, the check of their PR body, and the files the advisor answers in.
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
@@ -315,6 +324,15 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const args = x.cb.map((v) => sub(v, replyRound, prompt));
       log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
       mark('cb', args.slice(0, 2).join(' '));
+    } else if ('settle' in x) {
+      for (const p of proposalsIn(prompt)) {
+        const args = p.gone || x.settle.decline?.some((d) => p.text.includes(d))
+          ? ['advisor', 'decline', `P${p.id}`, '--because', p.gone ? 'its note is gone' : 'the memory says otherwise']
+          : p.action === 'remove' ? ['advisor', 'forget', `N${p.note}`, '--for', `P${p.id}`]
+          : ['advisor', 'remember', '--for', `P${p.id}`, ...(p.action === 'change' ? ['--replaces', `N${p.note}`] : []), '--kind', p.kind, '--topic', p.topic, `${p.text}.`];
+        log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
+        mark('cb', args.slice(0, 2).join(' '));
+      }
     } else if ('write' in x) {
       const file = sub(x.write.file, replyRound, prompt);
       mkdirSync(dirname(file), { recursive: true });
@@ -376,6 +394,15 @@ function onExit(cmd: string): void {
   }, 50);
 }
 
+/** The proposals a memory-maker's prompt lists, as proposalLine writes them. */
+function proposalsIn(prompt: string): { id: number; action: string; note: string; kind: string; topic: string; text: string; gone: boolean }[] {
+  const out = [];
+  for (const m of prompt.matchAll(/^- P(\d+)[^\n]*?: (add|change N(\d+) to|remove N(\d+))(?: (\w+) \[([^\]]*)\] (.*?))?( \(N\d+ is gone now\))?(?: \(N\d+ changed[^\n]*\))?\. Because: /gm)) {
+    out.push({ id: Number(m[1]), action: m[2]!.split(' ')[0]!, note: m[3] ?? m[4] ?? '', kind: m[5] ?? '', topic: m[6] ?? '', text: m[7] ?? '', gone: !!m[8] });
+  }
+  return out;
+}
+
 /** What a prompt's progress marker names: its nonce, or how it came when it has none. */
 function promptKind(prompt: string, typed: boolean): string {
   return /^\[callboard (?:launch L\d+|handoff H\d+)\]/.exec(prompt)?.[0] ?? (typed ? 'typed' : 'pasted');
@@ -400,7 +427,7 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   const rule = rules.find((r) => !r.used && new RegExp(r.match).test(reads));
   try {
     if (rule) {
-      rule.used = true;
+      rule.used = !rule.repeat;
       await act(rule, reads);
     } else {
       log.push('● ready');

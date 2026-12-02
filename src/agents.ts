@@ -42,6 +42,7 @@ import { type Background, type Procs, backgroundText, duration, idleBackground, 
 import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
 import { labelOf, recordObservedSkill } from './docs.ts';
+import { advisorLabel } from './advisor.ts';
 import { codexSkillCall } from './core/docs.ts';
 import { fmt, viewOf } from './gate.ts';
 import { type Tokens, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
@@ -725,7 +726,7 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
       rss = pr.table && pid ? treeRss(pr.table, pid) : null;
     }
     return {
-      id: p.id, task: p.task_id, role: p.role, label: task ? labelOf(c.db, task, p.role) : p.role, agent: p.agent_name, client: cl,
+      id: p.id, task: p.task_id, role: p.role, label: p.role === 'advisor' ? advisorLabel(c.db, p) : task ? labelOf(c.db, task, p.role) : p.role, agent: p.agent_name, client: cl,
       harness: p.harness, model, effort, profile: profileName(resolve(p.profile)),
       state: st.state, stateText: st.text, since: st.since, sinceAgo: st.since ? ago(st.since) : '',
       background: bg,

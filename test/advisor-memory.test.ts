@@ -1,81 +1,167 @@
-// The client's one memory, shared by its advisor sessions: a change to a
-// note another session changed after this one started is refused, never
-// applied over it; other changes go in order, each logged with what the
-// session that made it was doing. No tmux: the rows a pool of two sessions
-// leaves, written directly.
+// The client's one memory, written by its memory-maker alone: advisor
+// sessions propose changes, and the memory-maker settles each, in order,
+// applied by a change that cites it or declined; a note that rests on the
+// developer's words changes only with theirs; and each client's memory,
+// proposals, and memory-maker are its own. No tmux: the rows a pool of two
+// advisor sessions and a memory-maker leave, written directly, and the
+// signals ingested as the watcher ingests them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { ingestMemory, memoryConflict, memoryText } from '../src/advisor.ts';
-import { q, run } from '../src/store.ts';
+import { ingestDecline, ingestMemory, ingestPropose, memoryText, memoryView } from '../src/advisor.ts';
+import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
+
+const T0 = '2026-12-01T09:00:00.000Z';
 
 function pool(t: { after: (fn: () => void) => void }): { db: DB; c: Ctx } {
   const db = openDb(join(tempDir(t), 'callboard.db'));
   t.after(() => db.close());
-  run(db, "INSERT INTO clients (name) VALUES ('acme')");
-  run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', '2026-12-01T09:00:00.000Z')");
-  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', '2026-12-01T09:00:00.000Z')");
-  for (const task of ['advisor-acme', 'advisor-acme-2']) {
-    run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, 'advisor-acme', '/h', ?, '', '', '2026-12-01T09:00:00.000Z')", task, task);
-    run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES (?, ?, 'advisor', 'fake', '/h', ?, 'running')", `${task}.advisor`, task, `fake-${task}`);
+  for (const client of ['acme', 'beta']) {
+    run(db, 'INSERT INTO clients (name) VALUES (?)', client);
+    run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES (?, ?, ?, 'advisor', ?)", `advisor-${client}`, `Advisor for ${client}`, client, T0);
+    for (const task of [`advisor-${client}`, `advisor-${client}-2`, `advisor-${client}-memory`]) {
+      run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, '/h', ?, '', '', ?)", task, `advisor-${client}`, task, T0);
+      run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES (?, ?, 'advisor', 'fake', '/h', ?, 'running')", `${task}.advisor`, task, `fake-${task}`);
+    }
   }
-  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/x', 'main', '', '2026-12-01T09:00:00.000Z')");
-  // Session 1 started at 10:00 and briefs demo.1; session 2 started at 10:05 for idea I2.
-  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, 'advisor-acme.advisor', 'confirmed', 'r1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')");
-  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (2, 'advisor-acme-2.advisor', 'confirmed', 'r2', '2026-12-01T10:05:00.000Z', '2026-12-01T10:05:00.000Z')");
-  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, advisor, launch_id, created_at) VALUES ('demo.1', 1, 'abc', 'acme', 'briefing', 'advisor-acme.advisor', 1, '2026-12-01T10:00:00.000Z')");
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?)", T0);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/x', 'main', '', ?)", T0);
+  // acme: session 1 briefs demo.1, session 2 answers about idea I2, and the memory-maker runs as L3. beta's memory-maker is L4.
+  const launch = (id: number, p: string, at: string) =>
+    run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (?, ?, 'confirmed', ?, ?, ?)", id, p, `r${id}`, at, at);
+  launch(1, 'advisor-acme.advisor', '2026-12-01T10:00:00.000Z');
+  launch(2, 'advisor-acme-2.advisor', '2026-12-01T10:05:00.000Z');
+  launch(3, 'advisor-acme-memory.advisor', '2026-12-01T10:06:00.000Z');
+  launch(4, 'advisor-beta-memory.advisor', '2026-12-01T10:06:00.000Z');
+  launch(5, 'advisor-beta.advisor', '2026-12-01T10:06:00.000Z');
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, advisor, launch_id, created_at) VALUES ('demo.1', 1, 'abc', 'acme', 'briefing', 'advisor-acme.advisor', 1, ?)", T0);
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme.advisor', 'acme', 'demo.1', 'briefing:demo.1', '2026-12-01T10:00:00.000Z', 1)");
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-2.advisor', 'acme', NULL, 'idea:I2', '2026-12-01T10:05:00.000Z', 2)");
   return { db, c: { db, adapter: {} as Ctx['adapter'], out: () => {} } };
 }
 
-const remember = (c: Ctx, who: string, at: string, extra: Record<string, unknown>) =>
-  ingestMemory(c, { participant: who, action: 'remember', note_kind: 'asks', topic: 'retries', because: `${who} learned it`, at, ...extra });
+const A1 = 'advisor-acme.advisor';
+const A2 = 'advisor-acme-2.advisor';
+const MM = 'advisor-acme-memory.advisor';
 
-test("a note another session changed after this one started is not changed over: the refusal says what it reads now", (t) => {
+let clock = 0;
+const at = () => new Date(Date.parse('2026-12-01T11:00:00.000Z') + ++clock * 60_000).toISOString();
+
+const propose = (c: Ctx, who: string, extra: Record<string, unknown>) =>
+  ingestPropose(c, { participant: who, note_kind: 'asks', topic: 'retries', because: `${who} learned it`, at: at(), ...extra });
+const remember = (c: Ctx, forP: string, extra: Record<string, unknown>) =>
+  ingestMemory(c, { participant: MM, action: 'remember', for: forP, note_kind: 'asks', topic: 'retries', at: at(), ...extra });
+/** Callboard gives the waiting proposals to the memory-maker's session, as its pass does. */
+const give = (db: DB, launch = 3, client = 'acme') =>
+  run(db, "UPDATE advisor_proposals SET taken_by = ?, taken_at = ? WHERE client = ? AND status = 'waiting'", launch, at(), client);
+const note = (db: DB, id: number) => db.prepare('SELECT text, source, removed_at FROM advisor_notes WHERE id = ?').get(id) as { text: string; source: string; removed_at: string | null };
+const status = (db: DB) => (db.prepare('SELECT id, status FROM advisor_proposals ORDER BY id').all() as { id: number; status: string }[]).map((x) => `P${x.id} ${x.status}`);
+
+test('proposals from two advisors are applied once each, in order, with no lost update', (t) => {
   const { db, c } = pool(t);
-  // Session 1 adds N1 before session 2 starts; session 2 reads it at its start.
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.', task: 'demo.1' });
-  // Session 1 changes it again after session 2 started.
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1', task: 'demo.1' });
-  const s2 = q.participant(db, 'advisor-acme-2.advisor')!;
-  assert.match(memoryConflict(db, s2, 1)!, /^N1 was changed by another advisor session at 2026-12-01T10:06:00\.000Z \(change 2, because: advisor-acme\.advisor learned it\), after yours started; it now reads: asks \[retries\] Asks how a limit was chosen\. Read your notes again \(callboard advisor memory\) and decide again; to make your change over it, run the same command with --over 2$/);
-  assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks about storage.', replaces: 'N1' }), /advisor memory: N1 was changed by another advisor session/);
-  assert.throws(() => ingestMemory(c, { participant: 'advisor-acme-2.advisor', action: 'forget', replaces: 'N1', because: 'stale', at: '2026-12-01T10:07:00.000Z' }), /N1 was changed by another advisor session/);
-  // The session's own changes, and session 1's, are no conflict to themselves.
-  assert.equal(memoryConflict(db, q.participant(db, 'advisor-acme.advisor')!, 1), null);
-  // A new note from session 2 goes in, after the others, logged with what it was doing.
-  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks first where data is stored.' });
+  propose(c, A1, { text: 'Asks about limits.', task: 'demo.1' });
+  give(db);
+  remember(c, 'P1', { text: 'Asks about limits.' });
+  // Both sessions read N1 as it is now, and each proposes a change to it.
+  propose(c, A1, { text: 'Asks how a limit was chosen.', replaces: 'N1', task: 'demo.1' });
+  propose(c, A2, { text: 'Asks who chose a limit.', replaces: 'N1' });
+  give(db);
+  // Out of order is refused: P2 comes first, or with P3 in one change.
+  assert.throws(() => remember(c, 'P3', { replaces: 'N1', text: 'Asks who chose a limit.' }), /settle P2 first: proposals are settled in order, or together in one change/);
+  remember(c, 'P2', { replaces: 'N1', text: 'Asks how a limit was chosen.' });
+  // P3 was proposed over the older text: the memory-maker reads that N1 changed since, and merges, so P2's change is not lost.
+  const view = memoryView(db, 'acme');
+  assert.match(view.waiting[0]!.text, /^P3, from fake-advisor-acme-2's own inference, answering your questions about idea I2: change N1 to asks \[retries\] Asks who chose a limit\. \(N1 changed after it was proposed; it now reads: asks \[retries\] Asks how a limit was chosen\.\)\. Because: advisor-acme-2\.advisor learned it$/);
+  remember(c, 'P3', { replaces: 'N1', text: 'Asks how a limit was chosen, and who chose it.', because: 'merged with P2' });
+  assert.equal(note(db, 1).text, 'Asks how a limit was chosen, and who chose it.');
+  // Each applied once: a settled proposal is not settled again.
+  assert.throws(() => remember(c, 'P2', { replaces: 'N1', text: 'Asks about limits.' }), /P2 is applied already/);
+  assert.throws(() => ingestDecline(c, { participant: MM, proposal: 'P3', because: 'no', at: at() }), /P3 is applied already/);
+  assert.deepEqual(status(db), ['P1 applied', 'P2 applied', 'P3 applied']);
+  const changes = db.prepare('SELECT change_id, proposal_id FROM advisor_change_proposals ORDER BY change_id').all() as { change_id: number; proposal_id: number }[];
+  assert.deepEqual(changes.map((x) => `${x.change_id}:P${x.proposal_id}`), ['1:P1', '2:P2', '3:P3']);
   const log = memoryText(db, 'acme', true);
-  assert.match(log, /N1 add \(demo\.1\): asks \[retries\] Asks about limits\.\n    because: advisor-acme\.advisor learned it\n    during: writing briefing B1 on demo\.1/);
-  assert.match(log, /N1 change \(demo\.1\): asks \[retries\] Asks how a limit was chosen\.\n    was: asks \[retries\] Asks about limits\./);
-  assert.match(log, /N2 add: asks \[retries\] Asks first where data is stored\.\n    because: advisor-acme-2\.advisor learned it\n    during: answering your questions about idea I2$/);
-  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM advisor_memory_log').get() as { n: number }).n, 3, 'the refused changes left no trace');
+  assert.match(log, /N1 add \(demo\.1\): asks \[retries\] Asks about limits\.\n    proposal P1, from fake-advisor-acme's own inference, writing briefing B1 on demo\.1: add asks \[retries\] Asks about limits\. Because: advisor-acme\.advisor learned it/);
+  assert.match(log, /N1 change: asks \[retries\] Asks how a limit was chosen, and who chose it\.\n    was: asks \[retries\] Asks how a limit was chosen\.\n    because: merged with P2\n    proposal P3, from fake-advisor-acme-2's own inference, answering your questions about idea I2: change N1/);
 });
 
-test('once a session starts after a change, it may change that note', (t) => {
+test('one change may settle several proposals, and a proposal may be split into several notes until a later one is settled', (t) => {
   const { db, c } = pool(t);
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
-  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks about limits, and who chose them.', replaces: 'N1' });
-  assert.equal((db.prepare("SELECT text FROM advisor_notes WHERE id = 1").get() as { text: string }).text, 'Asks about limits, and who chose them.');
+  propose(c, A1, { text: 'Asks about limits.' });
+  propose(c, A2, { text: 'Asks about limits first.' });
+  propose(c, A2, { note_kind: 'depth', topic: 'storage', text: 'Goes deep on storage, and on its limits.' });
+  give(db);
+  // Duplicates: one note for both.
+  remember(c, 'P1,P2', { text: 'Asks about limits first.' });
+  // P3 split in two.
+  remember(c, 'P3', { note_kind: 'depth', topic: 'storage', text: 'Goes deep on storage.' });
+  remember(c, 'P3', { note_kind: 'depth', topic: 'limits', text: 'Goes deep on limits.' });
+  assert.deepEqual(status(db), ['P1 applied', 'P2 applied', 'P3 applied']);
+  // Once a later one is settled, an earlier one is done.
+  propose(c, A1, { text: 'Asks about retries.' });
+  give(db);
+  remember(c, 'P4', { text: 'Asks about retries.' });
+  assert.throws(() => remember(c, 'P3', { note_kind: 'depth', topic: 'x', text: 'More.' }), /P3 is applied already/);
 });
 
-test('a session that read the change it was refused over may make its own, over that change; a change that came in between is still refused', (t) => {
+test("the developer's correction wins over an advisor's inference: a note resting on their words changes only with theirs", (t) => {
   const { db, c } = pool(t);
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:01:00.000Z', { text: 'Asks about limits.' });
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:06:00.000Z', { text: 'Asks how a limit was chosen.', replaces: 'N1' });
-  const s2 = q.participant(db, 'advisor-acme-2.advisor')!;
-  // Refused, naming change 2; read, and decided again: over change 2, it goes in.
-  assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:07:00.000Z', { text: 'Asks who chose a limit.', replaces: 'N1' }), /run the same command with --over 2$/);
-  assert.equal(memoryConflict(db, s2, 1, 2), null);
-  // Session 1 changes it again before session 2 sends: over 2 no longer covers it.
-  remember(c, 'advisor-acme.advisor', '2026-12-01T10:08:00.000Z', { text: 'Asks how a limit was measured.', replaces: 'N1' });
-  assert.throws(() => remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:09:00.000Z', { text: 'Asks who chose a limit.', replaces: 'N1', over: 2 }), /\(change 3, because: [^)]*\), after change 2, which you read; .*--over 3$/);
-  remember(c, 'advisor-acme-2.advisor', '2026-12-01T10:10:00.000Z', { text: 'Asks who chose a limit, and how it was measured.', replaces: 'N1', over: 3 });
-  assert.equal((db.prepare('SELECT text FROM advisor_notes WHERE id = 1').get() as { text: string }).text, 'Asks who chose a limit, and how it was measured.');
-  ingestMemory(c, { participant: 'advisor-acme-2.advisor', action: 'forget', replaces: 'N1', because: 'the developer said it is wrong', at: '2026-12-01T10:11:00.000Z' });
-  assert.equal((db.prepare('SELECT removed_at FROM advisor_notes WHERE id = 1').get() as { removed_at: string | null }).removed_at, '2026-12-01T10:11:00.000Z', "its own change is no conflict to itself");
+  // The advisor inferred it; the developer corrected it later: in order, theirs is the note.
+  propose(c, A1, { note_kind: 'understands', topic: 'scheduler', text: 'Knows the scheduler well.' });
+  // A proposal names a note that exists.
+  assert.throws(() => propose(c, A2, { note_kind: 'understands', topic: 'x', text: 'y', replaces: 'N1', developer: "I've never read the scheduler code" }), /client acme has no note N1/);
+  give(db);
+  remember(c, 'P1', { note_kind: 'understands', topic: 'scheduler', text: 'Knows the scheduler well.' });
+  propose(c, A2, { note_kind: 'understands', topic: 'scheduler', text: 'Has not read the scheduler.', replaces: 'N1', developer: "I've never read the scheduler code" });
+  give(db);
+  remember(c, 'P2', { note_kind: 'understands', topic: 'scheduler', text: 'Has not read the scheduler code.', replaces: 'N1' });
+  assert.deepEqual({ ...note(db, 1) }, { text: 'Has not read the scheduler code.', source: 'developer', removed_at: null });
+  // An advisor's later inference against it is refused, whatever its form; declined, it changes nothing.
+  propose(c, A1, { note_kind: 'understands', topic: 'scheduler', text: 'Reads the scheduler code.', replaces: 'N1', because: 'the briefing quoted it' });
+  propose(c, A1, { forget: 'N1', because: 'it seems stale' });
+  give(db);
+  assert.throws(() => remember(c, 'P3', { note_kind: 'understands', topic: 'scheduler', text: 'Reads the scheduler code.', replaces: 'N1' }),
+    /N1 rests on the developer's own words, and P3 is an advisor's inference; only a proposal of theirs changes it\. Decline the proposal, or add a note beside it/);
+  assert.throws(() => ingestMemory(c, { participant: MM, action: 'forget', replaces: 'N1', for: 'P3,P4', at: at() }), /N1 rests on the developer's own words/);
+  ingestDecline(c, { participant: MM, proposal: 'P3', because: "N1 is the developer's own word", at: at() });
+  ingestDecline(c, { participant: MM, proposal: 'P4', because: "N1 is the developer's own word", at: at() });
+  assert.equal(note(db, 1).text, 'Has not read the scheduler code.');
+  assert.deepEqual(status(db), ['P1 applied', 'P2 applied', 'P3 declined', 'P4 declined']);
+  // The developer's own word changes it again.
+  propose(c, A2, { forget: 'N1', because: 'the developer said they read it now', developer: 'I read the scheduler last week' });
+  give(db);
+  ingestMemory(c, { participant: MM, action: 'forget', replaces: 'N1', for: 'P5', at: at() });
+  assert.ok(note(db, 1).removed_at);
+  const log = memoryText(db, 'acme', true);
+  assert.match(log, /proposal P2, from the developer's own words, "I've never read the scheduler code", via fake-advisor-acme-2/);
+  assert.match(log, /Declined proposals \(2\):\n.*P3, from fake-advisor-acme's own inference.*\n    declined: N1 is the developer's own word/);
+  assert.match(memoryText(db, 'acme', false), /^What the advisor for acme remembers/);
+});
+
+test('only the memory-maker writes, only what it was given; advisors only propose; each client keeps its own', (t) => {
+  const { db, c } = pool(t);
+  propose(c, A1, { text: 'Asks about limits.' });
+  assert.throws(() => ingestMemory(c, { participant: A1, action: 'remember', for: 'P1', note_kind: 'asks', topic: 'x', text: 'y', at: at() }),
+    /only the memory-maker writes the memory; propose the change instead: callboard advisor propose/);
+  assert.throws(() => ingestPropose(c, { participant: MM, note_kind: 'asks', topic: 'x', text: 'y', because: 'z', at: at() }), /you are the memory-maker/);
+  assert.throws(() => ingestPropose(c, { participant: 'demo.1.author', note_kind: 'asks', topic: 'x', text: 'y', because: 'z' }), /comes only from a client's advisor/);
+  // Not given to it yet: Callboard gives proposals in batches, each time the memory-maker's turn is over.
+  assert.throws(() => remember(c, 'P1', { text: 'Asks about limits.' }), /P1 was not given to you/);
+  give(db);
+  // Another client's memory-maker cannot touch it, nor its advisors acme's notes.
+  assert.throws(() => ingestMemory(c, { participant: 'advisor-beta-memory.advisor', action: 'remember', for: 'P1', note_kind: 'asks', topic: 'x', text: 'y', at: at() }), /client beta has no proposal P1/);
+  remember(c, 'P1', { text: 'Asks about limits.' });
+  assert.throws(() => propose(c, 'advisor-beta.advisor', { forget: 'N1' }), /client beta has no note N1/);
+  assert.throws(() => propose(c, 'advisor-beta.advisor', { text: 'x', task: 'demo.1' }), /demo\.1 is not a task of client beta/);
+  propose(c, 'advisor-beta.advisor', { text: 'Asks about uptime.' });
+  give(db, 4, 'beta');
+  ingestMemory(c, { participant: 'advisor-beta-memory.advisor', action: 'remember', for: 'P2', note_kind: 'asks', topic: 'uptime', text: 'Asks about uptime.', at: at() });
+  assert.deepEqual(memoryView(db, 'acme').notes.map((n) => n.text), ['Asks about limits.']);
+  assert.deepEqual(memoryView(db, 'beta').notes.map((n) => n.text), ['Asks about uptime.']);
+  // A note's checks hold for a proposal as for a change.
+  assert.throws(() => propose(c, A1, { text: 'x'.repeat(601) }), /a note is at most 600 characters/);
+  assert.throws(() => propose(c, A1, { text: 'x', because: '' }), /--because says what prompted it/);
 });

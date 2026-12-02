@@ -1,5 +1,6 @@
 // The design note's invariants 1, 2, 3, and 6 (.callboard-worktrees/briefs/
-// simulation-design.md), checked after every scheduler event. Each is a
+// simulation-design.md), and the advisor's memory and pool, checked after
+// every scheduler event. Each is a
 // function over the database and the simulated world's own record of what
 // happened, and returns the violations it finds, worded for the failure
 // message.
@@ -19,6 +20,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Actor } from './harness.ts';
 import { unsignalledStop } from '../../src/speakers.ts';
+import { memoryMakerIds } from '../../src/advisor.ts';
+import { prefsFor } from '../../src/prefs.ts';
+import { valueOf } from '../../src/core/prefs.ts';
 import type { World } from './scheduler.ts';
 
 /** One time Callboard typed into a session. */
@@ -49,7 +53,7 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'memory' | 'pool' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -57,6 +61,8 @@ export const INVARIANTS: Record<InvariantName, string> = {
   'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
+  memory: "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
+  pool: "The advisor's pool: no more live sessions in a client's slots than advisor.max-sessions, and a session on standby holds no case",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -136,6 +142,53 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   w.judged = w.deliveries.length;
   if (checkPrediction) out.push(...predictionHistory(w));
   out.push(...stoppedItem(w));
+  out.push(...memoryRules(w));
+  out.push(...poolRules(w));
+  return out;
+}
+
+/** The memory: the memory-maker alone writes it, from proposals settled in order, and the developer's word wins. */
+function memoryRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  const maker = memoryMakerIds('acme').participant;
+  const changes = all<{ id: number; note_id: number; action: string; launch_id: number | null }>(w.db, "SELECT id, note_id, action, launch_id FROM advisor_memory_log WHERE client = 'acme' ORDER BY id");
+  const cited = (change: number) => all<{ id: number; source: string; status: string }>(w.db,
+    'SELECT p.id, p.source, p.status FROM advisor_change_proposals c JOIN advisor_proposals p ON p.id = c.proposal_id WHERE c.change_id = ? ORDER BY p.id', change);
+  // A note once written in the developer's words stays theirs: only a change citing a proposal of theirs may touch it after.
+  const developers = new Set(all<{ id: number }>(w.db,
+    "SELECT id FROM advisor_notes WHERE source = 'developer' AND id NOT IN (SELECT note_id FROM advisor_memory_log WHERE action = 'add')").map((n) => n.id));
+  for (const c of changes) {
+    const by = c.launch_id === null ? undefined : one<{ participant_id: string }>(w.db, 'SELECT participant_id FROM launches WHERE id = ?', c.launch_id)?.participant_id;
+    if (by !== maker) out.push({ inv: 'memory', text: `change ${c.id} (N${c.note_id} ${c.action}) was written by ${by ?? 'no launch'}, not the memory-maker ${maker}` });
+    const ps = cited(c.id);
+    if (!ps.length) out.push({ inv: 'memory', text: `change ${c.id} (N${c.note_id} ${c.action}) cites no proposal` });
+    for (const p of ps) if (p.status !== 'applied') out.push({ inv: 'memory', text: `change ${c.id} cites P${p.id}, which is ${p.status}` });
+    const theirs = ps.some((p) => p.source === 'developer');
+    if (developers.has(c.note_id) && !theirs) out.push({ inv: 'memory', text: `change ${c.id} (N${c.note_id} ${c.action}) touched a note in the developer's own words citing only advisors' inferences (${ps.map((p) => `P${p.id}`).join(', ')})` });
+    if (theirs && c.action !== 'remove') developers.add(c.note_id);
+  }
+  const ps = all<{ id: number; status: string; n: number }>(w.db,
+    "SELECT p.id, p.status, (SELECT COUNT(*) FROM advisor_change_proposals c WHERE c.proposal_id = p.id) AS n FROM advisor_proposals p WHERE p.client = 'acme' ORDER BY p.id");
+  const firstWaiting = ps.find((p) => p.status === 'waiting')?.id ?? Infinity;
+  for (const p of ps) {
+    if (p.status !== 'waiting' && p.id > firstWaiting) out.push({ inv: 'memory', text: `P${p.id} is ${p.status} while the earlier P${firstWaiting} waits: proposals are settled in order` });
+    if (p.status === 'applied' && !p.n) out.push({ inv: 'memory', text: `P${p.id} is applied, but no change cites it` });
+    if (p.status !== 'applied' && p.n) out.push({ inv: 'memory', text: `P${p.id} is ${p.status}, but ${p.n} change(s) cite it` });
+  }
+  return out;
+}
+
+/** The pool: within advisor.max-sessions, and standby holds no case. */
+function poolRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  const max = Number(valueOf(prefsFor(w.db, { client: 'acme' }), 'advisor.max-sessions') ?? 3);
+  const live = all<{ participant_id: string }>(w.db, `SELECT l.participant_id FROM launches l JOIN participants p ON p.id = l.participant_id
+    WHERE p.task_id LIKE 'advisor-acme%' AND p.id != ? AND l.status IN ('requested', 'started', 'confirmed')
+    AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = l.participant_id)`, memoryMakerIds('acme').participant);
+  if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
+  for (const s of all<{ participant: string; task_id: string | null; case_dir: string | null; checkout: string | null }>(w.db, "SELECT participant, task_id, case_dir, checkout FROM advisor_sessions WHERE item = 'standby'")) {
+    if (s.task_id || s.case_dir || s.checkout) out.push({ inv: 'pool', text: `${s.participant} is on standby but holds a case (${s.task_id ?? '-'}, ${s.case_dir ?? '-'}, ${s.checkout ?? '-'})` });
+  }
   return out;
 }
 

@@ -25,7 +25,7 @@ import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './deve
 import { Rng } from './rng.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
 import { type CliResult, type Paths, SimClock, enterWorld, gitEnvAt, gitIn, makePaths, openWorldDb, removePaths, runCli, type Caller } from './world.ts';
-import { advisorIds } from '../../src/advisor.ts';
+import { advisorIds, memoryMakerIds } from '../../src/advisor.ts';
 
 export interface RunConfig {
   seed: number;
@@ -196,9 +196,14 @@ class SimGh {
   }
 }
 
-/** The sessions that act: the task's author and reviewer, and its client's advisor, which briefs once the task converges. */
-type Who = Role | 'advisor';
-const ROLES: Who[] = ['author', 'reviewer', 'advisor'];
+/**
+ * The sessions that act: the task's author and reviewer; its client's
+ * advisor pool, whose sessions brief once the task converges (in the slot a
+ * briefing started, or one on standby); and the client's memory-maker,
+ * which writes the advisors' proposals into the memory.
+ */
+type Who = Role | 'advisor' | 'advisor-2' | 'advisor-3' | 'memory';
+const ROLES: Who[] = ['author', 'reviewer', 'advisor', 'advisor-2', 'advisor-3', 'memory'];
 
 export class World implements RuntimeHost, ActorHost {
   readonly cfg: RunConfig;
@@ -424,8 +429,15 @@ export class World implements RuntimeHost, ActorHost {
     return this.actors.some((a) => a.received.has(h));
   }
 
+  /** The participant a session that acts is. */
+  participantOf(who: Who): string {
+    if (who === 'memory') return memoryMakerIds('acme').participant;
+    if (who.startsWith('advisor')) return advisorIds('acme', Number(who.split('-')[1] ?? 1)).participant;
+    return `${this.taskId}.${who}`;
+  }
+
   actorOf(role: Who): Actor | undefined {
-    const launch = q.latestLaunch(this.db, role === 'advisor' ? advisorIds('acme').participant : `${this.taskId}.${role}`);
+    const launch = q.latestLaunch(this.db, this.participantOf(role));
     return launch ? this.actors.find((a) => a.launchId === launch.id) : undefined;
   }
 
@@ -454,7 +466,7 @@ export class World implements RuntimeHost, ActorHost {
   }
 
   private inflightEvents(who: Who): string[] {
-    const evs = this.actors.filter((a) => a.caller.participant.endsWith(`.${who}`)).flatMap((a) => a.inflight.map((h) => h.event));
+    const evs = this.actors.filter((a) => a.caller.participant === this.participantOf(who)).flatMap((a) => a.inflight.map((h) => h.event));
     return [...new Set(evs)];
   }
 
@@ -502,7 +514,7 @@ export class World implements RuntimeHost, ActorHost {
         this.actorOf(e.who)!.step();
         return;
       case 'hook':
-        for (const a of this.actors) if (a.caller.participant.endsWith(`.${e.who}`) && a.deliverHook(e.ev)) return;
+        for (const a of this.actors) if (a.caller.participant === this.participantOf(e.who) && a.deliverHook(e.ev)) return;
         return;
       case 'dev':
         devAct(this, e.a);
@@ -550,7 +562,9 @@ export class World implements RuntimeHost, ActorHost {
     const qs = all(this.db, 'SELECT id, status FROM questions ORDER BY id');
     const t = one(this.db, 'SELECT closed_at FROM tasks WHERE id = ?', this.taskId);
     const ps = all(this.db, 'SELECT id, status, state FROM participants ORDER BY id');
-    return JSON.stringify([h, p, l, qs, t, ps, this.actors.map((a) => [a.alive, a.queue.length, a.inflight.length, a.input])]);
+    const mem = all(this.db, 'SELECT id, status FROM advisor_proposals ORDER BY id');
+    const pool = all(this.db, 'SELECT participant, item, launch_id FROM advisor_sessions ORDER BY participant');
+    return JSON.stringify([h, p, l, qs, t, ps, mem, pool, this.actors.map((a) => [a.alive, a.queue.length, a.inflight.length, a.input])]);
   }
 
   close(): void {
@@ -669,6 +683,10 @@ function setUp(w: World): void {
   for (const c of cmds) {
     const r = w.dev(c);
     if (r.code !== 0) throw new Error(`setup: callboard ${c.join(' ')} exited ${r.code}: ${r.out}`);
+  }  // What the client's advisor remembers from earlier work: one note in the developer's own words, one an advisor inferred.
+  const at = new Date(w.clock.t).toISOString();
+  for (const [topic, text, source] of [['retries', 'Wants retries counted per operation.', 'developer'], ['tests', 'Asks which tests ran.', 'advisor']] as const) {
+    w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES ('acme', 'asks', ?, ?, ?, ?, ?)").run(topic, text, at, at, source);
   }
 }
 

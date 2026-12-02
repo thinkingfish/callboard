@@ -15,7 +15,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'repos.roots',
+    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'repos.roots',
   ]);
   assert.equal(prefKey('advisor.max-sessions').default, '3');
   assert.equal(prefKey('advisor.max-sessions').check(' 02 '), '2');

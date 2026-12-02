@@ -94,6 +94,12 @@ type Step =
   | { a: 'say'; text: string }
   /** The advisor writes its briefing, every section, and submits it. */
   | { a: 'brief'; task: string; file: string }
+  /** Then proposes what it learned: a note to add (now and then twice), change, or forget, now and then in the developer's words. */
+  | { a: 'propose'; task: string | null; developer?: boolean }
+  /** The advisor answers the developer's question about what they read. */
+  | { a: 'reply'; c: string; file: string }
+  /** The memory-maker settles the proposals its prompt lists, in order. */
+  | { a: 'settle'; text: string }
   | { a: 'stop' }
   | { a: 'exit' };
 
@@ -367,9 +373,89 @@ export class Actor {
         this.log.push(`● ${url}: ${r.code === 0 ? 'recorded' : r.out.trim().split('\n')[0]}`);
         return;
       }
+      case 'propose':
+        this.propose(s.task, s.developer);
+        return;
+      case 'reply':
+        writeFileSync(s.file, 'Yes: per operation, not per request. [checked]');
+        this.run(['advisor', 'reply', s.c, '--file', s.file]);
+        return;
+      case 'settle':
+        this.settle(s.text);
+        return;
       case 'say':
         this.log.push(`● ${s.text}`);
         return;
+    }
+  }
+
+  private run(argv: string[]): void {
+    const r = this.cli(argv);
+    this.log.push(`● callboard ${argv.slice(0, 2).join(' ')}: ${r.code === 0 ? 'ok' : r.out.trim().split('\n')[0]}`);
+  }
+
+  /** An advisor's proposals after a briefing, against the memory as it reads now. */
+  private propose(task: string | null, developer = false): void {
+    const notes = [...this.cli(['advisor', 'memory']).out.matchAll(/^- N(\d+) \[([^\]]*)\]/gm)].map((m) => ({ id: m[1]!, topic: m[2]! }));
+    const said = developer || this.rng.chance(0.2) ? ['--developer', 'per operation, I said'] : [];
+    if (said.length) this.host.count('propose-developer');
+    const because = task ? ['--task', task, '--because', `the briefing on ${task}`] : ['--because', 'the developer corrected me'];
+    const target = notes.length ? this.rng.pick(notes) : null;
+    if (target && this.rng.chance(0.35)) {
+      this.host.count('propose-change');
+      this.run(['advisor', 'propose', '--replaces', `N${target.id}`, '--kind', 'asks', '--topic', target.topic, ...because, ...said, `Asks about ${target.topic}, as of L${this.launchId}.`]);
+      return;
+    }
+    if (target && this.rng.chance(0.2)) {
+      this.host.count('propose-forget');
+      this.run(['advisor', 'propose', '--forget', `N${target.id}`, ...because, ...said]);
+      return;
+    }
+    const add = ['advisor', 'propose', '--kind', 'asks', '--topic', `t${this.launchId}`, ...because, ...said, `Asks about ${task ?? 'ideas'}.`];
+    this.run(add);
+    // A second advisor learning the same thing: the memory-maker merges them.
+    if (this.rng.chance(0.3)) {
+      this.host.count('propose-twice');
+      this.run(add);
+    }
+  }
+
+  /**
+   * The memory-maker's turn: each proposal in order, written as proposed;
+   * two alike merged into one note; one whose note is gone, or an advisor's
+   * inference against the developer's own words, declined. Now and then it
+   * tries the last anyway, once, and Callboard refuses it.
+   */
+  private settle(text: string): void {
+    const mine = new Set([...text.matchAll(/^- N(\d+) [^\n]*\(the developer's own words\)$/gm)].map((m) => m[1]!));
+    const ps = [...text.matchAll(/^- P(\d+)( \(again[^)]*\))?, from (the developer's own words|[^\n]*?'s own inference)[^\n]*?: (add|change N(\d+) to|remove N(\d+))(?: (\w+) \[([^\]]*)\] (.*?))?( \(N\d+ is gone now\))?(?: \(N\d+ changed[^\n]*\))?\. Because: /gm)]
+      .map((m) => ({
+        id: m[1]!, again: !!m[2], developer: m[3]!.startsWith('the developer'), action: m[4]!.split(' ')[0]!, note: m[5] ?? m[6] ?? '',
+        kind: m[7] ?? '', topic: m[8] ?? '', text: m[9] ?? '', gone: !!m[10],
+      }));
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i]!;
+      if (p.gone) {
+        this.run(['advisor', 'decline', `P${p.id}`, '--because', 'its note is gone']);
+        continue;
+      }
+      if (!p.developer && p.note && mine.has(p.note) && (p.again || !this.rng.chance(0.3))) {
+        this.run(['advisor', 'decline', `P${p.id}`, '--because', `N${p.note} is the developer's own words`]);
+        continue;
+      }
+      if (!p.developer && p.note && mine.has(p.note)) this.host.count('memory-against-developer');
+      const next = ps[i + 1];
+      const twin = next && p.action === 'add' && next.action === 'add' && next.kind === p.kind && next.topic === p.topic && next.text === p.text && !next.gone;
+      const cite = twin ? `P${p.id},P${next.id}` : `P${p.id}`;
+      if (twin) {
+        this.host.count('memory-merge');
+        i++;
+      } else if (this.rng.chance(0.1)) {
+        this.run(['advisor', 'decline', `P${p.id}`, '--because', 'not worth keeping']);
+        continue;
+      }
+      if (p.action === 'remove') this.run(['advisor', 'forget', `N${p.note}`, '--for', cite]);
+      else this.run(['advisor', 'remember', '--for', cite, ...(p.action === 'change' ? ['--replaces', `N${p.note}`] : []), '--kind', p.kind, '--topic', p.topic, `${p.text}.`]);
     }
   }
 
@@ -440,9 +526,14 @@ export class Actor {
 
   /** What the agent does with a prompt, as steps. */
   private plan(text: string): Step[] {
-    // A client's advisor: each session briefs on one converged task, and that is all it does here.
+    // The client's memory-maker: each batch of proposals, settled in order.
+    if (/^\[callboard handoff H\d+\]\nProposals for the memory of client /.test(text)) return [{ a: 'settle', text }];
+    // The developer's question to the advisor: answered, and now and then it corrects a note, in their own words.
+    const consult = /^\[callboard handoff H\d+\]\nThe developer asks you about [^\n]*\(question (C\d+)\)[\s\S]*Write it to (\S+) and run:/.exec(text);
+    if (consult) return [{ a: 'reply', c: consult[1]!, file: consult[2]! }, ...(this.rng.chance(0.6) ? [{ a: 'propose', task: null, developer: true } as const] : [])];
+    // A client's advisor: each session briefs on one converged task (started for it, or handed it on standby), and proposes what it learned.
     const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write it to (\S+), outside the checkout/.exec(text);
-    if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }];
+    if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }, { a: 'propose', task: adv[1]! }];
     const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);
     if (me) {
       this.role = me[1] as Role;

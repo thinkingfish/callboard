@@ -736,8 +736,9 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
 );
 
 -- The advisor's memory of the developer and the project, per client: never
--- code, never a change's details. Only the advisor changes it; each change
--- is in advisor_memory_log with what prompted it.
+-- code, never a change's details. Only the client's memory-maker changes
+-- it, from the advisors' proposals (advisor_proposals); each change is in
+-- advisor_memory_log with what prompted it and the proposals behind it.
 CREATE TABLE IF NOT EXISTS advisor_notes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   client      TEXT NOT NULL REFERENCES clients(name),
@@ -746,7 +747,45 @@ CREATE TABLE IF NOT EXISTS advisor_notes (
   text        TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
-  removed_at  TEXT
+  removed_at  TEXT,
+  source      TEXT NOT NULL DEFAULT 'advisor'  -- developer: its text rests on the developer's own words, which only their word changes
+);
+
+-- A change to the memory an advisor session proposes: a note to add, change
+-- (note_id), or remove (action remove), with what prompted it. The client's
+-- memory-maker settles each, in order: applied by the changes that cite it
+-- (advisor_change_proposals), or declined with why.
+CREATE TABLE IF NOT EXISTS advisor_proposals (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  action      TEXT NOT NULL,         -- add | change | remove
+  note_id     INTEGER,               -- the note it changes or removes
+  seen_change INTEGER,               -- the note's latest change when it was proposed: what the advisor read
+  kind        TEXT,
+  topic       TEXT,
+  text        TEXT,
+  because     TEXT NOT NULL,         -- what prompted it, in the advisor's words
+  source      TEXT NOT NULL,         -- advisor (its own inference) | developer (the developer told it so)
+  words       TEXT,                  -- the developer's own words, quoted, when source is developer
+  proposed_by TEXT NOT NULL,         -- the advisor participant
+  launch_id   INTEGER,
+  task_id     TEXT,
+  item        TEXT,                  -- what the proposing session served
+  briefing_id INTEGER,               -- the briefing it wrote, if it was one
+  proposed_at TEXT NOT NULL,
+  status      TEXT NOT NULL,         -- waiting | applied | declined
+  taken_by    INTEGER,               -- the memory-maker launch it was given to
+  taken_at    TEXT,
+  settled_at  TEXT,
+  settled_by  INTEGER,               -- the memory-maker launch that settled it
+  declined    TEXT                   -- why it was declined
+);
+
+-- Which proposals each change to the memory settled.
+CREATE TABLE IF NOT EXISTS advisor_change_proposals (
+  change_id   INTEGER NOT NULL REFERENCES advisor_memory_log(id),
+  proposal_id INTEGER NOT NULL REFERENCES advisor_proposals(id),
+  PRIMARY KEY (change_id, proposal_id)
 );
 
 CREATE TABLE IF NOT EXISTS advisor_memory_log (
@@ -901,6 +940,9 @@ export function openDb(path: string): DB {
   backfillPredictionDelivery(db);
   relaxAdvisorQuestions(db);
   for (const col of ['item', 'briefing_id']) addColumn(db, 'advisor_memory_log', col, col === 'item' ? 'TEXT' : 'INTEGER');
+  addColumn(db, 'advisor_notes', 'source', "TEXT NOT NULL DEFAULT 'advisor'");
+  // A session with its notes only, from before standby: standby now.
+  db.exec("UPDATE advisor_sessions SET item = 'standby' WHERE item = 'none'");
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

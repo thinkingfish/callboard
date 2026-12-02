@@ -53,7 +53,7 @@ import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, an
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 import {
-  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, itemOf, itemText, memoryConflict, memoryText,
+  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, itemText, memoryText,
   freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, parseFindings, sectionOf } from './core/advisor.ts';
@@ -205,7 +205,8 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
 
 Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
-about what you read. Up to advisor.max-sessions sessions per client at once, sharing the client's one memory)
+about what you read. Up to advisor.max-sessions sessions per client at once, advisor.standby of them kept ready, all reading
+the client's one memory, which the client's memory-maker alone writes from their proposals)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
                                         It is yours alone, kept while the task is open and deleted when it closes
   briefing read <task>                  record that you read it, without printing it (the console's)
@@ -219,25 +220,32 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
   advisor check Q<n>                    the advisor's check of a PR body you edited and approved: when you approve an edited
                                         body, it checks each claim before the approval goes, which it does at once if it finds
                                         nothing. To approve without it, or despite its findings: answer Q<n> --approve --body F --anyway
-  advisor status [--client C]           its sessions, memory, and the briefings and questions in progress
-  advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with what
-                                        prompted it. You never edit it: tell the advisor, and it changes it
-  advisor restart [--client C]          end its sessions; each briefing in progress starts again in a fresh one
+  advisor status [--client C]           its pool (serving and on standby), its memory-maker and the proposals waiting for
+                                        it, its memory, and the briefings and questions in progress
+  advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with the proposals
+                                        behind it, and the proposals declined or waiting. You never edit it: tell an advisor,
+                                        and it proposes the change as yours, which wins over its own inference
+  advisor restart [--client C]          end its sessions and its memory-maker; each briefing in progress starts again in a
+                                        fresh one, and standby refills
   advisor free <session>                when every advisor session is busy and work waits (attention's [advisor-full]):
                                         end this one (its participant ID) so the waiting work starts in its slot; what
-                                        it was doing waits for the next free session
+                                        it was doing waits for the next free session. A session on standby is free already
   Settings: callboard pref set [--client C | --initiative I] advisor on|off (default on);
             callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M,
             advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
-            for memory. It runs under the client's profile for that harness.
+            for memory; advisor.standby N (default 2) of them kept started and idle, ended first when memory runs
+            short. The memory-maker runs while proposals wait, beside the pool. All run under the client's profile.
   Run by the advisor and authors:
   advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
                                         the advisor asks the task's author, for a briefing section, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
   advisor reply C<n> --file F           the advisor answers your question
   advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
-  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n> [--over <change>]] [--task T] "<note>"
-  advisor forget N<n> --because "<why>" [--over <change>] [--task T]  the advisor changes its own notes; each change is logged
+  advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]
+                [--task T] "<note>"     the advisor proposes a change to the memory; --developer when you said so yourself
+  advisor remember --for P<n>[,..] --kind K --topic "<topic>" [--replaces N<n>] [--because "<why>"] "<note>"
+  advisor forget N<n> --for P<n>[,..] [--because "<why>"]
+  advisor decline P<n> --because "<why>"  the memory-maker settles the proposals in order; each change is logged with them
   briefing submit --task T --file F     the advisor's briefing, with its fixed sections
 
 Decisions
@@ -903,11 +911,14 @@ export const LANES: Record<string, LaneEntry> = {
   journal: { lane: 'read', scope: 'none' },
   // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
-  // The advisor's status and memory are its client's to read; ask, remember, and forget are the advisor's signals, answer the author's.
-  // advisor item prints what the developer reads, for the advisor answering about it: its own client's only.
-  // reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
+  // The advisor's status and memory are its client's to read; ask and propose are the advisor's signals, answer the author's;
+  // remember, forget, and decline are the memory-maker's. advisor item prints what the developer reads, for the advisor answering
+  // about it: its own client's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
   advisor: {
-    subs: { status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, remember: SIGNAL, forget: SIGNAL, reply: SIGNAL, checked: SIGNAL },
+    subs: {
+      status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
+      remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
+    },
     other: DEV,
   },
   // A briefing is the developer's to read; only the advisor submits one.
@@ -1561,9 +1572,11 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
 }
 
 /**
- * advisor ask, answer, remember, forget, and briefing submit: checked here
- * first (a session that is not its client's advisor is refused at once),
- * then written to the spool, where ingest checks them again.
+ * advisor ask, answer, propose, reply, checked, and briefing submit (the
+ * advisor's), and remember, forget, and decline (the memory-maker's):
+ * checked here first (a session that is not its client's advisor, or not its
+ * memory-maker, is refused at once), then written to the spool, where ingest
+ * checks them again.
  */
 function advisorSignal(argv: string[]): void {
   const [cmd, sub, ...rest] = argv as [string, string, ...string[]];
@@ -1571,8 +1584,8 @@ function advisorSignal(argv: string[]): void {
   const words = `${cmd} ${sub}`;
   const a = args(rest, {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
-    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, over: { type: 'string' },
-    consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
+    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, forget: { type: 'string' },
+    developer: { type: 'string' }, for: { type: 'string' }, consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
   });
   const v = a.values;
   const text = (): string => {
@@ -1584,7 +1597,7 @@ function advisorSignal(argv: string[]): void {
     }
   };
   const advisorOnly = (task: string | null, also?: (rdb: DB) => string | null) => {
-    if (!participant) die(`${words}: only a client's advisor runs this. To change what the advisor remembers, tell it in its session; it changes its notes itself`);
+    if (!participant) die(`${words}: only a client's advisor runs this. To change what the advisor remembers, tell an advisor session; it proposes the change, and the client's memory-maker writes it`);
     let rdb: DB;
     try {
       rdb = openDbReadOnly(dbPath());
@@ -1608,7 +1621,7 @@ function advisorSignal(argv: string[]): void {
     if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${SECTIONS.map((x) => x.title).join('; ')}`);
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
     writeSpool('briefing', { ...base, task: v.task, text: body });
-    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read. Now update your notes, then end your turn.\n`);
+    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read. Now propose what it taught you, then end your turn.\n`);
     return;
   }
   if (sub === 'ask') {
@@ -1660,32 +1673,62 @@ function advisorSignal(argv: string[]): void {
     process.stdout.write(`answer to ${v.question} queued; Callboard delivers it to the advisor. End your turn: answering changes nothing in the task.\n`);
     return;
   }
-  if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the briefing on a task, or the developer's own words`);
-  if (v.over !== undefined && !/^\d+$/.test(v.over)) die('--over takes the number of the change you read, as the refusal names it');
-  const over = v.over === undefined ? null : Number(v.over);
+  // The memory: advisors propose; the memory-maker alone writes, citing the proposals.
+  const maker = (want: boolean) => (rdb: DB): string | null => {
+    const p = participant ? q.participant(rdb, participant) : undefined;
+    if (!p || isMemoryMaker(rdb, p) === want) return null;
+    return want ? 'only the memory-maker writes the memory; propose the change instead: callboard advisor propose' : 'you are the memory-maker: change the memory with advisor remember or forget, citing the proposals with --for';
+  };
+  const noteText = (n: string) => {
+    if (n.length > NOTE_LIMIT) die(`the note is ${n.length} characters; the limit is ${NOTE_LIMIT}: one distilled fact about the developer or the project, never a change's details`);
+  };
+  if (sub === 'propose') {
+    const usage = `usage: advisor propose --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] [--developer "<their words>"] [--task T] "<note>"\n` +
+      '   or: advisor propose --forget N<n> --because "<why>" [--developer "<their words>"] [--task T]';
+    if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the briefing on a task, or a question the developer asked. ${usage}`);
+    if (v.developer !== undefined && !v.developer.trim()) die('--developer quotes what the developer said to you');
+    if (v.forget !== undefined) {
+      if (!/^N?\d+$/i.test(v.forget) || v.replaces !== undefined || v.kind !== undefined || a.positionals.length) die(usage);
+      advisorOnly(v.task ?? null, maker(false));
+      writeSpool('advisor-propose', { ...base, forget: v.forget, because: v.because, developer: v.developer ?? null, task: v.task ?? null });
+      process.stdout.write(`proposed: remove ${v.forget}. The client's memory-maker settles it with the other proposals, in order\n`);
+      return;
+    }
+    const note = text();
+    if (!v.kind || !v.topic || !note) die(usage);
+    if (!isMemoryKind(v.kind)) die(`--kind is one of ${MEMORY_KINDS.join(', ')}`);
+    if (v.replaces !== undefined && !/^N?\d+$/i.test(v.replaces)) die(usage);
+    noteText(note);
+    advisorOnly(v.task ?? null, maker(false));
+    // note_kind: the spool's own kind field names the signal.
+    writeSpool('advisor-propose', { ...base, note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, developer: v.developer ?? null, task: v.task ?? null });
+    process.stdout.write(`proposed: ${v.replaces ? `change ${v.replaces}` : 'a new note'}. The client's memory-maker settles it with the other proposals, in order\n`);
+    return;
+  }
+  if (sub === 'decline') {
+    const id = a.positionals[0];
+    if (!id || !/^P?\d+$/i.test(id) || !v.because?.trim()) die('usage: advisor decline P<n> --because "<why>"');
+    advisorOnly(null, maker(true));
+    writeSpool('advisor-decline', { ...base, proposal: id, because: v.because });
+    process.stdout.write(`declining ${id}; Callboard logs it with why\n`);
+    return;
+  }
+  if (!v.for || !/^P?\d+(,\s*P?\d+)*$/i.test(v.for)) die(`${words} needs --for P<n>[,P<n>...]: the proposals the change settles`);
   if (sub === 'forget') {
     const note = a.positionals[0];
-    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--over <change>] [--task T]');
-    advisorOnly(v.task ?? null, (rdb) => conflictOf(rdb, participant, note, over));
-    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null, over });
-    process.stdout.write(`removing ${note} from your notes; Callboard logs it with why\n`);
+    if (!note || !/^N?\d+$/i.test(note)) die('usage: advisor forget N<n> --for P<n>[,P<n>...] [--because "<why>"]');
+    advisorOnly(null, maker(true));
+    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, for: v.for, because: v.because ?? null });
+    process.stdout.write(`removing ${note} for ${v.for}; Callboard logs it with the proposals behind it\n`);
     return;
   }
   const note = text();
-  if (!v.kind || !v.topic || !note) die(`usage: advisor remember --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"`);
+  if (!v.kind || !v.topic || !note) die(`usage: advisor remember --for P<n>[,P<n>...] --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" [--replaces N<n>] [--because "<why>"] "<note>"`);
   if (!isMemoryKind(v.kind)) die(`--kind is one of ${MEMORY_KINDS.join(', ')}`);
-  if (note.length > NOTE_LIMIT) die(`the note is ${note.length} characters; the limit is ${NOTE_LIMIT}: one distilled fact about the developer or the project, never a change's details`);
-  advisorOnly(v.task ?? null, (rdb) => (v.replaces ? conflictOf(rdb, participant, v.replaces, over) : null));
-  // note_kind: the spool's own kind field names the signal.
-  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null, over });
-  process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} to your memory; Callboard logs it with why\n`);
-}
-
-/** Another advisor session's change to the note since this one started, said for the advisor; null when there is none. */
-function conflictOf(db: DB, participant: string | null, note: string, over: number | null): string | null {
-  const p = participant ? q.participant(db, participant) : undefined;
-  const id = Number(/^N?(\d+)$/.exec(note)?.[1]);
-  return p && id ? memoryConflict(db, p, id, over) : null;
+  noteText(note);
+  advisorOnly(null, maker(true));
+  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, for: v.for, because: v.because ?? null, replaces: v.replaces ?? null });
+  process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} for ${v.for}; Callboard logs it with the proposals behind it\n`);
 }
 
 export function main(argv: string[], given: CliIo = {}): void {
@@ -1858,7 +1901,7 @@ export function main(argv: string[], given: CliIo = {}): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'remember', 'forget', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
     return advisorSignal(argv);
   }
 
