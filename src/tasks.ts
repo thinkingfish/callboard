@@ -6,6 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run } from './store.ts';
 import { isTaskHeld, names, waited } from './queue.ts';
+import { nameProblem, nameText, taskName } from './core/names.ts';
 
 // Never wait for a password or a host key: a remote that asks is treated as unreachable.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
@@ -47,9 +48,17 @@ export function branchSlug(title: string, words = 3): string {
     .split(/[^a-z0-9]+/).filter(Boolean).slice(0, words).join('-').slice(0, 48).replace(/-+$/, '');
 }
 
-/** The branch a task gets when --branch is left out: from its title, or from its ID ("hub-3"). */
-export function branchFor(title: string, taskId: string): string {
-  return branchSlug(title) || taskId.replace(/[^A-Za-z0-9_-]+/g, '-');
+/**
+ * The branch a task gets when --branch is left out: from its name ("advisor
+ * console" gives advisor-console), else its title's first words, else its ID ("hub-3").
+ */
+export function branchFor(t: { name?: string; title: string }, taskId: string): string {
+  return branchSlug(t.name ?? '', 4) || branchSlug(t.title) || taskId.replace(/[^A-Za-z0-9_-]+/g, '-');
+}
+
+/** What branchFor named the branch from: "name", "title", or "task ID". */
+export function branchSource(t: { name?: string; title: string }): string {
+  return branchSlug(t.name ?? '', 4) ? 'name' : branchSlug(t.title) ? 'title' : 'task ID';
 }
 
 /** Whether git takes the name as a branch name. */
@@ -232,6 +241,28 @@ export function setTitle(db: DB, taskId: string, text: string): string {
     logEvent(db, 'title', `title changed from "${t.title}" to "${title}"`, { task: taskId });
   });
   return `${taskId}'s title is now "${title}"`;
+}
+
+/**
+ * Sets a task's short name, at any time: it is only shown. An empty text
+ * clears it, and the task shows its title's first words again. The event
+ * keeps both names.
+ */
+export function setName(db: DB, taskId: string, text: string, by = 'the developer'): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  const name = nameText(text);
+  if (name) {
+    const problem = nameProblem(name);
+    if (problem) throw new Error(problem);
+  }
+  if (name === t.name) return name ? `${taskId}'s name is unchanged: ${name}` : `${taskId} has no name of its own; it shows as ${taskName(t)}`;
+  tx(db, () => {
+    run(db, 'UPDATE tasks SET name = ? WHERE id = ?', name, taskId);
+    const what = !name ? `name "${t.name}" cleared` : t.name ? `name changed from "${t.name}" to "${name}"` : `name set to "${name}"`;
+    logEvent(db, 'name', `${what} ${by}`, { task: taskId });
+  });
+  return name ? `${taskId} is now named ${name}` : `${taskId}'s name is cleared; it shows as ${taskName({ ...t, name: '' })}`;
 }
 
 /** Every table with the column, which a discarded task's rows are removed from; the event log keeps its history. */

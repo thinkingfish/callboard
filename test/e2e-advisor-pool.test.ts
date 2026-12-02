@@ -86,7 +86,7 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
   advance(e, 31 * 60_000);
   const att = e.cb('attention');
-  assert.match(att, /\[advisor-waiting\] Initiative demo · demo\.1 · 3\dm ago\n {3}Your briefing on round 1 has waited 3\dm: it waits for fake-author's answer to A1, asked 3\dm ago; you typed into fake-author at [^,]+, so Callboard holds the question until you release it: callboard release demo\.1\.author\. To go on without it: callboard briefing skip demo\.1\./);
+  assert.match(att, /\[advisor-waiting\] Initiative demo · demo\.1 Task of demo · 3\dm ago\n {3}Your briefing on round 1 has waited 3\dm: it waits for fake-author's answer to A1, asked 3\dm ago; you typed into fake-author at [^,]+, so Callboard holds the question until you release it: callboard release demo\.1\.author\. To go on without it: callboard briefing skip demo\.1\./);
 
   // Released, the question goes, the answer comes back, and the briefing is written.
   e.cb('release', `${one}.author`);

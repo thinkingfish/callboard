@@ -48,7 +48,8 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
-import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setTitle } from './tasks.ts';
+import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle } from './tasks.ts';
+import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, labelsOf, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -81,12 +82,13 @@ Setup
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
   delivery on|off <initiative>          turn automatic delivery on (default: shadow)
-  task add <initiative> [--repo PATH] [--branch B] [--base main] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
+  task add <initiative> [--repo PATH] [--branch B] [--base main] [--name N] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
            [--hold] [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
                                         a new task is queued, and [ready] at once: you, or a delegate with
                                         ready, plan and start it; Callboard never starts it by itself. --repo: the
-                                        initiative's repository when left out. --branch: left out, a new
-                                        branch named from the title's first words (or <initiative>-<n>),
+                                        initiative's repository when left out. --name: a few words shown
+                                        beside the task's ID everywhere (see task name). --branch: left out,
+                                        a new branch named from the name, else the title's first words (or <initiative>-<n>),
                                         with -2, -3... if that exists here or on origin; named, an existing
                                         branch is continued. --brief-file -: the brief from stdin. --after: it waits for
                                         TASK, and is [ready] once TASK closes or merges. --hold: it is not
@@ -107,6 +109,10 @@ Setup
                                         replace a task's brief until a session of it starts (- reads stdin);
                                         callboard log <task> keeps the old text
   task title <task> "<text>"            a one-sentence tagline of what the task does; any time
+  task name <task> "<words>" | --clear  two to four words, at most 32 characters (such as "advisor console"),
+                                        shown beside the task's ID in every view, header, and push; any time,
+                                        by you or a delegate that covers the task. Without one, the title's
+                                        first words are shown. The branch keeps the name it was given
   task discard <task>                   remove a task no session has started, with its plan
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
                                         a pair template: an author and a reviewer exchange review rounds
@@ -1479,7 +1485,7 @@ function withoutFlag(tokens: string[], name: string): string[] {
 function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void): string {
   if (!q.initiative(db, ini)) noInitiative(db, ini);
   const a = args(argv, {
-    repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
+    repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, name: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
     after: { type: 'string', multiple: true }, hold: { type: 'boolean' }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
     idea: { type: 'string' },
   });
@@ -1494,6 +1500,11 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
     repoArg = repos[0]!;
   }
   for (const x of a.values.after ?? []) if (!q.task(db, x)) die(`--after: no task ${x}`);
+  const name = nameText(a.values.name ?? '');
+  if (a.values.name !== undefined) {
+    const problem = nameProblem(name);
+    if (problem) die(`--name: ${problem}`);
+  }
   if (a.values.brief !== undefined && a.values['brief-file'] !== undefined) die('pass --brief or --brief-file, not both');
   let tpl: Template | null = null;
   // An idea labeled docs, such as the advisor's note for the docs, is queued as a docs task unless --template says otherwise.
@@ -1532,17 +1543,17 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   const id = nextTaskId(db, ini);
   const brief = a.values['brief-file'] ? readBrief(a.values['brief-file']) : (a.values.brief ?? (idea ? ideaBrief(idea) : ''));
   const title = (a.values.title ?? idea?.title ?? '').replace(/\s+/g, ' ').trim();
-  // Left out, the branch is new: named from the title, or from the task's ID, and never one that exists here or on origin.
+  // Left out, the branch is new: named from the name, the title, or the task's ID, and never one that exists here or on origin.
   let branch = a.values.branch;
   let named = '';
   if (branch === undefined) {
+    const wanted = branchFor({ name, title }, id);
     try {
-      branch = freeBranch(db, repo, branchFor(title, id));
+      branch = freeBranch(db, repo, wanted);
     } catch (e) {
       die((e as Error).message);
     }
-    const wanted = branchFor(title, id);
-    named = branch === wanted ? ` (new, named from the ${title ? 'title' : 'task ID'})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+    named = branch === wanted ? ` (new, named from the ${branchSource({ name, title })})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
   } else {
     // A named branch may be continued, but by one task at a time.
     const holder = branchTask(db, repo, branch);
@@ -1550,8 +1561,8 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   }
   tx(db, () => {
     const at = now();
-    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, created_at, template, idea, held_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, ini, repo, branch!, a.values.base ?? 'main', title, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null);
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null);
     if (a.values.hold) logEvent(db, 'task-hold', `${id} held back by the developer`, { task: id });
     if (idea) logEvent(db, 'idea', `${id} queued from ${ideaId(idea.id)}`, { task: id });
     run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
@@ -1561,7 +1572,9 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   });
   const v = bridgeVersion(repo);
   // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
+  // "task <id> added" stays the first words: the console's form, and scripts, read the ID from them.
   say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
+  say(`${id} shows as "${taskName({ name, title, branch: branch! })}" beside its ID${name ? '' : `; to name it: callboard task name ${id} "<two to four words>"`}`);
   if (idea) say(`${id} is linked to idea ${ideaId(idea.id)}: callboard idea show ${ideaId(idea.id)} lists its tasks`);
   if (tpl) say(`${id} is planned from template ${template}${docsIdea ? ` (its idea is labeled ${DOCS_LABEL}; --template names another)` : ''} when you run callboard plan ${id}`);
   for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
@@ -2079,6 +2092,18 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
+      if (sub === 'name') {
+        const a = args(rest.slice(1), { clear: { type: 'boolean' } });
+        const [id, ...words] = a.positionals;
+        if (!id || (a.values.clear ? words.length : !words.length)) die(`usage: task name <task> "<two to four words, at most ${NAME_MAX} characters>" | task name <task> --clear`);
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(setName(db, id, a.values.clear ? '' : words.join(' '), byWhom(acting)));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'discard') {
         const [id, ...extra] = rest.slice(1);
         if (!id || extra.length) die('usage: task discard <task>');
@@ -2090,7 +2115,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|discard <task> ... (see callboard help)');
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|name|discard <task> ... (see callboard help)');
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
@@ -3067,7 +3092,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       const r = one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id DESC LIMIT 1', id);
       if (!r) die(`${id} has no report${isSolo(db, id) ? ': its worker has not signalled done' : '; only a solo task\'s worker reports with callboard done'}`);
       const by = q.participant(db, r.by_participant);
-      const head = `Report R${r.id} on ${id} "${t.title || t.branch}" from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${reportState(r)}`;
+      const head = `Report R${r.id} on ${taskLabel(t)}${titleBeyond(t) ? ` ("${titleBeyond(t)}")` : ''} from ${by?.agent_name ?? r.by_participant}, ${clock(r.at)}; outcome ${r.outcome}; ${reportState(r)}`;
       // Scripts, agents, and --raw get the Markdown as written; a person at a terminal reads it rendered.
       if (a.values.raw || !process.stdout.isTTY) {
         say(head);
@@ -3088,6 +3113,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!task) die('usage: log <task>');
       const rows = all<{ at: string; kind: string; detail: string; participant_id: string | null }>(db,
         'SELECT * FROM (SELECT * FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id', task, Number(a.values.n ?? 40));
+      // A discarded task's events stay, without its row: the header is then its ID alone.
+      const t = q.task(db, task);
+      say(t ? `${taskLabel(t)}${titleBeyond(t) ? `: ${titleBeyond(t)}` : ''}` : task);
       for (const r of rows) say(`${r.at}  ${r.kind.padEnd(20)} ${r.detail}`);
       return;
     }

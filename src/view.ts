@@ -27,6 +27,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
+import { taskName, titleBeyond } from './core/names.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -143,7 +144,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (t.closed_at) {
         // Hidden unless --all, where it shows how it ended.
         if (!opts.all) continue;
-        out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
         const last = lastDelegatedAction(c.db, t.id);
@@ -158,7 +160,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       try {
         snap = taskSnapshot(c, t);
       } catch (e) {
-        out.push(`  ▸ ${t.id} ${t.title || t.branch}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
+        out.push(`  ▸ ${t.id}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
         continue;
       }
       const pending = openHandoffs(c.db, t.id);
@@ -166,7 +168,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
       // A template without a reviewer reads no bridge, so none is shown.
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
-      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
+      out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
+      if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
@@ -223,7 +226,7 @@ function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: Handoff
   const draft = info ? composerDraft(info.rawScreen) : null;
   const sitting = draft?.includes(handoffNonce(h.id).slice(0, 20)) ? ' Its text appears to be in the input box, not submitted.' : '';
   return {
-    key: `handoff-unconfirmed:H${h.id}`, kind: 'handoff-unconfirmed', initiative: t.ini_name, task: t.id, at: h.sending_at,
+    key: `handoff-unconfirmed:H${h.id}`, kind: 'handoff-unconfirmed', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id,
     text: `Callboard typed H${h.id} (${h.kind}) into ${to.agent_name}'s session ${ago(h.sending_at)}, and after ${receiptTimeout(c.db)}s nothing shows it arrived: no prompt hook carried its marker, and ${to.agent_name} has not answered.${sitting} If it arrives, this clears by itself.`,
     action: `look in ${where}: if the prompt sits in the input box, press Enter there; if it was received, callboard handoff resolve H${h.id} --delivered; if it was lost, callboard handoff resolve H${h.id} --resend`,
   };
@@ -260,6 +263,34 @@ export interface AttentionItem {
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
   takenBack?: { agent: string; at: string };
+  /** The task's name as it is shown beside its ID (taskName); unset for an item of no task. */
+  name?: string;
+  /**
+   * The session the item is about, when its producer knows it: the one to
+   * attach to from a dialog opened on the item. null: work no session has
+   * taken up yet. Unset: the task as a whole, whose author or worker acts on it.
+   */
+  participant?: string | null;
+}
+
+/** Each item with its task's name, read once per task. */
+export function withNames<T extends AttentionItem>(db: DB, items: T[]): T[] {
+  const names = new Map<string, string>();
+  for (const i of items) {
+    if (i.task === '-' || i.name !== undefined) continue;
+    if (!names.has(i.task)) {
+      const t = q.task(db, i.task);
+      names.set(i.task, t ? taskName(t) : '');
+    }
+    const n = names.get(i.task)!;
+    if (n) i.name = n;
+  }
+  return items;
+}
+
+/** "callboard.48 lanes": an item's task with its name, as attention's headers show it; "-" for an item of no task. */
+export function itemTask(i: AttentionItem): string {
+  return i.name ? `${i.task} ${i.name}` : i.task;
 }
 
 /**
@@ -535,7 +566,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
   return {
-    key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at,
+    key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`,
     action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
@@ -554,7 +585,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const by = d.by_participant ? q.participant(c.db, d.by_participant) : undefined;
       const widen = d.remote ? `; to also let the next one start by itself, add --add-scope owner (${ownerOf(d.remote)}) or --add-scope repo (${d.remote})` : '';
       items.push({
-        key: `derive:D${d.id}`, kind: 'derive', initiative: t.ini_name, task: t.id, at: d.at,
+        key: `derive:D${d.id}`, kind: 'derive', initiative: t.ini_name, task: t.id, at: d.at, participant: by?.id,
         text: `D${d.id}: ${by?.agent_name ?? 'the author'} hands work off to branch ${d.branch} in ${d.remote ?? d.repo}. Waiting because ${d.reason}.`,
         action: `callboard derive accept D${d.id}${widen}; or callboard derive reject D${d.id}`,
       });
@@ -591,16 +622,16 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
         if (!chk.ok) {
-          items.push({ key: `profile:${part.id}:${chk.problem}`, kind: 'profile', initiative: t.ini_name, task: t.id, at: null, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
+          items.push({ key: `profile:${part.id}:${chk.problem}`, kind: 'profile', initiative: t.ini_name, task: t.id, at: null, participant: part.id, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
         }
       }
       if (!l) continue;
       if (l.status === 'failed' && part.status === 'failed') {
-        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
+        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
       } else if (l.status === 'unconfirmed') {
-        items.push({ key: `launch-unconfirmed:L${l.id}`, kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
+        items.push({ key: `launch-unconfirmed:L${l.id}`, kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
       } else if (l.status === 'ambiguous') {
-        items.push({ key: `launch-ambiguous:L${l.id}`, kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
+        items.push({ key: `launch-ambiguous:L${l.id}`, kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
       }
       const held = typedHold(c.db, part);
       if (held && t.delivery) {
@@ -608,7 +639,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const waiting = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
         items.push({
-          key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at,
+          key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at, participant: part.id,
           text: `${role} ${part.agent_name} (${part.id}) was ${holdWords(c.db, held, part)}, so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
@@ -616,7 +647,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const stopped = stoppedItem(c, t, part, procs);
       if (stopped) items.push(stopped);
       if (part.status === 'running' && part.state === 'permission') {
-        items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
+        items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, participant: part.id, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
     }
     for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND (status IN ('uncertain', 'pending') OR (status = 'sent' AND received_at IS NULL))", t.id)) {
@@ -624,10 +655,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (h.status === 'sent') {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
-        items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
+        items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
     }
     try {
@@ -638,7 +669,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
         items.push({
-          key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null,
+          key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null, participant: p.target.participantId,
           text: `${p.target.agentName} (${labelOf(c.db, t, p.next)}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
           action: `callboard relay show ${t.id}, paste it into ${where}, then: callboard relay done ${t.id} ${p.trigger}`,
         });
@@ -682,7 +713,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     if (client && ini.client !== client) continue;
     const why = one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
     items.push({
-      key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at,
+      key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at, participant: part.id,
       text: exited
         ? `${t.id} is closed; ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) has since exited, and its tmux session and worktree wait for close to finish.`
         : `${t.id} is closed, but ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) is still running (${why}).`,
@@ -694,7 +725,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
     const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
     items.push({
-      key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at,
+      key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at, participant: w.participant,
       text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
     });
   }
@@ -732,7 +763,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
-  return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
+  return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
 }
 
 /**
@@ -817,7 +848,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // unless that work has made no progress for as long.
       const bg = idleBackground(procs, part);
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: quiet,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet,
         text: bg && bg.stale
           ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. That work may be hung, so it may be stuck (${p.reason}).`
           : bg
@@ -829,13 +860,13 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // An external session: Callboard cannot see it, only how long the turn has been open.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, at: since,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since,
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
         action: 'check the session yourself',
       });
     }
   }
-  return items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+  return withNames(c.db, items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '')));
 }
 
 /**
@@ -852,7 +883,7 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    return `${label} [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
   if (idle.length) {
@@ -890,7 +921,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
     out.push(`Delegated to ${agent} (${plural(group.length, 'item')}):`);
     for (const i of group) {
       const d = i.delegated!;
-      out.push(`- [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}`);
+      out.push(`- [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
       out.push(`   ${statusOf(d)}`);
       out.push(`   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
       out.push(`   ${i.text}`);

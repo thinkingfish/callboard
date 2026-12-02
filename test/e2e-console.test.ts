@@ -108,7 +108,7 @@ function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => b
 interface Board {
   streams: { id: string }[];
   tasks: { id: string; sessions: { id: string; typed: unknown; release: string | null; canType: boolean }[] }[];
-  attention: { key: string; kind: string; task: string; act: { command: string | null }; question: { id: number; kind: string; asker: string | null; doc: { path: string; text: string } | null } | null }[];
+  attention: { key: string; kind: string; task: string; act: { command: string | null }; question: { id: number; kind: string; asker: string | null; doc: { path: string; text: string } | null } | null; participant?: string | null; attach: { command: string | null; note: string } | null }[];
   counts: { decisions: number; typed: number };
 }
 
@@ -282,6 +282,9 @@ test('with delivery off, attention shows the relay and its commands; the shadow 
   const relay = board.attention.find((i) => i.kind === 'relay')! as Board['attention'][number] & { act: { run: string | null } };
   assert.equal(relay.key, 'relay:demo.1:submission:1');
   assert.equal(relay.act.run, "callboard relay show demo.1, paste it into codex-reviewer's session, then: callboard relay done demo.1 submission:1");
+  // A dialog opened on it (b) names the reviewer's session, whose turn it is, not the author's.
+  assert.equal(relay.participant, 'demo.1.reviewer');
+  assert.match(relay.attach!.note, /^reviewer codex-reviewer is an external session/);
   // Nothing of the shadow view is left on the board, the server, or its actions.
   assert.deepEqual(['shadow', 'shadowAll'].filter((k) => k in board), []);
   assert.deepEqual(['shadow', 'shadowHidden'].filter((k) => k in board.counts), []);

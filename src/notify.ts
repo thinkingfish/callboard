@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now, openDb, setSetting, tx } from './db.ts';
 import { dbPath } from './paths.ts';
 import { run } from './store.ts';
-import { attention, idleTurns, type AttentionItem } from './view.ts';
+import { attention, idleTurns, itemTask, type AttentionItem } from './view.ts';
 import type { Ctx } from './engine.ts';
 import { isYours } from './delegate.ts';
 
@@ -33,12 +33,12 @@ function currentItems(c: Ctx): AttentionItem[] {
 }
 
 /**
- * The one-line summary a push carries: the item's kind, task, and its own
- * text on one line. A question's words stay out of it (the item's brief); the
+ * The one-line summary a push carries: the item's kind, its task with the
+ * task's name ("[converged] callboard.48 lanes: …"), and its own text on one line. A question's words stay out of it (the item's brief); the
  * developer reads them in callboard attention.
  */
 export function pushSummary(i: AttentionItem): string {
-  const line = `[${i.kind}] ${i.task === '-' ? '' : `${i.task}: `}${(i.brief ?? i.text).replace(/\s+/g, ' ').trim()}`;
+  const line = `[${i.kind}] ${i.task === '-' ? '' : `${itemTask(i)}: `}${(i.brief ?? i.text).replace(/\s+/g, ' ').trim()}`;
   return line.length > MAX_SUMMARY ? `${line.slice(0, MAX_SUMMARY - 1)}…` : line;
 }
 

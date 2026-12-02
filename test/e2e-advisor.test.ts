@@ -109,7 +109,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
   assert.match(e.cbRaw(agent, 'briefing', 'show', task).out, /briefing show: this is the developer's action/);
   const shown = e.cb('briefing', 'show', task);
-  assert.match(shown, new RegExp('^Briefing on demo\\.1 "Task of demo", round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor\\.\n' +
+  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor\\.\n' +
     'Depth: short \\(your default is normal\\), chosen by the advisor from what you already know of this change\\. For more: callboard advisor consult briefing:demo\\.1 "<question>"\n' +
     'It asked the author 1 question \\(Judgment calls: 1\\)\\.\n' +
     'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n\n## Why it exists\nThe developer asked for demo\\.1'));
@@ -275,5 +275,5 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
   assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the fix after the PR opened is briefed');
   assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
-  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 "Task of demo", round ${bs.at(-1)!.round} `));
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${bs.at(-1)!.round} `));
 });
