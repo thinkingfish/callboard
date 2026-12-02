@@ -2709,7 +2709,9 @@ function openDialog(item) {
     return false;
   } });
   sync();
-  if (body) body.focusView(); else comment.focus();
+  // A briefing opens at its start, with the focus on it so the keyboard scrolls it at once: the dialog's keys still work there (i edits the body).
+  if (doc && !briefingTop.hidden) { briefingEl.focus({ preventScroll: true }); $('dialog').scrollTop = 0; }
+  else if (body) body.focusView(); else comment.focus();
 }
 
 /**

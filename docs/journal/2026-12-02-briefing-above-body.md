@@ -46,6 +46,14 @@ status line (being written, skipped, cannot start), or that the advisor
 briefs a pair task once its review converges. Before, that reason filled
 the briefing box.
 
+With a briefing, the dialog opens with the focus on the briefing's box
+and the overlay scrolled to its top. Review round 1 found that focusing
+the body preview, as the dialog did before, made Chromium scroll the
+overlay down to the preview, past the briefing's start (reviewer's
+measurement: 172 px at 1200 × 800 with a long briefing and body). The
+dialog's keys still work from the briefing (`i` edits the body). Without
+a briefing, the body preview takes the focus, as before.
+
 The briefing redraw on each board refresh read the task as it was when the
 dialog opened, so a briefing written while the dialog was open never
 showed. The redraw now reads the board's current task.
@@ -55,8 +63,10 @@ showed. The redraw now reads the board's current task.
 - `test/console-page.test.ts`: the PR-body dialog test checks that the
   briefing block is a sibling before the `beside` grid, that its box is
   focusable, that the body is in the left column and the ask panel in the
-  right. A new test opens the dialog without a briefing, checks that
-  nothing shows above the body and the reason shows beside it, then
+  right, and that the dialog opens at the top with the focus on the
+  briefing, from which `i` edits the body. A new test opens the dialog without a briefing, checks that
+  nothing shows above the body, the reason shows beside it, and the body
+  preview has the focus, then
   refreshes the board with a skipped briefing and with a written one.
 - `npm run check` passed on 2026-12-02 (measured by the author): exit 0,
   461 + 146 + 1 tests, none failed.

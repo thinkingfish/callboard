@@ -2786,9 +2786,15 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   const p = loadPage({ reply: { ok: true, output: 'your version of the body is saved as /h/documents/Q7/v2-developer.md\nQ7: the advisor checks your body before it goes to the author (K1).' } });
   const tasks = [{ ...taskView('demo.1'), briefing: briefed({ read: true }) }, taskView('demo.2')];
   const board = (checks: unknown, attention = QBOARD.attention) => JSON.stringify({ ...QBOARD, attention, tasks, advice: { consults: {}, checks } });
-  p.run(`B = ${board({})}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  p.run(`B = ${board({})}; runCommand(':attention'); S.focus = 1; render(); $('dialog').scrollTop = 172; key('a');`);
   const d = dialog(p);
   assert.ok(d.children[0]!.className.includes('wide'));
+  // It opens at the top, with the focus on the briefing, so the keyboard scrolls it; i still edits the body.
+  const briefingBox = d.all().find((e) => e.attrs['aria-label'] === 'The briefing on demo.1')!;
+  assert.equal(El.focused, briefingBox);
+  assert.equal(p.run("$('dialog').scrollTop"), 0);
+  keydown(p, 'i', briefingBox);
+  assert.equal(El.focused, areas(p)[0]);
   assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
   // The briefing first, full width and on its own scroll; then the body, with the advisor's hold line and panel beside it.
   const top = d.all().find((e) => e.className === 'briefing-top')!;
@@ -2836,6 +2842,7 @@ test('a PR-body dialog without a briefing shows the body and the advisor beside 
   const none = d.all().find((e) => e.className.includes('no-briefing'))!;
   const cols = d.all().find((e) => e.className === 'beside')!;
   assert.equal(top.hidden, true, 'nothing above the body');
+  assert.equal(El.focused, d.all().find((e) => e.className === 'preview'), 'the body opens rendered, with the focus on it, as before');
   assert.equal(none.hidden, false);
   assert.equal(none.text, 'No briefing on demo.1: the advisor briefs a pair task once its review converges.');
   assert.ok(cols.children[1]!.all().includes(none), 'the reason sits beside the body');
