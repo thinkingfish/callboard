@@ -210,6 +210,12 @@ empty slot below the maximum took new work while a later slot served; a
 fresh session now starts only when the whole pool's count allows it. Each
 is fixed above, with a test.
 
+After the PR opened, `main` gained #58 (advisor depth), and the merge kept
+both. A standby session handed a briefing gets #58's case in full: the
+default depth, the note for the docs, and a docs task's own sections, from
+the same steps a fresh session reads. Its briefing still ends with
+proposals, not direct changes to the memory.
+
 Tests:
 
 - `test/advisor-memory.test.ts`: proposals applied once each in order with

@@ -125,7 +125,7 @@ type Action =
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
   /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
   | { background: string }
-  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, ...); a failure is an error marker. */
+  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, {for-docs}, ...); a failure is an error marker. */
   | { cb: string[] }
   /**
    * The memory-maker's move: each proposal the prompt lists, in order, written
@@ -209,7 +209,8 @@ function sub(s: string, round: number | null, prompt = ''): string {
     // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
     .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
     // A standby advisor is handed its case in a later prompt, not its first.
-    .replaceAll('{draft}', (/Write it to (\S+), outside the checkout/.exec(prompt) ?? /Write it to (\S+), outside the checkout/.exec(briefing))?.[1] ?? '')
+    .replaceAll('{draft}', (/Write the briefing to (\S+), outside the checkout/.exec(prompt) ?? /Write the briefing to (\S+), outside the checkout/.exec(briefing))?.[1] ?? '')
+    .replaceAll('{for-docs}', (/write it to (\S+), as the brief of a docs task/i.exec(prompt) ?? /write it to (\S+), as the brief of a docs task/i.exec(briefing))?.[1] ?? '')
     // The developer's question to the advisor, the check of their PR body, and the files the advisor answers in.
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')

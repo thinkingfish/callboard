@@ -383,7 +383,7 @@ export class Actor {
       }
       case 'brief': {
         writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
-        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file]);
+        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
@@ -553,7 +553,7 @@ export class Actor {
     const consult = /^\[callboard handoff H\d+\]\nThe developer asks you about [^\n]*\(question (C\d+)\)[\s\S]*Write it to (\S+) and run:/.exec(text);
     if (consult) return [{ a: 'reply', c: consult[1]!, file: consult[2]! }, ...(this.rng.chance(0.6) ? [{ a: 'propose', task: null, developer: true } as const] : [])];
     // A client's advisor: each session briefs on one converged task (started for it, or handed it on standby), and proposes what it learned.
-    const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write it to (\S+), outside the checkout/.exec(text);
+    const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write the briefing to (\S+), outside the checkout/.exec(text);
     if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }, { a: 'propose', task: adv[1]! }];
     const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);
     if (me) {

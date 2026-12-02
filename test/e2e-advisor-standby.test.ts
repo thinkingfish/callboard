@@ -29,7 +29,7 @@ function profile(e: Env, client = 'acme'): string {
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([{
     match: 'You are briefing the developer', do: [
       { write: { file: '{draft}', text: BRIEFING } },
-      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
       { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
     ],
   }]));
@@ -93,7 +93,7 @@ test('a standby session takes the next briefing at once, with no session started
   const cases = rows<{ to_participant: string; status: string; prompt: string }>(e, "SELECT to_participant, status, prompt FROM handoffs WHERE kind = 'advisor-case'");
   assert.deepEqual(cases.map((h) => `${h.to_participant}:${h.status}`), ['advisor-acme-2.advisor:sent']);
   assert.match(cases[0]!.prompt, /^\[callboard handoff H\d+\]\nWork for you, from standby\. You are briefing the developer on Callboard task demo\.2 \("Second task"\)/);
-  assert.match(cases[0]!.prompt, new RegExp(`Write it to ${join(e.home, 'advisors', 'acme', 'cases', two, 'briefing.md').replace(/[.]/g, '\\.')}, outside the checkout`));
+  assert.match(cases[0]!.prompt, new RegExp(`Write the briefing to ${join(e.home, 'advisors', 'acme', 'cases', two, 'briefing.md').replace(/[.]/g, '\\.')}, outside the checkout`));
   assert.equal(slotLaunches(e, 'advisor-acme-2.advisor').length, 1, 'no session started for the briefing');
 
   // Another takes its place on standby, in the slot that had none.

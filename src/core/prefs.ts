@@ -32,11 +32,15 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
   'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
   'advisor.standby': { layers: ['global', 'client'], why: "standby sessions are a client's, ready for its next briefing or question: callboard pref set [--client <client>] advisor.standby 2" },
+  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
+
+/** briefing.depth's values; the advisor's core says what each means. */
+export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
 
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
@@ -221,6 +225,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
       const s = v.trim();
       if (!/^\d+$/.test(s) || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.standby is a number from 0 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
       return String(Number(s));
+    },
+  },
+  {
+    key: 'briefing.depth',
+    help: "how deep the advisor's briefings go by default: short, normal, or deep. The advisor sets each briefing's depth from what you already know of the change, starting here",
+    default: 'normal',
+    check: (v) => {
+      const s = v.trim();
+      if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
+      return s;
     },
   },
   {

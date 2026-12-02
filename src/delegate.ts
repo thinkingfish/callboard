@@ -475,7 +475,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), and cleanup (close, cleanup temp); every delegate may post status with note';
+const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), and cleanup (close, cleanup temp); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -507,6 +507,15 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (!task || !taskScope(db, task)) return { refuse: `note: no task ${task ?? ''}` };
       if (!inLane(task) || !DELEGATION_KINDS.some((k) => mine(k, task))) return none(`${agent} holds no delegation for ${task}`);
       const k = DELEGATION_KINDS.find((x) => mine(x, task))!;
+      return { agent, kind: k, tasks: [task] };
+    }
+    case 'task': {
+      // A name is only shown: a delegate covering the task may set it, as it posts a note.
+      if (rest[0] !== 'name') return none(`${words} is not an action a delegation covers; of task, only task name is`);
+      const task = positionals(rest.slice(1))[0];
+      if (!task || !taskScope(db, task)) return { refuse: `task name: no task ${task ?? ''}` };
+      const k = DELEGATION_KINDS.find((x) => mine(x, task));
+      if (!k) return none(`${agent} holds no delegation for ${task}`);
       return { agent, kind: k, tasks: [task] };
     }
     case 'say':

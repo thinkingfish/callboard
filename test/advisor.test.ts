@@ -4,8 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, checkPrompt, consultPrompt, itemWords, memoryMakerStart, missingSections, parseFindings,
-  parseItem, proposalsPrompt, renderMemory, sectionText, takePrompt, type CaseCtx,
+  DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, bySectionOf, checkPrompt, consultPrompt,
+  itemWords, knowsLines, memoryMakerStart, missingSections, parseDocsNote, parseFindings, parseItem, proposalsPrompt, renderMemory, sectionOf, sectionText, takePrompt,
+  type CaseCtx, type Knows,
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
@@ -34,6 +35,7 @@ test("memory reads by kind, each note with its number, and those resting on the 
 const k: CaseCtx = {
   taskId: 'demo.4', title: 'Retry budget', initiative: 'Demo', goal: 'Ship it', branch: 'feat/retry', base: 'main', round: 5, commit: 'abc123',
   author: 'claude-author', reviewer: 'codex-reviewer', checkout: '/r/.callboard-worktrees/feat-retry-advisor', caseDir: '/h/cases/demo.4', draft: '/h/advisors/acme/briefing-demo.4.md',
+  kind: 'code', depth: 'normal', forDocs: '/h/cases/demo.4/for-docs.md',
 };
 
 test("the advisor's briefing: its role, its notes, the case, how to ask, the fixed sections with source labels, then memory and stop", () => {
@@ -46,7 +48,7 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
   assert.match(b, /callboard advisor ask --task demo\.4 --section <section> "<question>"\n<section> is one of why, insight, behavior, judgment, assurance, risks, open, collaborators\./);
   for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
   assert.match(b, /\[checked\].*\[author\].*\[reviewer\].*\[unverified\]/);
-  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md/);
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
   assert.match(b, /callboard advisor propose --task demo\.4 --kind <kind>/);
   assert.match(b, /callboard advisor propose --task demo\.4 --forget N<n>/);
   assert.match(b, /add --developer "<their words, quoted>": their word wins over any advisor's inference\. Never use it for what you inferred\./);
@@ -65,8 +67,9 @@ test('a standby session is handed its case: the briefing without its role again,
   const b = takePrompt({ id: 12, client: 'acme', agentName: 'codex-advisor-2', memoryNow: null, case: k, conversation: null });
   assert.match(b, /^\[callboard handoff H12\]\nWork for you, from standby\. You are briefing the developer on Callboard task demo\.4 \("Retry budget"\) in initiative Demo, whose review converged\.\n/);
   assert.match(b, /Branch: feat\/retry \(base main\)\. \/r\/\.callboard-worktrees\/feat-retry-advisor is a detached checkout of the converged commit abc123 \(round 5\)\./);
-  assert.match(b, /Write it to \/h\/advisors\/acme\/briefing-demo\.4\.md, outside the checkout/);
+  assert.match(b, /Write the briefing to \/h\/advisors\/acme\/briefing-demo\.4\.md, outside the checkout/);
   assert.match(b, /callboard advisor propose --task demo\.4/);
+  assert.match(b, /callboard briefing submit --task demo\.4 --file \S+ --depth <short\|normal\|deep> --docs \S+for-docs\.md\n/, "a standby session gets the depth and the docs note too");
   assert.doesNotMatch(b, /changed since you started|Guardrails/);
   const changed = takePrompt({ id: 12, client: 'acme', agentName: 'a', memoryNow: [{ id: 4, kind: 'asks', topic: 'tests', text: 'Asks what ran.' }], case: k, conversation: null });
   assert.match(changed, /Your notes changed since you started\. They now read:\nWhat the developer asks first:\n- N4 \[tests\] Asks what ran\./);
@@ -166,7 +169,7 @@ test("the check asks for each kind of finding with evidence, never wording, and 
 });
 
 test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {
-  const { draft: _d, ...caseOf } = k;
+  const { draft: _d, kind: _k, depth: _p, forDocs: _f, ...caseOf } = k;
   const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor-2', worktree: k.checkout, memory: [], case: null, conversation: { item: 'pr-body:Q7', caseOf } });
   assert.match(b, /The developer is reading the PR body of question Q7 on task demo\.4 in the console/);
   assert.match(b, /It belongs to Callboard task demo\.4 \("Retry budget"\)/);
@@ -177,4 +180,66 @@ test("a session for the developer's questions starts with the item, its task's c
   const idea = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, conversation: { item: 'idea:I2', caseOf: null } });
   assert.match(idea, /The developer is reading idea I2/);
   assert.doesNotMatch(idea, /detached checkout|case\.md/);
+});
+
+test("the briefing's depth follows what the developer knows, from the default briefing.depth sets", () => {
+  const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, depth: 'short' } });
+  assert.match(b, /case\.md lists it under "What the developer already knows"/);
+  assert.match(b, /Their default is short: only what is new to the developer/);
+  assert.match(b, /The depths: short \(.*\); normal \(.*\); deep \(.*\)\. They can always ask you for more in the console\./);
+  // What case.md says the developer knows: the default and where it is set, their answers, when they last looked, earlier briefings, related notes.
+  const knows: Knows = {
+    depth: 'deep', depthFrom: 'set for client acme', answered: 2, open: 1, added: '3 days ago', lastLooked: { ago: '2 hours ago', what: 'answered Q7' },
+    earlier: [{ round: 3, ago: 'yesterday', read: true, docs: false }], related: [{ task: 'demo.2', title: 'Lanes', notes: [4, 6] }],
+  };
+  assert.deepEqual(knowsLines(knows), [
+    'Your default depth: deep (briefing.depth, set for client acme): each section in full, with each concept behind the change explained from the code and its key paths walked through.',
+    'Their questions on this task: 2 answered, 1 still open; the brief and the answers are above.',
+    'They last looked at this task 2 hours ago: answered Q7. It was added 3 days ago.',
+    'You briefed them on this task before: round 3, yesterday, read. Brief what changed since.',
+    'Your notes from briefings on other tasks of this repository: N4, N6 (demo.2, "Lanes").',
+  ]);
+  const none = knowsLines({ ...knows, answered: 0, open: 0, lastLooked: null, earlier: [], related: [] });
+  assert.equal(none[1], 'Their questions on this task: none answered; the brief and the answers are above.');
+  assert.match(none[2]!, /^They have not looked at this task since it was added, 3 days ago/);
+  assert.equal(none[3], 'You have not briefed them on this task before.');
+  // An earlier note for the docs is proposed at close too: only what is new goes in this one.
+  assert.equal(knowsLines({ ...knows, earlier: [{ round: 3, ago: 'yesterday', read: false, docs: true }] })[3],
+    'You briefed them on this task before: round 3, yesterday, not read, with a note for the docs. Brief what changed since. Each note for the docs is proposed at close, so hand over only what is new since.');
+});
+
+test("a docs task's briefing has the docs sections, keeping the open questions and the collaborators' suggestion; questions count by section in order", () => {
+  const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } });
+  for (const s of DOCS_SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
+  assert.ok(!b.includes('## Judgment calls'), 'no code sections');
+  assert.match(b, /This is a docs task.*The developer's own read is still the final judgment/);
+  assert.match(b, /<section> is one of says, against, trials, checks, yours, open, collaborators\./);
+  assert.match(b, /codex-reviewer edited it/);
+  assert.match(b, /only what it left out, such as a gap a reader trial found outside its scope/);
+  const docs = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
+  assert.deepEqual(missingSections(docs, 'docs'), []);
+  assert.equal(missingSections(docs).length, 6, 'a docs briefing lacks the code sections but the last two');
+  assert.equal(sectionText(docs, 'collaborators'), 'collaborators text.');
+  assert.equal(sectionOf('trials', 'code'), undefined);
+  assert.equal(sectionOf('trials', 'docs')!.title, 'The reader trials');
+  assert.deepEqual(bySectionOf(['open', 'trials', 'trials', null], 'docs'), [['The reader trials', 2], ["Questions the advisor couldn't settle", 1]]);
+  assert.deepEqual(bySectionOf(['open', 'why'], 'code'), [['Why it exists', 1], ["Questions the advisor couldn't settle", 1]]);
+});
+
+test('the note for the docs is a docs brief: a "# title" line, then its four sections, each with something in it', () => {
+  const sections = FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.title} body.`).join('\n\n');
+  const ok = parseDocsNote(`# Explain retry budgets to operators\n\n${sections}\n`);
+  assert.deepEqual(ok.problems, []);
+  assert.equal(ok.title, 'Explain retry budgets to operators');
+  assert.ok(ok.brief.startsWith('## The key insight\nThe key insight body.'));
+  assert.match(parseDocsNote(sections).problems[0]!, /first line is "# <title>"/);
+  assert.match(parseDocsNote(`# ${'x'.repeat(201)}\n${sections}`).problems[0]!, /201 characters/);
+  assert.match(parseDocsNote(`# T\n${sections.replace('## Readers\nReaders body.', '')}`).problems.join(), /no ## heading for Readers/);
+  assert.match(parseDocsNote(`# T\n${sections.replace('Readers body.', '')}`).problems.join(), /section "Readers" is empty/);
+  // The briefing says where to write it and what each section holds, and that nothing goes to the docs without a reason.
+  const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k });
+  assert.match(b, /write it to \/h\/cases\/demo\.4\/for-docs\.md, as the brief of a docs task/);
+  for (const s of FOR_DOCS_SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
+  assert.match(b, /Callboard proposes it to the developer as an idea labeled docs/);
+  assert.match(b, /say why with --no-docs instead/);
 });
