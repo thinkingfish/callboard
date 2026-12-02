@@ -148,6 +148,10 @@ harness, and the simulator its simulated harnesses).
   advisor off, ends the standby sessions beyond it at once, the oldest
   first, at the start of the pass, before any work is placed, so no work
   takes a session the pool has no room for.
+- A fresh session starts in an empty slot only while the client's live
+  sessions, counted over every slot, are fewer than `advisor.max-sessions`;
+  otherwise an idle one is replaced, or the work waits. Which slot serves
+  the work does not change the count.
 - A session that exited is not live, whatever its launch's last status: it
   takes no work and holds no place on standby, and refill starts a fresh one
   in its slot.
@@ -181,7 +185,10 @@ standby session counted and given work, a lowered `advisor.standby` never
 reconciled, and cases written before they moved left behind at close); each
 is fixed above, with a test. Round 3 found that lowering
 `advisor.max-sessions` left a standby session above the limit; the
-standby target now counts the sessions serving.
+standby target now counts the sessions serving. Round 5 found the reverse
+slot order still left room: an empty slot below the maximum took new work
+while a later slot served; a fresh session now starts only when the whole
+pool's count allows it.
 
 Tests so far:
 
@@ -195,7 +202,8 @@ Tests so far:
   developer typed into neither retired nor shed until released; a lowered
   `advisor.standby` retiring the rest (and, in `test/advisor-memory.test.ts`,
   a lowered `advisor.max-sessions` ending the standby session of a mixed
-  pool before a question can take it); a memory-maker that exits with
+  pool before a question can take it, and, with the work in a later
+  slot, the question waiting rather than starting a fresh session); a memory-maker that exits with
   proposals waiting replaced, the next settling them once.
 - `test/advisor-memory.test.ts` also: a replayed memory signal doing
   nothing, another client's seat never taken by ID, and a case in the old

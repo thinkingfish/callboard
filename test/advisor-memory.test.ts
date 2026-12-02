@@ -259,3 +259,24 @@ test('lowering advisor.max-sessions below a mixed pool ends the standby session 
   assert.equal(q.latestLaunch(db, A2)!.status, 'confirmed');
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 0 on standby, of 2\n/);
 });
+
+test('lowered below its pool, with the work in a later slot, a client starts no fresh session in the slot standby left: the question waits', (t) => {
+  const { db } = pool(t);
+  // acme: slot 1 waits on standby; slot 2 answers the developer's question about idea I2.
+  run(db, "DELETE FROM briefings WHERE advisor = 'advisor-acme.advisor'");
+  run(db, "UPDATE advisor_sessions SET task_id = NULL, item = 'standby' WHERE participant = 'advisor-acme.advisor'");
+  run(db, "INSERT INTO advisor_consults (client, task_id, item, question, asked_at, status, advisor, launch_id) VALUES ('acme', NULL, 'idea:I2', 'Why?', ?, 'waiting', 'advisor-acme-2.advisor', 2)", T0);
+  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  assert.match(statusLines(c, 'acme').join('\n'), /pool: 1 serving, 1 on standby, of 3[;\n]/);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '1');
+  // A question on another item arrives in the same pass: the one session the pool allows is busy, so it waits.
+  run(db, "INSERT INTO advisor_consults (client, task_id, item, question, asked_at, status) VALUES ('acme', NULL, 'idea:I9', 'And this?', ?, 'waiting')", T0);
+  driveAdvisor(c, 'acme');
+  assert.equal(q.latestLaunch(db, A1)!.status, 'ended', 'standby beyond the pool ended');
+  const x = db.prepare("SELECT status, advisor, reason FROM advisor_consults WHERE item = 'idea:I9'").get() as { status: string; advisor: string | null; reason: string };
+  assert.deepEqual({ status: x.status, advisor: x.advisor }, { status: 'waiting', advisor: null });
+  assert.match(x.reason, /^waiting for a free advisor session: all 1 are busy \(fake-advisor-acme-2: it is answering your question C1 on idea:I2\)$/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM launches WHERE participant_id = 'advisor-acme.advisor'").get()!['n'], 1, 'no launch requested for slot 1');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM launch_waits').get()!['n'], 0, 'nor queued');
+  assert.equal(q.latestLaunch(db, A2)!.status, 'confirmed');
+});

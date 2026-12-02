@@ -568,28 +568,37 @@ function serving(c: Ctx, client: string, task: string | null, item: string): Par
 }
 
 /**
- * A slot that can start a fresh session now: one with no session first, then
- * the one whose idle session started longest ago. Null when every slot up to
- * advisor.max-sessions is busy, with each one's reason.
+ * A slot that can start a fresh session now. One with no session, while the
+ * client's live sessions, in any slot, are fewer than advisor.max-sessions;
+ * else the slot whose idle session started longest ago, those within the
+ * maximum first, replaced so the count stays the same. Otherwise none, with
+ * each session's reason: the pool is full.
  */
 function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] } {
-  const max = maxSessions(c.db, client);
-  const idle: { slot: number; at: string }[] = [];
+  const db = c.db;
+  const max = maxSessions(db, client);
+  const vacant: number[] = [];
   const busy: string[] = [];
   for (let k = 1; k <= max; k++) {
-    if (seatTaken(c.db, advisorIds(client, k))) {
+    if (seatTaken(db, advisorIds(client, k))) {
       busy.push(`slot ${k}: its task ${advisorIds(client, k).task} is another's`);
       continue;
     }
-    const p = seatOf(c.db, advisorIds(client, k));
-    if (!p) return { slot: k };
+    const p = seatOf(db, advisorIds(client, k));
+    if (!p || !slotState(c, p).live) vacant.push(k);
+  }
+  const idle: { slot: number; at: string }[] = [];
+  let live = 0;
+  for (const p of advisorsOf(db, client)) {
     const st = slotState(c, p);
-    if (!st.live) return { slot: k };
+    if (!st.live) continue;
+    live++;
     const why = busyReason(c, p) ?? (deliverable(c, p).ok ? null : deliverable(c, p).why);
     if (why) busy.push(`${p.agent_name}: ${why}`);
-    else idle.push({ slot: k, at: st.s?.assigned_at ?? '' });
+    else idle.push({ slot: slotOf(client, p), at: st.s?.assigned_at ?? '' });
   }
-  idle.sort((a, b) => (a.at < b.at ? -1 : 1));
+  if (vacant.length && live < max) return { slot: vacant[0]! };
+  idle.sort((a, b) => Number(a.slot > max) - Number(b.slot > max) || (a.at < b.at ? -1 : 1));
   return idle.length ? { slot: idle[0]!.slot } : { busy };
 }
 
