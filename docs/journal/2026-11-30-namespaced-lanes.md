@@ -1,7 +1,8 @@
 ---
 status: shipped
 opened: 2026-11-30
-updated: 2026-12-01
+updated: 2026-12-02
+prs: [60]
 ---
 
 # Namespaced lanes: each client's sessions run in a bubblewrap namespace
@@ -234,10 +235,12 @@ Choices the brief left open:
 
 ## Outcome
 
-Shipped on branch `each-client-s`, which merges this entry. The review
-exchange converged at round 3 (claude-reviewer, `verdict: converged`) on
-349bd4b, after round 1's five findings were fixed there (see Evidence and
-"After review round 1").
+Shipped on branch `each-client-s` (PR 60), which merges this entry. The
+review exchange first converged at round 3 (claude-reviewer, `verdict:
+converged`) on 349bd4b, after round 1's five findings were fixed there
+(see Evidence and "After review round 1"). Scratch on disk, the bwrap
+option file, and two merges with main reopened it; it converged again at
+round 13 on 0ceeadb.
 
 Against the decision criteria:
 
