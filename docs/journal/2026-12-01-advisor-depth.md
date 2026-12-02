@@ -177,16 +177,18 @@ Tests:
 ## Outcome
 
 Shipped from branch `advisor-depth`, which merges it. The review converged
-at round 8 on 62d5cfe after four rounds of findings:
+at round 8 on 62d5cfe. Three rounds carried findings (1, 3, and 6); rounds 5
+and 8 converged.
 
 - Round 1 (five findings): close resolved only the latest briefing's note;
   the console counted only a first read; depth read the first read, not the
   latest; a delegate's ack or say, and a release, misattributed when the
   developer last looked; and two overlapping closes could propose a note
-  twice. All fixed in 228da79.
+  twice. 228da79 addressed these; the attribution of typing and of console
+  reads had cases left, which rounds 3 and 6 found.
 - Round 3 (two): another Codex thread's prompt counted as the developer's,
   and a console read could be credited to a newer briefing than the one
-  shown. Fixed in 6b83648.
+  shown. Fixed in 6b83648. Round 5 converged on the merge of `main`.
 - Round 6 (one), after the merge of `main` with #56 (8a8ca77): before a
   Codex launch is confirmed, a subagent's turn end counted as the
   developer's. Fixed in 62d5cfe through `ownThreadOf`.
