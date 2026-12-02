@@ -2333,7 +2333,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         // Its scratch is named for this process, so a pass that runs meanwhile leaves it while the run lasts.
         const lane = laneFor(db, client, { session: `${homeTagOf(callboardHome())}run-${process.pid}` });
         const launch = inLane(lane, { argv: cmd, env: {}, unset: [], cwd }, bw.path);
-        makeScratch(lane.scratch);
+        makeScratch(launch);
         let r: ReturnType<typeof spawnSync>;
         try {
           r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd, stdio: 'inherit' });

@@ -17,7 +17,7 @@ import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { testClock } from './clock.ts';
 import {
-  type Bind, type BindMode, type BindSource, bwrapArgs, credentialsNote, LANE_ENV, laneArgv, laneDirName, laneRefusal,
+  type Bind, type BindMode, type BindSource, bwrapArgs, bwrapOptions, credentialsNote, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
   normalizeBinds, parseLaneEnv, parseLanePaths, SCRATCH_DIRS, within,
 } from './core/lanes.ts';
 
@@ -95,12 +95,18 @@ export function scratchProblem(db: DB, client: string): string | null {
   return scratchExposure(db, root);
 }
 
-/** Makes a session's scratch, empty, mode 0700: its directory, and in it the lane's /tmp and home. */
-export function makeScratch(dir: string): void {
+/**
+ * Makes a session's scratch, empty, mode 0700: its directory, in it the
+ * lane's /tmp and home, and the arguments file bwrap reads its options from
+ * (mode 0600: it holds the lane's variables, lanes.env's among them).
+ */
+export function makeScratch(lane: LaneCommand): void {
+  const dir = dirname(lane.argsFile);
   ownDir(dirname(dir), { make: false, private: true });
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { mode: 0o700 });
   for (const d of Object.values(SCRATCH_DIRS)) mkdirSync(join(dir, d), { mode: 0o700 });
+  writeFileSync(lane.argsFile, lane.argsText, { mode: 0o600, flag: 'wx' });
 }
 
 /**
@@ -585,17 +591,27 @@ function prepareLane(lane: Lane): void {
   }
 }
 
+/** A launch command run in a lane, with the arguments file makeScratch writes for it. */
+export interface LaneCommand extends LaunchCommand {
+  argsFile: string;
+  argsText: string;
+}
+
 /**
  * The launch command run inside client C's lane. The lane's variables come
  * first, then the launch's own (its identity, profile, and test clock);
  * TMPDIR is the lane's private /tmp, and the tmux server is not named,
- * since its socket is not there.
+ * since its socket is not there. bwrap's options go in the arguments file
+ * in the session's scratch, so the pane's command stays as short as the
+ * harness's own however many paths the lane binds.
  */
-export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaunchCommand {
+export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneCommand {
   prepareLane(lane);
   const env: Record<string, string> = { ...lane.env };
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
-  return { argv: laneArgv(bwrap, lane.binds, lane.home, lane.scratch, env, cmd.cwd, cmd.argv), env: {}, unset: [], cwd: cmd.cwd };
+  const argsFile = join(lane.scratch, LANE_ARGS_FILE);
+  const argsText = laneArgsText(bwrapOptions(lane.binds, lane.home, lane.scratch, env, cmd.cwd));
+  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, argsFile, argsText };
 }
 
 /**

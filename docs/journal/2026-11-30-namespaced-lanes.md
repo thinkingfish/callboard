@@ -185,6 +185,19 @@ refuses one inside a path lanes see. The developer's question also
 suggested a subdirectory of the actual `/tmp`. That was not used: on a
 system whose `/tmp` is a tmpfs it would still use RAM.
 
+Review round 6 (on deede0d) found that the pane's command grew by about
+700 bytes for each of the client's worktrees, since 349bd4b gave each
+four binds. tmux takes at most 16364 bytes, so a client with about 16
+worktrees (8 open pair tasks) could launch nothing, the advisor included.
+The reviewer hit this with a long `CALLBOARD_TEST_TMP`; the e2e tests
+passed with the default one. Of the reviewer's two fixes, bwrap now reads
+its options from `bwrap.args` in the session's scratch (`--args 3`),
+rather than binding only the launching session's own worktree. That keeps
+what a lane sees unchanged, and it keeps `lanes.env` values off the
+command line. bwrap 0.11.1 takes options from the file but not the
+command, so the harness's argv stays on the command line, as it is
+outside a lane.
+
 Choices the brief left open:
 
 - **`callboard lanes run`** was added beyond the brief's list. The

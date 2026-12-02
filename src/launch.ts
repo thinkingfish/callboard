@@ -18,7 +18,7 @@ import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
-import { bwrapStatus, inLane, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
+import { bwrapStatus, inLane, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
@@ -610,7 +610,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       let file = inline ? null : briefingFile(r.lastId);
       let cmd = build(file);
       let problem = adapter.commandProblem(ref, cmd);
-      // A lane's binds lengthen the command: a briefing that fit inline outside one goes in a file instead.
+      // A lane's shell and arguments file lengthen the command a little: a briefing that just fit inline outside one goes in a file instead.
       if (problem && laned && !file) {
         file = briefingFile(r.lastId);
         cmd = build(file);
@@ -639,7 +639,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
-    if (scratch) makeScratch(scratch);
+    if (scratch) makeScratch(cmd as LaneCommand);
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {
     const cause = (e as Error).message.split('\n')[0] ?? 'adapter error';

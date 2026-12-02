@@ -41,8 +41,16 @@ export const LANE_ENV = 'CALLBOARD_LANE';
  * in /proc/<pid>/environ, and with --unshare-pid the lane's process 1 is a
  * copy of bwrap, so the pane's environment (the tmux server's, from
  * whichever shell started it) would show inside the lane.
+ *
+ * bwrap reads its options from the lane's arguments file on fd 3 (--args),
+ * not from the command line: they name every path the lane binds, and the
+ * pane's command must fit in what tmux takes. $0 is bwrap, $1 the file, and
+ * the rest the command the lane runs.
  */
-export const LANE_SHELL = 'exec env -i TERM="${TERM:-xterm-256color}" "$0" "$@"';
+export const LANE_SHELL = 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"';
+
+/** The lane's arguments file, in the session's scratch directory, which no lane binds. */
+export const LANE_ARGS_FILE = 'bwrap.args';
 
 /** The flags every lane starts with, before its mounts. */
 export const LANE_FLAGS = ['--unshare-pid', '--unshare-ipc', '--die-with-parent'];
@@ -51,11 +59,11 @@ export const LANE_FLAGS = ['--unshare-pid', '--unshare-ipc', '--die-with-parent'
 export const SCRATCH_DIRS = { tmp: 'tmp', home: 'home' } as const;
 
 /**
- * The bwrap command, without the shell that keeps TERM: what plan and lanes
- * show print. `scratch` is the session's scratch directory, whose tmp and
- * home become the lane's /tmp and home directory.
+ * bwrap's options for a lane, up to the command: what its arguments file
+ * holds. `scratch` is the session's scratch directory, whose tmp and home
+ * become the lane's /tmp and home directory.
  */
-export function bwrapArgs(binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
+export function bwrapOptions(binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string): string[] {
   const out = [...LANE_FLAGS];
   const system = binds.filter((b) => b.source === 'system');
   for (const b of system) {
@@ -72,13 +80,28 @@ export function bwrapArgs(binds: readonly Bind[], home: string, scratch: string,
     out.push(b.optional ? `${flag}-try` : flag, b.path, b.at ?? b.path);
   }
   for (const k of Object.keys(env).sort()) out.push('--setenv', k, env[k]!);
-  out.push('--chdir', cwd, '--', ...argv);
+  out.push('--chdir', cwd);
   return out;
 }
 
-/** The argv a session's pane runs: the shell that keeps TERM, then bwrap. */
-export function laneArgv(bwrap: string, binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
-  return ['sh', '-c', LANE_SHELL, bwrap, ...bwrapArgs(binds, home, scratch, env, cwd, argv)];
+/** The bwrap command as if its options were on the command line, without the shell that keeps TERM: what plan prints. */
+export function bwrapArgs(binds: readonly Bind[], home: string, scratch: string, env: Record<string, string>, cwd: string, argv: readonly string[]): string[] {
+  return [...bwrapOptions(binds, home, scratch, env, cwd), '--', ...argv];
+}
+
+/** The lane's arguments file's content: bwrap's options, each ended by a NUL. */
+export function laneArgsText(options: readonly string[]): string {
+  for (const o of options) if (o.includes('\0')) throw new Error(`a lane's bwrap option contains a NUL: ${JSON.stringify(o)}`);
+  return options.map((o) => `${o}\0`).join('');
+}
+
+/**
+ * The argv a session's pane runs: the shell that keeps TERM, then bwrap with
+ * its options from the arguments file. Its length does not grow with what
+ * the lane binds.
+ */
+export function laneArgv(bwrap: string, argsFile: string, argv: readonly string[]): string[] {
+  return ['sh', '-c', LANE_SHELL, bwrap, argsFile, ...argv];
 }
 
 const strip = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);

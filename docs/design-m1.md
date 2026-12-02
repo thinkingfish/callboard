@@ -894,8 +894,13 @@ create the namespace. `src/lanes.ts` gathers what a lane binds;
 ### What a lane sees
 
 Callboard starts each session of client C as
-`sh -c 'exec env -i TERM=… "$0" "$@"' bwrap <C's lane> -- <harness>` in
-its tmux pane. The shell keeps the pane's terminal type and starts bwrap
+`sh -c 'f=$1; shift; exec env -i TERM=… "$0" --args 3 -- "$@" 3<"$f"' bwrap <args file> <harness>`
+in its tmux pane. bwrap reads C's lane, every option up to `--chdir`,
+NUL-separated from the arguments file, `bwrap.args` in the session's
+scratch (below), mode 0600. On the command line the options grew by about
+700 bytes per worktree of C, and tmux takes at most 16364 bytes, so a
+client with about 16 worktrees could not launch at all (review round 6).
+The file also keeps `lanes.env` values off the command line. The shell keeps the pane's terminal type and starts bwrap
 with no other variable: bwrap's own `--clearenv` is not enough, because a
 process's starting environment stays readable in `/proc/<pid>/environ`,
 and with `--unshare-pid` the lane's process 1 is a copy of bwrap, so the
@@ -992,6 +997,8 @@ tmpfs pages. The developer asked to keep them on disk instead.
   that launches recorded, for a crash or a moved `lanes.scratch`.
   `close` removes any that remain, like other temp directories. Another
   home's scratch, told by its tag, is left to that home.
+- **The arguments file** lies in the scratch directory, which no lane
+  binds, and goes with it.
 - **`lanes run`** gets scratch named `cb<home tag>-run-<pid>`, removed
   when the command exits, or by a later pass once that process is gone.
 
@@ -1118,8 +1125,8 @@ initiative, for example
 or `off: sessions run as you and can read all your files`. `lanes show`
 gives `/tmp` and the home directory as the session's own, from
 `<root>/lanes/<C>/<session>`. The `plan`
-preview prints the bwrap command line, with `<session>` in the scratch
-path, with the harness flags the launch
+preview prints the bwrap command as if its options were on the command
+line, with `<session>` in the scratch path, with the harness flags the launch
 sets in a lane and `lanes.env` values as `<from lanes.env>`, and what the
 lane cannot do.
 `callboard lanes run <client> [--cwd DIR] -- <command>` runs a command in
@@ -1227,7 +1234,9 @@ why, where it does not:
    hook of the lane's. This is the reviewer's probe, which read a file in
    Callboard's home before the fix.
 4. **The exchange still works.** The fake harness, author and reviewer
-   both in Customer's lane, runs to convergence; the panes run bwrap;
+   both in Customer's lane, runs to convergence; the panes run bwrap
+   with `--args 3`, its options in a 0600 `bwrap.args` that holds
+   `lanes.env` while the command line does not;
    every hook event came through Customer's spool directory; nothing is
    rejected; the briefing carries the lane section.
 5. **The client comes from the directory.** A signal in Customer's spool

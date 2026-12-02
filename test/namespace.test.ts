@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  type Bind, bwrapArgs, checkLaneEnv, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
+  type Bind, bwrapArgs, bwrapOptions, checkLaneEnv, laneArgsText, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
 } from '../src/core/lanes.ts';
 import { maskedValue, ONLY_ON, prefKey, resolvePrefs, valueOf } from '../src/core/prefs.ts';
 import { buildLaunch, type LaunchSpec } from '../src/adapters/harness.ts';
@@ -61,8 +61,25 @@ test('the bwrap command: system first, then a new /dev and /proc, /tmp and home 
   // The spool is the client's own directory, bound where the spool is; it must exist, so no -try.
   assert.match(s, / --bind \/cb\/spool\/cust \/cb\/spool /);
   assert.ok(s.endsWith('--setenv A 1 --setenv B 2 --chdir /tmp/run/repo -- claude --x'), s);
-  const argv = laneArgv('/usr/bin/bwrap', [], '/home/u', '/var/tmp/s', {}, '/r', ['x']);
-  assert.deepEqual(argv.slice(0, 4), ['sh', '-c', 'exec env -i TERM="${TERM:-xterm-256color}" "$0" "$@"', '/usr/bin/bwrap']);
+});
+
+test('the pane runs bwrap with its options from the lane\'s arguments file, so its command does not grow with what the lane binds', () => {
+  const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['claude', '--x']);
+  assert.deepEqual(argv, ['sh', '-c', 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"', '/usr/bin/bwrap', '/var/tmp/s/bwrap.args', 'claude', '--x']);
+  // A client with many worktrees: four binds each, each naming two long paths.
+  const many: Bind[] = [];
+  for (let i = 0; i < 200; i++) {
+    const wt = `/home/u/workspace/a-rather-long-repository-name/.callboard-worktrees/task-number-${i}-author`;
+    many.push({ path: wt, mode: 'rw', source: 'worktree', optional: true }, { path: `${wt}/.git`, mode: 'ro', source: 'git', optional: true });
+  }
+  const options = bwrapOptions(many, '/home/u', '/var/tmp/s', { TOKEN: 'v' }, '/r');
+  assert.ok(laneArgsText(options).length > 30_000, 'the options are far past what tmux takes on a command line');
+  assert.equal(laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['claude']).join(' ').length < 200, true);
+  // The file holds the options, NUL-ended, and not the command; plan's line is the same options with the command after --.
+  assert.ok(laneArgsText(['--chdir', '/r']) === '--chdir\0/r\0');
+  assert.ok(!options.includes('--') && options.at(-2) === '--chdir');
+  assert.deepEqual(bwrapArgs(many, '/home/u', '/var/tmp/s', { TOKEN: 'v' }, '/r', ['claude']), [...options, '--', 'claude']);
+  assert.throws(() => laneArgsText(['a\0b']), /NUL/);
 });
 
 test('a client directory name is the client name when it is plain, and hex otherwise, so no two clients share one', () => {

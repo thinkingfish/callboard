@@ -259,16 +259,21 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
   e.cb('start', 'custwork.1');
 
   await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'custwork.1' AND next = 'converged'").length > 0);
-  const launches = rows<{ adapter_ref: string; temp_dir: string | null }>(e, 'SELECT adapter_ref, temp_dir FROM launches ORDER BY id');
+  const launches = rows<{ id: number; adapter_ref: string; temp_dir: string | null }>(e, 'SELECT id, adapter_ref, temp_dir FROM launches ORDER BY id');
   assert.equal(launches.length, 2);
   const flagsAfterDash = (argv: string[]) => argv.slice(argv.indexOf('--') + 1).filter((a) => a.startsWith('-') && a !== '--settings');
   const previewed = flagsAfterDash(shown.split('\n').find((x) => /lane command/.test(x))!.split(' '));
   for (const l of launches) {
-    // The pane runs bwrap, which runs the harness, with the flags plan showed.
+    // The pane runs bwrap, with its options from the lane's arguments file, which runs the harness with the flags plan showed.
     const pid = e.tmux('display-message', '-p', '-t', `=${l.adapter_ref}:`, '#{pane_pid}').trim();
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-    assert.match(cmdline, /bwrap\0--unshare-pid/);
+    assert.match(cmdline, /bwrap\0--args\x003\0--\0/);
     assert.deepEqual(flagsAfterDash(cmdline.split('\0')), previewed);
+    const options = readFileSync(join(l.temp_dir!, 'bwrap.args'), 'utf8');
+    assert.ok(options.startsWith('--unshare-pid\0'), options.slice(0, 80));
+    assert.match(options, /--setenv\0API_TOKEN\0hunter2\0/, 'the file holds what bwrap sets, lanes.env too');
+    assert.equal(statSync(join(l.temp_dir!, 'bwrap.args')).mode & 0o777, 0o600);
+    assert.doesNotMatch(cmdline, /hunter2/, 'a lanes.env value is no longer on the command line');
     // Its /tmp and home are its own directory on disk, recorded as its temp files, and what it wrote to /tmp is there.
     assert.equal(l.temp_dir, join(scratchLanes(e), 'customer', l.adapter_ref));
     assert.equal(mode(l.temp_dir!), 0o700);
@@ -287,14 +292,16 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
   assert.ok(hooks.every((h) => h.spool_name.startsWith('customer/')), JSON.stringify(hooks.slice(0, 3)));
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.match(e.cb('log', 'custwork.1'), /in client customer's lane/);
-  // The briefing told each session about its lane.
-  const transcripts = readdirSync(join(custProfile, 'projects'), { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl'));
-  assert.ok(transcripts.some((f) => readFileSync(join(custProfile, 'projects', f), 'utf8').includes("runs in client customer's lane")));
+  // The briefing told each session about its lane: in the first prompt, or in the file it names when it was too long for the command line.
+  const transcripts = readdirSync(join(custProfile, 'projects'), { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl'))
+    .map((f) => join(custProfile, 'projects', f));
+  const files = launches.map((l) => join(e.home, 'briefings', `L${l.id}.md`)).filter((f) => existsSync(f));
+  assert.ok([...transcripts, ...files].some((f) => readFileSync(f, 'utf8').includes("runs in client customer's lane")));
   assert.match(e.cb('status'), /Lane +namespaced: \d+ paths, 0 shared \(callboard lanes show customer\)/);
   assert.match(e.cb('status'), /Lane +off: sessions run as you/);
 
   // When a session ends, the next pass removes its scratch; a live one keeps its own.
-  const [a, b] = launches as [{ adapter_ref: string; temp_dir: string }, { adapter_ref: string; temp_dir: string }];
+  const [a, b] = launches.map((l) => ({ adapter_ref: l.adapter_ref, temp_dir: l.temp_dir! })) as [{ adapter_ref: string; temp_dir: string }, { adapter_ref: string; temp_dir: string }];
   e.tmux('kill-session', '-t', `=${a.adapter_ref}`);
   e.cb('tick');
   assert.equal(existsSync(a.temp_dir), false);
@@ -331,9 +338,10 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
 
   await e.tickUntil('the briefing written', () => rows<{ status: string }>(e, "SELECT status FROM briefings WHERE task_id = 'custwork.1'")[0]?.status === 'written');
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  const [l] = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM launches WHERE participant_id = 'advisor-customer.advisor'");
+  const [l] = rows<{ adapter_ref: string; temp_dir: string }>(e, "SELECT adapter_ref, temp_dir FROM launches WHERE participant_id = 'advisor-customer.advisor'");
   const pid = e.tmux('display-message', '-p', '-t', `=${l!.adapter_ref}:`, '#{pane_pid}').trim();
-  assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--unshare-pid/);
+  assert.match(readFileSync(`/proc/${pid}/cmdline`, 'utf8'), /bwrap\0--args\x003\0--\0/);
+  assert.ok(readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').startsWith('--unshare-pid\0'));
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-customer.advisor'")[0]!.detail,
     /advisor fake under .* in client customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
