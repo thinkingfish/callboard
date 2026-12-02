@@ -30,6 +30,7 @@ import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, latestBriefing, questionsOf } from './advisor.ts';
 import { SECTIONS, parseFindings } from './core/advisor.ts';
+import { taskName } from './core/names.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -111,6 +112,10 @@ export interface ReportView {
   task: string;
   /** The task's title, or its branch when it has none. */
   title: string;
+  /** The task's name, shown beside its ID (taskName). */
+  name: string;
+  /** How to reach the worker's session in a terminal (attachOf). */
+  attach: AttachView;
   /** The worker's agent name. */
   worker: string;
   outcome: 'done' | 'no-go';
@@ -134,6 +139,10 @@ export interface TaskView {
   title: string;
   /** The title as set, '' for none: what "edit title" starts from. */
   ownTitle: string;
+  /** The name shown beside the ID: its own, else the title's first words, else the branch (taskName). */
+  name: string;
+  /** The name as set, '' for none: what "edit name" starts from. */
+  ownName: string;
   /** The brief, while it can still change (no session has started); null after. */
   brief: string | null;
   repo: string;
@@ -233,6 +242,55 @@ export interface QuestionView {
   asker: string | null;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** How to reach the asker's session in a terminal (attachOf). */
+  attach: AttachView;
+}
+
+/**
+ * The session an attention dialog is about, for the developer to reach in a
+ * terminal when an answer in the dialog is not enough: the exact attach
+ * command while the session lives; otherwise, instead of a dead command,
+ * what happened to it and what to do.
+ */
+export interface AttachView {
+  /** "tmux attach -t '=…'", or null when there is no live session to attach to. */
+  command: string | null;
+  /** Whose session it is, with the command, or why there is none: "the session has ended (ended); to start it again: callboard retry …". */
+  note: string;
+}
+
+/** Statuses in which a launched session's tmux session should exist; the runtime is asked before a command is offered. */
+const LIVE = ['launching', 'running', 'unconfirmed', 'ambiguous'];
+
+/**
+ * The attach line for a participant's session. The command is offered only
+ * when tmux has the session, its harness is alive, and it carries the
+ * participant's latest launch: the stored status lags the runtime until the
+ * watcher's next pass, and a reused name can belong to another launch.
+ */
+export function attachOf(c: Ctx, participantId: string | null, who: string): AttachView {
+  const p = participantId ? q.participant(c.db, participantId) : undefined;
+  if (!p) return { command: null, note: `Callboard does not know ${who}'s session, so there is no command to attach to it` };
+  const name = `${who} ${p.agent_name}`;
+  if (p.status === 'external') return { command: null, note: `${name} is an external session: Callboard did not launch it, so switch to it where it runs` };
+  const t = q.task(c.db, p.task_id);
+  const nothing = `so there is nothing to attach to`;
+  if (t?.closed_at && !(p.adapter_ref && LIVE.includes(p.status))) return { command: null, note: `${name}'s session has ended (${p.status}), ${nothing}; ${t.id} is closed (${t.outcome})` };
+  if (p.adapter_ref && LIVE.includes(p.status)) {
+    const info = c.adapter.inspect(p.adapter_ref);
+    const launch = q.latestLaunch(c.db, p.id);
+    // Gone or exited since the watcher's last pass: the watcher records it as failed on its next one, and retry starts it again then.
+    const after = t?.closed_at ? `${t.id} is closed (${t.outcome})` : `once Callboard records that on its next pass: callboard retry ${p.id}`;
+    if (!info) return { command: null, note: `${name}'s session is gone (tmux has no session ${p.adapter_ref}), ${nothing}; ${after}` };
+    if (!info.alive) return { command: null, note: `${name}'s harness exited${info.exitStatus === null ? '' : ` with status ${info.exitStatus}`}, ${nothing}; ${after}` };
+    if (!launch || info.launchId !== launch.id) {
+      return { command: null, note: `tmux session ${p.adapter_ref} now carries ${info.launchId === null ? 'no Callboard launch' : `launch L${info.launchId}`}, not ${name}'s${launch ? ` L${launch.id}` : ''}, so attaching would reach another session` };
+    }
+    return { command: c.adapter.attachCommand(p.adapter_ref), note: `${name}'s session` };
+  }
+  if (p.status === 'planned') return { command: null, note: `${name}'s session has not started, ${nothing} yet; to start it: callboard start ${p.task_id}` };
+  const what = p.status === 'failed' ? 'failed to start' : `has ended (${p.status})`;
+  return { command: null, note: `${name}'s session ${what}, ${nothing}; to start it again: callboard retry ${p.id}` };
 }
 
 export interface AttentionView extends AttentionItem {
@@ -243,6 +301,8 @@ export interface AttentionView extends AttentionItem {
   question: QuestionView | null;
   /** For a [finished] or [no-go] item, the report it is news of. */
   report: ReportView | null;
+  /** The session the item is about, for every dialog opened from it (itemAttach); null for an item of no task. */
+  attach: AttachView | null;
   /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
   delegatedLabel: string | null;
   /** For an item a delegate holds: the delegate's latest status notes on its task, newest first. */
@@ -320,6 +380,7 @@ export interface RepoTask {
   id: string;
   initiative: string;
   title: string;
+  name: string;
   branch: string;
   state: TaskState;
   next: string;
@@ -383,6 +444,8 @@ export interface Board {
   agents: AgentsView;
   /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it). */
   ideas: IdeaView[];
+  /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
+  names: Record<string, string>;
   /**
    * The advisor beside what you read: your questions about each item (by
    * kind:id, such as briefing:demo.1 or idea:I3) with its answers, and the
@@ -449,7 +512,7 @@ const REPORT_LIMIT = 64 * 1024;
 export function reportView(c: Ctx, t: TaskRow, r: ReportRow): ReportView {
   const by = q.participant(c.db, r.by_participant);
   return {
-    id: r.id, task: t.id, title: t.title || t.branch, worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
+    id: r.id, task: t.id, title: t.title || t.branch, name: taskName(t), attach: attachOf(c, r.by_participant, labelOf(c.db, t, by?.role ?? 'worker')), worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
     at: r.at, when: clock(r.at), state: reportState(r), acked: !!r.acked_at, superseded: !!r.superseded_at,
     text: r.text.slice(0, REPORT_LIMIT), cut: Math.max(0, r.text.length - REPORT_LIMIT),
   };
@@ -524,7 +587,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
   const base = {
-    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, ownTitle: t.title, brief: startedReason(c.db, t.id) ? null : t.brief,
+    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, ownTitle: t.title, name: taskName(t), ownName: t.name, brief: startedReason(c.db, t.id) ? null : t.brief,
     repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
@@ -652,22 +715,64 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   return {
     id: qn.id, kind: qn.kind ?? 'plain', text: qn.text, asker: asker?.id ?? null,
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null,
+    attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
 
 /** How many of a delegate's notes on a task the delegated tab carries. */
 const NOTES_SHOWN = 3;
 
+/**
+ * The participant an attention item is about: the one its producer named
+ * (null when no session has taken the work up yet); else, for an item about
+ * the task as a whole (converged, ready, a PR), the session that acts on it
+ * next, its author or worker; undefined when the task has no session at all.
+ */
+export function itemParticipant(c: Ctx, i: AttentionItem): string | null | undefined {
+  if (i.participant !== undefined) return i.participant;
+  if (i.task === '-') return undefined;
+  const parts = q.participantsOf(c.db, i.task);
+  return (parts.find((p) => p.role === 'author') ?? parts.find((p) => p.role === 'worker') ?? parts[0])?.id;
+}
+
+/**
+ * The attach line of the session an item is about: a question's asker, a
+ * report's worker, else itemParticipant's; when there is none, why. null
+ * only for an item of no task and no session.
+ */
+function itemAttach(c: Ctx, i: AttentionItem, question: QuestionView | null, report: ReportView | null, seen: Map<string, AttachView>): AttachView | null {
+  if (question) return question.attach;
+  if (report) return report.attach;
+  const pid = itemParticipant(c, i);
+  if (pid === null) return { command: null, note: 'No session has taken this up yet, so there is nothing to attach to' };
+  if (pid === undefined) {
+    return i.task === '-' ? null : { command: null, note: `${i.task} has no session yet, so there is nothing to attach to; to give it one: callboard plan ${i.task}, then callboard start ${i.task}` };
+  }
+  let a = seen.get(pid);
+  if (!a) {
+    const p = q.participant(c.db, pid);
+    const t = p ? q.task(c.db, p.task_id) : undefined;
+    a = attachOf(c, pid, p && t ? labelOf(c.db, t, p.role) : 'the session');
+    seen.set(pid, a);
+  }
+  return a;
+}
+
 function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs): AttentionView[] {
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
-  const view = (i: AttentionItem, idle: boolean): AttentionView => ({
-    ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question: questionView(c, i), report: itemReport(c, i), delegatedLabel: yoursLabel(i),
-    notes: isHeld(i) && i.task !== '-'
-      ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
-      : [],
-    takeRef: isHeld(i) ? takeRef(i, held) : null,
-  });
+  const seen = new Map<string, AttachView>();
+  const view = (i: AttentionItem, idle: boolean): AttentionView => {
+    const question = questionView(c, i);
+    const report = itemReport(c, i);
+    return {
+      ...i, ago: i.at ? ago(i.at) : '', idle, act: consoleAct(i), question, report, attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
+      notes: isHeld(i) && i.task !== '-'
+        ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
+        : [],
+      takeRef: isHeld(i) ? takeRef(i, held) : null,
+    };
+  };
   return [...listed.map((i) => view(i, false)), ...idleTurns(c, client, procs).map((i) => view(i, true))];
 }
 
@@ -884,7 +989,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
     if (!existsSync(path)) {
       out.push({
         key, path, name, remote: null, initiatives, bridge: 0, worktrees: [], sessions: [],
-        tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+        tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, name: t.name, branch: t.branch, state: t.state, next: t.next, template: t.template })),
         primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
         prs: bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }),
         defaultBranch: 'main', quiet: !mine.length,
@@ -906,7 +1011,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
     }
     out.push({
       key, path, name, remote, initiatives, bridge: bridgeVersion(path),
-      tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+      tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, name: t.name, branch: t.branch, state: t.state, next: t.next, template: t.template })),
       worktrees, sessions, primary: primaryView(path),
       prs: prs ? prs(remote, mine) : NO_PRS,
       defaultBranch: defaultBranch(path),
@@ -977,6 +1082,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       })),
     agents: agentsView(c, { client: o.client, all: true }, procs),
     ideas,
+    names: Object.fromEntries(all<TaskRow & { client: string }>(c.db, 'SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id')
+      .filter((t) => !o.client || t.client === o.client).map((t) => [t.id, taskName(t)])),
     advice: adviceView(c, o.client),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);

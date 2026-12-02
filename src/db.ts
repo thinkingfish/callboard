@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   branch        TEXT NOT NULL,
   base          TEXT NOT NULL DEFAULT 'main',
   title         TEXT NOT NULL DEFAULT '',
+  name          TEXT NOT NULL DEFAULT '',   -- a few words shown beside the ID (task name); '' falls back to the title
   origin        TEXT NOT NULL DEFAULT '',
   brief         TEXT NOT NULL DEFAULT '',
   cap           INTEGER,            -- reviewer-round cap override set by the developer
@@ -877,6 +878,7 @@ export function openDb(path: string): DB {
   backfillTemplates(db);
   addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
   addColumn(db, 'tasks', 'held_at', 'TEXT');
+  addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');

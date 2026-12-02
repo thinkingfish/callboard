@@ -258,13 +258,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     return { argv: ['start', task, '--role', role, '--force'], target: { kind: 'task', id: task } };
   },
-  // The new-task form, a queued task's brief and title, and holding a task back. A brief reaches the CLI on stdin.
+  // The new-task form, a queued task's brief, its title and name, and holding a task back. A brief reaches the CLI on stdin.
   task: (a) => {
     const [sub, id, ...rest] = a;
-    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
     if (sub === 'add') {
-      const usage = 'task add takes --repo=, --branch=, --base=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
-      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
+      const usage = 'task add takes --repo=, --branch=, --base=, --name=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
+      const flags = namedFlags(rest, ['repo', 'branch', 'base', 'name', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
       const argv = ['task', 'add', id];
       const repos: string[] = [];
       const also: Target[] = [];
@@ -306,8 +306,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       if (!title) throw new HttpError(400, 'usage: task title <task> <one-sentence tagline>');
       return { argv: ['task', 'title', id, title], target: { kind: 'task', id } };
     }
+    if (sub === 'name') {
+      const name = rest.join(' ').trim();
+      // Empty clears it; after --, so a name that starts with a dash stays a name.
+      return { argv: name ? ['task', 'name', id, '--', name] : ['task', 'name', id, '--clear'], target: { kind: 'task', id } };
+    }
     if ((sub === 'discard' || sub === 'hold' || sub === 'unhold') && !rest.length) return { argv: ['task', sub, id], target: { kind: 'task', id } };
-    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|hold|unhold|discard <task> ...');
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
   },
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
@@ -823,7 +828,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/branch') {
-      // The new-task form's branch: the name a new task gets, and whether a name is free here and on origin.
+      // The new-task form's branch: the name a new task gets (from the task's name, taskname, else its title), and whether a name is free here and on origin.
       const repo = checkRepo(u.searchParams.get('repo') ?? '');
       if (!existsSync(repo)) throw new HttpError(404, `${repo} is not there`);
       const ini = u.searchParams.get('initiative') ?? '';
@@ -831,7 +836,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       let suggested = false;
       if (!name) {
         const id = ini && ID.test(ini) ? nextTaskId(db, ini) : 'task';
-        name = await freeBranchAsync(db, repo, branchFor(u.searchParams.get('title') ?? '', id));
+        name = await freeBranchAsync(db, repo, branchFor({ name: u.searchParams.get('taskname') ?? '', title: u.searchParams.get('title') ?? '' }, id));
         suggested = true;
       }
       if (!validBranch(repo, name)) {
