@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -221,7 +221,49 @@ changes refused).
 
 ## Outcome
 
-Open: implementation done, under review.
+Shipped from branch `advisor-console`, which merges it. The review
+converged at round 3 on c54d608 after one round of findings (round 1, three
+P2s): a question or check given again to the same slot after its session
+was freed or restarted was never typed into the new session (each
+assignment is now a handoff of its own); a question about a queued task's
+brief failed because its branch did not exist yet (the case now reads the
+base); and a refused memory change could never be made, even after the
+advisor read the note again (`--over`, and a session's own latest change
+counts as read).
+
+Against the decision criteria:
+
+1. Met. The panel sits beside the briefing, a report, the PR-body dialog,
+   an idea's answer dialog and its `b` dialog, and a task's brief;
+   questions reach the advisor as Callboard prompts that quote the
+   developer (`test/e2e-advisor-pool.test.ts`, `test/console-page.test.ts`).
+2. Met: the briefing dialog, with its round, sections, and questions taken
+   (`test/console-page.test.ts`).
+3. Met: the PR-body dialog shows the briefing beside the body.
+4. Met: an edited body is checked before the approval goes; findings hold
+   it, a newer body is checked again, Approve anyway is recorded, and a
+   clean check sends the approval at once (`test/e2e-advisor-pool.test.ts`).
+5. Met: `:memory` and `GET /api/memory`, read only, each change with what
+   prompted it and what its session was doing.
+6. Met, with the memory as each session's own writes: conflicting changes
+   are refused, never applied over (`test/advisor-memory.test.ts`). The
+   developer's alternative, one memory-maker session as the only writer,
+   is proposed as an idea.
+7. Met: a briefing waiting on a held author holds up no other, and is
+   flagged after 30 minutes (`test/e2e-advisor-pool.test.ts`).
+8. Met: question, PR-body, and report dialogs show the advisor holding the
+   task, and say nothing without one (`test/advisor-hold.test.ts`,
+   `test/console-page.test.ts`).
+9. Met: advisor sessions count apart from `resources.max-sessions`
+   (`test/resources.test.ts`); `[advisor-full]` and `advisor free`
+   (`test/e2e-advisor-pool.test.ts`). Standby sessions, which the
+   developer's answer also raised, are proposed as an idea instead.
+10. Met: `npm run check` passed at c54d608 (392 unit tests, 134 end-to-end
+    tests, and the leftover check), run by the author; the reviewer ran
+    typecheck and the advisor memory and pool tests at that commit.
+
+Not exercised: real Claude or Codex advisor sessions, and the page in a
+browser; the tests use the fake harness and the page in a VM.
 
 ## Derived Documents
 
@@ -242,4 +284,8 @@ Open: implementation done, under review.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The session's context was compacted during the work; this roster is what
+its record shows.
+
+- `engineering-journal` — this entry, opened, updated, and closed.
+- `review-exchange` — answering the review's round 1.
