@@ -1,12 +1,13 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
+import { inside } from '../paths.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
@@ -227,12 +228,71 @@ export function confirmStartup(
   // Codex 0.164 also reports a hidden title-generation thread whose input
   // repeats the briefing but which has no rollout, so a candidate counts only
   // once its rollout exists under CODEX_HOME. Until then, keep waiting.
+  // A subagent the session spawned can report the nonce too (spawned with
+  // the session's history, or told it): its rollout says it is a subagent,
+  // and it is never the session. A rollout is read only inside the profile,
+  // as the filesystem resolves it, and one that cannot yet say what it is
+  // holds the confirmation until it can.
   const nonce = launchNonce(launchId);
   const candidates = [...new Set(events.filter((e) => e.event === 'agent-turn-complete' && e.sessionId && e.nonces.includes(nonce)).map((e) => e.sessionId!))];
-  const found = candidates.map((id) => ({ id, rollout: findCodexRollout(p, id) })).filter((x) => x.rollout);
+  const found: { id: string; rollout: string }[] = [];
+  for (const id of candidates) {
+    const rollout = findCodexRollout(p, id);
+    if (!rollout || !inside(rollout, p)) continue;
+    const source = rolloutSource(rollout);
+    if (source === 'unknown') return null;
+    if (source === 'session') found.push({ id, rollout });
+  }
   if (found.length > 1) return { mismatch: `launch reported ${found.length} threads with rollouts: ${found.map((x) => x.id).join(', ')}` };
   if (found.length === 0) return null;
   return { sessionId: found[0]!.id, how: `harness wrote rollout ${found[0]!.rollout}` };
+}
+
+/**
+ * What a Codex rollout says it is, from its first line, session_meta:
+ * a subagent's when its source names one (Codex 0.172: {"subagent":
+ * {"thread_spawn": {"parent_thread_id": …}}}, or {"subagent": {"other":
+ * "guardian"}}), a session's own otherwise. Unknown when that line cannot
+ * be read whole (not written yet, missing, longer than 16 MiB) or is not
+ * session_meta: a caller deciding which thread is the session waits.
+ */
+export type RolloutSource = 'session' | 'subagent' | 'unknown';
+
+export function rolloutSource(path: string): RolloutSource {
+  let fd: number;
+  try {
+    fd = openSync(path, 'r');
+  } catch {
+    return 'unknown';
+  }
+  try {
+    const chunks: Buffer[] = [];
+    const chunk = Buffer.alloc(1 << 20);
+    let pos = 0;
+    let line: string | null = null;
+    while (pos < 16 << 20) {
+      const n = readSync(fd, chunk, 0, chunk.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      const part = Buffer.from(chunk.subarray(0, n));
+      const nl = part.indexOf(0x0a);
+      if (nl >= 0) {
+        chunks.push(part.subarray(0, nl));
+        line = Buffer.concat(chunks).toString('utf8');
+        break;
+      }
+      chunks.push(part);
+    }
+    if (line === null) return 'unknown';
+    const d = JSON.parse(line) as { type?: unknown; payload?: { source?: unknown } };
+    if (d.type !== 'session_meta') return 'unknown';
+    const src = d.payload?.source;
+    return src && typeof src === 'object' && 'subagent' in src ? 'subagent' : 'session';
+  } catch {
+    return 'unknown';
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function findCodexRollout(codexHome: string, threadId: string): string | null {
