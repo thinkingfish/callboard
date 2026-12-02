@@ -455,10 +455,11 @@ function waitingUnits(db: DB, client: string): Unit[] {
 /**
  * Moves one client's advisors along. Briefings in progress fail when their
  * session does; a written one holds its session until its turn ends, which
- * is when its proposals are in. Then each briefing due, question, and check
- * goes, oldest first, to the session serving its task (or idea), else to a
- * standby session, else to a free slot in a fresh session; one that cannot
- * be placed waits without holding up the rest. Then standby is refilled, the
+ * is when its proposals are in. Standby beyond what the pool keeps ends.
+ * Then each briefing due, question, and check goes, oldest first, to the
+ * session serving its task (or idea), else to a standby session, else to a
+ * free slot in a fresh session; one that cannot be placed waits without
+ * holding up the rest. Then standby is refilled, the
  * memory-maker is started, given proposals, or ended, and what was given to
  * each session is typed into it when it is free.
  */
@@ -467,6 +468,7 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL ORDER BY id", client)) memoryDone(c, b);
   settleConversations(c, client);
+  trimStandby(c, client);
   for (const u of waitingUnits(db, client)) {
     if (skip.has(unitKey(u))) continue;
     try {
@@ -706,28 +708,48 @@ function refillBlocked(c: Ctx, client: string): string | null {
 }
 
 /**
- * Keeps advisor.standby of the client's slots on standby: starts one
- * session, in a slot with none, each pass while fewer wait, within
- * advisor.max-sessions and the machine's launch gate, only for a client
- * whose advisor is set up and on. When more wait than that (the setting
- * was lowered, or the advisor turned off), the extra ones end, the oldest
- * first; one the developer typed into stays theirs until released.
+ * How many of the client's sessions stay on standby: advisor.standby, within
+ * what advisor.max-sessions leaves beside the sessions serving work, and none
+ * while the advisor is off for the client; and those on standby now, oldest
+ * first.
+ */
+function standbyTarget(c: Ctx, client: string): { want: number; on: { p: ParticipantRow; st: ReturnType<typeof slotState> }[] } {
+  const db = c.db;
+  const live = advisorsOf(db, client).map((p) => ({ p, st: slotState(c, p) })).filter((x) => x.st.live);
+  const on = live.filter((x) => onStandby(x.st)).sort((a, b) => (a.st.s!.assigned_at < b.st.s!.assigned_at ? -1 : 1));
+  const serving = live.length - on.length;
+  const want = valueOf(prefsFor(db, { client }), 'advisor') === 'off' ? 0 : Math.max(0, Math.min(standbyWanted(db, client), maxSessions(db, client) - serving));
+  return { want, on };
+}
+
+/**
+ * Ends the standby sessions beyond the target (advisor.standby or
+ * advisor.max-sessions was lowered, or the advisor turned off), the oldest
+ * first, before any work is placed, so no work takes a session the pool has
+ * no room for. One the developer typed into stays theirs until released.
+ */
+function trimStandby(c: Ctx, client: string): void {
+  const db = c.db;
+  const { want, on } = standbyTarget(c, client);
+  if (on.length <= want) return;
+  const why = `on standby beyond the ${want} the pool keeps (advisor.standby ${standbyWanted(db, client)}, advisor.max-sessions ${maxSessions(db, client)})`;
+  for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
+    endAdvisorSession(c, x.p, x.st.launch!, why);
+    run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', x.p.id);
+    logEvent(db, 'advisor-standby-retired', `${x.p.agent_name} of ${client} was ${why}; ended`, { task: x.p.task_id, participant: x.p.id });
+    c.out(`${x.p.id}: ${why}, ended`);
+  }
+}
+
+/**
+ * Keeps the client's standby at its target: starts one session, in a slot
+ * with none, each pass while fewer wait, within the machine's launch gate,
+ * only for a client whose advisor is set up and on.
  */
 function refillStandby(c: Ctx, client: string): void {
   const db = c.db;
-  const want = valueOf(prefsFor(db, { client }), 'advisor') === 'off' ? 0 : standbyWanted(db, client);
-  const on = advisorsOf(db, client).map((p) => ({ p, st: slotState(c, p) })).filter((x) => onStandby(x.st))
-    .sort((a, b) => (a.st.s!.assigned_at < b.st.s!.assigned_at ? -1 : 1));
-  if (on.length > want) {
-    for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
-      endAdvisorSession(c, x.p, x.st.launch!, `on standby beyond advisor.standby ${want}`);
-      run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', x.p.id);
-      logEvent(db, 'advisor-standby-retired', `${x.p.agent_name} of ${client} was on standby beyond advisor.standby ${want}; ended`, { task: x.p.task_id, participant: x.p.id });
-      c.out(`${x.p.id}: on standby beyond advisor.standby ${want}, ended`);
-    }
-    return;
-  }
-  if (on.length === want || refillBlocked(c, client)) return;
+  const { want, on } = standbyTarget(c, client);
+  if (on.length >= want || refillBlocked(c, client)) return;
   for (let k = 1; k <= maxSessions(db, client); k++) {
     if (seatTaken(db, advisorIds(client, k))) continue;
     const p = seatOf(db, advisorIds(client, k));
@@ -1852,7 +1874,7 @@ export function statusLines(c: Ctx, client: string): string[] {
   const live = slots.map((p) => ({ p, st: slotState(c, p) })).filter((x) => x.st.live && x.st.launch);
   const standby = live.filter((x) => onStandby(x.st)).length;
   out.push(`  pool: ${live.length - standby} serving, ${standby} on standby, of ${max}` +
-    (want > standby ? `; standby refills ${(() => { const why = refillBlocked(c, client); return why ? `when it may (now: ${why})` : 'on the next pass'; })()}` : ''));
+    (standbyTarget(c, client).want > standby ? `; standby refills ${(() => { const why = refillBlocked(c, client); return why ? `when it may (now: ${why})` : 'on the next pass'; })()}` : ''));
   if (!slots.length) out.push(`  sessions: none yet; one starts when a briefing is due or you ask the advisor something, or with callboard advisor restart --client ${client}`);
   for (const p of slots) {
     const launch = q.latestLaunch(db, p.id);

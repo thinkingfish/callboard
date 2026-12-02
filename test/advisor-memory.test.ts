@@ -11,8 +11,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorOf, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView,
+  advisorDirs, advisorOf, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
+import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
@@ -236,4 +237,25 @@ test('a case written where cases were kept before they moved under the advisor h
   briefingsOnClose(c, q.task(db, 'demo.1')!);
   assert.equal(existsSync(old), false);
   assert.equal(existsSync(caseDirOf('acme', 'demo.1')), false);
+});
+
+test('lowering advisor.max-sessions below a mixed pool ends the standby session it has no room for, before any work takes it', (t) => {
+  const { db } = pool(t);
+  // acme: slot 1 briefs demo.1, slot 2 answers about idea I2, and slot 3 waits on standby.
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme-3', 'advisor-acme', '/h', 'advisor-acme-3', '', '', ?)", T0);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
+  run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
+  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 1 on standby, of 3\n/);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '2');
+  // A question arrives in the same pass: it waits for a free session, not the standby one.
+  run(db, "INSERT INTO advisor_consults (client, task_id, item, question, asked_at, status) VALUES ('acme', NULL, 'idea:I9', 'Why?', ?, 'waiting')", T0);
+  driveAdvisor(c, 'acme');
+  assert.equal(q.latestLaunch(db, 'advisor-acme-3.advisor')!.status, 'ended');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM advisor_sessions WHERE item = 'standby'").get()!['n'], 0);
+  assert.equal(db.prepare("SELECT advisor FROM advisor_consults WHERE item = 'idea:I9'").get()!['advisor'], null);
+  assert.equal(q.latestLaunch(db, A1)!.status, 'confirmed');
+  assert.equal(q.latestLaunch(db, A2)!.status, 'confirmed');
+  assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 0 on standby, of 2\n/);
 });

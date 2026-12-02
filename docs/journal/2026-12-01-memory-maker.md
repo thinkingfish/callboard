@@ -143,8 +143,11 @@ harness, and the simulator its simulated harnesses).
   the global thresholds, one standby session (the oldest, of any client) is
   ended each pass. A session the developer typed into is theirs until
   released: never shed, nor retired.
-- Lowering `advisor.standby`, or turning the advisor off, ends the standby
-  sessions beyond the new count at once, the oldest first.
+- The standby kept is `advisor.standby` within what `advisor.max-sessions`
+  leaves beside the sessions serving work. Lowering either, or turning the
+  advisor off, ends the standby sessions beyond it at once, the oldest
+  first, at the start of the pass, before any work is placed, so no work
+  takes a session the pool has no room for.
 - A session that exited is not live, whatever its launch's last status: it
   takes no work and holds no place on standby, and refill starts a fresh one
   in its slot.
@@ -176,7 +179,9 @@ by ID, an exited memory-maker never replaced, shedding a session the
 developer typed into, a replayed memory signal applied twice, an exited
 standby session counted and given work, a lowered `advisor.standby` never
 reconciled, and cases written before they moved left behind at close); each
-is fixed above, with a test.
+is fixed above, with a test. Round 3 found that lowering
+`advisor.max-sessions` left a standby session above the limit; the
+standby target now counts the sessions serving.
 
 Tests so far:
 
@@ -188,7 +193,9 @@ Tests so far:
   client within the pool; standby shed first when memory runs short, and
   refilled after the pause; an exited standby session replaced; one the
   developer typed into neither retired nor shed until released; a lowered
-  `advisor.standby` retiring the rest; a memory-maker that exits with
+  `advisor.standby` retiring the rest (and, in `test/advisor-memory.test.ts`,
+  a lowered `advisor.max-sessions` ending the standby session of a mixed
+  pool before a question can take it); a memory-maker that exits with
   proposals waiting replaced, the next settling them once.
 - `test/advisor-memory.test.ts` also: a replayed memory signal doing
   nothing, another client's seat never taken by ID, and a case in the old
