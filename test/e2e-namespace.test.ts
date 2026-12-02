@@ -328,7 +328,9 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     "Questions the advisor couldn't settle", 'What collaborators need to know'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
     { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
-    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+    { write: { file: '{for-docs}', text: ['# Explain lanes', '## The key insight', 'From the lane.', '## The behavior, as users and agents see it', 'From the lane.',
+      '## Concepts the docs do not explain', 'None.', '## Readers', 'Operators.'].join('\n') } },
+    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--docs', '{for-docs}'] },
     { cb: ['advisor', 'remember', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
   ] }]));
   e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
@@ -346,6 +348,7 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     /advisor fake under .* in client customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
+  assert.match(rows<{ docs_note: string }>(e, "SELECT docs_note FROM briefings WHERE task_id = 'custwork.1'")[0]!.docs_note, /# Explain lanes/);
 });
 
 test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
@@ -355,7 +358,7 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
     { match: 'You are the advisor', do: [
       { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
-      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
     ] },
     { match: '\\(check K1\\)', do: [
       { write: { file: '{findings-file}', text: '- [overstated] What I read: {item-words}' } },
