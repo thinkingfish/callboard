@@ -1,7 +1,8 @@
 ---
 status: shipped
 opened: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
+prs: [56]
 ---
 
 # Make test cleanup unable to kill a real Callboard session
