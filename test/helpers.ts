@@ -3,12 +3,11 @@
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { killServer, testServer } from './tmux-server.ts';
+import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
@@ -128,19 +127,41 @@ export function tempDir(t: Cleanup, prefix = 'cb-test-'): string {
   return dir;
 }
 
-/** Records a Callboard home's session-name tag for the run's leftover check (test/leftovers.check.ts). */
-function recordTag(tag: string): void {
+/**
+ * Records a line in a run file: a Callboard home's tag (tags.txt), for the
+ * run's sweep and leftover check, and a home that runs its sessions on the
+ * default server (shared.txt: its tag and the server's socket), whose own
+ * sessions there the sweep ends.
+ */
+function record(file: 'tags.txt' | 'shared.txt', line: string): void {
   const run = process.env['CALLBOARD_TEST_TMP'];
   if (!run) return;
   try {
-    appendFileSync(join(run, 'tags.txt'), `${tag}\n`);
+    appendFileSync(join(run, file), `${line}\n`);
   } catch {
     /* not a run made by test/run.ts */
   }
 }
 
+/**
+ * A new test directory for setup, whose home (<dir>/home) takes a tag no
+ * real Callboard home and no other test has (tagFree). A home's tag is 4 hex
+ * digits of a hash of its path, so a run's hundred homes would sometimes
+ * take a real home's, and the test's sessions would be named like the real
+ * ones. A directory whose home would is removed, and another made.
+ */
+export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(testRoot(), 'cb-e2e-'))): { dir: string; tag: string } {
+  for (let i = 0; i < 100; i++) {
+    const dir = make();
+    const tag = tagOf(join(dir, 'home'));
+    if (tagFree(tag, taken)) return { dir, tag };
+    rmSync(dir, { recursive: true, force: true });
+  }
+  throw new Error('no free Callboard home tag in 100 tries');
+}
+
 export function setup(t: Cleanup): Env {
-  const dir = mkdtempSync(join(testRoot(), 'cb-e2e-'));
+  const { dir, tag } = freeHomeDir();
   const home = join(dir, 'home');
   const repo = join(dir, 'repo');
   mkdirSync(repo);
@@ -179,12 +200,14 @@ export function setup(t: Cleanup): Env {
   }
   // Callboard under test sweeps its own temp directory, not the whole run's.
   delete env['CALLBOARD_TEST_TMP'];
-  const tag = `cb${createHash('sha256').update(resolve(home)).digest('hex').slice(0, 4)}-`;
-  recordTag(tag);
+  record('tags.txt', tag);
   // A tmux server of the test's own: tmux runs one command at a time per
   // server, so tests on a shared server queue behind each other and behind
   // the developer's sessions, and their cleanup would run there too.
   const server = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' ? '' : testServer(tag);
+  // The default server this test shares, as tmux resolves it for Callboard here.
+  const socket = server ? '' : defaultSocket();
+  if (!server) record('shared.txt', `${tag}\t${socket}`);
   if (server) env['CALLBOARD_TMUX_SERVER'] = server;
   else delete env['CALLBOARD_TMUX_SERVER'];
   const onServer = (args: string[]) => [...(server ? ['-L', server] : []), ...args];
@@ -210,9 +233,11 @@ export function setup(t: Cleanup): Env {
     const r = spawnSync('tmux', onServer(['list-sessions', '-F', '#{session_name}']), { encoding: 'utf8' });
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
-  const killSessions = () => {
+  // Only this test's own server; on the default server, only the sessions
+  // with this test's tag that work inside its directory, by id.
+  const killOwn = () => {
     if (server) killServer(server);
-    else for (const s of sessions()) spawnSync('tmux', ['kill-session', '-t', `=${s}`]);
+    else killSessions(socket, ownSharedSessions(socket, tag, dir));
   };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
@@ -223,11 +248,11 @@ export function setup(t: Cleanup): Env {
         /* best effort, like the rest of the cleanup */
       }
     }
-    killSessions();
+    killOwn();
     endProcessesOf(home);
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
-    killSessions();
+    killOwn();
   });
   t.after(cleanup);
   const e: Env = {

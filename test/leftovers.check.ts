@@ -24,8 +24,10 @@ test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, and 
   }
   const sessions = (spawnSync('tmux', ['list-sessions', '-F', '#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '')
     .split('\n').filter(Boolean).map((l) => l.split('\t') as [string, string]);
-  // Sessions of a Callboard home this run made, and any cb*-demo-* session working in this run's root.
-  const left = sessions.filter(([name, path]) => tags.some((t) => name.startsWith(t)) || (/^cb[0-9a-f]{4}-demo-/.test(name) && path.startsWith(root!)));
+  // Sessions on the default server working in this run's root and named
+  // like a Callboard home's (a home this run made, or a demo). A session
+  // elsewhere is not this run's, though a tag may match: tags collide.
+  const left = sessions.filter(([name, path]) => path.startsWith(root!) && (tags.some((t) => name.startsWith(t)) || /^cb[0-9a-f]{4}-demo-/.test(name)));
   assert.deepEqual(left.map(([name]) => name), [], 'tmux sessions left by the suite');
   // Each test environment's own tmux server, and its socket file.
   const servers = tags.map(testServer).filter((s) => serverRunning(s) || existsSync(serverSocket(s)));
