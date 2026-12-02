@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-02
 updated: 2026-12-02
 ---
@@ -73,7 +73,15 @@ showed. The redraw now reads the board's current task.
 
 ## Outcome
 
-Open: in review.
+Shipped: branch `briefing-above-body` merges it. All four decision
+criteria are met. Review converged at round 3 on d3fcf53 with no findings
+and no open questions. Round 1 found that the dialog opened scrolled past
+the briefing's start, fixed in d3fcf53 (see Design and Implementation).
+The reviewer checked the fix in Chromium at 1200 × 800 with a
+100-paragraph briefing and body: the overlay opened at scrollTop 0, with
+the briefing's heading and first lines in view and its box focused
+(measured by the reviewer, round 3). Browser checks covered Chromium at
+that one viewport size.
 
 ## Derived Documents
 
