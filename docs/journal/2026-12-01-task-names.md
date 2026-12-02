@@ -213,6 +213,9 @@ Verification: `npm run check` passes at the converged revision 9e57578
 (400 unit tests, 127 end-to-end tests, and the leftover check). After the merge with main and the taller ask box, it passes again
 (423 unit tests, 135 end-to-end tests, and the leftover check), and
 with round 9's fixes (425 unit tests, 135 end-to-end tests, and the
+leftover check). After a second merge with main, which brought in
+background detection (#54; its idle items carry their session too), it
+passes at 16e2880 (448 unit tests, 136 end-to-end tests, and the
 leftover check). New
 tests:
 
