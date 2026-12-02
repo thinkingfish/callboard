@@ -73,6 +73,7 @@ export interface InputRow {
   decided_at: string | null;
   done_at: string | null;
   reopens: number;
+  cancelled: number;
 }
 
 export interface WriterRepoRow {
@@ -483,7 +484,21 @@ function cancelWorking(db: DB, i: InputRow, why: string, reopens: boolean): void
   const launch = launchFor(db, i);
   if (!launch && p) dropWait(db, p.id);
   const idle = !launch || !p || eventState(db, p).state === 'idle';
-  setInput(db, i, 'closed', why, { decided_at: now(), reopens: reopens ? 1 : 0, ...(idle ? { done_at: now() } : {}) });
+  setInput(db, i, 'closed', why, { decided_at: now(), reopens: reopens ? 1 : 0, cancelled: 1, ...(idle ? { done_at: now() } : {}) });
+}
+
+/**
+ * The writer decided on an input whose idea no longer stands (the developer
+ * took it elsewhere, or it stopped qualifying, before the decision was
+ * read): the developer's reason and requeue rule win, by the same
+ * cancellation the watcher makes. True when it was cancelled.
+ */
+function cancelIfStopped(c: Ctx, i: InputRow, what: string): boolean {
+  const stop = ideaStop(c.db, i);
+  if (!stop) return false;
+  cancelWorking(c.db, i, stop.why, stop.reopens);
+  c.out(`the writer of ${i.client} ${what} for ${inputId(i.id)}, and Callboard closed it instead: ${stop.why}`);
+  return true;
 }
 
 /** Records that a session of the writer was given an input: kept after a restart gives the input to another. */
@@ -566,7 +581,9 @@ function memoryDone(c: Ctx, i: InputRow): boolean {
   let done = !p || !launch || latest?.id !== launch.id || !LIVE.includes(launch.status) || ['offline', 'failed', 'ended'].includes(p.status);
   if (!done) {
     const ev = eventState(c.db, p!);
-    done = ev.state === 'idle' && !!ev.at && ev.at >= (i.decided_at ?? '');
+    // A decision is complete at the turn end after it. A cancellation is Callboard's, made at its own time, so a
+    // turn end recorded with an earlier time (a hook ingested after it) is as good: the session is idle either way.
+    done = ev.state === 'idle' && !!ev.at && (i.cancelled === 1 || ev.at >= (i.decided_at ?? ''));
   }
   if (done) {
     run(c.db, 'UPDATE writer_inputs SET done_at = ? WHERE id = ?', now(), i.id);
@@ -868,13 +885,7 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
   };
   const launch = launchOf(d);
   // The developer may have taken the idea elsewhere while the writer read it: the input closes, saying why, and nothing starts.
-  const closeStopped = (i: InputRow): boolean => {
-    const stop = ideaStop(db, i);
-    if (!stop) return false;
-    setInput(db, i, 'closed', stop.why, { decided_at: now(), reopens: stop.reopens ? 1 : 0 });
-    c.out(`the writer of ${i.client} asked for a docs task for ${inputId(i.id)}, which started none: ${stop.why}`);
-    return true;
-  };
+  const closeStopped = (i: InputRow): boolean => cancelIfStopped(c, i, 'asked for a docs task');
   const served = servedInput(db, p, ask.input, 'writer task', launch);
   if (closeStopped(served.i)) return;
   const k = checkTaskAsk(db, p, ask, launch);
@@ -970,9 +981,11 @@ export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
   // Checked where nothing else can write, so a restart cannot give the input to another session in between.
   const i = tx(c.db, () => {
     const { i } = servedInput(c.db, p, d['input'], 'writer close', launchOf(d));
+    if (cancelIfStopped(c, i, 'closed the input')) return null;
     setInput(c.db, i, 'closed', because, { decided_at: String(d['at'] ?? now()) });
     return i;
   });
+  if (!i) return;
   c.out(`the writer of ${i.client} closed ${inputId(i.id)}: ${because}`);
 }
 

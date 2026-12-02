@@ -2780,7 +2780,9 @@ turn it on: `callboard pref set --client C writer on`.
   the label off or it comes to need something first, after which the idea
   enters the queue again once it qualifies. An input closed this way while
   the writer is on it is done at once when its session has ended its turn
-  or never started (its launch is called off). Drift (below). Your request: `callboard writer ask
+  or never started (its launch is called off), and otherwise when the turn
+  ends. A decision the writer sent before you changed the idea, read after,
+  counts for nothing: your reason and the way back stand. Drift (below). Your request: `callboard writer ask
   [--client C] "<request>"` (or `--file`), at most 4000 characters.
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,

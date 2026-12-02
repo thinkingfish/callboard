@@ -340,7 +340,7 @@ test("an idea the developer took elsewhere while the writer read it starts no ta
   ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}) });
   assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you dropped I1' });
   assert.equal(q.task(db, 'demo.2'), undefined, 'no task');
-  assert.match(w.said.join('\n'), /asked for a docs task for W1, which started none: you dropped I1/);
+  assert.match(w.said.join('\n'), /asked for a docs task for W1, and Callboard closed it instead: you dropped I1/);
 
   // The label comes off while the writer is on it: the input closes on the next pass, and the idea comes back once labeled again.
   const m = docsIdea(db, 'acme', 'Explain the console');
@@ -518,4 +518,38 @@ test("an answer goes only to the session on its question's input; a launch is it
   run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 2", AT, AT);
   run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
   assert.match(writerLaunchText(db, p), /Q7: Cover the flag\?\n {2}Answer: No\./);
+});
+
+test("a decision ingested after the developer took its idea elsewhere is the developer's cancellation, and the queue goes on once the turn ended", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  // W1's session sent its task and ended its turn; the developer dropped the idea before the watcher read either.
+  dropIdea(db, n, 'not needed');
+  ingestWriterTask(c, { participant: 'writer-acme.writer', launch: '1', ...ask(w, {}) });
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you dropped I1' });
+  assert.equal(inputOf(db, 1)!.done_at, null, 'the turn end is not read yet');
+  // The turn end, ingested after the cancellation, carries the earlier time it happened.
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', '2026-12-01T09:00:30.000Z', 1, 'writer-acme.writer', 'codex', 'agent-turn-complete', NULL, '{}')");
+  driveWriter(c, 'acme');
+  assert.ok(inputOf(db, 1)!.done_at);
+  assert.notEqual(inputOf(db, 2)!.status, 'waiting', 'W2 is taken next');
+});
+
+test("a close ingested after the docs label came off keeps the idea's way back", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  serving(w, 1);
+  labelIdea(db, n, ['docs'], true);
+  ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '1', input: 'W1', because: 'Nothing to change.' });
+  const i = inputOf(db, 1)!;
+  assert.deepEqual([i.status, i.reason, i.reopens, i.cancelled], ['closed', `you took the docs label off I${n}; it comes back if you label it again`, 1, 1]);
+  labelIdea(db, n, ['docs']);
+  assert.deepEqual(collectIdeas(db, 'acme'), [2]);
 });

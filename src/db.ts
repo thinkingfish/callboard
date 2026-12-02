@@ -797,7 +797,8 @@ CREATE TABLE IF NOT EXISTS writer_inputs (
   started_at  TEXT,
   decided_at  TEXT,
   done_at     TEXT,                  -- its session's turn ended after the decision: its memory updates are in
-  reopens     INTEGER NOT NULL DEFAULT 0 -- closed by Callboard because its idea stopped qualifying (label off, a blocker): the idea enters again once it qualifies
+  reopens     INTEGER NOT NULL DEFAULT 0, -- closed by Callboard because its idea stopped qualifying (label off, a blocker): the idea enters again once it qualifies
+  cancelled   INTEGER NOT NULL DEFAULT 0  -- closed by Callboard, not decided by the writer: its session's turn end, whenever it was, completes it
 );
 
 -- Each session of the writer and the input it was given: a signal or a note
