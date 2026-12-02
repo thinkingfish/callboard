@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MEMORY_MAKER, advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
 
 const BRIEFING = [
   '## Why it exists', 'The developer asked for {task}. [author]',
@@ -43,6 +43,8 @@ const standby = (e: Env, client = 'acme') => rows<{ participant: string; launch_
    WHERE s.client = ? AND s.item = 'standby' AND l.status = 'confirmed' ORDER BY s.participant`, client);
 const briefing = (e: Env, task: string) => rows<{ status: string; advisor: string | null; launch_id: number | null }>(e,
   'SELECT status, advisor, launch_id FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
+const refOf = (e: Env, participant: string) => rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM launches WHERE participant_id = ? ORDER BY id DESC LIMIT 1', participant)[0]!.adapter_ref;
+const events = (e: Env, kind: string) => rows<{ participant_id: string }>(e, 'SELECT participant_id FROM events WHERE kind = ? ORDER BY id', kind).map((r) => r.participant_id);
 const slotLaunches = (e: Env, participant: string) => rows<{ id: number; status: string }>(e, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', participant);
 
 /** The first prompt a launch's session submitted, from the fake harness's transcript. */
@@ -134,4 +136,63 @@ test('standby is kept per client within its pool, and is the first to go when me
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id LIKE 'advisor-%'").length, 3);
   advance(e, 11 * 60_000);
   await e.tickUntil('standby filled again', () => standby(e, 'acme').length === 2 && standby(e, 'beta').length === 1);
+});
+
+test('standby: an exited session is replaced; one the developer typed into is neither retired nor shed until released; lowering advisor.standby retires the rest', async (t) => {
+  const e = setup(t);
+  const prof = profile(e);
+  basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('advisor', 'restart', '--client', 'acme');
+  await e.tickUntil('standby filled', () => standby(e).length === 2);
+
+  // A standby session that exits holds no place on standby: its slot gets a fresh one, and the old launch is ended.
+  e.tmux('kill-session', '-t', `=${refOf(e, 'advisor-acme.advisor')}`);
+  await e.tickUntil('the exited standby session replaced', () => slotLaunches(e, 'advisor-acme.advisor').length === 2 && standby(e).length === 2);
+  assert.equal(slotLaunches(e, 'advisor-acme.advisor')[0]!.status, 'ended');
+
+  // The developer types into one: it is theirs until they release it.
+  const held = 'advisor-acme-2.advisor';
+  typeInto(e, refOf(e, held), 'what do you know about retries?');
+  await e.tickUntil('the typed hold', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', held).length > 0);
+  // Lowered to none: the other ends at once; the one typed into stays.
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('tick');
+  assert.deepEqual(events(e, 'advisor-standby-retired'), ['advisor-acme.advisor']);
+  assert.equal(slotLaunches(e, held).at(-1)!.status, 'confirmed');
+  // Memory runs short: the one typed into is not shed either.
+  e.memory({ available: 0.2, total: 96 });
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(events(e, 'advisor-standby-shed'), []);
+  assert.equal(slotLaunches(e, held).at(-1)!.status, 'confirmed');
+  // Released, it is standby again, and the first to go.
+  e.cb('release', held);
+  e.cb('tick');
+  assert.deepEqual(events(e, 'advisor-standby-shed'), [held]);
+  assert.equal(slotLaunches(e, held).at(-1)!.status, 'ended');
+});
+
+test('a memory-maker that exits with proposals waiting is replaced, and the next one settles them, each once', async (t) => {
+  const e = setup(t);
+  const prof = profile(e);
+  // The memory-maker holds its batch until the test lets it settle.
+  writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify([{ match: 'Proposals for the memory', repeat: true, do: [{ gate: 'settle' }, { settle: {} }] }]));
+  basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '1');
+  e.cb('advisor', 'restart', '--client', 'acme');
+  await e.tickUntil('standby filled', () => standby(e).length === 1);
+  const adv = { CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_TASK: 'advisor-acme', CALLBOARD_LAUNCH: String(slotLaunches(e, 'advisor-acme.advisor')[0]!.id) };
+  assert.match(e.cbRaw(adv, 'advisor', 'propose', '--kind', 'project', '--topic', 'lanes', '--because', 'the developer asked about lanes', 'Each client is a lane of its own.').out, /proposed: a new note/);
+
+  const mm = 'advisor-acme-memory.advisor';
+  await e.tickUntil('the memory-maker holding its batch', () => agentDid(prof, 'waiting', { role: 'memory-maker', detail: 'settle' }) === 1);
+  e.tmux('kill-session', '-t', `=${refOf(e, mm)}`);
+  await e.tickUntil('a fresh memory-maker started', () => slotLaunches(e, mm).length === 2);
+  assert.equal(slotLaunches(e, mm)[0]!.status, 'ended');
+  openGate(prof, 'settle');
+  await e.tickUntil('the proposal settled', () => rows(e, "SELECT 1 FROM advisor_proposals WHERE status = 'applied'").length === 1);
+  assert.equal(rows(e, 'SELECT 1 FROM advisor_memory_log').length, 1);
+  assert.match(e.cb('advisor', 'memory', '--client', 'acme'), /- N1 \[lanes\] Each client is a lane of its own\./);
 });

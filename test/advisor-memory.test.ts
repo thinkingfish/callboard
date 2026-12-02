@@ -7,10 +7,13 @@
 // signals ingested as the watcher ingests them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { ingestDecline, ingestMemory, ingestPropose, memoryText, memoryView } from '../src/advisor.ts';
-import { run } from '../src/store.ts';
+import {
+  advisorDirs, advisorOf, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView,
+} from '../src/advisor.ts';
+import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
 
@@ -164,4 +167,73 @@ test('only the memory-maker writes, only what it was given; advisors only propos
   // A note's checks hold for a proposal as for a change.
   assert.throws(() => propose(c, A1, { text: 'x'.repeat(601) }), /a note is at most 600 characters/);
   assert.throws(() => propose(c, A1, { text: 'x', because: '' }), /--because says what prompted it/);
+});
+
+test('a memory signal the watcher reads again after a crash does nothing again; a change split over two signals is two changes', (t) => {
+  const { db, c } = pool(t);
+  const add = { participant: A1, note_kind: 'asks', topic: 'retries', because: 'the briefing', text: 'Asks about limits.' };
+  // The same spool entry twice, as after a crash between its commit and its removal.
+  ingestPropose(c, { ...add, at: at() }, 'propose-1');
+  ingestPropose(c, { ...add, at: at() }, 'propose-1');
+  ingestPropose(c, { ...add, text: 'Asks about budgets.', at: at() }, 'propose-2');
+  assert.deepEqual(status(db), ['P1 waiting', 'P2 waiting']);
+  give(db);
+  const remember1 = { participant: MM, action: 'remember', for: 'P1', note_kind: 'asks', topic: 'retries', text: 'Asks about limits.' };
+  ingestMemory(c, { ...remember1, at: at() }, 'remember-1');
+  ingestMemory(c, { ...remember1, at: at() }, 'remember-1');
+  // P1 split: a second signal of its own cites it again, and is a change of its own.
+  ingestMemory(c, { ...remember1, topic: 'limits', text: 'Asks who chose a limit.', at: at() }, 'remember-2');
+  ingestDecline(c, { participant: MM, proposal: 'P2', because: 'one note says it', at: at() }, 'decline-1');
+  ingestDecline(c, { participant: MM, proposal: 'P2', because: 'one note says it', at: at() }, 'decline-1');
+  assert.deepEqual(memoryView(db, 'acme').notes.map((n) => n.text).sort(), ['Asks about limits.', 'Asks who chose a limit.']);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM advisor_memory_log').get() as { n: number }).n, 2);
+  assert.deepEqual(status(db), ['P1 applied', 'P2 declined']);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM advisor_memory_signals').get() as { n: number }).n, 5);
+});
+
+test("a seat whose ID is another client's is never this client's: client gamma's memory-maker is not client gamma-memory's first advisor", (t) => {
+  const { db, c } = pool(t);
+  for (const client of ['gamma', 'gamma-memory']) {
+    run(db, 'INSERT INTO clients (name) VALUES (?)', client);
+    run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES (?, ?, ?, 'advisor', ?)", `advisor-${client}`, `Advisor for ${client}`, client, T0);
+  }
+  // gamma-memory's first slot carries the ID gamma's memory-maker would have, and is live, idle on standby.
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-gamma-memory', 'advisor-gamma-memory', '/h', 'x', '', '', ?)", T0);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-gamma-memory.advisor', 'advisor-gamma-memory', 'advisor', 'fake', '/h', 'fake-gm', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (9, 'advisor-gamma-memory.advisor', 'confirmed', 'r9', ?, ?)", T0, T0);
+  run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-gamma-memory.advisor', 'gamma-memory', NULL, 'standby', ?, 9)", T0);
+  assert.equal(advisorOf(db, 'gamma-memory')?.id, 'advisor-gamma-memory.advisor');
+  assert.equal(memoryMakerOf(db, 'gamma'), undefined);
+  // So is beta's memory-maker not client beta-memory's first advisor.
+  run(db, 'INSERT INTO clients (name) VALUES (?)', 'beta-memory');
+  run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-beta-memory', 'x', 'beta-memory', 'advisor', ?)", T0);
+  assert.equal(advisorOf(db, 'beta-memory'), undefined);
+  // A proposal waits for gamma: its memory-maker cannot be set up, and gamma-memory's session is left alone, given nothing.
+  run(db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, proposed_at, status) VALUES ('gamma', 'add', 'asks', 'x', 'y', 'z', 'advisor', 'advisor-gamma.advisor', ?, 'waiting')", T0);
+  const quiet: Ctx = { db, adapter: { inspect: () => { throw new Error('touched a session'); }, kill: () => { throw new Error('killed a session'); } } as unknown as Ctx['adapter'], out: () => {} };
+  driveAdvisor(quiet, 'gamma');
+  assert.equal(q.latestLaunch(db, 'advisor-gamma-memory.advisor')!.status, 'confirmed');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE task_id = 'advisor-gamma-memory'").get()!['n'], 0);
+  void c;
+});
+
+test('a case written where cases were kept before they moved under the advisor home is still its session\'s to write, and goes when its task closes', (t) => {
+  const { db } = pool(t);
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = tempDir(t);
+  t.after(() => (was === undefined ? delete process.env['CALLBOARD_HOME'] : (process.env['CALLBOARD_HOME'] = was)));
+  const old = legacyCaseDir('demo.1');
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, 'briefing.md'), 'a draft');
+  run(db, 'UPDATE briefings SET case_dir = ? WHERE task_id = ?', old, 'demo.1');
+  run(db, 'UPDATE advisor_sessions SET case_dir = ? WHERE participant = ?', old, A1);
+  const home = join(process.env['CALLBOARD_HOME']!, 'advisors', 'acme');
+  assert.deepEqual(advisorDirs(db, q.participant(db, A1)!), [home, old]);
+  assert.deepEqual(advisorDirs(db, q.participant(db, A2)!), [home]);
+  // Closing demo.1 removes the case wherever it was written.
+  mkdirSync(caseDirOf('acme', 'demo.1'), { recursive: true });
+  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {} } as unknown as Ctx['adapter'], out: () => {} };
+  briefingsOnClose(c, q.task(db, 'demo.1')!);
+  assert.equal(existsSync(old), false);
+  assert.equal(existsSync(caseDirOf('acme', 'demo.1')), false);
 });

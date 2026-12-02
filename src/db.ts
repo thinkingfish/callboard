@@ -781,6 +781,14 @@ CREATE TABLE IF NOT EXISTS advisor_proposals (
   declined    TEXT                   -- why it was declined
 );
 
+-- The memory signals (propose, remember, forget, decline) already ingested,
+-- each written with what it did: a spool entry replayed after a crash
+-- between that and its removal does nothing again.
+CREATE TABLE IF NOT EXISTS advisor_memory_signals (
+  spool_name TEXT PRIMARY KEY,
+  at         TEXT NOT NULL
+);
+
 -- Which proposals each change to the memory settled.
 CREATE TABLE IF NOT EXISTS advisor_change_proposals (
   change_id   INTEGER NOT NULL REFERENCES advisor_memory_log(id),

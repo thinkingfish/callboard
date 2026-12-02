@@ -23,7 +23,7 @@
 // docs/journal/2026-12-01-memory-maker.md
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
@@ -185,6 +185,28 @@ export function memoryMakerIds(client: string): { initiative: string; task: stri
   return { initiative: id, task: `${id}-memory`, participant: `${id}-memory.advisor` };
 }
 
+/**
+ * A seat's participant, only when it is the client's own: its task is in the
+ * client's advisor initiative. The IDs are built from the client's name, so
+ * another client's seat may carry the same one (client acme's memory-maker
+ * and client acme-memory's first slot); that one is never this client's.
+ */
+function seatOf(db: DB, ids: { initiative: string; participant: string }): ParticipantRow | undefined {
+  const p = q.participant(db, ids.participant);
+  return p?.role === 'advisor' && q.task(db, p.task_id)?.initiative_id === ids.initiative ? p : undefined;
+}
+
+/** Whether a seat's task ID is another client's, so the seat cannot be this client's. */
+function seatTaken(db: DB, ids: { initiative: string; task: string }): boolean {
+  const t = q.task(db, ids.task);
+  return !!t && t.initiative_id !== ids.initiative;
+}
+
+/** The client's memory-maker, if it was ever set up. */
+export function memoryMakerOf(db: DB, client: string): ParticipantRow | undefined {
+  return seatOf(db, memoryMakerIds(client));
+}
+
 /** Whether a participant is its client's memory-maker. */
 export function isMemoryMaker(db: DB, p: ParticipantRow | undefined): boolean {
   const client = advisorClient(db, p);
@@ -198,8 +220,7 @@ export function advisorHome(client: string): string {
 
 /** The client's first advisor slot, if one was ever set up. */
 export function advisorOf(db: DB, client: string): ParticipantRow | undefined {
-  const p = q.participant(db, advisorIds(client).participant);
-  return p?.role === 'advisor' ? p : undefined;
+  return seatOf(db, advisorIds(client));
 }
 
 /** Every advisor slot of the client set up so far, in slot order. */
@@ -514,7 +535,9 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
   }
   const waiting = !!s && s.launch_id === null && !!waitOf(db, p.id);
   const ours = !!s && ((!!launch && s.launch_id === launch.id) || waiting);
-  return { s, launch, ours, live: !!launch || waiting };
+  // A session that exited keeps its launch's last status until it is replaced: it is not live, and takes no work.
+  const gone = ['offline', 'failed', 'ended'].includes(q.participant(db, p.id)?.status ?? 'ended');
+  return { s, launch, ours, live: (!!launch && !gone) || waiting };
 }
 
 /** Why a slot's session cannot take other work now, or null when it is free. */
@@ -552,7 +575,11 @@ function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] }
   const idle: { slot: number; at: string }[] = [];
   const busy: string[] = [];
   for (let k = 1; k <= max; k++) {
-    const p = q.participant(c.db, advisorIds(client, k).participant);
+    if (seatTaken(c.db, advisorIds(client, k))) {
+      busy.push(`slot ${k}: its task ${advisorIds(client, k).task} is another's`);
+      continue;
+    }
+    const p = seatOf(c.db, advisorIds(client, k));
     if (!p) return { slot: k };
     const st = slotState(c, p);
     if (!st.live) return { slot: k };
@@ -579,13 +606,13 @@ function standbySessions(c: Ctx, client: string): ParticipantRow[] {
     .map((x) => x.p);
 }
 
-/** Every live standby session of every client, oldest first: those shed first when memory runs short. */
+/** Every live standby session of every client, oldest first: those shed first when memory runs short. One the developer typed into is theirs until released, and is never shed. */
 function allStandby(c: Ctx): { p: ParticipantRow; launch: LaunchRow; client: string }[] {
   const out: { p: ParticipantRow; launch: LaunchRow; client: string; at: string }[] = [];
   for (const { client } of all<{ client: string }>(c.db, "SELECT DISTINCT client FROM initiatives WHERE lifecycle = 'advisor' ORDER BY client")) {
     for (const p of advisorsOf(c.db, client)) {
       const st = slotState(c, p);
-      if (onStandby(st) && st.launch) out.push({ p, launch: st.launch, client, at: st.s!.assigned_at });
+      if (onStandby(st) && st.launch && !typedHold(c.db, p)) out.push({ p, launch: st.launch, client, at: st.s!.assigned_at });
     }
   }
   return out.sort((a, b) => (a.at < b.at ? -1 : 1));
@@ -681,17 +708,29 @@ function refillBlocked(c: Ctx, client: string): string | null {
 /**
  * Keeps advisor.standby of the client's slots on standby: starts one
  * session, in a slot with none, each pass while fewer wait, within
- * advisor.max-sessions and the machine's launch gate. Only for a client
- * whose advisor is set up and on.
+ * advisor.max-sessions and the machine's launch gate, only for a client
+ * whose advisor is set up and on. When more wait than that (the setting
+ * was lowered, or the advisor turned off), the extra ones end, the oldest
+ * first; one the developer typed into stays theirs until released.
  */
 function refillStandby(c: Ctx, client: string): void {
   const db = c.db;
-  const want = standbyWanted(db, client);
-  if (!want) return;
-  const have = advisorsOf(db, client).filter((p) => onStandby(slotState(c, p))).length;
-  if (have >= want || refillBlocked(c, client)) return;
+  const want = valueOf(prefsFor(db, { client }), 'advisor') === 'off' ? 0 : standbyWanted(db, client);
+  const on = advisorsOf(db, client).map((p) => ({ p, st: slotState(c, p) })).filter((x) => onStandby(x.st))
+    .sort((a, b) => (a.st.s!.assigned_at < b.st.s!.assigned_at ? -1 : 1));
+  if (on.length > want) {
+    for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
+      endAdvisorSession(c, x.p, x.st.launch!, `on standby beyond advisor.standby ${want}`);
+      run(db, 'DELETE FROM advisor_sessions WHERE participant = ?', x.p.id);
+      logEvent(db, 'advisor-standby-retired', `${x.p.agent_name} of ${client} was on standby beyond advisor.standby ${want}; ended`, { task: x.p.task_id, participant: x.p.id });
+      c.out(`${x.p.id}: on standby beyond advisor.standby ${want}, ended`);
+    }
+    return;
+  }
+  if (on.length === want || refillBlocked(c, client)) return;
   for (let k = 1; k <= maxSessions(db, client); k++) {
-    const p = q.participant(db, advisorIds(client, k).participant);
+    if (seatTaken(db, advisorIds(client, k))) continue;
+    const p = seatOf(db, advisorIds(client, k));
     if (p && slotState(c, p).live) continue;
     startStandby(c, client, k);
     return;
@@ -950,7 +989,7 @@ function settleConversations(c: Ctx, client: string): void {
 /** Types what was given to the client's sessions (cases, questions, checks, proposals) into them, each when its session is free; and records their receipts. */
 function deliverOwn(c: Ctx, client: string): void {
   const db = c.db;
-  const mm = q.participant(db, memoryMakerIds(client).participant);
+  const mm = memoryMakerOf(db, client);
   for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
     const task = q.task(db, p.task_id);
     if (!task) continue;
@@ -1108,13 +1147,24 @@ export function draftPath(caseDir: string): string {
 /**
  * The directories outside its checkout an advisor's launch reads and writes:
  * its client's advisor home, which holds the client's cases, where it drafts
- * a briefing and answers. The memory-maker writes no file.
+ * a briefing and answers; and a case written before cases moved there
+ * (legacyCaseDir) that its briefing or session still reads. The
+ * memory-maker writes no file.
  */
 export function advisorDirs(db: DB, p: ParticipantRow): string[] {
   const client = advisorClient(db, p);
   if (!client || isMemoryMaker(db, p)) return [];
-  mkdirSync(advisorHome(client), { recursive: true });
-  return [advisorHome(client)];
+  const home = advisorHome(client);
+  mkdirSync(home, { recursive: true });
+  const b = one<{ case_dir: string | null }>(db, "SELECT case_dir FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
+  const s = one<{ case_dir: string | null }>(db, 'SELECT case_dir FROM advisor_sessions WHERE participant = ?', p.id);
+  const old = [b?.case_dir, s?.case_dir].filter((d): d is string => !!d && !(resolve(d) + sep).startsWith(resolve(home) + sep));
+  return [home, ...new Set(old)];
+}
+
+/** Where a task's case was written before cases moved into the client's advisor home: closing the task removes it too. */
+export function legacyCaseDir(taskId: string): string {
+  return join(callboardHome(), 'cases', taskId);
 }
 
 /** The working directory a launch of the advisor trusts as its repository root. */
@@ -1339,13 +1389,22 @@ function noteFields(d: Record<string, unknown>, what: string): { kind: MemoryKin
   return { kind, topic, text };
 }
 
+/** Whether this memory signal's spool entry was ingested already: a replay after a crash before its removal. */
+const ingested = (db: DB, spool: string | undefined): boolean => !!spool && !!one(db, 'SELECT 1 FROM advisor_memory_signals WHERE spool_name = ?', spool);
+
+/** Records a memory signal's spool entry as ingested: inside the transaction that does what it says. */
+function markIngested(db: DB, spool: string | undefined): void {
+  if (spool) run(db, 'INSERT INTO advisor_memory_signals (spool_name, at) VALUES (?, ?)', spool, now());
+}
+
 /**
  * An advisor's proposed change to the memory: a note to add, change, or
  * remove, with what prompted it, and whether the developer said so
  * themselves. Queued for the client's memory-maker, which alone writes.
  */
-export function ingestPropose(c: Ctx, d: Record<string, unknown>): void {
+export function ingestPropose(c: Ctx, d: Record<string, unknown>, spool?: string): void {
   const db = c.db;
+  if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
   const client = advisorClient(db, p);
   if (!p || !client) throw new Error("advisor propose comes only from a client's advisor");
@@ -1366,10 +1425,13 @@ export function ingestPropose(c: Ctx, d: Record<string, unknown>): void {
   const launch = q.latestLaunch(db, p.id)?.id ?? null;
   const work = workOf(db, p, launch);
   const seen = old ? one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM advisor_memory_log WHERE note_id = ?', old.id)?.id ?? null : null;
-  const r = run(db, `INSERT INTO advisor_proposals (client, action, note_id, seen_change, kind, topic, text, because, source, words, proposed_by, launch_id, task_id, item, briefing_id, proposed_at, status)
+  const r = tx(db, () => {
+    markIngested(db, spool);
+    return run(db, `INSERT INTO advisor_proposals (client, action, note_id, seen_change, kind, topic, text, because, source, words, proposed_by, launch_id, task_id, item, briefing_id, proposed_at, status)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')`,
-    client, action, old?.id ?? null, seen, note?.kind ?? null, note?.topic ?? null, note?.text ?? null, because, developer !== null ? 'developer' : 'advisor', developer,
-    p.id, launch, taskId, work.item, work.briefing, String(d['at'] ?? now()));
+      client, action, old?.id ?? null, seen, note?.kind ?? null, note?.topic ?? null, note?.text ?? null, because, developer !== null ? 'developer' : 'advisor', developer,
+      p.id, launch, taskId, work.item, work.briefing, String(d['at'] ?? now()));
+  });
   logEvent(db, 'advisor-proposal', `P${r.lastId} from ${p.agent_name}${developer !== null ? " (the developer's words)" : ''}: ${action}${old ? ` N${old.id}` : ''}: ${because}`, { task: taskId, participant: p.id });
 }
 
@@ -1399,8 +1461,9 @@ function citedProposals(db: DB, p: ParticipantRow, client: string, ref: unknown,
 /** What prompted a change, when the memory-maker gives no reason of its own: what prompted its proposals. */
 const reasonOf = (cited: readonly ProposalRow[]): string => (cited.length === 1 ? cited[0]!.because : cited.map((x) => `P${x.id}: ${x.because}`).join('; '));
 
-export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
+export function ingestMemory(c: Ctx, d: Record<string, unknown>, spool?: string): void {
   const db = c.db;
+  if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
   const client = advisorClient(db, p);
   if (!p || !client) throw new Error("advisor remember and forget come only from a client's memory-maker");
@@ -1428,6 +1491,7 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
   let noteId = old?.id ?? 0;
   let act = 'add';
   tx(db, () => {
+    markIngested(db, spool);
     if (action === 'forget') {
       run(db, 'UPDATE advisor_notes SET removed_at = ?, updated_at = ? WHERE id = ?', at, at, old!.id);
       act = 'remove';
@@ -1448,8 +1512,9 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** The memory-maker declines a proposal: it changes nothing, and why is logged. */
-export function ingestDecline(c: Ctx, d: Record<string, unknown>): void {
+export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string): void {
   const db = c.db;
+  if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
   const client = advisorClient(db, p);
   if (!p || !client || !isMemoryMaker(db, p)) throw new Error("advisor decline comes only from a client's memory-maker");
@@ -1458,7 +1523,10 @@ export function ingestDecline(c: Ctx, d: Record<string, unknown>): void {
   const [x] = citedProposals(db, p, client, d['proposal'], 'advisor decline');
   if (x!.status !== 'waiting') throw new Error(`advisor decline: P${x!.id} is applied already`);
   const at = String(d['at'] ?? now());
-  run(db, "UPDATE advisor_proposals SET status = 'declined', declined = ?, settled_at = ?, settled_by = ? WHERE id = ?", because, at, q.latestLaunch(db, p.id)?.id ?? null, x!.id);
+  tx(db, () => {
+    markIngested(db, spool);
+    run(db, "UPDATE advisor_proposals SET status = 'declined', declined = ?, settled_at = ?, settled_by = ? WHERE id = ?", because, at, q.latestLaunch(db, p.id)?.id ?? null, x!.id);
+  });
   logEvent(db, 'advisor-memory', `P${x!.id} declined: ${because}`, { task: x!.task_id, participant: p.id });
 }
 
@@ -1500,7 +1568,7 @@ function proposalView(db: DB, x: ProposalRow, takenBy: number | null = null): Pr
 function driveMemory(c: Ctx, client: string): void {
   const db = c.db;
   const waiting = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", client);
-  let p = q.participant(db, memoryMakerIds(client).participant);
+  let p = memoryMakerOf(db, client);
   const latest = p ? q.latestLaunch(db, p.id) : undefined;
   const live = !!latest && LIVE.includes(latest.status) && !['offline', 'failed', 'ended'].includes(p!.status);
   const task = p ? q.task(db, p.task_id) : undefined;
@@ -1523,6 +1591,9 @@ function driveMemory(c: Ctx, client: string): void {
       return;
     }
     setSetting(db, `memory_maker_problem:${client}`, '');
+    // A session that exited keeps its launch's last status: ended here, or the new launch would be refused as one still live.
+    const stale = q.latestLaunch(db, p.id);
+    if (stale && LIVE.includes(stale.status)) endAdvisorSession(c, p, stale, 'the session exited with proposals waiting; a fresh one takes them');
     const home = advisorHome(client);
     mkdirSync(home, { recursive: true });
     run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, p.id);
@@ -1727,7 +1798,7 @@ export function skipBriefing(db: DB, taskId: string): string {
 function memoryMakerLines(c: Ctx, client: string): string[] {
   const db = c.db;
   const waiting = proposalsOf(db, client, 'waiting');
-  const p = q.participant(db, memoryMakerIds(client).participant);
+  const p = memoryMakerOf(db, client);
   const launch = p ? q.latestLaunch(db, p.id) : undefined;
   const out: string[] = [];
   if (p && launch && LIVE.includes(launch.status)) {
@@ -1785,11 +1856,12 @@ export function statusLines(c: Ctx, client: string): string[] {
   if (!slots.length) out.push(`  sessions: none yet; one starts when a briefing is due or you ask the advisor something, or with callboard advisor restart --client ${client}`);
   for (const p of slots) {
     const launch = q.latestLaunch(db, p.id);
-    if (!launch || !LIVE.includes(launch.status)) {
-      out.push(`  ${p.agent_name}: no session${launch ? ` (last: L${launch.id} ${launch.status}${launch.cause ? `, ${launch.cause}` : ''})` : ''}`);
+    const st = slotState(c, p);
+    if (!launch || !LIVE.includes(launch.status) || !st.live) {
+      const last = launch && LIVE.includes(launch.status) ? 'exited' : launch?.status;
+      out.push(`  ${p.agent_name}: no session${launch ? ` (last: L${launch.id} ${last}${launch.cause ? `, ${launch.cause}` : ''})` : ''}`);
       continue;
     }
-    const st = slotState(c, p);
     const busy = onStandby(st) ? (typedHold(db, p) ? 'you typed into it; release it to put it back on standby: callboard release ' + p.id : null) : busyReason(c, p);
     out.push(`  ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${sessionWork(st)}${busy ? `; ${busy}` : ''}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   }
@@ -1842,7 +1914,7 @@ export function freeAdvisor(c: Ctx, ref: string): string {
   if (!p || p.role !== 'advisor' || !client) throw new Error(`no advisor session ${ref}: callboard advisor status lists them`);
   if (isMemoryMaker(db, p)) throw new Error(`${p.agent_name} is the memory-maker, not one of the pool's sessions: it holds no slot, and ends by itself once no proposal waits`);
   const latest = q.latestLaunch(db, p.id);
-  if (!latest || !LIVE.includes(latest.status)) throw new Error(`${p.agent_name} is not running; nothing to free`);
+  if (!latest || !LIVE.includes(latest.status) || !slotState(c, p).live) throw new Error(`${p.agent_name} is not running; nothing to free`);
   if (onStandby(slotState(c, p))) return `${p.agent_name} is on standby, so it is free already: the next briefing or question takes it at once.`;
   const was: string[] = [];
   const skip = new Set<string>();
@@ -1897,7 +1969,7 @@ export function restartAdvisor(c: Ctx, client: string): string {
     dropWait(db, p.id);
   }
   // The memory-maker too: the proposals it was given go to the next one, which starts on the next pass.
-  const mm = q.participant(db, memoryMakerIds(client).participant);
+  const mm = memoryMakerOf(db, client);
   const mmLaunch = mm ? q.latestLaunch(db, mm.id) : undefined;
   if (mm && mmLaunch && LIVE.includes(mmLaunch.status)) endAdvisorSession(c, mm, mmLaunch, 'restarted by the developer');
   if (mm) {
@@ -1982,6 +2054,7 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     }
   }
   if (client) rmSync(caseDirOf(client, task.id), { recursive: true, force: true });
+  rmSync(legacyCaseDir(task.id), { recursive: true, force: true });
   return lines;
 }
 

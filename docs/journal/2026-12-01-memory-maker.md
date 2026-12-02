@@ -107,6 +107,13 @@ harness, and the simulator its simulated harnesses).
   hooks. Codex reports a typed prompt only at the turn's end, so the check
   could not run when the proposal arrives. The advisor quotes the
   developer's words, which the memory-maker and the log show.
+- Each memory signal (propose, remember, forget, decline) records its
+  spool entry in `advisor_memory_signals` in the transaction that applies
+  it, so a replay after a crash before the entry's removal does nothing,
+  while a split, two signals citing one proposal, is still two changes.
+- A memory-maker that exits with proposals waiting is replaced: its launch,
+  still `confirmed`, is ended first, or the new launch would be refused as
+  one still live.
 - Judgment call: no grace period before the memory-maker ends. Proposals
   come after briefings and questions, minutes apart; a session kept idle
   would hold memory the pool could use.
@@ -134,7 +141,19 @@ harness, and the simulator its simulated harnesses).
   never waits for memory: one that would is dropped.
 - Shedding: while any launch waits, or available memory or pressure is past
   the global thresholds, one standby session (the oldest, of any client) is
-  ended each pass.
+  ended each pass. A session the developer typed into is theirs until
+  released: never shed, nor retired.
+- Lowering `advisor.standby`, or turning the advisor off, ends the standby
+  sessions beyond the new count at once, the oldest first.
+- A session that exited is not live, whatever its launch's last status: it
+  takes no work and holds no place on standby, and refill starts a fresh one
+  in its slot.
+- Seats are looked up by ID only together with their initiative: client
+  `acme`'s memory-maker ID is client `acme-memory`'s first slot, so a seat
+  whose task is another client's is never taken for this client's; the
+  pool skips that slot, and the memory-maker reports it cannot start.
+- Cases written before they moved (`<home>/cases/<task>`) stay writable to
+  the session still reading them, and closing the task removes them too.
 - `advisor free` on a standby session says it is free already;
   `advisor restart` with no work starts the first slot on standby.
 
@@ -152,7 +171,12 @@ harness, and the simulator its simulated harnesses).
 
 ## Outcome
 
-Open: implemented, under test, not yet reviewed.
+Open: in review. Round 1 found seven defects (another client's seat taken
+by ID, an exited memory-maker never replaced, shedding a session the
+developer typed into, a replayed memory signal applied twice, an exited
+standby session counted and given work, a lowered `advisor.standby` never
+reconciled, and cases written before they moved left behind at close); each
+is fixed above, with a test.
 
 Tests so far:
 
@@ -162,7 +186,13 @@ Tests so far:
 - `test/e2e-advisor-standby.test.ts`: a standby session takes the next
   briefing in the launch it started on standby and is refilled; standby per
   client within the pool; standby shed first when memory runs short, and
-  refilled after the pause.
+  refilled after the pause; an exited standby session replaced; one the
+  developer typed into neither retired nor shed until released; a lowered
+  `advisor.standby` retiring the rest; a memory-maker that exits with
+  proposals waiting replaced, the next settling them once.
+- `test/advisor-memory.test.ts` also: a replayed memory signal doing
+  nothing, another client's seat never taken by ID, and a case in the old
+  place kept writable and removed at close.
 - `test/e2e-advisor.test.ts`, `test/e2e-advisor-pool.test.ts`: the earlier
   advisor tests, now with proposals and the fake memory-maker.
 - Simulator: every advisor slot and the memory-maker act; the memory starts
@@ -181,8 +211,9 @@ Tests so far:
 
 - Advisor task IDs are built from the client's name (`advisor-<client>`,
   `-<slot>`, `-memory`), so a client named like another's slot or
-  memory-maker task would collide. This predates the memory-maker (slots
-  had it); proposed as an idea.
+  memory-maker task collides with it. Lookups now refuse another client's
+  seat, but the colliding client still cannot use that seat; giving seats
+  IDs that cannot collide is proposed as an idea.
 - The schema fixtures (`test/fixtures/schemas/generate.ts`) are regenerated
   after this merges, as for every schema change.
 

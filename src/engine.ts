@@ -78,9 +78,9 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
-      else if (kind === 'advisor-memory') ingestMemory(c, data);
-      else if (kind === 'advisor-propose') ingestPropose(c, data);
-      else if (kind === 'advisor-decline') ingestDecline(c, data);
+      else if (kind === 'advisor-memory') ingestMemory(c, data, name);
+      else if (kind === 'advisor-propose') ingestPropose(c, data, name);
+      else if (kind === 'advisor-decline') ingestDecline(c, data, name);
       else if (kind === 'advisor-reply') ingestReply(c, data);
       else if (kind === 'advisor-checked') ingestChecked(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
