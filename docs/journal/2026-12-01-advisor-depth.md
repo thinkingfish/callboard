@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-02
+prs: [58]
 ---
 
 # Briefings that fit what the developer knows, cover docs tasks, and hand notes to the docs
