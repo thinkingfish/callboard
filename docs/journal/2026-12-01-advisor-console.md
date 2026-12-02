@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
+prs: [55]
 ---
 
 # The advisor beside everything the developer reads, as a pool of sessions
@@ -300,3 +301,4 @@ its record shows.
 
 - `engineering-journal` — this entry, opened, updated, and closed.
 - `review-exchange` — answering the review's round 1.
+- `pr-guide` — drafted the PR body.
