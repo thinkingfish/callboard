@@ -653,6 +653,11 @@ CREATE TABLE IF NOT EXISTS briefings (
   done_at     TEXT,                  -- its session's turn ended after it was written: its memory updates are in
   read_at     TEXT,                  -- the developer first read it (callboard briefing show)
   deleted_at  TEXT,
+  depth       TEXT,                  -- short | normal | deep: what the advisor chose for it
+  reads       INTEGER NOT NULL DEFAULT 0, -- how many times the developer read it
+  docs_note   TEXT,                  -- the advisor's "for the docs" note: an idea's brief, proposed at close
+  docs_none   TEXT,                  -- or why it had nothing for the docs
+  docs_idea   INTEGER,               -- the idea close proposed from docs_note
   UNIQUE (task_id, round)
 );
 
@@ -901,6 +906,13 @@ export function openDb(path: string): DB {
   backfillPredictionDelivery(db);
   relaxAdvisorQuestions(db);
   for (const col of ['item', 'briefing_id']) addColumn(db, 'advisor_memory_log', col, col === 'item' ? 'TEXT' : 'INTEGER');
+  for (const col of ['depth', 'docs_note', 'docs_none']) addColumn(db, 'briefings', col, 'TEXT');
+  addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // Briefings read before reads were counted were read once.
+  if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
+    addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');
+    db.exec('UPDATE briefings SET reads = 1 WHERE read_at IS NOT NULL');
+  }
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");

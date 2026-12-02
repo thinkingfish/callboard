@@ -25,7 +25,7 @@ const BRIEFING = [
 const brief = (gate?: string) => [
   ...(gate ? [{ gate }] : []),
   { write: { file: '{draft}', text: BRIEFING } },
-  { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+  { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
 ];
 
 const author = (extra: unknown[] = []) => [

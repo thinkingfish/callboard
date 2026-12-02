@@ -276,7 +276,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <h2 style="margin-top:12px">Choosing from your ideas (<span class="vk" data-view="ideas">:5</span> ideas)</h2>
     <table>
       <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
-      <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task.</td></tr>
+      <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task. An idea labeled docs, such as the advisor's note for the docs from a closed task's briefing, starts with the docs template.</td></tr>
       <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
       <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
       <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief, which opens rendered); change its labels; split it into stages, each its own idea under it.</td></tr>
@@ -2865,7 +2865,9 @@ function openNewTask(targets, from) {
 
   const tpls = B.templates || [];
   const tpl = selectInput({ 'aria-label': 'Template' }, tpls.map((t) => [t.name, `${t.name} · ${t.roles}`]));
-  tpl.value = saved.tpl && tpls.some((t) => t.name === saved.tpl) ? saved.tpl : tpls.some((t) => t.name === 'pair') ? 'pair' : (tpls[0] || {}).name || '';
+  // An idea labeled docs, such as the advisor's note for the docs, starts as a docs task.
+  const wanted = idea && idea.labels.includes('docs') && tpls.some((t) => t.name === 'docs') ? 'docs' : 'pair';
+  tpl.value = saved.tpl && tpls.some((t) => t.name === saved.tpl) ? saved.tpl : tpls.some((t) => t.name === wanted) ? wanted : (tpls[0] || {}).name || '';
   const swap = h('input', { type: 'checkbox', 'aria-label': 'Swap the roles', data: { edit: '' } });
   swap.checked = !!saved.swap;
   const swapBox = h('label', { class: 'dim' }, swap, ' swap the two roles\' harnesses (--swap)');
@@ -3324,6 +3326,8 @@ function briefingMeta(id, b) {
     row('state', b.line, b.status === 'written' ? (b.read ? 'dim' : 'hold') : b.status === 'failed' ? 'bad' : 'hold'),
     b.status === 'written' ? row('questions', b.questions ? `it asked the author ${plural(b.questions, 'question')}${b.bySection.length ? `: ${b.bySection.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''}` : 'it asked the author nothing', 'dim') : '',
     b.written ? row('written', `${b.written}${b.advisor ? ` by ${b.advisor}` : ''}`, 'dim') : '',
+    b.depth ? row('depth', `${b.depth}; ask it for more beside the briefing`, 'dim') : '',
+    b.forDocs ? row('for the docs', b.forDocs.replace(/^For the docs: /, ''), 'dim') : '',
   ];
 }
 

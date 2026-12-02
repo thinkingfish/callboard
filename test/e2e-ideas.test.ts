@@ -94,6 +94,14 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   assert.match(e.cbRaw({}, 'idea', 'queue', 'I2').out, /I2 is done: callboard idea reopen I2 first, then queue it/);
   assert.match(e.cb('idea', 'reopen', 'I2'), /I2 is open again/);
   assert.match(e.cb('idea', 'show', 'I1'), /status {10}done\n[\s\S]*stages {10}I3, I4/);
+
+  // An idea labeled docs, such as the advisor's note for the docs, is queued as a docs task unless --template names another.
+  e.cb('idea', 'add', 'Explains the ideas tab to new users', '--initiative', 'demo');
+  e.cb('idea', 'label', 'I5', 'docs');
+  assert.match(e.cb('idea', 'queue', 'I5', '--branch', 'docs/ideas-tab', '--reader', 'a new user who wants to queue work'),
+    /demo\.\d+ is planned from template docs \(its idea is labeled docs; --template names another\) when you run callboard plan/);
+  e.cb('idea', 'queue', 'I5', '--branch', 'docs/ideas-tab-pair', '--template', 'pair');
+  assert.deepEqual(rows<{ template: string }>(e, 'SELECT template FROM tasks WHERE idea = 5 ORDER BY id').map((r) => r.template), ['docs', 'pair']);
 });
 
 test('an agent proposes an idea in its own client, which the developer accepts or drops; another client is refused', (t) => {

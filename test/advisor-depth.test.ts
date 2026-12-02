@@ -1,0 +1,155 @@
+// A briefing's depth, its docs-task sections, its note for the docs, and the
+// evidence for whether briefing every convergence is worth it. No tmux: the
+// rows an advisor and a task leave, written directly, and the functions
+// that read them.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { openDb, type DB } from '../src/db.ts';
+import {
+  briefingEvidence, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, lastLooked, showBriefing,
+} from '../src/advisor.ts';
+import { DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS } from '../src/core/advisor.ts';
+import { q, run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import { tempDir } from './helpers.ts';
+
+const AT = '2026-12-01T10:00:00.000Z';
+const CODE = SECTIONS.map((s) => `## ${s.title}\n${s.key}.`).join('\n\n');
+const DOCS = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key}.`).join('\n\n');
+const NOTE = `# Explain lanes to new operators\n\n${FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.title}.`).join('\n\n')}`;
+
+function world(t: { after: (fn: () => void) => void }): { db: DB; c: Ctx } {
+  const dir = tempDir(t);
+  // Close removes the task's case under Callboard's home: this test's own.
+  const saved = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = join(dir, 'home');
+  const db = openDb(join(dir, 'callboard.db'));
+  t.after(() => {
+    db.close();
+    if (saved === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = saved;
+  });
+  run(db, "INSERT INTO clients (name) VALUES ('acme')");
+  run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", AT);
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?)", AT);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme', 'advisor-acme', '/h', 'advisor', '', '', ?)", AT);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', '/h', 'fake-advisor', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, 'advisor-acme.advisor', 'confirmed', 'r1', ?, ?)", AT, AT);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/lanes', 'main', 'Lanes', ?)", AT);
+  // demo.2 is a docs task: planned with the built-in docs template.
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at, template) VALUES ('demo.2', 'demo', '/r', 'docs/lanes', 'main', 'Lanes docs', ?, 'docs')", AT);
+  return { db, c: { db, adapter: {} as Ctx['adapter'], out: () => {} } };
+}
+
+const inProgress = (db: DB, task: string, round = 1) =>
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, advisor, launch_id, created_at, started_at) VALUES (?, ?, 'abcdef1234567', 'acme', 'briefing', 'advisor-acme.advisor', 1, ?, ?)",
+    task, round, AT, AT).lastId;
+const submit = (c: Ctx, task: string, extra: Record<string, unknown>) =>
+  ingestBriefing(c, { participant: 'advisor-acme.advisor', task, at: '2026-12-01T11:00:00.000Z', ...extra });
+
+test('a briefing is stored with the depth the advisor chose and its note for the docs, or why it has none; anything less is refused', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  assert.throws(() => submit(c, 'demo.1', { text: CODE, docs: NOTE }), /--depth is short, normal, or deep, not ""/);
+  assert.throws(() => submit(c, 'demo.1', { text: CODE, depth: 'brief', docs: NOTE }), /not "brief"/);
+  assert.throws(() => submit(c, 'demo.1', { text: CODE, depth: 'short' }), /--docs <file>, or say why nothing is with --no-docs "<why>"; one of them/);
+  assert.throws(() => submit(c, 'demo.1', { text: CODE, depth: 'short', docs: NOTE, no_docs: 'nothing' }), /one of them/);
+  assert.throws(() => submit(c, 'demo.1', { text: CODE, depth: 'short', docs: NOTE.replace(/^# .*\n/, '') }), /the note for the docs: its first line is "# <title>"/);
+  submit(c, 'demo.1', { text: CODE, depth: 'deep', docs: NOTE });
+  const b = db.prepare("SELECT status, depth, docs_note, docs_none FROM briefings WHERE task_id = 'demo.1'").get() as Record<string, string | null>;
+  assert.deepEqual({ ...b }, { status: 'written', depth: 'deep', docs_note: NOTE, docs_none: null });
+});
+
+test("a docs task's briefing needs the docs sections, not the code change's", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.2');
+  assert.throws(() => submit(c, 'demo.2', { text: CODE, depth: 'normal', no_docs: 'it documents everything it found' }),
+    /no ## heading for What the docs now say, and for whom, What they were checked against, The reader trials, The text-only and skills checks, What to read yourself/);
+  submit(c, 'demo.2', { text: DOCS, depth: 'normal', no_docs: 'it documents everything it found' });
+  assert.equal((db.prepare("SELECT docs_none FROM briefings WHERE task_id = 'demo.2'").get() as { docs_none: string }).docs_none, 'it documents everything it found');
+});
+
+test('the default depth is briefing.depth, by initiative, client, or for all work', (t) => {
+  const { db } = world(t);
+  const task = q.task(db, 'demo.1')!;
+  assert.deepEqual(depthDefault(db, task), { depth: 'normal', from: 'the default' });
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'briefing.depth', 'short', '')");
+  assert.deepEqual(depthDefault(db, task), { depth: 'short', from: 'set for client acme' });
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('initiative', 'demo', 'briefing.depth', 'deep', '')");
+  assert.deepEqual(depthDefault(db, task), { depth: 'deep', from: 'set for initiative demo' });
+});
+
+test('the developer last looked at a task when they last answered, read, asked, acknowledged, or typed on it', (t) => {
+  const { db } = world(t);
+  assert.equal(lastLooked(db, 'demo.1'), null);
+  run(db, "INSERT INTO questions (task_id, raised_by, text, status, answer, created_at, answered_at) VALUES ('demo.1', 'x', 'Which?', 'answered', 'This.', ?, '2026-12-01T10:10:00.000Z')", AT);
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:10:00.000Z', what: 'answered Q1' });
+  run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES ('demo.1', 1, 'abc', '2026-12-01T10:20:00.000Z', 'close')");
+  assert.equal(lastLooked(db, 'demo.1')!.what, 'answered Q1', 'a close acknowledges without looking');
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, typed_at) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'running', '2026-12-01T10:30:00.000Z')");
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' });
+  run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', '2026-12-01T10:40:00.000Z', 'waiting')");
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:40:00.000Z', what: 'asked the advisor C1' });
+});
+
+test("at close, the note for the docs becomes the developer's proposed idea, labeled docs, once; none says why; an abandoned task proposes nothing", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  submit(c, 'demo.1', { text: CODE, depth: 'normal', docs: NOTE });
+  assert.match(showBriefing(db, 'demo.1', { developer: false }), /\nFor the docs: when the task closes, the advisor's note is proposed to you as an idea labeled docs: "Explain lanes to new operators"\.\n/);
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'converged' WHERE id = 'demo.1'", AT);
+  const lines = briefingsOnClose(c, q.task(db, 'demo.1')!);
+  assert.equal(lines[0], 'for the docs: the advisor proposed I1 "Explain lanes to new operators", labeled docs; accept, drop, or queue it (queued, it is a docs task): callboard idea show I1');
+  assert.equal(lines[1], 'briefing: deleted (1 briefing)');
+  const idea = db.prepare('SELECT client, initiative, title, brief, status, proposed_by FROM ideas WHERE id = 1').get() as Record<string, string>;
+  assert.deepEqual({ ...idea }, { client: 'acme', initiative: 'demo', title: 'Explain lanes to new operators', brief: NOTE.replace(/^# .*\n\n/, ''), status: 'proposed', proposed_by: 'fake-advisor' });
+  assert.deepEqual(db.prepare('SELECT label FROM idea_labels WHERE idea_id = 1').all().map((r) => (r as { label: string }).label), ['docs']);
+  // A second pass (a close finishing its shutdown) proposes nothing more.
+  briefingsOnClose(c, q.task(db, 'demo.1')!);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ideas').get() as { n: number }).n, 1);
+
+  // Nothing worth documenting: the close says so, and why.
+  inProgress(db, 'demo.2');
+  submit(c, 'demo.2', { text: DOCS, depth: 'short', no_docs: 'it documents everything it found' });
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'converged' WHERE id = 'demo.2'", AT);
+  assert.equal(briefingsOnClose(c, q.task(db, 'demo.2')!)[0], 'for the docs: nothing proposed; the advisor found nothing in its briefing worth documenting (it documents everything it found)');
+
+  // Abandoned: the change the note describes never landed.
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.3', 'demo', '/r', 'feat/gone', 'main', '', ?)", AT);
+  inProgress(db, 'demo.3');
+  submit(c, 'demo.3', { text: CODE, depth: 'normal', docs: NOTE });
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'demo.3'", AT);
+  assert.equal(briefingsOnClose(c, q.task(db, 'demo.3')!)[0], 'for the docs: nothing proposed; the task was abandoned, so the change the note describes did not land');
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ideas').get() as { n: number }).n, 1);
+});
+
+test('the evidence per client: each briefing read and questioned how often, and the questions to authors it took', (t) => {
+  const { db, c } = world(t);
+  assert.match(evidenceText(db, 'acme'), /None yet/);
+  // demo.1 is briefed twice: round 1, then round 2; the developer's question after round 2 was written is about round 2.
+  for (const round of [1, 2]) {
+    inProgress(db, 'demo.1', round);
+    ingestBriefing(c, { participant: 'advisor-acme.advisor', task: 'demo.1', at: `2026-12-01T1${round}:00:00.000Z`, text: CODE, depth: round === 1 ? 'deep' : 'short', no_docs: 'nothing new' });
+  }
+  run(db, "INSERT INTO advisor_questions (briefing_id, task_id, section, text, asked_by, asked_at) VALUES (1, 'demo.1', 'why', 'Why?', 'advisor-acme.advisor', ?)", AT);
+  run(db, "INSERT INTO advisor_questions (briefing_id, task_id, section, text, asked_by, asked_at) VALUES (1, 'demo.1', 'risks', 'Risk?', 'advisor-acme.advisor', ?)", AT);
+  for (const at of ['2026-12-01T11:30:00.000Z', '2026-12-01T12:30:00.000Z', '2026-12-01T12:40:00.000Z']) {
+    run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'briefing:demo.1', 'demo.1', 'q', ?, 'answered')", at);
+  }
+  showBriefing(db, 'demo.1', { developer: true });
+  showBriefing(db, 'demo.1', { developer: true });
+  showBriefing(db, 'demo.1', { developer: false });
+  // A briefing the developer went on without, and one that was off.
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.2', 1, 'a', 'acme', 'failed', 'the developer went on without it', ?)", AT);
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.2', 2, 'b', 'acme', 'off', 'off', ?)", AT);
+  const ev = briefingEvidence(db, 'acme');
+  assert.deepEqual(ev.rows.map((r) => [r.task, r.round, r.depth, r.reads, r.questioned, r.asked, r.docs]), [
+    ['demo.1', 1, 'deep', 0, 1, 2, 'none'],
+    ['demo.1', 2, 'short', 2, 2, 0, 'none'],
+  ]);
+  const text = evidenceText(db, 'acme');
+  assert.match(text, /^Briefings for client acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you read 1 of them, 2 times in all; questioned 2, with 3 questions; they took 2 questions to authors\.\n\nTask +Round/);
+  assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +short +2 +2 +0 +none\n/);
+  assert.match(text, /callboard pref set \[--client acme \| --initiative <id>\] advisor off$/);
+});
