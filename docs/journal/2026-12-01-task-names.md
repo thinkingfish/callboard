@@ -216,7 +216,9 @@ with round 9's fixes (425 unit tests, 135 end-to-end tests, and the
 leftover check). After a second merge with main, which brought in
 background detection (#54; its idle items carry their session too), it
 passes at 16e2880 (448 unit tests, 136 end-to-end tests, and the
-leftover check). New
+leftover check). After a third merge with main, which brought in the
+safe test cleanup (#56), it passes at acab392 (440 unit tests, 142
+end-to-end tests, and the leftover check). New
 tests:
 
 - `test/names.test.ts`: the rule, `titleBeyond`, and the push summary.
