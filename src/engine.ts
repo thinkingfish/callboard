@@ -17,7 +17,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, launchNonce, rolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, rolloutSource, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -155,8 +155,8 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
-  // Before the launch's thread is known, a turn end from a subagent the session spawned: its rollout says so (ownThread).
-  const subagent = !!launch && !launch.harness_session && event === 'agent-turn-complete' && !!session && subagentThread(c, launch, session);
+  // Before the launch's thread is known: whose thread reported this turn end, as its rollout says (ownThread).
+  const source = launch && !launch.harness_session && event === 'agent-turn-complete' && session ? threadSource(c, launch, session) : null;
   // The event, the thread's cursor, and the hold commit together: a cursor
   // moved past a typed message whose hold was lost would never hold again.
   // A crash leaves the spool entry to replay whole.
@@ -169,7 +169,7 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(subagent ? { subagent: true } : {}) }),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(source ? { source } : {}) }),
     );
     if (r.changes && thread) {
       run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
@@ -182,20 +182,40 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
         + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
         { task: p?.task_id ?? null, participant: launch!.participant_id });
     }
-    if (r.changes && launch && typed && !subagent) noteTypedPrompt(c, name, at, launch, event, session);
+    // A known subagent's prompt never holds; an unknown thread's holds until confirmation decides (otherThreadHold).
+    if (r.changes && launch && typed && source !== 'subagent') noteTypedPrompt(c, name, at, launch, event, session);
     return r;
   });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
 }
 
-/** Whether a Codex thread is a subagent's, by its rollout inside the session's profile. */
-function subagentThread(c: Ctx, launch: LaunchRow, session: string): boolean {
+/**
+ * Whose a Codex thread is, by its rollout inside the session's profile: the
+ * session's, a subagent's, or unknown (no rollout there, or one that cannot
+ * yet say, such as the title generation's, which writes none).
+ */
+function threadSource(c: Ctx, launch: LaunchRow, session: string): RolloutSource | null {
   const p = q.participant(c.db, launch.participant_id);
-  if (!p || p.harness !== 'codex') return false;
+  if (!p || p.harness !== 'codex') return null;
   const profile = resolve(p.profile);
   const rollout = findCodexRollout(profile, session);
-  return !!rollout && inside(rollout, profile) && rolloutSource(rollout) === 'subagent';
+  return rollout && inside(rollout, profile) ? rolloutSource(rollout) : 'unknown';
+}
+
+/**
+ * Before a Codex launch is confirmed, its turn ends whose thread was unknown
+ * when they arrived are classified again: a subagent's rollout may have
+ * been written whole since.
+ */
+function classifyAgain(c: Ctx, launch: LaunchRow): void {
+  if (launch.harness_session) return;
+  for (const r of all<{ spool_name: string; session_id: string }>(c.db,
+    `SELECT spool_name, session_id FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id IS NOT NULL
+       AND json_extract(payload, '$.source') = 'unknown'`, launch.id)) {
+    const now = threadSource(c, launch, r.session_id);
+    if (now && now !== 'unknown') run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.source', ?) WHERE spool_name = ?", now, r.spool_name);
+  }
 }
 
 /**
@@ -714,6 +734,7 @@ export function reconcileLaunches(c: Ctx): void {
       continue;
     }
 
+    if (p.harness === 'codex') classifyAgain(c, launch);
     const ev = hookEvidence(c.db, launch.id);
     const sessions = new Set(ev.filter((e) => e.event === 'SessionStart' && e.sessionId).map((e) => e.sessionId));
     if (sessions.size > 1) {
@@ -778,20 +799,19 @@ export function stateOfEvent(harness: string, event: string, payload: string): s
  * reports agent-turn-complete with a thread-id of its own. Only the session's
  * own thread's turn ends are its turns. A condition on hook_events, with its
  * arguments, that keeps only those. Once the launch is confirmed, its thread
- * is known. Before that, a turn end counts when it carries the launch's
- * nonce (the session's first turn is its briefing) or comes from a thread
- * that reported one, unless ingest found its rollout to be a subagent's: a
- * subagent spawned during the briefing turn reports no nonce, and one
- * spawned with the session's history, or told the nonce, is marked.
+ * is known. Before that, a turn end counts only when ingest, or a pass
+ * since (classifyAgain), found its thread's rollout to be a session's: the
+ * one thread of the launch with one. A subagent's says so, the title
+ * generation writes none, and a rollout that cannot yet say leaves the turn
+ * end out until it can. An event stored before ingest classified threads
+ * counts.
  */
 export function ownThread(launch: Pick<LaunchRow, 'id' | 'harness_session'>): { sql: string; args: (string | null)[] } {
   return {
     // Null-safe throughout: a NULL here would drop the event from every reader.
     sql: `NOT COALESCE(event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
-      ELSE (json_extract(payload, '$.subagent') IS 1 OR session_id NOT IN (SELECT o.session_id FROM hook_events o, json_each(o.payload, '$.nonces') n
-        WHERE o.launch_id = hook_events.launch_id AND o.event = 'agent-turn-complete' AND o.session_id IS NOT NULL
-          AND json_extract(o.payload, '$.subagent') IS NOT 1 AND n.value = ?)) END, 0)`,
-    args: [launch.harness_session, launch.harness_session, launchNonce(launch.id)],
+      ELSE COALESCE(json_extract(payload, '$.source'), 'session') <> 'session' END, 0)`,
+    args: [launch.harness_session, launch.harness_session],
   };
 }
 

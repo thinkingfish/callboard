@@ -412,8 +412,14 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     assert.equal(sub.status, 0);
     tick(w.c);
     assert.equal(author(w.db).harness_session, null, 'not confirmed on a rollout that cannot say whose it is');
-    // Written whole: a subagent's; the session's own rollout and turn end confirm it.
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'nor its turn end taken for the session\'s meanwhile');
+    // Written whole: the next pass finds it a subagent's, and its turn end stays out.
     copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
+    tick(w.c);
+    assert.equal(author(w.db).harness_session, null);
+    assert.notEqual(eventState(w.db, author(w.db)).state, 'idle', 'the child, now identified, is not the session');
+    assert.equal(one<{ s: string }>(w.db, "SELECT json_extract(payload, '$.source') AS s FROM hook_events WHERE session_id = 'sub-1'")!.s, 'subagent');
+    // The session's own rollout and turn end confirm it.
     writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     minutes(w, 1);
     turnEnds([BRIEFING]);

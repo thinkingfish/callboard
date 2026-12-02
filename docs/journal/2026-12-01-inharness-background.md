@@ -146,9 +146,8 @@ context, so every view passes the database. `idleAfterMinutes` moved to
 `ownThread` in `src/engine.ts` is a condition on `hook_events` that
 drops an `agent-turn-complete` from another thread than the launch's.
 `eventState`, `promptsOf`, `promptStart`, and `unsignalledStop` use it.
-Before the launch is confirmed its thread is not known; then a turn end
-counts when it carries the launch nonce or comes from a thread that
-reported one, since the session's first turn is its briefing.
+Before the launch is confirmed its thread is not known; the rule for
+that interval changed in rounds 11 to 15, below.
 
 The simulator gains a Codex-only misbehavior, `subagentTurnEnd` (drawn
 from its own fork of the seed, so other draws are unchanged), and the
@@ -156,8 +155,10 @@ from its own fork of the seed, so other draws are unchanged), and the
 hooks never comes from a subagent's turn end. Its first 60 seeds failed
 it three times (seeds 21, 42, 43), all the same way: a reviewer's
 subagent ended a turn during the reviewer's briefing turn, before the
-launch was confirmed, when only the confirmed thread was compared. The
-nonce rule above fixed the state. Applying the same rule to typed holds
+launch was confirmed, when only the confirmed thread was compared. A
+first rule fixed the state: before confirmation, a turn end counted when
+it carried the launch nonce or came from a thread that had reported one
+(replaced in round 15, below). Applying the same rule to typed holds
 at ingest then failed `typed-hold` on seed 43: the developer typed into
 the reviewer during its briefing turn, and that later turn's end, which
 carries no nonce, was ingested in the same pass as the briefing turn's
@@ -223,8 +224,17 @@ unknown, as for a rollout still being written. Codex writes
 pre-confirmation condition evaluated to NULL for the session's own
 nonce-bearing turn end, which dropped it; it is null-safe now. And both
 startup paths opened a found rollout before checking that it resolves
-inside the profile; they check first now. How often live Codex forks
-report the briefing was not measured.
+inside the profile; they check first now. Round 15 found that ingest
+still stored only whether a thread was a subagent's, so a child whose
+header was not yet whole was kept as the session's, and its nonce made
+the session look idle before confirmation; the advisor reads that state.
+Ingest now stores the classification itself (`source`: session,
+subagent, or unknown), each pass before confirmation classifies unknown
+ones again (`classifyAgain`), and before confirmation a turn end counts
+only when its thread is a session's. Within one launch only the
+session's own thread has a rollout that is not a subagent's (the title
+generation writes none), so this replaces the nonce rule. How often live
+Codex forks report the briefing was not measured.
 
 After Claude Code's `/clear`, a task started in the earlier transcript
 ends with a notification in the new one; each file's state records such
