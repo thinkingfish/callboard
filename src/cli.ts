@@ -58,7 +58,7 @@ import {
   evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
-  WRITER_LIFECYCLE, checkTaskAsk, requestDocs, restartWriter, retryInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
+  WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
@@ -1816,7 +1816,9 @@ function writerSignal(argv: string[]): void {
     rdb.close();
     if (more) die(`${words}: ${more}`);
   };
-  const base = { participant, at: now() };
+  // The session it came from: a decision from a session that has since ended decides nothing.
+  const launch = process.env['CALLBOARD_LAUNCH'] || null;
+  const base = { participant, launch, at: now() };
   if (sub === 'task') {
     const usage = 'usage: writer task W<n> --brief-file F --repo R --reader "<reader and goal>" [--reader ...] [--track <repo>[@rev][:paths] ...] [--initiative I] [--title T] [--name N] [--branch B]';
     const [input] = a.positionals;
@@ -1839,7 +1841,7 @@ function writerSignal(argv: string[]): void {
       }), readers: v.reader ?? [], initiative: v.initiative ?? null, title: v.title ?? null, name: v.name ?? null, branch: v.branch ?? null,
     };
     writerOnly((rdb) => {
-      checkTaskAsk(rdb, q.participant(rdb, participant!), ask);
+      checkTaskAsk(rdb, q.participant(rdb, participant!), ask, launchOf(base));
       return null;
     });
     writeSpool('writer-task', { ...base, ...ask });
@@ -1946,7 +1948,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (Buffer.byteLength(body) > DOC_LIMIT) die(`${a.values.file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
       doc = { path, text: body };
     }
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc } : {}) });
+    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }

@@ -2774,9 +2774,11 @@ turn it on: `callboard pref set --client C writer on`.
   nothing waiting, an idle session ends, unless you typed into it, it has
   an open question, or an answer is on its way to it.
 - **Three inputs.** An idea of its client labeled `docs`, proposed or open,
-  needing nothing from you, with no task queued from it, is taken in once;
-  while it waits, it closes when you queue a task from the idea, drop it,
-  or mark it done. Drift (below). Your request: `callboard writer ask
+  needing nothing from you, with no task queued from it, is taken in once.
+  While it waits or the writer is on it, it closes, saying why, when you
+  queue a task from the idea, drop it, or mark it done; and when you take
+  the label off or it comes to need something first, after which the idea
+  enters the queue again once it qualifies. Drift (below). Your request: `callboard writer ask
   [--client C] "<request>"` (or `--file`), at most 4000 characters.
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
@@ -2787,7 +2789,8 @@ turn it on: `callboard pref set --client C writer on`.
   every 5 minutes per repository, the watcher reads the default branch's
   tip from local refs, the local branch or `origin/<branch>`, whichever is
   ahead; Callboard never fetches. When the tip moved, a change to docs
-  only passes, and so does a change to files no doc names. Otherwise the
+  only passes, and so does a change to files no doc names. A rename counts
+  as both its old and its new path, and every changed path is looked for. Otherwise the
   writer gets an input with the range, the commits, the changed files, and
   the docs that cite them. A doc cites a file by its path, or by a file
   name distinctive enough to count (with an extension, at least six
@@ -2808,8 +2811,11 @@ turn it on: `callboard pref set --client C writer on`.
 - **The docs task.** Callboard checks the ask: the input is this session's
   and in progress; the target and every tracked repository are the
   client's (an initiative's, a task's, or one the writer tracks); at least
-  one reader; and an active initiative of the client, named, or the idea's,
-  or the client's only one. Then, in one transaction: an idea input's idea
+  one reader; an active initiative of the client, named, or the idea's, or
+  the client's only one; and a branch no checkout, origin, or task has,
+  named or picked. Then, in one transaction, where the input and its idea
+  are checked again (an idea you took elsewhere starts nothing, and closes
+  the input): an idea input's idea
   is accepted if proposed; a drift or a request gets a new open idea
   labeled `docs`, proposed by the writer, with the source "filed by
   <agent> (writer, from W<n>: ...)"; and the task is added from the idea
@@ -2835,7 +2841,12 @@ turn it on: `callboard pref set --client C writer on`.
   `pr`, `done`, `derive`, `idea propose`) is refused. It holds no
   delegation: every developer action is refused from its session, even
   when a delegation names its agent. `writer track`, `untrack`, and
-  `restart` are never delegated.
+  `restart` are never delegated. Each signal carries the session it came
+  from: a decision from a session that has since ended decides nothing,
+  even for an input a restart gave to the same writer, and a question or a
+  note belongs to the input its session was given.
+- **Turned off,** the writer starts nothing new; an input whose session has
+  not started yet waits again, and one whose session started finishes.
 - **When it goes wrong.** A session that fails or exits before deciding
   fails its input (`[writer-failed]` in attention), and `writer retry W<n>`
   queues it again. A turn that ended with no decision and no question

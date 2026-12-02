@@ -9,12 +9,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { addIdea, dropIdea, labelIdea } from '../src/ideas.ts';
+import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
-  checkDrift, checkTaskAsk, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
+  checkDrift, checkTaskAsk, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerMemoryText, writerStatusLines, type TaskAsk,
 } from '../src/writer.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
@@ -72,7 +72,7 @@ function world(t: { after: (fn: () => void) => void }): World {
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/x', 'main', 'First', ?)", app, AT);
   const said: string[] = [];
   // No tmux here: a launch the writer's start asks for stops at the adapter's first check, refused.
-  const adapter = { commandProblem: () => 'no tmux in this test' } as unknown as Ctx['adapter'];
+  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
   return { db, c: { db, adapter, out: (s: string) => void said.push(s) }, dir, app, said };
 }
 
@@ -202,6 +202,7 @@ function serving(w: World, n: number): void {
   assert.equal(q.initiative(w.db, 'writer-acme')!.lifecycle, 'writer');
   run(w.db, "INSERT OR IGNORE INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, ?, 'confirmed', 'r1', ?, ?)", p.id, AT, AT);
   run(w.db, "UPDATE writer_inputs SET status = 'working', started_at = ?, launch_id = 1 WHERE id = ?", AT, n);
+  run(w.db, 'INSERT OR IGNORE INTO writer_sessions (launch_id, input_id) VALUES (1, ?)', n);
 }
 
 const ask = (w: World, o: Partial<TaskAsk>): TaskAsk => ({
@@ -310,4 +311,134 @@ test('the writer is off by default, on per client', (t) => {
   driveWriter(c, 'acme');
   assert.deepEqual(inputsOf(db, 'acme'), [], "another client's switch is not acme's");
   assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'writer', 'on'), /writer is set only on a global or client layer/);
+});
+
+test('a docs task gets a branch of its own: the default branch, or one another task or git has, is refused', (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  requestDocs(db, 'acme', 'Document the config.');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'main' })), /--branch main exists already \(here\); a docs task needs a new branch: leave out --branch/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'feat/x' })), /--branch feat\/x exists already \(as demo\.1's branch\)/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'bad..name' })), /--branch bad\.\.name is not a branch name/);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, { branch: 'docs/config' }) });
+  assert.equal(q.task(db, 'demo.2')!.branch, 'docs/config');
+  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim(), 'main');
+});
+
+test("an idea the developer took elsewhere while the writer read it starts no task; one that stopped qualifying comes back when it qualifies", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  dropIdea(db, n, 'not needed');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, {})), /writer task: you dropped I1, so W1 starts no docs task; Callboard closes it/);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}) });
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you dropped I1' });
+  assert.equal(q.task(db, 'demo.2'), undefined, 'no task');
+  assert.match(w.said.join('\n'), /asked for a docs task for W1, which started none: you dropped I1/);
+
+  // The label comes off while the writer is on it: the input closes on the next pass, and the idea comes back once labeled again.
+  const m = docsIdea(db, 'acme', 'Explain the console');
+  collectIdeas(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  labelIdea(db, m, ['docs'], true);
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(statusOf(db, 2), { status: 'closed', reason: `you took the docs label off I${m}; it comes back if you label it again` });
+  assert.deepEqual(collectIdeas(db, 'acme'), []);
+  labelIdea(db, m, ['docs']);
+  assert.deepEqual(collectIdeas(db, 'acme'), [3]);
+  // It needs the developer first: closed again, and back once it no longer does.
+  editIdea(db, m, { blockerKind: 'decision', blocker: 'which console' });
+  driveWriter(w.c, 'acme');
+  assert.match(inputOf(db, 3)!.reason!, /^I\d+ needs you: which console; it comes back when it no longer does$/);
+  assert.deepEqual(collectIdeas(db, 'acme'), []);
+  editIdea(db, m, { blockerKind: 'none', blocker: null });
+  assert.deepEqual(collectIdeas(db, 'acme'), [4]);
+});
+
+test("a decision from a session that has ended decides nothing, though a restart gave its input to the same writer", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  requestDocs(db, 'acme', 'Explain a removed flag.');
+  serving(w, 1);
+  // The developer restarts the writer: L1 ends, and W1 goes to a fresh session, L2.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 1");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'writer-acme.writer', 'confirmed', 'r2', ?)", AT);
+  run(db, 'UPDATE writer_inputs SET launch_id = 2 WHERE id = 1');
+  run(db, 'INSERT INTO writer_sessions (launch_id, input_id) VALUES (2, 1)');
+  assert.throws(() => ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '1', input: 'W1', because: 'old' }), /came from the writer's session L1, which has ended; W1 is another session's now/);
+  assert.equal(inputOf(db, 1)!.status, 'working');
+  // A note from the old session still counts, for the input it was on.
+  ingestWriterMemory(c, { participant: 'writer-acme.writer', launch: '1', action: 'remember', note_kind: 'voice', topic: 'x', text: 'Short sentences.', because: 'the guide' });
+  assert.match(writerMemoryText(db, 'acme', true), /N1 add \(W1\)/);
+  ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '2', input: 'W1', because: 'The flag was never documented.' });
+  assert.equal(inputOf(db, 1)!.status, 'closed');
+});
+
+test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
+  const { db, app } = world(t);
+  commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts; see original.ts.\n', 'src/original.ts': 'export const o = 1;\n' }, 'Add original');
+  trackRepo(db, 'acme', app);
+  const check = () => checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  execFileSync('git', ['mv', 'src/original.ts', 'src/renamed.ts'], { cwd: app });
+  execFileSync('git', ['commit', '-qm', 'Rename original'], { cwd: app });
+  assert.match(check(), /: drift, 1 doc cite what changed \(W1\)$/);
+  assert.match(inputOf(db, 1)!.text, /- README\.md: src\/original\.ts/);
+
+  const files: Record<string, string> = {};
+  for (let k = 1; k <= 201; k++) files[`lib/mod${String(k).padStart(3, '0')}.ts`] = `export const m = ${k};\n`;
+  commit(app, files, 'Add modules');
+  untrackRepo(db, 'acme', app);
+  trackRepo(db, 'acme', app);
+  commit(app, { 'docs/guide.md': '# Guide\n\nSettings live in config.ts; see lib/mod201.ts.\n' }, 'Name the last module');
+  check();
+  const edits: Record<string, string> = {};
+  for (let k = 1; k <= 201; k++) edits[`lib/mod${String(k).padStart(3, '0')}.ts`] = `export const m = ${k + 1};\n`;
+  commit(app, edits, 'Change every module');
+  assert.match(check(), /: drift, 1 doc cite what changed \(W\d+\)$/);
+});
+
+test("a fresh session for an input reads its own questions and answers, and none of another input's", (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, answer, created_at) VALUES (7, 'writer-acme', ?, 'Should W1 cover the flag?', 'answered', 'No.', ?)", p.id, AT);
+  noteWriterQuestion(db, p, 7, 1);
+  assert.match(writerLaunchText(db, p), /Q7: Should W1 cover the flag\?\n {2}Answer: No\./);
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  const text = writerLaunchText(db, p);
+  assert.match(text, /This session is for input W2/);
+  assert.doesNotMatch(text, /Should W1 cover the flag/);
+});
+
+test('turned off, an input whose session has not started waits again', (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(statusOf(db, 1), { status: 'waiting', reason: 'the writer is off for acme; it waits until you turn it on' });
+});
+
+test("the writer's settings reach the next session though the last one was live until then", (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer.model', 'gpt-next');
+  driveWriter(w.c, 'acme');
+  assert.equal(q.participant(db, 'writer-acme.writer')!.model, 'gpt-next');
+  assert.equal((db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
 });

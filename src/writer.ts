@@ -31,9 +31,9 @@ import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
 import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
-import { ideaId } from './core/ideas.ts';
+import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { branchFor, defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
+import { branchFor, branchTaken, branchUse, defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -72,6 +72,7 @@ export interface InputRow {
   started_at: string | null;
   decided_at: string | null;
   done_at: string | null;
+  reopens: number;
 }
 
 export interface WriterRepoRow {
@@ -338,17 +339,23 @@ export function untrackRepo(db: DB, client: string, path: string): string {
  */
 function citingDocs(db: DB, client: string, repo: string, tip: string, changed: string[]): Cite[] {
   const needles = new Map<string, string[]>();
-  for (const p of changed.slice(0, 200)) for (const n of citeNeedles(p)) needles.set(n, [...(needles.get(n) ?? []), p]);
+  for (const p of changed) for (const n of citeNeedles(p)) needles.set(n, [...(needles.get(n) ?? []), p]);
   if (!needles.size) return [];
+  // Every changed path counts: git grep takes the names in batches, and only what the writer is shown is cut short (driftText).
+  const keys = [...needles.keys()];
+  const batches: string[][] = [];
+  for (let k = 0; k < keys.length; k += GREP_BATCH) batches.push(keys.slice(k, k + GREP_BATCH));
   const where = [{ repo, rev: tip }, ...trackedOf(db, client).filter((r) => r.repo !== repo).map((r) => ({ repo: r.repo, rev: defaultTip(r.repo)?.sha ?? null }))];
   const out: Cite[] = [];
   for (const w of where) {
     if (!w.rev) continue;
     let hits = '';
-    try {
-      hits = git(w.repo, ['grep', '-I', '-o', '-F', ...[...needles.keys()].flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
-    } catch {
-      continue; // git grep exits 1 when nothing matches
+    for (const b of batches) {
+      try {
+        hits += git(w.repo, ['grep', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
+      } catch {
+        /* git grep exits 1 when nothing matches */
+      }
     }
     const byDoc = new Map<string, Set<string>>();
     for (const line of hits.split('\n')) {
@@ -363,6 +370,17 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
     for (const [doc, ps] of [...byDoc].sort(([a], [b]) => (a < b ? -1 : 1))) out.push({ repo: w.repo, doc, paths: [...ps].sort() });
   }
   return out;
+}
+
+/** How many file names one git grep looks for. */
+const GREP_BATCH = 200;
+
+/**
+ * The paths a range changed, a rename as both its old and its new path: a doc
+ * that names the old path is the one a rename leaves wrong.
+ */
+function changedPaths(repo: string, from: string, to: string): string[] {
+  return [...new Set((gitOr(repo, ['diff', '--name-only', '--no-renames', from, to]) ?? '').split('\n').filter(Boolean))];
 }
 
 /**
@@ -386,13 +404,13 @@ export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = fal
   }
   const waiting = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'drift' AND repo = ? AND status = 'waiting' ORDER BY id DESC LIMIT 1", client, r.repo);
   const from = waiting?.from_rev ?? r.checked_rev;
-  const changed = (gitOr(r.repo, ['diff', '--name-only', r.checked_rev, tip.sha]) ?? '').split('\n').filter(Boolean);
+  const changed = changedPaths(r.repo, r.checked_rev, tip.sha);
   const code = changed.filter((p) => !isDocPath(p));
   if (!code.length) return done(`checked to ${tip.sha.slice(0, 10)}: only docs changed`, tip.sha);
   const cites = citingDocs(db, client, r.repo, tip.sha, code);
   if (!cites.length) return done(`checked to ${tip.sha.slice(0, 10)}: ${plural(code.length, 'file')} changed, and no doc names them`, tip.sha);
   // The text covers the whole range the writer is asked about: a waiting input's, grown to the new tip.
-  const all = waiting ? (gitOr(r.repo, ['diff', '--name-only', from, tip.sha]) ?? '').split('\n').filter((p) => p && !isDocPath(p)) : code;
+  const all = waiting ? changedPaths(r.repo, from, tip.sha).filter((p) => !isDocPath(p)) : code;
   const commits = (gitOr(r.repo, ['log', '--first-parent', '--format=%h %s', `${from}..${tip.sha}`]) ?? '').split('\n').filter(Boolean);
   const text = driftText({ repo: r.repo, branch: tip.branch, from, to: tip.sha, commits, changed: all, cites: waiting ? citingDocs(db, client, r.repo, tip.sha, all) : cites });
   if (waiting) {
@@ -415,19 +433,61 @@ export function collectIdeas(db: DB, client: string): number[] {
   const rows = all<{ id: number; title: string }>(db,
     `SELECT x.id, x.title FROM ideas x JOIN idea_labels l ON l.idea_id = x.id AND l.label = ?
      WHERE x.client = ? AND x.status IN ('proposed', 'open') AND x.blocker_kind = 'none'
-       AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.idea = x.id) AND NOT EXISTS (SELECT 1 FROM writer_inputs w WHERE w.idea_id = x.id)
+       AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.idea = x.id)
+       AND NOT EXISTS (SELECT 1 FROM writer_inputs w WHERE w.idea_id = x.id AND NOT (w.status = 'closed' AND w.reopens = 1))
      ORDER BY x.created_at, x.id`, DOCS_LABEL, client);
   return rows.map((x) => addInput(db, client, { kind: 'idea', idea: x.id, text: x.title }));
 }
 
-/** A waiting idea input closes when the developer took the idea elsewhere: queued a task from it, dropped it, or marked it done. */
-function settleWaitingIdeas(db: DB, client: string): void {
-  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'idea' AND status = 'waiting'", client)) {
-    const x = i.idea_id ? getIdea(db, i.idea_id) : undefined;
-    const t = i.idea_id ? one<{ id: string }>(db, 'SELECT id FROM tasks WHERE idea = ? ORDER BY created_at LIMIT 1', i.idea_id) : undefined;
-    const why = !x ? 'the idea is gone' : t ? `you queued ${t.id} from ${ideaId(x.id)}` : x.status === 'dropped' ? `you dropped ${ideaId(x.id)}` : x.status === 'done' ? `you marked ${ideaId(x.id)} done` : null;
-    if (why) setInput(db, i, 'closed', why, { decided_at: now() });
+/**
+ * Why an idea input no longer stands, or null while it does. The developer
+ * took the idea elsewhere (queued a task from it, dropped it, marked it
+ * done): the input is over. Or it stopped qualifying for now (the docs label
+ * came off, or it needs something first): the input closes, and the idea
+ * enters the queue again once it qualifies (reopens).
+ */
+export function ideaStop(db: DB, i: InputRow): { why: string; reopens: boolean } | null {
+  if (i.kind !== 'idea' || !i.idea_id) return null;
+  const x = getIdea(db, i.idea_id);
+  if (!x) return { why: 'the idea is gone', reopens: false };
+  const n = ideaId(x.id);
+  const t = one<{ id: string }>(db, 'SELECT id FROM tasks WHERE idea = ? ORDER BY created_at LIMIT 1', x.id);
+  if (t) return { why: `you queued ${t.id} from ${n}`, reopens: false };
+  if (x.status === 'dropped') return { why: `you dropped ${n}`, reopens: false };
+  if (x.status === 'done') return { why: `you marked ${n} done`, reopens: false };
+  if (!labelsOf(db, x.id).includes(DOCS_LABEL)) return { why: `you took the ${DOCS_LABEL} label off ${n}; it comes back if you label it again`, reopens: true };
+  if (x.blocker_kind !== 'none') return { why: `${n} ${blockerText(x.blocker_kind, x.blocker_ref, x.blocker)}; it comes back when it no longer does`, reopens: true };
+  return null;
+}
+
+/** An idea input waiting or in progress closes when its idea no longer stands, saying why; the session on it learns at its next signal. */
+function settleIdeas(db: DB, client: string): void {
+  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'idea' AND status IN ('waiting', 'working')", client)) {
+    const stop = ideaStop(db, i);
+    if (stop) setInput(db, i, 'closed', stop.why, { decided_at: now(), reopens: stop.reopens ? 1 : 0 });
   }
+}
+
+/** Records that a session of the writer was given an input: kept after a restart gives the input to another. */
+function servedBy(db: DB, launch: number, input: number): void {
+  run(db, 'INSERT OR IGNORE INTO writer_sessions (launch_id, input_id) VALUES (?, ?)', launch, input);
+}
+
+/** The input a session of the writer was given, or null. */
+export function inputOfLaunch(db: DB, launch: number): number | null {
+  return one<{ input_id: number }>(db, 'SELECT input_id FROM writer_sessions WHERE launch_id = ?', launch)?.input_id ?? null;
+}
+
+/**
+ * A question the writer raised belongs to the input its session was given:
+ * a fresh session for that input reads it and its answer, and a session for
+ * another input does not.
+ */
+export function noteWriterQuestion(db: DB, p: ParticipantRow, questionId: number, launch: number | null): void {
+  if (!writerClient(db, p)) return;
+  const l = launch ?? q.latestLaunch(db, p.id)?.id ?? null;
+  const input = l === null ? null : inputOfLaunch(db, l);
+  if (input !== null) run(db, 'INSERT OR IGNORE INTO writer_questions (question_id, input_id) VALUES (?, ?)', questionId, input);
 }
 
 /** The launch serving an input: the one recorded, or the writer's first since the input started. */
@@ -447,7 +507,10 @@ function checkWorking(c: Ctx, i: InputRow): void {
     if (waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
     return setInput(db, i, 'failed', `the writer's session never started${p.status === 'failed' ? '' : ` (it is ${p.status})`}`);
   }
-  if (!i.launch_id) run(db, 'UPDATE writer_inputs SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, i.id);
+  if (!i.launch_id) {
+    run(db, 'UPDATE writer_inputs SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, i.id);
+    servedBy(db, launch.id, i.id);
+  }
   if (['failed', 'superseded', 'ended'].includes(launch.status)) {
     return setInput(db, i, 'failed', `the writer's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'} before it decided${launch.cause ? `: ${launch.cause}` : ''}`);
   }
@@ -491,17 +554,33 @@ function endSession(c: Ctx, p: ParticipantRow, launch: LaunchRow, why: string): 
   });
 }
 
+/**
+ * With the writer turned off, an input whose session has not started yet
+ * (it waits for memory) waits again, and its launch is called off; one whose
+ * session started finishes.
+ */
+function holdUnstarted(db: DB, client: string): void {
+  const p = writerOf(db, client);
+  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id", client)) {
+    if (launchFor(db, i)) continue;
+    if (p) dropWait(db, p.id);
+    setInput(db, i, 'waiting', `the writer is off for ${client}; it waits until you turn it on`, { started_at: null, launch_id: null });
+  }
+}
+
 /** Starts a fresh session for the input: the old one, if any, ends first. One writer per client, so one session. */
 function startFor(c: Ctx, client: string, i: InputRow): void {
   const db = c.db;
+  // The old session ends before the writer's settings are brought up to date, which waits for no live session.
+  const old = writerOf(db, client);
+  const live = liveLaunch(db, old);
+  if (old && live) endSession(c, old, live, `replaced by a fresh session for ${inputId(i.id)}`);
   let p: ParticipantRow;
   try {
     p = ensureWriter(db, client);
   } catch (e) {
     return setInput(db, i, 'failed', `the writer cannot start: ${(e as Error).message}`, { decided_at: now() });
   }
-  const live = liveLaunch(db, p);
-  if (live) endSession(c, p, live, `replaced by a fresh session for ${inputId(i.id)}`);
   dropWait(db, p.id);
   const home = writerHome(client);
   mkdirSync(home, { recursive: true });
@@ -514,6 +593,7 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
   const r = launchParticipant(db, c.adapter, q.participant(db, p.id)!, { via: 'watcher', by: { by: 'callboard' } });
   if (r.outcome.startsWith('started')) {
     run(db, 'UPDATE writer_inputs SET launch_id = ? WHERE id = ?', r.launch, i.id);
+    if (r.launch) servedBy(db, r.launch, i.id);
     c.out(`the writer of ${client} takes ${inputId(i.id)} (${r.outcome})`);
     return;
   }
@@ -556,7 +636,8 @@ export function driveWriter(c: Ctx, client: string): void {
       }
     }
   }
-  settleWaitingIdeas(db, client);
+  settleIdeas(db, client);
+  if (!on) holdUnstarted(db, client);
   for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id", client)) checkWorking(c, i);
   for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status IN ('tasked', 'closed') AND decided_at IS NOT NULL AND done_at IS NULL AND started_at IS NOT NULL ORDER BY id", client)) memoryDone(c, i);
   deliverAnswers(c, client);
@@ -602,8 +683,22 @@ export function writers(c: Ctx): void {
 
 // ---------------------------------------------------------------- signals
 
-/** The input the writer names, which this session serves: its client's, in progress, and given to this session. */
-function servedInput(db: DB, p: ParticipantRow | undefined, ref: unknown, what: string): { i: InputRow; client: string } {
+/** The launch a writer signal came from (CALLBOARD_LAUNCH in its session), or null when it does not say. */
+export function launchOf(d: Record<string, unknown>): number | null {
+  const v = d['launch'];
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(String(v).replace(/^L/, ''));
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The input the writer names, which this session serves: its client's, in
+ * progress, and given to this session. A signal from a session that has
+ * since ended (the developer restarted the writer, or a fresh session
+ * replaced it) decides nothing, even for an input given again to the same
+ * participant.
+ */
+function servedInput(db: DB, p: ParticipantRow | undefined, ref: unknown, what: string, launch: number | null = null): { i: InputRow; client: string } {
   const client = writerClient(db, p);
   if (!p || !client) throw new Error(`${what} comes only from a client's writer; ${p ? p.id : 'this session'} is not one`);
   const n = parseInputId(typeof ref === 'string' ? ref : undefined);
@@ -611,7 +706,15 @@ function servedInput(db: DB, p: ParticipantRow | undefined, ref: unknown, what: 
   if (!i || i.client !== client) throw new Error(`${what}: the writer of ${client} has no input ${String(ref ?? '')}; callboard writer status lists them`);
   if (i.status !== 'working') throw new Error(`${what}: ${inputId(i.id)} is ${i.status}${i.task_id ? ` (${i.task_id})` : ''}${i.reason ? `: ${i.reason}` : ''}; it takes no decision now`);
   const latest = q.latestLaunch(db, p.id);
-  if (i.launch_id && latest && i.launch_id !== latest.id) throw new Error(`${what}: ${inputId(i.id)} belongs to an earlier session of the writer`);
+  if (launch !== null) {
+    const l = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ? AND participant_id = ?', launch, p.id);
+    if (!l || !LIVE.includes(l.status) || latest?.id !== l.id) {
+      throw new Error(`${what}: it came from the writer's session L${launch}, which has ended; ${inputId(i.id)} is another session's now`);
+    }
+    if (i.launch_id !== null && i.launch_id !== launch) throw new Error(`${what}: ${inputId(i.id)} belongs to another session of the writer`);
+  } else if (i.launch_id && latest && i.launch_id !== latest.id) {
+    throw new Error(`${what}: ${inputId(i.id)} belongs to an earlier session of the writer`);
+  }
   return { i, client };
 }
 
@@ -637,11 +740,14 @@ interface Checked {
   title: string;
   name: string;
   brief: string;
+  branch: string | null;
 }
 
 /** The writer's docs task as asked, checked against its client's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
-export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk): Checked {
-  const { i, client } = servedInput(db, p, a.input, 'writer task');
+export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, launch: number | null = null): Checked {
+  const { i, client } = servedInput(db, p, a.input, 'writer task', launch);
+  const stop = ideaStop(db, i);
+  if (stop) throw new Error(`writer task: ${stop.why}, so ${inputId(i.id)} starts no docs task; Callboard closes it`);
   const brief = a.brief.trim();
   if (!brief) throw new Error('writer task: the brief is empty');
   if (Buffer.byteLength(brief) > BRIEF_LIMIT) throw new Error(`writer task: the brief is larger than ${BRIEF_LIMIT / 1024} KiB`);
@@ -685,7 +791,15 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk):
     const problem = nameProblem(name);
     if (problem) throw new Error(`writer task: --name: ${problem}`);
   }
-  return { i, client, repo, tracks, readers, initiative, title, name, brief };
+  // A docs task gets a branch of its own: never one a checkout, origin, or another task has, such as the default branch.
+  let branch: string | null = null;
+  if (a.branch !== null) {
+    branch = a.branch.trim();
+    if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
+    const taken = branchTaken(db, repo, branch, branchUse(repo, branch));
+    if (taken) throw new Error(`writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`);
+  }
+  return { i, client, repo, tracks, readers, initiative, title, name, brief, branch };
 }
 
 /**
@@ -704,16 +818,28 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
     initiative: d['initiative'] ? String(d['initiative']) : null, title: d['title'] ? String(d['title']) : null,
     name: d['name'] ? String(d['name']) : null, branch: d['branch'] ? String(d['branch']) : null,
   };
-  const k = checkTaskAsk(db, p, ask);
+  const launch = launchOf(d);
+  // The developer may have taken the idea elsewhere while the writer read it: the input closes, saying why, and nothing starts.
+  const closeStopped = (i: InputRow): boolean => {
+    const stop = ideaStop(db, i);
+    if (!stop) return false;
+    setInput(db, i, 'closed', stop.why, { decided_at: now(), reopens: stop.reopens ? 1 : 0 });
+    c.out(`the writer of ${i.client} asked for a docs task for ${inputId(i.id)}, which started none: ${stop.why}`);
+    return true;
+  };
+  const served = servedInput(db, p, ask.input, 'writer task', launch);
+  if (closeStopped(served.i)) return;
+  const k = checkTaskAsk(db, p, ask, launch);
   const by = p!.agent_name;
   const id = nextTaskId(db, k.initiative);
-  const branch = ask.branch ?? freeBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
-  if (ask.branch && one(db, 'SELECT 1 FROM tasks WHERE repo = ? AND branch = ?', k.repo, ask.branch)) {
-    throw new Error(`writer task: a task already has branch ${ask.branch} in ${k.repo}; leave out --branch for a new one`);
-  }
+  const branch = k.branch ?? freeBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
   const base = defaultBranch(k.repo);
   const what = k.i.kind === 'drift' ? `drift in ${k.i.repo}` : k.i.kind === 'request' ? 'your request' : 'its idea';
   const idea = tx(db, () => {
+    // Checked again where nothing else can write: the input still in progress, its idea still standing.
+    const now0 = inputOf(db, k.i.id)!;
+    if (now0.status !== 'working') throw new Error(`writer task: ${inputId(now0.id)} is ${now0.status}${now0.reason ? `: ${now0.reason}` : ''}; it takes no decision now`);
+    if (closeStopped(now0)) return null;
     let n = k.i.kind === 'idea' ? k.i.idea_id! : null;
     if (n !== null) {
       const x = getIdea(db, n);
@@ -721,7 +847,6 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
         run(db, "UPDATE ideas SET status = 'open', updated_at = ? WHERE id = ?", now(), n);
         logEvent(db, 'idea', `${ideaId(n)} accepted by the writer ${by}, which queues a docs task from it`);
       }
-      if (!labelsOf(db, n).includes(DOCS_LABEL)) run(db, 'INSERT OR IGNORE INTO idea_labels (idea_id, label) VALUES (?, ?)', n, DOCS_LABEL);
     } else {
       n = insertProposal(db, k.client, { title: k.title, initiative: k.initiative, brief: k.brief, source: `filed by ${by} (writer, from ${inputId(k.i.id)}: ${what})` }, by, [DOCS_LABEL]);
       run(db, "UPDATE ideas SET status = 'open', updated_at = ? WHERE id = ?", now(), n);
@@ -737,6 +862,7 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
     setInput(db, k.i, 'tasked', null, { task_id: id, decided_at: String(d['at'] ?? now()) });
     return n;
   });
+  if (idea === null) return;
   const start = startDocsTask(c, id, by);
   logEvent(db, 'writer-task', `${id}: ${start}`, { task: id });
   c.out(`the writer of ${k.client} started docs task ${id} "${k.title}" from ${ideaId(idea)} for ${inputId(k.i.id)}: ${start}`);
@@ -759,7 +885,7 @@ function startDocsTask(c: Ctx, taskId: string, by: string): string {
 /** The writer closes an input: nothing needs to change, for the reason it gives the developer. */
 export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
   const p = q.participant(c.db, String(d['participant'] ?? ''));
-  const { i } = servedInput(c.db, p, d['input'], 'writer close');
+  const { i } = servedInput(c.db, p, d['input'], 'writer close', launchOf(d));
   const because = String(d['because'] ?? '').replace(/\s+/g, ' ').trim();
   if (!because || because.length > REASON_LIMIT) throw new Error(`writer close: --because says why nothing needs to change, in one line of at most ${REASON_LIMIT} characters`);
   setInput(c.db, i, 'closed', because, { decided_at: String(d['at'] ?? now()) });
@@ -774,8 +900,9 @@ export function ingestWriterMemory(c: Ctx, d: Record<string, unknown>): void {
   const because = String(d['because'] ?? '').trim();
   if (!because) throw new Error('writer memory: --because says what prompted the change');
   const at = String(d['at'] ?? now());
-  const launch = q.latestLaunch(db, p.id)?.id ?? null;
-  const input = one<{ id: number }>(db, 'SELECT id FROM writer_inputs WHERE client = ? AND launch_id = ? ORDER BY id DESC LIMIT 1', client, launch ?? -1)?.id ?? null;
+  // The input it was on: the one the sending session served, even after a restart gave the input to another.
+  const launch = launchOf(d) ?? q.latestLaunch(db, p.id)?.id ?? null;
+  const input = launch === null ? null : inputOfLaunch(db, launch);
   const replaces = d['replaces'] ? Number(/^N?(\d+)$/.exec(String(d['replaces']))?.[1]) : null;
   const old = replaces ? one<NoteRow>(db, 'SELECT * FROM writer_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
   if (replaces && !old) throw new Error(`writer memory: the writer of ${client} has no note N${String(d['replaces']).replace(/^N/, '')}`);
@@ -907,7 +1034,8 @@ export function writerLaunchText(db: DB, p: ParticipantRow): string {
         answers: all<{ question: string | null; answer: string }>(db, 'SELECT question, answer FROM idea_answers WHERE idea_id = ? ORDER BY at, id', x.id),
       } : null,
     };
-    asked = all<{ id: number; text: string; answer: string | null; status: string }>(db, 'SELECT id, text, answer, status FROM questions WHERE task_id = ? AND created_at >= ? ORDER BY id', p.task_id, i.created_at)
+    asked = all<{ id: number; text: string; answer: string | null; status: string }>(db,
+      'SELECT x.id, x.text, x.answer, x.status FROM questions x JOIN writer_questions w ON w.question_id = x.id WHERE w.input_id = ? ORDER BY x.id', i.id)
       .map((x) => ({ id: x.id, question: x.text, answer: x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : null }));
   }
   const waiting = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM writer_inputs WHERE client = ? AND status = 'waiting'", client)!.n;

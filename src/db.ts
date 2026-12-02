@@ -796,7 +796,23 @@ CREATE TABLE IF NOT EXISTS writer_inputs (
   created_at  TEXT NOT NULL,
   started_at  TEXT,
   decided_at  TEXT,
-  done_at     TEXT                   -- its session's turn ended after the decision: its memory updates are in
+  done_at     TEXT,                  -- its session's turn ended after the decision: its memory updates are in
+  reopens     INTEGER NOT NULL DEFAULT 0 -- closed by Callboard because its idea stopped qualifying (label off, a blocker): the idea enters again once it qualifies
+);
+
+-- Each session of the writer and the input it was given: a signal or a note
+-- from it is read against that input, even after a restart gave the input to
+-- a fresh session.
+CREATE TABLE IF NOT EXISTS writer_sessions (
+  launch_id   INTEGER PRIMARY KEY REFERENCES launches(id),
+  input_id    INTEGER NOT NULL REFERENCES writer_inputs(id)
+);
+
+-- Each question the writer asked the developer, and the input it was on:
+-- a fresh session for that input reads its questions and answers, and no other's.
+CREATE TABLE IF NOT EXISTS writer_questions (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id),
+  input_id    INTEGER NOT NULL REFERENCES writer_inputs(id)
 );
 
 -- The repositories a writer checks for drift: each one a task of the client

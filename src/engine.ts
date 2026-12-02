@@ -35,7 +35,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
-import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, writers } from './writer.ts';
+import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestMemory, ingestReply } from './advisor.ts';
 
 export interface Ctx {
@@ -590,6 +590,7 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()), kind, commit,
     );
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
+    if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
     return r;
   });
