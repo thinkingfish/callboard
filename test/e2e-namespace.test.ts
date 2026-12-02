@@ -327,6 +327,8 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
   const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
     "Questions the advisor couldn't settle", 'What collaborators need to know'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
+    // A test run that writes in the checkout, as the guardrails allow: the lane binds it read-write.
+    { write: { file: 'advisor-build.out', text: 'built in the lane' } },
     { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
     { write: { file: '{for-docs}', text: ['# Explain lanes', '## The key insight', 'From the lane.', '## The behavior, as users and agents see it', 'From the lane.',
       '## Concepts the docs do not explain', 'None.', '## Readers', 'Operators.'].join('\n') } },
@@ -335,6 +337,7 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
   ] }]));
   writeFileSync(join(custProfile, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
   e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'customer', 'advisor.standby', '1');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
@@ -357,6 +360,11 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     /advisor fake under .* in client customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
+  const [b] = rows<{ checkout: string }>(e, "SELECT checkout FROM briefings WHERE task_id = 'custwork.1'");
+  assert.equal(readFileSync(join(b!.checkout, 'advisor-build.out'), 'utf8'), 'built in the lane');
+  // With advisor.standby 1, the lane keeps none: a standby session's lane, fixed at its start, would not hold the next task's checkout.
+  assert.deepEqual(rows(e, "SELECT id FROM launches WHERE participant_id NOT IN ('advisor-customer.advisor', 'advisor-customer-memory.advisor') AND participant_id LIKE 'advisor-%'"), []);
+  assert.match(e.cb('advisor', 'status', '--client', 'customer'), /none kept on standby in its lane/);
   assert.match(rows<{ docs_note: string }>(e, "SELECT docs_note FROM briefings WHERE task_id = 'custwork.1'")[0]!.docs_note, /# Explain lanes/);
 });
 

@@ -250,7 +250,14 @@ without it the command refuses a briefing complete for neither kind.
 A fourth merge (e442caa, #59) brought the memory-maker and standby
 advisors. Both start through `launchParticipant`, so both run in the
 client's lane; the laned advisor test now has the advisor propose from
-the lane and the memory-maker write it there.
+the lane and the memory-maker write it there. Review round 17 found
+that a standby session's lane, fixed when it starts, does not hold the
+checkout `takeStandby` makes later (not at all for a repository added
+since, read-only otherwise). A client in its lane now keeps no standby,
+so each briefing or question starts a fresh session whose lane binds
+its checkout. Moving the advisor's checkout under its home, which every
+standby lane binds, would keep standby for laned clients; it moves
+#58/#59's checkout path, and is left for when the start time matters.
 
 Against the decision criteria:
 

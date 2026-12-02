@@ -280,3 +280,22 @@ test('lowered below its pool, with the work in a later slot, a client starts no 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM launch_waits').get()!['n'], 0, 'nor queued');
   assert.equal(q.latestLaunch(db, A2)!.status, 'confirmed');
 });
+
+test("a client in its lane keeps no standby: a standby session's lane is fixed at its start and would not hold a later checkout", (t) => {
+  const { db } = pool(t);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme-3', 'advisor-acme', '/h', 'advisor-acme-3', '', '', ?)", T0);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
+  run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
+  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.standby', '2');
+  setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
+  driveAdvisor(c, 'acme');
+  assert.equal(q.latestLaunch(db, 'advisor-acme-3.advisor')!.status, 'ended', 'the standby session goes, before any work takes it');
+  assert.match((db.prepare("SELECT detail FROM events WHERE kind = 'advisor-standby-retired'").get() as { detail: string }).detail, /which a client in its lane does not keep/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM advisor_sessions WHERE item = 'standby'").get()!['n'], 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM launches WHERE participant_id = 'advisor-acme-3.advisor'").get()!['n'], 1, 'and none is started to refill it');
+  assert.match(statusLines(c, 'acme').join('\n'), /none kept on standby in its lane, so each briefing or question starts a session/);
+  // beta, with no lane, keeps its standby.
+  assert.doesNotMatch(statusLines(c, 'beta').join('\n'), /in its lane/);
+});

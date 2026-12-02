@@ -1211,6 +1211,19 @@ carries what they would read instead:
   complete for neither kind; one written for the wrong kind then still
   reaches ingest, which refuses it for the developer.
 
+**No standby in a lane.** A standby session starts with the advisor's
+home and the client's repositories as they are then, and takes its work
+later. A lane is fixed when its session starts, so a standby session's
+lane would not hold the checkout of that work: not at all when the task
+is in a repository that became the client's after it started, and only
+read-only otherwise, where a fresh session's lane binds the checkout
+read-write like a worktree. A client with its lane on therefore keeps no
+standby: `advisor.standby` counts as 0, a standby session left from
+before the lane was turned on is ended before any work is placed, work
+with a task always starts a fresh session, and `advisor start` with
+nothing in progress starts nothing. `advisor status` says so. Each
+briefing or question then waits for a session to start.
+
 The memory needs nothing more. Advisors propose changes with `advisor
 propose`, a signal, and the client's memory-maker, which runs in the
 client's lane like every advisor session, applies or declines them. Its
