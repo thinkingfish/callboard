@@ -205,6 +205,19 @@ export function addIdea(db: DB, client: string, f: IdeaFields & { title: string 
   return tx(db, () => insertIdea(db, client, f, proposedBy));
 }
 
+/**
+ * A proposal Callboard makes on an agent's behalf, with its labels, inside a
+ * transaction the caller holds: the caller records what it proposed in the
+ * same one. Returns its number.
+ */
+export function insertProposal(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string, labels: string[]): number {
+  const bad = labels.filter((l) => !LABEL.test(l));
+  if (bad.length) throw new Error(`${bad.join(', ')}: not a label`);
+  const n = insertIdea(db, client, f, proposedBy);
+  for (const l of labels) run(db, 'INSERT OR IGNORE INTO idea_labels (idea_id, label) VALUES (?, ?)', n, l);
+  return n;
+}
+
 function insertIdea(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string | null): number {
   if (!q.client(db, client)) throw new Error(`no client ${client}`);
   const c = checked(db, client, { blockerKind: 'none', ...f }, null);

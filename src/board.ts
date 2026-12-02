@@ -28,8 +28,8 @@ import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, latestBriefing, questionsOf } from './advisor.ts';
-import { SECTIONS, parseFindings } from './core/advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingKind, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
+import { bySectionOf, parseFindings } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
@@ -194,6 +194,10 @@ export interface BriefingView {
   written: string;
   read: boolean;
   advisor: string | null;
+  /** The depth the advisor chose, against the developer's default; null before it is written. */
+  depth: string | null;
+  /** What becomes of its note for the docs when the task closes; null before it is written. */
+  forDocs: string | null;
 }
 
 /** One question the developer asked the advisor about an item, and its answer. */
@@ -630,12 +634,15 @@ function briefingView(c: Ctx, taskId: string): BriefingView | null {
   if (!b) return null;
   const qs = questionsOf(c.db, b.id);
   const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
+  const task = q.task(c.db, taskId);
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
     text: b.status === 'written' && !b.deleted_at ? b.text : null,
     questions: qs.length,
-    bySection: SECTIONS.map((x) => [x.title, qs.filter((a) => a.section === x.key).length] as [string, number]).filter(([, n]) => n),
+    bySection: bySectionOf(qs.map((a) => a.section), task ? briefingKind(c.db, task) : 'code'),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
+    depth: b.status === 'written' && b.depth && task ? depthLine(c.db, task, b.depth) : null,
+    forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,
   };
 }
 

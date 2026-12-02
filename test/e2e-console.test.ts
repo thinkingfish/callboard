@@ -824,6 +824,8 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for client acme']);
   assert.equal((await action(c, 'advisor', ['consult', 'brief:hush.1', '--question=leak?'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1'])).status, 404);
+  assert.equal((await action(c, 'briefing', ['read', 'hush.1', 'B1'])).status, 404);
+  assert.equal((await action(c, 'briefing', ['read', 'demo.1', '1'])).status, 400, 'the briefing is named B<n>');
   const none = await action(c, 'advisor', ['consult', 'briefing:demo.1', '--question=Why?']);
   assert.equal(none.ok, false);
   assert.match(none.output!, /demo\.1 has no briefing to read/);

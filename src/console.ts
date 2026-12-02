@@ -403,11 +403,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!question) throw new HttpError(400, 'write your question for the advisor');
     return { argv: ['advisor', 'consult', ref, '--file', '-'], target: itemTarget(ref), input: question };
   },
-  // Opening the briefing pane records your first read, as briefing show does.
+  // Opening the briefing pane counts a read of the briefing it shows, as briefing show does.
   briefing: (a) => {
-    const [sub, task] = a;
-    if (sub !== 'read' || !task || !ID.test(task) || a.length !== 2) throw new HttpError(400, 'usage: briefing read <task>');
-    return { argv: ['briefing', 'read', task], target: { kind: 'task', id: task } };
+    const [sub, task, which] = a;
+    if (sub !== 'read' || !task || !ID.test(task) || a.length > 3 || (which !== undefined && !/^B\d+$/.test(which))) {
+      throw new HttpError(400, 'usage: briefing read <task> [B<n>]');
+    }
+    return { argv: ['briefing', 'read', task, ...(which ? [which] : [])], target: { kind: 'task', id: task } };
   },
   close: (a) => {
     const [task, ...flags] = a;

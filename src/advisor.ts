@@ -2,7 +2,10 @@
 // cold and briefs the developer before the author drafts the PR body
 // (docs/journal/2026-11-30-advisor-core.md), and answers the developer's
 // questions about what they read in the console
-// (docs/journal/2026-12-01-advisor-console.md).
+// (docs/journal/2026-12-01-advisor-console.md). Each briefing's depth
+// follows what the developer already knows, a docs task's has sections of
+// its own, and at close its note for the docs becomes the developer's idea
+// (docs/journal/2026-12-01-advisor-depth.md).
 //
 // A client's advisors are a pool of up to advisor.max-sessions sessions.
 // Each slot is a participant in a task of its own, in the client's advisor
@@ -29,11 +32,15 @@ import { latestConverged } from './core/codediff.ts';
 import { dropWait, waitOf } from './gate.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
+import { docsShow, isDocsTask } from './docs.ts';
+import { developerTypedLast } from './speakers.ts';
+import { insertProposal, localTime } from './ideas.ts';
+import { ideaId } from './core/ideas.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isMemoryKind, itemKey, itemWords, missingSections,
-  parseFindings, parseItem, renderMemory, sectionOf, sectionText,
-  type AskedFor, type BriefingNote, type CaseCtx, type Item, type MemoryKind, type Note, type SectionKey,
+  ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
+  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, missingSections,
+  bySectionOf, parseDocsNote, parseFindings, parseItem, renderMemory, sectionOf, sectionText, sectionsFor,
+  type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type SectionKey,
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
@@ -59,7 +66,17 @@ export interface BriefingRow {
   written_at: string | null;
   done_at: string | null;
   read_at: string | null;
+  last_read_at: string | null;
   deleted_at: string | null;
+  /** The depth the advisor chose, and how many times the developer read it. */
+  depth: Depth | null;
+  reads: number;
+  /** The "for the docs" note it handed over, or why it had none; and the idea close proposed from the note. */
+  docs_note: string | null;
+  docs_none: string | null;
+  docs_idea: number | null;
+  /** Why close did not propose the note: the task was abandoned, or the note could not be read as an idea. */
+  docs_dropped: string | null;
 }
 
 export interface AdvisorQuestionRow {
@@ -195,6 +212,69 @@ export function advisorSettings(db: DB, client: string): { harness: HarnessName;
 /** Whether the advisor briefs on this task: the advisor preference, by client, initiative, or globally. */
 export function advisorOn(db: DB, task: TaskRow): boolean {
   return valueOf(prefsForTask(db, task), 'advisor') !== 'off';
+}
+
+/** What a task's briefing is about: a docs task's documentation, or a code change. */
+export function briefingKind(db: DB, task: TaskRow): BriefingKind {
+  return isDocsTask(db, task) ? 'docs' : 'code';
+}
+
+/** The default depth of the task's briefings, briefing.depth, and where it is set. */
+export function depthDefault(db: DB, task: TaskRow): { depth: Depth; from: string } {
+  const e = prefsForTask(db, task).find((x) => x.key === 'briefing.depth');
+  const v = e?.value ?? 'normal';
+  return { depth: isDepth(v) ? v : 'normal', from: !e?.from || e.from === 'default' ? 'the default' : e.from === 'global' ? 'set by you for all work' : `set for ${e.from}` };
+}
+
+/**
+ * The last time the developer looked at a task, as Callboard records it:
+ * an answer to a question on it, a read of its briefing, a question to the
+ * advisor about it, an acknowledgement, a read of its docs, or typing into
+ * one of its sessions; each the developer's own, not a delegate's. Null
+ * when none is recorded.
+ */
+export function lastLooked(db: DB, taskId: string): { at: string; what: string } | null {
+  const seen: { at: string | null; what: string }[] = [
+    ...all<{ id: number; at: string }>(db, "SELECT id, answered_at AS at FROM questions WHERE task_id = ? AND status = 'answered' AND answered_at IS NOT NULL", taskId)
+      .map((r) => ({ at: r.at, what: `answered Q${r.id}` })),
+    ...all<{ round: number; at: string }>(db, 'SELECT round, COALESCE(last_read_at, read_at) AS at FROM briefings WHERE task_id = ? AND read_at IS NOT NULL', taskId)
+      .map((r) => ({ at: r.at, what: `read the briefing on round ${r.round}` })),
+    ...all<{ id: number; at: string }>(db, 'SELECT id, asked_at AS at FROM advisor_consults WHERE task_id = ?', taskId)
+      .map((r) => ({ at: r.at, what: `asked the advisor C${r.id}` })),
+    // A close acknowledges without looking, and a delegate's ack is not theirs.
+    ...all<{ round: number; at: string }>(db, "SELECT round, at FROM acks WHERE task_id = ? AND (via IS NULL OR via != 'close') AND by_agent IS NULL", taskId)
+      .map((r) => ({ at: r.at, what: `acknowledged round ${r.round}` })),
+    ...all<{ round: number; at: string }>(db, 'SELECT round, at FROM docs_reads WHERE task_id = ?', taskId)
+      .map((r) => ({ at: r.at, what: `recorded whether the docs of round ${r.round} helped` })),
+  ];
+  const typed = developerTypedLast(db, taskId);
+  if (typed) seen.push({ at: typed.at, what: `typed into ${typed.agent}` });
+  const last = seen.filter((x): x is { at: string; what: string } => !!x.at).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))[0];
+  return last ?? null;
+}
+
+/** What the developer already knows of a task, for case.md: the advisor sets the briefing's depth from it. */
+function knowsOf(db: DB, task: TaskRow, round: number): Knows {
+  const d = depthDefault(db, task);
+  const qs = one<{ answered: number; open: number }>(db,
+    "SELECT COUNT(CASE WHEN status = 'answered' THEN 1 END) AS answered, COUNT(CASE WHEN status = 'open' THEN 1 END) AS open FROM questions WHERE task_id = ?", task.id)!;
+  const looked = lastLooked(db, task.id);
+  const earlier = all<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND round < ? AND written_at IS NOT NULL ORDER BY round", task.id, round)
+    .map((b) => ({ round: b.round, ago: ago(b.written_at), read: !!b.read_at, docs: !!b.docs_note }));
+  // Notes still held that a briefing on another task of this repository made or changed.
+  const rel = all<{ task_id: string; title: string; note_id: number }>(db, `SELECT DISTINCT l.task_id, t.title, l.note_id FROM advisor_memory_log l
+    JOIN advisor_notes n ON n.id = l.note_id JOIN tasks t ON t.id = l.task_id
+    WHERE n.client = ? AND n.removed_at IS NULL AND l.briefing_id IS NOT NULL AND l.action != 'remove' AND l.task_id != ? AND t.repo = ?
+    ORDER BY l.task_id, l.note_id`, clientOfTask(db, task.id), task.id, task.repo);
+  const related: Knows['related'] = [];
+  for (const r of rel) {
+    const at = related.find((x) => x.task === r.task_id) ?? (related.push({ task: r.task_id, title: r.title, notes: [] }), related.at(-1)!);
+    at.notes.push(r.note_id);
+  }
+  return {
+    depth: d.depth, depthFrom: d.from, answered: qs.answered, open: qs.open, added: ago(task.created_at),
+    lastLooked: looked ? { ago: ago(looked.at), what: looked.what } : null, earlier, related,
+  };
 }
 
 const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
@@ -790,6 +870,13 @@ function prepareCase(db: DB, task: TaskRow, commit: string, round: number, unsta
       ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
       : ['None: the developer was not asked anything on this task.', '']),
     ...(reports.length ? ['## Reports', '', ...reports.flatMap((r) => [`R${r.id} (${r.outcome}):`, r.text.trim(), ''])] : []),
+    '## What the developer already knows',
+    '',
+    ...knowsLines(knowsOf(db, task, round)).map((l) => `- ${l}`),
+    '',
+    ...(isDocsTask(db, task)
+      ? ['## Readers and checks (a docs task)', '', 'What Callboard holds about it, as callboard docs show tells the developer (so "you" there is the developer): its readers, the repositories it describes and their pinned revisions, its checks and the developer\'s decisions on them, the skills each role used, and the developer\'s reads. The reader trials are in the editor\'s rounds, in thread.md.', '', '```', ...docsShow(db, task, true), '```', '']
+      : []),
     '## Journal entries the branch changes',
     '',
     ...(journal.length ? journal.map((f) => `- ${join(checkout, f)}`) : ['None.']),
@@ -799,7 +886,7 @@ function prepareCase(db: DB, task: TaskRow, commit: string, round: number, unsta
   return { caseDir: dir, checkout };
 }
 
-function caseCtx(db: DB, task: TaskRow, commit: string, round: number, caseDir: string, checkout: string): Omit<CaseCtx, 'draft'> {
+function caseCtx(db: DB, task: TaskRow, commit: string, round: number, caseDir: string, checkout: string): CaseBase {
   const ini = q.initiative(db, task.initiative_id)!;
   const parts = q.participantsOf(db, task.id);
   let r: ReturnType<typeof readThread>[number] | undefined;
@@ -825,9 +912,12 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
   const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
   const task = b ? q.task(db, b.task_id) : undefined;
   let k: CaseCtx | null = null;
-  let conversation: { item: string; caseOf: Omit<CaseCtx, 'draft'> | null } | null = null;
+  let conversation: { item: string; caseOf: CaseBase | null } | null = null;
   if (b && task && b.case_dir && b.checkout) {
-    k = { ...caseCtx(db, task, b.commit_sha, b.round, b.case_dir, b.checkout), draft: draftPath(b.case_dir) };
+    k = {
+      ...caseCtx(db, task, b.commit_sha, b.round, b.case_dir, b.checkout), draft: draftPath(b.case_dir), forDocs: forDocsPath(b.case_dir),
+      kind: briefingKind(db, task), depth: depthDefault(db, task).depth,
+    };
   } else {
     const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
     const st = s?.task_id ? q.task(db, s.task_id) : undefined;
@@ -846,6 +936,11 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
  */
 export function draftPath(caseDir: string): string {
   return join(caseDir, 'briefing.md');
+}
+
+/** Where the advisor writes its "for the docs" note, beside the draft. */
+export function forDocsPath(caseDir: string): string {
+  return join(caseDir, 'for-docs.md');
 }
 
 /** The directories outside its checkout an advisor's launch reads and writes: the case of the task it starts for, where it drafts. */
@@ -973,7 +1068,8 @@ export function ingestAdvisorAsk(c: Ctx, d: Record<string, unknown>): void {
   }
   const { b } = inProgressFor(c.db, p, taskId, 'advisor ask');
   const section = String(d['section'] ?? '');
-  if (!sectionOf(section)) throw new Error(`advisor ask: --section is one of ${SECTIONS.map((s) => s.key).join(', ')}, not "${section}"`);
+  const kind = briefingKind(c.db, q.task(c.db, taskId)!);
+  if (!sectionOf(section, kind)) throw new Error(`advisor ask: --section is one of ${sectionsFor(kind).map((s) => s.key).join(', ')}, not "${section}"`);
   if (!q.participantsOf(c.db, taskId).some((x) => x.role === 'author')) throw new Error(`advisor ask: ${taskId} has no author to ask`);
   const r = run(c.db, 'INSERT INTO advisor_questions (briefing_id, task_id, section, text, asked_by, asked_at) VALUES (?, ?, ?, ?, ?, ?)',
     b.id, taskId, section, text, p!.id, String(d['at'] ?? now()));
@@ -1050,11 +1146,32 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
   const { b } = inProgressFor(c.db, p, taskId, 'briefing submit');
   const text = String(d['text'] ?? '').trim();
   if (!text || Buffer.byteLength(text) > BRIEFING_LIMIT) throw new Error(`briefing submit: the briefing is empty or larger than ${BRIEFING_LIMIT / 1024} KiB`);
-  const missing = missingSections(text);
+  const kind = briefingKind(c.db, q.task(c.db, taskId)!);
+  const missing = missingSections(text, kind);
   if (missing.length) throw new Error(`briefing submit: the briefing has no ## heading for ${missing.join(', ')}`);
+  const depth = String(d['depth'] ?? '');
+  if (!isDepth(depth)) throw new Error(`briefing submit: --depth is short, normal, or deep, not "${depth}"`);
+  const docs = forDocsOf(d);
   const launch = q.latestLaunch(c.db, p!.id);
-  setBriefing(c.db, b, 'written', null, { text, written_at: String(d['at'] ?? now()), launch_id: launch?.id ?? b.launch_id });
+  setBriefing(c.db, b, 'written', null, {
+    text, depth, docs_note: docs.note, docs_none: docs.none, written_at: String(d['at'] ?? now()), launch_id: launch?.id ?? b.launch_id,
+  });
   c.out(`${taskId}: the advisor wrote its briefing (callboard briefing show ${taskId})`);
+}
+
+/** The "for the docs" half of briefing submit: a note to propose at close, or why there is none. Exactly one. */
+export function forDocsOf(d: Record<string, unknown>): { note: string | null; none: string | null } {
+  const note = typeof d['docs'] === 'string' ? d['docs'].trim() : '';
+  const none = typeof d['no_docs'] === 'string' ? d['no_docs'].replace(/\s+/g, ' ').trim() : '';
+  if (!!note === !!none) throw new Error('briefing submit: hand over what is worth keeping for the docs with --docs <file>, or say why nothing is with --no-docs "<why>"; one of them');
+  if (none) {
+    if (none.length > 500) throw new Error('briefing submit: --no-docs says why in one line of at most 500 characters');
+    return { note: null, none };
+  }
+  if (Buffer.byteLength(note) > DOCS_NOTE_LIMIT) throw new Error(`briefing submit: the note for the docs is larger than ${DOCS_NOTE_LIMIT / 1024} KiB; it is a brief, not the docs`);
+  const parsed = parseDocsNote(note);
+  if (parsed.problems.length) throw new Error(`briefing submit: the note for the docs: ${parsed.problems.join('; ')}`);
+  return { note, none: null };
 }
 
 /**
@@ -1223,27 +1340,46 @@ export function briefingLine(db: DB, b: BriefingRow): string {
   }
 }
 
-/** The briefing as the developer reads it. The first read is recorded. */
-export function showBriefing(db: DB, taskId: string, opts: { developer: boolean }): string {
+/** The briefing as the developer reads it. Each read is counted, and the first recorded. */
+export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; id?: number }): string {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
-  const b = latestBriefing(db, taskId);
+  // The console names the briefing it shows: a newer one may have come since its board was read.
+  const b = opts.id === undefined ? latestBriefing(db, taskId) : one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ? AND task_id = ?', opts.id, taskId);
+  if (!b && opts.id !== undefined) throw new Error(`${taskId} has no briefing B${opts.id}`);
   if (!b) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges`);
   if (b.deleted_at) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
   if (b.status !== 'written' || !b.text) return `${taskId}: ${briefingLine(db, b)}`;
-  if (opts.developer && !b.read_at) {
-    run(db, 'UPDATE briefings SET read_at = ? WHERE id = ?', now(), b.id);
-    logEvent(db, 'briefing-read', `briefing B${b.id} read by the developer`, { task: taskId });
+  if (opts.developer) {
+    const at = now();
+    run(db, 'UPDATE briefings SET reads = reads + 1, read_at = COALESCE(read_at, ?), last_read_at = ? WHERE id = ?', at, at, b.id);
+    if (!b.read_at) logEvent(db, 'briefing-read', `briefing B${b.id} read by the developer`, { task: taskId });
   }
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
-  const bySection = SECTIONS.map((s) => [s.title, qs.filter((x) => x.section === s.key).length] as const).filter(([, n]) => n);
+  const bySection = bySectionOf(qs.map((x) => x.section), briefingKind(db, task));
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}.`,
+    ...(b.depth ? [`Depth: ${depthLine(db, task, b.depth)}. For more: callboard advisor consult briefing:${taskId} "<question>"`] : []),
     `It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`,
+    ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     '',
     b.text,
   ].join('\n');
+}
+
+/** The briefing's depth, against the developer's default: "short (your default is normal), chosen by the advisor from what you already know of this change". */
+export function depthLine(db: DB, task: TaskRow, depth: Depth): string {
+  const d = depthDefault(db, task);
+  return `${depth}${depth === d.depth ? ', your default,' : ` (your default is ${d.depth}),`} chosen by the advisor from what you already know of this change`;
+}
+
+/** What becomes of the briefing's "for the docs" note when the task closes, in one line. */
+export function forDocsLine(b: BriefingRow): string {
+  if (b.docs_idea) return `For the docs: proposed as idea ${ideaId(b.docs_idea)} when the task closed.`;
+  if (b.docs_dropped) return `For the docs: not proposed; ${b.docs_dropped}.`;
+  if (b.docs_note) return `For the docs: when the task closes, the advisor's note is proposed to you as an idea labeled ${DOCS_LABEL}: "${parseDocsNote(b.docs_note).title}".`;
+  return `For the docs: nothing; ${b.docs_none}.`;
 }
 
 /** The developer goes on without the briefing: the PR-body prompt says so and goes out. */
@@ -1285,12 +1421,81 @@ export function statusLines(c: Ctx, client: string): string[] {
   for (const b of open) out.push(`    ${b.task_id} round ${b.round}: ${briefingLine(db, b)}`);
   const waiting = all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' ORDER BY id", client);
   for (const x of waiting) out.push(`  your question C${x.id} on ${x.item}: ${x.advisor ? `with ${q.participant(db, x.advisor)?.agent_name ?? x.advisor}` : x.reason ?? 'waiting for a session'}`);
-  const done = one<{ n: number; read: number; asked: number }>(db, `SELECT COUNT(*) AS n, COUNT(read_at) AS read,
-    (SELECT COUNT(*) FROM advisor_questions a JOIN briefings x ON x.id = a.briefing_id WHERE x.client = ? AND x.written_at IS NOT NULL) AS asked
-    FROM briefings WHERE client = ? AND written_at IS NOT NULL`, client, client)!;
+  const ev = briefingEvidence(db, client);
   const consults = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_consults WHERE client = ?', client)!.n;
-  if (done.n || consults) out.push(`  so far: ${plural(done.n, 'briefing')} written, ${done.read} read by you, ${plural(done.asked, 'question')} to authors; ${plural(consults, 'question')} from you`);
+  if (ev.rows.length || consults) {
+    out.push(`  so far: ${summaryOf(ev)}; ${plural(consults, 'question')} from you in all. Each briefing: callboard advisor briefings --client ${client}`);
+  }
   return out;
+}
+
+/** One written briefing, as evidence for whether briefing every convergence is worth it. */
+export interface BriefingEvidence {
+  id: number;
+  task: string;
+  round: number;
+  written: string;
+  depth: Depth | null;
+  /** How many times the developer read it. */
+  reads: number;
+  /** The developer's questions to the advisor about it, while it was the task's latest. */
+  questioned: number;
+  /** The advisor's questions to the author it took to write. */
+  asked: number;
+  /** I<n> when close proposed its note for the docs; 'dropped' when close did not; 'none' when it had nothing; 'open' while the task is open with a note; '' with neither. */
+  docs: string;
+}
+
+/**
+ * The client's written briefings, oldest first, with how often the
+ * developer read and questioned each and how many questions to the author
+ * each took; and how many convergences were not briefed, by why.
+ */
+export function briefingEvidence(db: DB, client: string): { rows: BriefingEvidence[]; notWritten: { why: string; n: number }[] } {
+  const written = all<BriefingRow>(db, 'SELECT * FROM briefings WHERE client = ? AND written_at IS NOT NULL ORDER BY written_at, id', client);
+  const rows = written.map((b): BriefingEvidence => {
+    // A question about briefing:<task> is about the latest briefing on the task when it was asked.
+    const next = written.find((x) => x.task_id === b.task_id && x.round > b.round)?.written_at ?? null;
+    const questioned = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_consults WHERE item = ? AND asked_at >= ? AND (? IS NULL OR asked_at < ?)',
+      `briefing:${b.task_id}`, b.written_at, next, next)!.n;
+    return {
+      id: b.id, task: b.task_id, round: b.round, written: b.written_at!, depth: b.depth, reads: b.reads, questioned, asked: questionsOf(db, b.id).length,
+      docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_dropped ? 'dropped' : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
+    };
+  });
+  const notWritten = all<{ why: string; n: number }>(db, `SELECT CASE WHEN status = 'off' THEN 'the advisor was off'
+      WHEN reason = 'the developer went on without it' THEN 'you went on without it' WHEN status = 'failed' THEN 'it failed' ELSE 'still coming' END AS why,
+    COUNT(*) AS n FROM briefings WHERE client = ? AND written_at IS NULL GROUP BY why ORDER BY n DESC, why`, client);
+  return { rows, notWritten };
+}
+
+/** The evidence in one sentence. */
+function summaryOf(ev: ReturnType<typeof briefingEvidence>): string {
+  const r = ev.rows;
+  const read = r.filter((x) => x.reads).length;
+  const questioned = r.filter((x) => x.questioned).length;
+  const sum = (f: (x: BriefingEvidence) => number) => r.reduce((a, x) => a + f(x), 0);
+  return [
+    `${plural(r.length, 'briefing')} written${ev.notWritten.length ? ` (${ev.notWritten.map((x) => `${x.n} not: ${x.why}`).join('; ')})` : ''}`,
+    `you read ${read} of them${read ? `, ${plural(sum((x) => x.reads), 'time')} in all` : ''}`,
+    `questioned ${questioned}${questioned ? `, with ${plural(sum((x) => x.questioned), 'question')}` : ''}`,
+    `they took ${plural(sum((x) => x.asked), 'question')} to authors`,
+  ].join('; ');
+}
+
+/** callboard advisor briefings: the evidence per client, each briefing a row. */
+export function evidenceText(db: DB, client: string): string {
+  const ev = briefingEvidence(db, client);
+  const out = [`Briefings for client ${client}: how often you read and questioned each, and how many questions to the author each took.`];
+  if (!ev.rows.length && !ev.notWritten.length) return `${out[0]}\nNone yet: the advisor briefs you on each converged pair task.`;
+  out.push(`${summaryOf(ev)}.`, '');
+  const head = ['Task', 'Round', 'Written', 'Depth', 'Reads', 'Your questions', 'To authors', 'For the docs'];
+  const cells = ev.rows.map((x) => [x.task, String(x.round), localTime(x.written), x.depth ?? '-', String(x.reads), String(x.questioned), String(x.asked),
+    x.docs === 'open' ? 'at close' : x.docs || '-']);
+  const width = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
+  for (const row of [head, ...cells]) out.push(row.map((c, i) => c.padEnd(width[i]!)).join('  ').trimEnd());
+  out.push('', `If briefings prove unneeded, turn them off for a client or an initiative: callboard pref set [--client ${client} | --initiative <id>] advisor off`);
+  return out.join('\n');
 }
 
 /**
@@ -1417,7 +1622,10 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   const db = c.db;
   const lines: string[] = [];
   const rows = all<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY id', task.id);
-  const deleted = run(db, 'UPDATE briefings SET text = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
+  // Before the briefing goes, what is worth keeping goes to the docs, as the developer's idea to take or leave.
+  lines.push(...proposeForDocs(db, task));
+  // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
+  const deleted = run(db, 'UPDATE briefings SET text = NULL, docs_note = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   for (const b of rows.filter((x) => x.status === 'queued' || x.status === 'briefing')) setBriefing(db, b, 'failed', 'the task closed');
   if (deleted) {
     logEvent(db, 'briefing-deleted', `${plural(deleted, 'briefing')} deleted at close`, { task: task.id });
@@ -1454,6 +1662,48 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     }
   }
   rmSync(caseDirOf(task.id), { recursive: true, force: true });
+  return lines;
+}
+
+/**
+ * At close, before the briefings are deleted: each one's note for the docs
+ * becomes an idea proposed to the developer, in the task's client and
+ * initiative, labeled docs, whose brief starts a docs task when queued. A
+ * later briefing on the task covers what changed since the one before it,
+ * so an earlier note is proposed too. A line per written briefing says what
+ * became of its note; none when no briefing was written.
+ *
+ * Each note is claimed inside the write transaction, so two closes that
+ * overlap propose it once.
+ */
+function proposeForDocs(db: DB, task: TaskRow): string[] {
+  const abandoned = q.task(db, task.id)?.outcome === 'abandoned';
+  const proposed: { briefing: number; idea: number }[] = [];
+  const lines = tx(db, () => {
+    const rows = all<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' AND deleted_at IS NULL ORDER BY round, id", task.id);
+    const tag = (b: BriefingRow) => `for the docs${rows.length > 1 ? ` (round ${b.round})` : ''}: `;
+    const drop = (b: BriefingRow, why: string) => {
+      run(db, 'UPDATE briefings SET docs_dropped = ? WHERE id = ?', why, b.id);
+      return `${tag(b)}nothing proposed; ${why}`;
+    };
+    return rows.map((b) => {
+      if (b.docs_idea) return `${tag(b)}proposed as ${ideaId(b.docs_idea)} by an earlier close`;
+      if (b.docs_dropped) return `${tag(b)}nothing proposed; ${b.docs_dropped}`;
+      if (b.docs_none) return `${tag(b)}nothing proposed; the advisor found nothing in its briefing worth documenting (${b.docs_none})`;
+      if (!b.docs_note) return `${tag(b)}nothing proposed; the advisor handed over no note with its briefing`;
+      if (abandoned) return drop(b, 'the task was abandoned, so the change the note describes did not land');
+      const note = parseDocsNote(b.docs_note);
+      if (note.problems.length) return drop(b, `the advisor's note cannot be read as an idea: ${note.problems.join('; ')}`);
+      const by = (b.advisor ? q.participant(db, b.advisor)?.agent_name : undefined) ?? 'the advisor';
+      const n = insertProposal(db, b.client, {
+        title: note.title, initiative: task.initiative_id, brief: note.brief, source: `proposed by ${by} (advisor, from its briefing on ${task.id}, round ${b.round})`,
+      }, by, [DOCS_LABEL]);
+      run(db, 'UPDATE briefings SET docs_idea = ? WHERE id = ?', n, b.id);
+      proposed.push({ briefing: b.id, idea: n });
+      return `${tag(b)}the advisor proposed ${ideaId(n)} "${note.title}", labeled ${DOCS_LABEL}; accept, drop, or queue it (queued, it is a docs task): callboard idea show ${ideaId(n)}`;
+    });
+  });
+  for (const x of proposed) logEvent(db, 'briefing-docs', `briefing B${x.briefing}: its note for the docs proposed as ${ideaId(x.idea)}`, { task: task.id });
   return lines;
 }
 

@@ -2639,7 +2639,7 @@ function withBriefing(o: { read?: boolean } = {}): Page {
   return p;
 }
 
-test('b on a [converged] item opens the briefing, rendered with its round and questions, the advisor beside it; opening records your first read', async () => {
+test('b on a [converged] item opens the briefing, rendered with its round and questions, the advisor beside it; each opening counts as a read', async () => {
   const p = withBriefing();
   assert.match(p.panes()[0]!.text, /briefingb reads it, with the advisor beside it/);
   p.run("key('b');");
@@ -2650,18 +2650,28 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
   assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
   await settle();
-  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }], 'the read is recorded');
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }], 'the read is recorded, of the briefing shown');
   // One box, for a question to the advisor about this briefing.
   assert.equal(areas(p).length, 1);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'briefing:demo.2');
   assert.equal(areas(p)[0]!.attrs['rows'], '5');
   assert.match(d.text, /No questions to the advisor about it yet\./);
-  // Read before: not recorded again. :briefing opens it too.
+  // A board refresh while it is open redraws it: not another read.
+  const refreshed = (o: Record<string, unknown>) =>
+    JSON.stringify({ ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing: briefed({ read: true, ...o }) }], advice: NO_ADVICE });
+  p.run(`applyBoard(${refreshed({})});`);
+  await settle();
+  assert.equal(p.sent.length, 1, 'a refresh is not a read');
+  // A later convergence's briefing, first shown while the dialog is open, is read then.
+  p.run(`applyBoard(${refreshed({ id: 4, round: 3 })});`);
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }, { cmd: 'briefing', args: ['read', 'demo.2', 'B4'] }]);
+  // Read before: opening it again is another read, which counts. :briefing opens it too.
   const q = withBriefing({ read: true });
   q.run("runCommand(':briefing demo.2');");
   await settle();
   assert.equal(q.run('DLG.kind'), 'briefing');
-  assert.deepEqual(q.sent, []);
+  assert.deepEqual(q.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }]);
 });
 
 test("b from an attention item shows that item's session under the heading, for the briefing and for the brief, and keeps it current", async () => {

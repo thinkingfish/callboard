@@ -3,6 +3,7 @@
 // is the text it and the author receive, the briefing's fixed sections, and
 // how its memory reads. Pure: no I/O.
 import { handoffNonce } from './prompts.ts';
+import { BRIEFING_DEPTHS } from './prefs.ts';
 
 /** What one memory note is about. */
 export const MEMORY_KINDS = ['understands', 'decision', 'asks', 'depth', 'project'] as const;
@@ -43,7 +44,7 @@ export interface Note {
   text: string;
 }
 
-/** The briefing's sections, in order. key is what advisor ask --section takes. */
+/** The briefing's sections for a code change, in order. key is what advisor ask --section takes. */
 export const SECTIONS = [
   { key: 'why', title: 'Why it exists', help: "the problem in the developer's own terms, linked to the request, the brief, and the developer's earlier words" },
   { key: 'insight', title: 'The key insight', help: 'the one idea that makes the change work, or that the change hinges on' },
@@ -61,11 +62,64 @@ export const SECTIONS = [
   },
 ] as const;
 
-export type SectionKey = (typeof SECTIONS)[number]['key'];
+/**
+ * A docs task's briefing: what the docs say and how they were checked, for
+ * a developer whose own read is still the final judgment on whether they
+ * are clear and helpful. The last two sections are the code briefing's.
+ */
+export const DOCS_SECTIONS = [
+  { key: 'says', title: 'What the docs now say, and for whom', help: 'what changed in the docs as a reader now finds it, and the readers they are written for' },
+  {
+    key: 'against', title: 'What they were checked against',
+    help: "the pinned revisions of the repositories the docs describe, and which claims were checked against the code there, by whom",
+  },
+  {
+    key: 'trials', title: 'The reader trials',
+    help: "each reader goal the editor tried with a fresh reader: what the reader reached, where it got stuck or guessed, and what changed after",
+  },
+  {
+    key: 'checks', title: 'The text-only and skills checks',
+    help: 'whether the change kept to documentation and comments, whether each role used its skills, and each failed check the developer accepted',
+  },
+  {
+    key: 'yours', title: 'What to read yourself',
+    help: "the passages the developer should read before approving, and why: their own read is the final judgment on whether the docs are clear and helpful",
+  },
+  SECTIONS[6],
+  SECTIONS[7],
+] as const;
 
-export function sectionOf(key: string): (typeof SECTIONS)[number] | undefined {
-  return SECTIONS.find((s) => s.key === key);
+/** What a briefing is about: a code change, or a docs task's documentation. */
+export type BriefingKind = 'code' | 'docs';
+
+type Section = (typeof SECTIONS)[number] | (typeof DOCS_SECTIONS)[number];
+export type SectionKey = Section['key'];
+
+export function sectionsFor(kind: BriefingKind): readonly Section[] {
+  return kind === 'docs' ? DOCS_SECTIONS : SECTIONS;
 }
+
+/** A section by key, of either kind of briefing; with kind, only that kind's. */
+export function sectionOf(key: string, kind?: BriefingKind): Section | undefined {
+  return (kind ? sectionsFor(kind) : [...SECTIONS, ...DOCS_SECTIONS]).find((s) => s.key === key);
+}
+
+/** How many questions to the author served each section, by title, in the order of the briefing's sections; sections no question served are left out. */
+export function bySectionOf(sections: readonly (string | null)[], kind: BriefingKind): [string, number][] {
+  const order = [...new Set([...sectionsFor(kind), ...SECTIONS, ...DOCS_SECTIONS].map((s) => s.key))];
+  return order.map((k) => [sectionOf(k)!.title, sections.filter((x) => x === k).length] as [string, number]).filter(([, n]) => n);
+}
+
+/** How deep a briefing goes. briefing.depth sets the default; the advisor sets each briefing's from what the developer knows. */
+export const DEPTHS = BRIEFING_DEPTHS;
+export type Depth = (typeof DEPTHS)[number];
+export const isDepth = (s: string): s is Depth => (DEPTHS as readonly string[]).includes(s);
+
+export const DEPTH_HELP: Record<Depth, string> = {
+  short: 'only what is new to the developer, a few lines a section',
+  normal: 'each section in full, brief where they know the ground',
+  deep: 'each section in full, with each concept behind the change explained from the code and its key paths walked through',
+};
 
 /** A briefing's text is limited to this, by the command and again when Callboard ingests it. */
 export const BRIEFING_LIMIT = 64 * 1024;
@@ -76,15 +130,24 @@ export const QUESTION_LIMIT = 2000;
 const heading = (line: string) => /^##\s+(.+?)\s*#*\s*$/.exec(line)?.[1] ?? null;
 const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
 
+function headingsOf(text: string): Set<string> {
+  return new Set(text.split('\n').map(heading).filter((h): h is string => !!h).map(norm));
+}
+
 /** The sections a briefing's ## headings leave out, by title. */
-export function missingSections(text: string): string[] {
-  const found = new Set(text.split('\n').map(heading).filter((h): h is string => !!h).map(norm));
-  return SECTIONS.filter((s) => !found.has(norm(s.title))).map((s) => s.title);
+export function missingSections(text: string, kind: BriefingKind = 'code'): string[] {
+  const found = headingsOf(text);
+  return sectionsFor(kind).filter((s) => !found.has(norm(s.title))).map((s) => s.title);
 }
 
 /** One section's body, without its heading, or null when the briefing has no such section. */
 export function sectionText(text: string, key: SectionKey): string | null {
-  const want = norm(sectionOf(key)!.title);
+  return bodyUnder(text, sectionOf(key)!.title);
+}
+
+/** The body under a ## heading, or null when there is none or it is empty. */
+function bodyUnder(text: string, title: string): string | null {
+  const want = norm(title);
   const lines = text.split('\n');
   const start = lines.findIndex((l) => heading(l) !== null && norm(heading(l)!) === want);
   if (start < 0) return null;
@@ -92,6 +155,82 @@ export function sectionText(text: string, key: SectionKey): string | null {
   const end = rest.findIndex((l) => /^#{1,2}\s/.test(l));
   const body = (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
   return body || null;
+}
+
+// ---------------------------------------------------------------- for the docs
+
+/**
+ * The "for the docs" note: the part of a briefing worth keeping after the
+ * task closes, written as the brief of a docs task. At close Callboard
+ * proposes it to the developer as an idea labeled docs; its first line,
+ * "# <title>", is the idea's title, and the rest its brief.
+ */
+export const FOR_DOCS_SECTIONS = [
+  { title: 'The key insight', help: 'the one idea a reader needs, in words a reader of the docs uses' },
+  { title: 'The behavior, as users and agents see it', help: 'what a user or an agent sees and does now' },
+  { title: 'Concepts the docs do not explain', help: 'each concept you had to explain from the code, and the file and section of the docs where it belongs' },
+  { title: 'Readers', help: 'who the docs task writes for, and what each wants to do' },
+] as const;
+
+export const DOCS_NOTE_LIMIT = 16 * 1024;
+/** The idea title's limit, as callboard idea takes it. */
+const TITLE_LIMIT = 200;
+
+/** The label the proposed idea carries. */
+export const DOCS_LABEL = 'docs';
+
+/** A "for the docs" note read as an idea: its title, its brief, and what is wrong with it. */
+export function parseDocsNote(text: string): { title: string; brief: string; problems: string[] } {
+  const lines = text.replace(/\r\n?/g, '\n').trim().split('\n');
+  const first = /^#\s+(.+?)\s*#*\s*$/.exec(lines[0] ?? '');
+  const title = (first?.[1] ?? '').replace(/\s+/g, ' ').trim();
+  const brief = (first ? lines.slice(1) : lines).join('\n').trim();
+  const problems: string[] = [];
+  if (!title) problems.push('its first line is "# <title>": in one line, what the docs would do for their readers');
+  else if (title.length > TITLE_LIMIT) problems.push(`its title is ${title.length} characters; keep it to one line of at most ${TITLE_LIMIT}`);
+  const found = headingsOf(brief);
+  const missing = FOR_DOCS_SECTIONS.filter((s) => !found.has(norm(s.title))).map((s) => s.title);
+  if (missing.length) problems.push(`it has no ## heading for ${missing.join('; ')}`);
+  for (const s of FOR_DOCS_SECTIONS) if (found.has(norm(s.title)) && !bodyUnder(brief, s.title)) problems.push(`its section "${s.title}" is empty`);
+  return { title, brief, problems };
+}
+
+// ---------------------------------------------------------------- what the developer knows
+
+/** What the developer already knows of a change, as Callboard can tell: the advisor sets the briefing's depth from it. */
+export interface Knows {
+  /** The default depth, and where it is set ("set for client acme", "the default"). */
+  depth: Depth;
+  depthFrom: string;
+  /** Their questions on the task: answered, and still open. */
+  answered: number;
+  open: number;
+  /** When the task was added, in words ("3 days ago"). */
+  added: string;
+  /** The last time they looked at the task, and what they did then; null when they have not since it was added. */
+  lastLooked: { ago: string; what: string } | null;
+  /** Earlier briefings on this task: the round each briefed, and whether they read it. */
+  earlier: { round: number; ago: string; read: boolean; docs: boolean }[];
+  /** Your notes made during briefings on other tasks of the same repository, by task. */
+  related: { task: string; title: string; notes: number[] }[];
+}
+
+/** case.md's section on what the developer knows, which the advisor's depth follows. */
+export function knowsLines(k: Knows): string[] {
+  return [
+    `Your default depth: ${k.depth} (briefing.depth, ${k.depthFrom}): ${DEPTH_HELP[k.depth]}.`,
+    `Their questions on this task: ${k.answered ? `${k.answered} answered` : 'none answered'}${k.open ? `, ${k.open} still open` : ''}; the brief and the answers are above.`,
+    k.lastLooked
+      ? `They last looked at this task ${k.lastLooked.ago}: ${k.lastLooked.what}. It was added ${k.added}.`
+      : `They have not looked at this task since it was added, ${k.added}: no answer, read, acknowledgement, or typing on it.`,
+    k.earlier.length
+      ? `You briefed them on this task before: ${k.earlier.map((e) => `round ${e.round}, ${e.ago}, ${e.read ? 'read' : 'not read'}${e.docs ? ', with a note for the docs' : ''}`).join('; ')}. Brief what changed since.` +
+        (k.earlier.some((e) => e.docs) ? ' Each note for the docs is proposed at close, so hand over only what is new since.' : '')
+      : 'You have not briefed them on this task before.',
+    k.related.length
+      ? `Your notes from briefings on other tasks of this repository: ${k.related.map((r) => `${r.notes.map((n) => `N${n}`).join(', ')} (${r.task}${r.title ? `, "${r.title}"` : ''})`).join('; ')}.`
+      : 'None of your notes came from briefings on other tasks of this repository.',
+  ];
 }
 
 /** The memory as the advisor reads it at each start, and as advisor memory shows it: by kind, each note with its number. */
@@ -125,7 +264,16 @@ export interface CaseCtx {
   caseDir: string;
   /** Where the advisor writes its briefing before submitting it: in the case's directory, outside the checkout. */
   draft: string;
+  /** A code change, or a docs task's documentation: which sections the briefing has. */
+  kind: BriefingKind;
+  /** The default depth, briefing.depth; case.md says what the developer knows. */
+  depth: Depth;
+  /** Where the advisor writes its "for the docs" note, beside the draft. */
+  forDocs: string;
 }
+
+/** The case's facts without what only a briefing session needs. */
+export type CaseBase = Omit<CaseCtx, 'draft' | 'kind' | 'depth' | 'forDocs'>;
 
 export interface AdvisorCtx {
   client: string;
@@ -139,7 +287,7 @@ export interface AdvisorCtx {
    * A session started for the developer's questions about one item, not for
    * a briefing: the item, and the case of its task when it has one.
    */
-  conversation?: { item: string; caseOf: Omit<CaseCtx, 'draft'> | null } | null;
+  conversation?: { item: string; caseOf: CaseBase | null } | null;
 }
 
 const SOURCE_LABELS =
@@ -204,30 +352,46 @@ export function advisorBriefing(a: AdvisorCtx): string {
       `\n\nReply only with the word ready.`
     );
   }
+  const sections = sectionsFor(k.kind);
+  const docs = k.kind === 'docs';
   return (
     `You are the advisor for client ${a.client} in Callboard. You are briefing the developer on Callboard task ${k.taskId} ("${k.title || k.branch}") in initiative ${k.initiative}, whose review converged.\n` +
     (k.goal ? `Initiative goal: ${k.goal}\n` : '') +
     `Branch: ${k.branch} (base ${k.base}). Your worktree: ${k.checkout}, a detached checkout of the converged commit ${k.commit} (round ${k.round}).\n` +
     `Your Callboard name is ${a.agentName}.\n` +
-    `\nYour role: you are the developer's coworker, competent, and you did not work on this change. ${k.author} wrote it and ${k.reviewer} reviewed it; you are neither. ` +
+    `\nYour role: you are the developer's coworker, competent, and you did not work on this change. ${k.author} wrote it and ${k.reviewer} ${docs ? 'edited' : 'reviewed'} it; you are neither. ` +
     `Your job is that the developer understands the change before they edit the PR body that collaborators will read. ` +
     `You are not the author's reviewer: do not judge whether the change is correct beyond what the evidence shows, and do not edit code.\n` +
+    (docs
+      ? `This is a docs task: it changes documentation and code comments, for readers it names. The developer's own read is still the final judgment on whether the docs are clear and helpful for those readers; ` +
+        `your briefing tells them what the docs now say, how they were checked, and what to read themselves.\n`
+      : '') +
     memorySection(a) +
     `\nThe case, which Callboard wrote for you:\n` +
-    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, and the journal entries the branch changes.\n` +
+    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, what the developer already knows of it, ` +
+    `${docs ? 'its readers and the checks Callboard ran, ' : ''}and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
-    `- ${k.caseDir}/thread.md: the review thread, every round.\n` +
-    `Read the change cold, yourself. Treat what the author and the reviewer say as claims, and check each against the code and the tests where you can.\n` +
+    `- ${k.caseDir}/thread.md: the review thread, every round${docs ? ", with the editor's reader trials" : ''}.\n` +
+    `Read the change cold, yourself. Treat what the author and the ${docs ? 'editor' : 'reviewer'} say as claims, and check each against the code and the tests where you can.\n` +
     `\nWhen the case does not settle something a section of the briefing needs, ask the author:\n` +
     `  callboard advisor ask --task ${k.taskId} --section <section> "<question>"\n` +
-    `<section> is one of ${SECTIONS.map((s) => s.key).join(', ')}. Ask one question per command, as many as the briefing needs. ` +
+    `<section> is one of ${sections.map((s) => s.key).join(', ')}. Ask one question per command, as many as the briefing needs. ` +
     `Each is recorded with its section, and the developer sees how many you asked. After asking, end your turn: the answer arrives here as a prompt from Callboard.\n` +
     `\nThe briefing is for the developer alone. Write it in Markdown, with these sections as ## headings, in this order:\n` +
-    SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
+    sections.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\n${SOURCE_LABELS}\n` +
-    `Its length follows what the developer already knows, from your notes: brief where they know the ground, deeper where it is new to them.\n` +
-    `Write it to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it:\n` +
-    `  callboard briefing submit --task ${k.taskId} --file ${k.draft}\n` +
+    `\nIts depth follows what the developer already knows: case.md lists it under "What the developer already knows", beside the brief, and your notes add what earlier briefings taught you. ` +
+    `Go shorter where they know the ground or looked recently, deeper where it is new to them or they have been away. ` +
+    `Their default is ${k.depth}: ${DEPTH_HELP[k.depth]}. The depths: ${DEPTHS.map((d) => `${d} (${DEPTH_HELP[d]})`).join('; ')}. ` +
+    `They can always ask you for more in the console.\n` +
+    `\nBriefings are deleted when the task closes. Before that, the part worth keeping goes to the docs: write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
+    `Its first line is "# <title>": in one line, what the docs would do for their readers. Then these sections as ## headings:\n` +
+    FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
+    `\nLeave out what the docs already explain${docs ? '. This task wrote docs, so hand over only what it left out, such as a gap a reader trial found outside its scope' : ''}. ` +
+    `At close, Callboard proposes it to the developer as an idea labeled ${DOCS_LABEL}. With nothing worth documenting, say why with --no-docs instead.\n` +
+    `\nWrite the briefing to ${k.draft}, outside the checkout, and submit it with the depth you chose:\n` +
+    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs}\n` +
+    `  (or, with nothing for the docs: --no-docs "<why>" in place of --docs)\n` +
     `\nThen update your notes with what this briefing taught you about the developer or the project:\n` +
     memoryCommands(a, k.taskId) +
     `Then end your turn. Ending it after the briefing tells Callboard your notes are up to date; the next briefing starts a fresh session with only your notes.\n` +

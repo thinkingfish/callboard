@@ -50,14 +50,17 @@ import {
 } from './delegate.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
-import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
+import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, labelsOf, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 import {
   ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, itemOf, itemText, memoryConflict, memoryText,
-  freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
+  evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
-import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, parseFindings, sectionOf } from './core/advisor.ts';
+import {
+  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, DOCS_SECTIONS, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isDepth, isMemoryKind, missingSections, parseFindings, sectionOf, sectionsFor,
+  type BriefingKind,
+} from './core/advisor.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -214,7 +217,7 @@ Advisor (your coworker: it briefs you on each converged pair task before its PR 
 about what you read. Up to advisor.max-sessions sessions per client at once, sharing the client's one memory)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
                                         It is yours alone, kept while the task is open and deleted when it closes
-  briefing read <task>                  record that you read it, without printing it (the console's)
+  briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
@@ -226,6 +229,9 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
                                         body, it checks each claim before the approval goes, which it does at once if it finds
                                         nothing. To approve without it, or despite its findings: answer Q<n> --approve --body F --anyway
   advisor status [--client C]           its sessions, memory, and the briefings and questions in progress
+  advisor briefings [--client C]        each briefing it wrote: how often you read and questioned it, how many questions
+                                        to the author it took, its depth, and what it handed to the docs. The evidence for
+                                        whether briefing every convergence is worth it
   advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with what
                                         prompted it. You never edit it: tell the advisor, and it changes it
   advisor restart [--client C]          end its sessions; each briefing in progress starts again in a fresh one
@@ -236,6 +242,10 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
             callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M,
             advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
             for memory. It runs under the client's profile for that harness.
+            callboard pref set [--client C | --initiative I] briefing.depth short|normal|deep (default normal): how
+            deep briefings go by default; the advisor sets each one's depth from what you already know of the change
+  When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
+  idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
   Run by the advisor and authors:
   advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
                                         the advisor asks the task's author, for a briefing section, your question, or a check
@@ -244,7 +254,10 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
   advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
   advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n> [--over <change>]] [--task T] "<note>"
   advisor forget N<n> --because "<why>" [--over <change>] [--task T]  the advisor changes its own notes; each change is logged
-  briefing submit --task T --file F     the advisor's briefing, with its fixed sections
+  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>")
+                                        the advisor's briefing, with its fixed sections, the depth it chose, and its
+                                        note for the docs (proposed to you as an idea labeled docs when the task
+                                        closes), or why it has none
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
@@ -1494,9 +1507,12 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   }
   if (a.values.brief !== undefined && a.values['brief-file'] !== undefined) die('pass --brief or --brief-file, not both');
   let tpl: Template | null = null;
-  if (a.values.template !== undefined) {
+  // An idea labeled docs, such as the advisor's note for the docs, is queued as a docs task unless --template says otherwise.
+  const docsIdea = a.values.template === undefined && !!idea && labelsOf(db, idea.id).includes(DOCS_LABEL);
+  const template = a.values.template ?? (docsIdea ? 'docs' : undefined);
+  if (template !== undefined) {
     try {
-      tpl = getTemplate(db, a.values.template);
+      tpl = getTemplate(db, template);
     } catch (e) {
       die((e as Error).message);
     }
@@ -1546,7 +1562,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   tx(db, () => {
     const at = now();
     run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, a.values.template ?? null, idea?.id ?? null, a.values.hold ? at : null);
+      id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null);
     if (a.values.hold) logEvent(db, 'task-hold', `${id} held back by the developer`, { task: id });
     if (idea) logEvent(db, 'idea', `${id} queued from ${ideaId(idea.id)}`, { task: id });
     run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
@@ -1560,7 +1576,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
   say(`${id} shows as "${taskName({ name, title, branch: branch! })}" beside its ID${name ? '' : `; to name it: callboard task name ${id} "<two to four words>"`}`);
   if (idea) say(`${id} is linked to idea ${ideaId(idea.id)}: callboard idea show ${ideaId(idea.id)} lists its tasks`);
-  if (tpl) say(`${id} is planned from template ${a.values.template} when you run callboard plan ${id}`);
+  if (tpl) say(`${id} is planned from template ${template}${docsIdea ? ` (its idea is labeled ${DOCS_LABEL}; --template names another)` : ''} when you run callboard plan ${id}`);
   for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
   if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
   const after = afterOf(db, id);
@@ -1586,6 +1602,7 @@ function advisorSignal(argv: string[]): void {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
     kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, over: { type: 'string' },
     consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
+    depth: { type: 'string' }, docs: { type: 'string' }, 'no-docs': { type: 'string' },
   });
   const v = a.values;
   const text = (): string => {
@@ -1614,22 +1631,44 @@ function advisorSignal(argv: string[]): void {
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
-    if (!v.task || v.file === undefined) die('usage: briefing submit --task T --file F');
-    advisorOnly(v.task);
+    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>")`;
+    if (!v.task || v.file === undefined) die(usage);
+    if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
+    // Which sections it needs: a docs task's, or a code change's. Unknown when the database cannot be read here; ingest checks them then.
+    let kind: BriefingKind | null = null;
+    advisorOnly(v.task, (rdb) => {
+      const t = q.task(rdb, v.task!);
+      kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
+      return null;
+    });
     const body = text();
-    const missing = missingSections(body);
-    if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${SECTIONS.map((x) => x.title).join('; ')}`);
+    const missing = kind ? missingSections(body, kind) : [];
+    if (kind && missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}`);
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
-    writeSpool('briefing', { ...base, task: v.task, text: body });
-    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read. Now update your notes, then end your turn.\n`);
+    let docs: string | null = null;
+    if (v.docs !== undefined) {
+      try {
+        docs = readFileSync(v.docs, 'utf8');
+      } catch (e) {
+        die(`cannot read ${v.docs}: ${(e as Error).message}`);
+      }
+    }
+    try {
+      forDocsOf({ docs, no_docs: v['no-docs'] ?? null });
+    } catch (e) {
+      die(`${(e as Error).message.replace(/^briefing submit: /, '')}. ${usage}`);
+    }
+    writeSpool('briefing', { ...base, task: v.task, text: body, depth: v.depth, docs, no_docs: v['no-docs'] ?? null });
+    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read${docs ? ', and proposes your note for the docs when the task closes' : ''}. Now update your notes, then end your turn.\n`);
     return;
   }
   if (sub === 'ask') {
     const q0 = text();
-    const usage = `usage: advisor ask --task T (--section ${SECTIONS.map((x) => x.key).join('|')} | --consult C<n> | --check K<n>) "<question>"`;
+    const keys = [...new Set([...SECTIONS, ...DOCS_SECTIONS].map((x) => x.key))];
+    const usage = `usage: advisor ask --task T (--section ${keys.join('|')} | --consult C<n> | --check K<n>) "<question>"`;
     const forDev = v.consult ?? v.check;
     if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
-    if (v.section !== undefined && !sectionOf(v.section)) die(`--section is one of ${SECTIONS.map((x) => x.key).join(', ')}`);
+    if (v.section !== undefined && !sectionOf(v.section)) die(`--section is one of ${keys.join(', ')}`);
     if (forDev !== undefined && !/^[CK]?\d+$/i.test(forDev)) die(usage);
     if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
     advisorOnly(v.task);
@@ -2405,6 +2444,12 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(memoryText(db, pick('advisor memory'), !!a.values.log));
         return;
       }
+      if (sub === 'briefings') {
+        const shown = a.values.client ? [a.values.client] : clients;
+        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        say(shown.map((cl) => evidenceText(db, cl)).join('\n\n'));
+        return;
+      }
       if (sub === 'free') {
         const [ref] = a.positionals;
         if (!ref || a.positionals.length !== 1) die('usage: advisor free <session>, its participant ID, as callboard advisor status lists it');
@@ -2447,15 +2492,17 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(checkText(db, id));
         return;
       }
-      die('usage: advisor status|memory|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
+      die('usage: advisor status|memory|briefings|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
     }
     case 'briefing': {
-      const [sub, task] = rest;
-      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die('usage: briefing show <task> | briefing read <task> | briefing skip <task>');
+      const [sub, task, which] = rest;
+      const usage = 'usage: briefing show <task> | briefing read <task> [B<n>] | briefing skip <task>';
+      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die(usage);
+      if (rest.length > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
       try {
         if (sub === 'read') {
-          // The console's: records your first read, as show does, without printing the briefing it already shows.
-          const out = showBriefing(db, task, { developer: true });
+          // The console's: counts your read of the briefing it shows (B<n>), as show does, without printing it.
+          const out = showBriefing(db, task, { developer: true, id: which ? Number(which.slice(1)) : undefined });
           say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
           return;
         }
@@ -2663,7 +2710,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       const several = a.values.all || ids.length > 1;
       const ack = (id: string, end: Ending) => {
         if (end.kind === 'converged') {
-          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'ack')", id, end.round.n, end.round.commit, now());
+          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via, by_agent) VALUES (?, ?, ?, ?, 'ack', ?)", id, end.round.n, end.round.commit, now(), acting?.agent ?? null);
           logEvent(db, 'ack', `${acting ? `${acting.agent} under delegation` : 'developer'} acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
           if (acting) logDelegated(db, acting, `ack of convergence at round ${end.round.n}`, id);
           say(`${id}: convergence at round ${end.round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
