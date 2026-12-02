@@ -2584,16 +2584,23 @@ test('an open dialog keeps its attach line current: a session that ends, a task 
 });
 
 test(':name and :title with a task ID that is closed or mistyped change nothing and say why; they never fall back to the task in view', () => {
-  const p = withRepos({ board: { ...NEW_BOARD, tasks: NEW_BOARD.tasks.map((t) => ({ ...t, name: t.id, ownName: '' })), names: { 'demo.0': 'old work' } } });
+  // An initiative's ID may hold dots (the new-initiative form takes them), so ops.eu.3 is a task ID too.
+  const tasks = NEW_BOARD.tasks.map((t) => ({ ...t, name: t.id, ownName: '' }));
+  const p = withRepos({ board: { ...NEW_BOARD, tasks: [...tasks, { ...tasks[0]!, id: 'ops.eu.3', name: 'ops.eu.3' }], names: { 'demo.0': 'old work' } } });
   p.run("runCommand(':e demo.1');");
   for (const cmd of ['name', 'title']) {
     const before = p.sent.length;
-    p.run(`runCommand(':${cmd} demo.9 lanes');`);
-    assert.equal(p.sent.length, before, `:${cmd} sends nothing for a task that is not there`);
-    assert.match(String(p.run('S.msg')), new RegExp(`^E474: no open task demo\\.9, so nothing was changed`));
+    for (const missing of ['demo.9', 'ops.eu.9']) {
+      p.run(`runCommand(':${cmd} ${missing} lanes');`);
+      assert.equal(p.sent.length, before, `:${cmd} sends nothing for ${missing}, which is not there`);
+      assert.match(String(p.run('S.msg')), new RegExp(`^E474: no open task ${missing.replace(/\./g, '\\.')}, so nothing was changed`));
+    }
     p.run(`runCommand(':${cmd} demo.0 lanes');`);
     assert.equal(p.sent.length, before);
     assert.match(String(p.run('S.msg')), new RegExp(`^E474: demo\\.0 is closed: :${cmd} changes open tasks only; in a terminal: callboard task ${cmd} demo\\.0`));
+    // An open task named by ID gets the text, with demo.1 still in view.
+    p.run(`runCommand(':${cmd} ops.eu.3 Update access');`);
+    assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: [cmd, 'ops.eu.3', 'Update access'] });
   }
   // Without an ID, the text is for the task in view.
   p.run("runCommand(':name lanes and bubblewrap');");

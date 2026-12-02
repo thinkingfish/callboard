@@ -674,8 +674,8 @@ function Editor(o) {
 // ---------------------------------------------------------------- lookups
 
 const task = (id) => (B ? B.tasks.find((t) => t.id === id) : null);
-/** What a task ID looks like: an initiative's ID, a dot, and a number ("demo.3"). */
-const TASK_ID = /^[\w-]+\.\d+$/;
+/** What a task ID looks like: an initiative's ID (letters, digits, dots, dashes, underscores, as the new-initiative form takes it), a dot, and a number ("demo.3", "ops.eu.3"). */
+const TASK_ID = /^[\w.-]+\.\d+$/;
 /** The longest task name task name takes (src/core/names.ts). */
 const NAME_MAX = 32;
 /** The name shown beside a task's ID: an open task's own, else the board's names of every task in view; '' when it has none to show. */
@@ -3572,8 +3572,9 @@ function runCommand(line) {
     }
     case 'name':
     case 'title': {
-      // A first word that is a task ID names the target, open or not; only then does the rest become the text.
-      const explicit = args[0] && TASK_ID.test(args[0]) ? args[0] : null;
+      // A first word that is a task the board knows, or is shaped like a task ID, names the target, open or not;
+      // only then does the rest become the text.
+      const explicit = args[0] && (task(args[0]) || nameOf(args[0]) || TASK_ID.test(args[0])) ? args[0] : null;
       if (explicit && !task(explicit)) {
         return say(nameOf(explicit) ? `E474: ${explicit} is closed: :${cmd} changes open tasks only; in a terminal: callboard task ${cmd} ${explicit} "<text>"`
           : `E474: no open task ${explicit}, so nothing was changed. :${cmd} [TASK] TEXT: a first word like ${explicit} is read as the task`, 'bad');

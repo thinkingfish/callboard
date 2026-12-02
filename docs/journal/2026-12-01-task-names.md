@@ -132,9 +132,11 @@ rows (with the title below when it says more than the name), agents
 rows, usage labels for the task dimension, the profile panes' token
 shares, the crumbs, the start and close confirmations, and the headings
 of the question, PR body, report, launch plan, brief, title, and name
-dialogs. `:name` and `:title` read a first word shaped like a task ID as
-the target, and change nothing when that task is closed or does not
-exist, rather than renaming the task in view. An open task's name comes
+dialogs. `:name` and `:title` read a first word that is a task the board
+knows, or is shaped like a task ID (an initiative's ID may hold dots, as
+in `ops.eu.3`), as the target, and change nothing when that task is closed
+or does not exist, rather than renaming the task in view (review rounds 1
+and 3). An open task's name comes
 from its `TaskView`; any other task's (a closed one in attention, agents,
 or usage) from the board's new `names` map. `:name [TASK] [WORDS]` and a
 name dialog set it; the new-task form has a name field, and the branch it
