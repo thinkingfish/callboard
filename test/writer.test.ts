@@ -14,10 +14,11 @@ import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
-  checkDrift, checkTaskAsk, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
+  checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerMemoryText, writerStatusLines, type TaskAsk,
 } from '../src/writer.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
+import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T09:00:00.000Z';
@@ -372,6 +373,8 @@ test("a decision from a session that has ended decides nothing, though a restart
   run(db, 'INSERT INTO writer_sessions (launch_id, input_id) VALUES (2, 1)');
   assert.throws(() => ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '1', input: 'W1', because: 'old' }), /came from the writer's session L1, which has ended; W1 is another session's now/);
   assert.equal(inputOf(db, 1)!.status, 'working');
+  assert.throws(() => ingestWriterTask(c, { participant: 'writer-acme.writer', launch: '1', ...ask(w, {}) }), /came from the writer's session L1, which has ended/);
+  assert.equal(q.task(db, 'demo.2'), undefined, 'the old session starts no task');
   // A note from the old session still counts, for the input it was on.
   ingestWriterMemory(c, { participant: 'writer-acme.writer', launch: '1', action: 'remember', note_kind: 'voice', topic: 'x', text: 'Short sentences.', because: 'the guide' });
   assert.match(writerMemoryText(db, 'acme', true), /N1 add \(W1\)/);
@@ -441,4 +444,78 @@ test("the writer's settings reach the next session though the last one was live 
   driveWriter(w.c, 'acme');
   assert.equal(q.participant(db, 'writer-acme.writer')!.model, 'gpt-next');
   assert.equal((db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
+});
+
+test("a docs task's branch must not share another task's checkout, by its / made -, or a directory already there", (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.2', 'demo', ?, 'docs-config', 'main', 'Other', ?)", app, AT);
+  mkdirSync(join(app, '.callboard-worktrees', 'docs-guide-author'), { recursive: true });
+  requestDocs(db, 'acme', 'Document the config.');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'docs/config' })), /--branch docs\/config would share a checkout: demo\.2's branch docs-config has the same worktree directories/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'docs/guide' })), /--branch docs\/guide would share a checkout: .*docs-guide-author exists already/);
+  // A picked branch skips one whose checkout is taken.
+  const picked = branchFor({ name: '', title: 'Explain the setup' }, 'demo.3');
+  mkdirSync(join(app, '.callboard-worktrees', `${picked.replaceAll('/', '-')}-reviewer`), { recursive: true });
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}) });
+  assert.equal(q.task(db, 'demo.3')!.branch, `${picked}-2`);
+});
+
+test("an idea dropped after the writer's session ended its turn lets the queue go on; one dropped before its session started calls the launch off", (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', '2026-12-01T09:01:00.000Z', 1, 'writer-acme.writer', 'codex', 'agent-turn-complete', NULL, '{}')");
+  dropIdea(db, n, 'not needed');
+  driveWriter(w.c, 'acme');
+  const w1 = inputOf(db, 1)!;
+  assert.deepEqual([w1.status, w1.reason, !!w1.done_at], ['closed', 'you dropped I1', true]);
+  assert.notEqual(inputOf(db, 2)!.status, 'waiting', 'W2 is taken next');
+  assert.equal((db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
+
+  // Off, with W3's launch waiting for memory: dropping its idea calls the launch off.
+  const w2 = world(t);
+  const m = docsIdea(w2.db, 'acme', 'Explain the console');
+  collectIdeas(w2.db, 'acme');
+  ensureWriter(w2.db, 'acme');
+  run(w2.db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  run(w2.db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('writer-acme.writer', ?, 'start', 'memory', ?)", AT, AT);
+  dropIdea(w2.db, m, 'not needed');
+  driveWriter(w2.c, 'acme');
+  assert.equal(inputOf(w2.db, 1)!.status, 'closed');
+  assert.ok(inputOf(w2.db, 1)!.done_at);
+  assert.equal(w2.db.prepare('SELECT 1 FROM launch_waits').get(), undefined, 'no launch is left to start a writer with no input');
+});
+
+test("an answer goes only to the session on its question's input; a launch is its input's from the start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', ?, 'Cover the flag?', 'open', ?)", p.id, AT);
+  noteWriterQuestion(db, p, 7, 1);
+  // W1's session fails; W2 gets the next launch, which is W2's as soon as it is created.
+  run(db, "UPDATE launches SET status = 'failed' WHERE id = 1");
+  run(db, "UPDATE writer_inputs SET status = 'failed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'writer-acme.writer', 'confirmed', 'r2', ?)", AT);
+  noteWriterLaunch(db, p, 2);
+  assert.deepEqual([inputOf(db, 2)!.launch_id], [2]);
+  run(db, "UPDATE questions SET status = 'answered', answer = 'No.', answered_via = 'callboard', answered_at = ? WHERE id = 7", AT);
+  driveWriter(w.c, 'acme');
+  const h = db.prepare("SELECT status, hold_reason FROM handoffs WHERE trigger_key = 'answer:Q7'").get() as { status: string; hold_reason: string };
+  assert.equal(h.status, 'cancelled');
+  assert.match(h.hold_reason, /Q7 was asked for W1, which this session is not on; a session for W1 reads the answer in its first prompt/);
+  // Retried, W1's fresh session reads it.
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 2", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), /Q7: Cover the flag\?\n {2}Answer: No\./);
 });

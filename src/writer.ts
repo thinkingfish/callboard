@@ -16,7 +16,7 @@
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -33,7 +33,7 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { branchFor, branchTaken, branchUse, defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
+import { branchFor, branchTaken, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -464,8 +464,26 @@ export function ideaStop(db: DB, i: InputRow): { why: string; reopens: boolean }
 function settleIdeas(db: DB, client: string): void {
   for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'idea' AND status IN ('waiting', 'working')", client)) {
     const stop = ideaStop(db, i);
-    if (stop) setInput(db, i, 'closed', stop.why, { decided_at: now(), reopens: stop.reopens ? 1 : 0 });
+    if (!stop) continue;
+    if (i.status === 'working') cancelWorking(db, i, stop.why, stop.reopens);
+    else setInput(db, i, 'closed', stop.why, { decided_at: now(), reopens: stop.reopens ? 1 : 0 });
   }
+}
+
+/**
+ * Closes an input in progress that the writer did not decide (its idea no
+ * longer stands). A session not started yet is called off. One that started
+ * and has already ended its turn adds no more notes, so the input is done at
+ * once and the queue moves on (a session the developer typed into stays
+ * theirs: driveWriter starts nothing while it does); one still in its turn
+ * holds the queue until the turn ends, as after a decision.
+ */
+function cancelWorking(db: DB, i: InputRow, why: string, reopens: boolean): void {
+  const p = writerOf(db, i.client);
+  const launch = launchFor(db, i);
+  if (!launch && p) dropWait(db, p.id);
+  const idle = !launch || !p || eventState(db, p).state === 'idle';
+  setInput(db, i, 'closed', why, { decided_at: now(), reopens: reopens ? 1 : 0, ...(idle ? { done_at: now() } : {}) });
 }
 
 /** Records that a session of the writer was given an input: kept after a restart gives the input to another. */
@@ -476,6 +494,20 @@ function servedBy(db: DB, launch: number, input: number): void {
 /** The input a session of the writer was given, or null. */
 export function inputOfLaunch(db: DB, launch: number): number | null {
   return one<{ input_id: number }>(db, 'SELECT input_id FROM writer_sessions WHERE launch_id = ?', launch)?.input_id ?? null;
+}
+
+/**
+ * A launch of the writer is created (at once, or later when memory allows):
+ * the input in progress is its session's from the start, so a question or a
+ * note it sends before the next pass already belongs to that input.
+ */
+export function noteWriterLaunch(db: DB, p: ParticipantRow, launch: number): void {
+  const client = writerClient(db, p);
+  if (!client) return;
+  const i = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", client);
+  if (!i) return;
+  run(db, 'UPDATE writer_inputs SET launch_id = ?, reason = NULL WHERE id = ?', launch, i.id);
+  servedBy(db, launch, i.id);
 }
 
 /**
@@ -611,7 +643,21 @@ function deliverAnswers(c: Ctx, client: string): void {
   if (!p || !task) return;
   ensureAnswerHandoffs(c, task, []);
   settleHandoffs(c, task);
-  for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
+  const live = liveLaunch(c.db, p);
+  const served = live ? inputOfLaunch(c.db, live.id) : null;
+  for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) {
+    // An answer goes only to the session on the input its question was asked for. Any other session
+    // never gets it; a later session for that input reads it in its first prompt (writerLaunchText).
+    const qid = h.kind === 'answer' ? Number(/^answer:Q(\d+)$/.exec(h.trigger_key)?.[1] ?? 0) : 0;
+    const of = qid ? one<{ input_id: number }>(c.db, 'SELECT input_id FROM writer_questions WHERE question_id = ?', qid)?.input_id ?? null : null;
+    if (of !== null && of !== served) {
+      run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?",
+        `superseded: Q${qid} was asked for ${inputId(of)}, which this session is not on; a session for ${inputId(of)} reads the answer in its first prompt`, h.id);
+      logEvent(c.db, 'handoff-cancelled', `H${h.id}: the answer to Q${qid} is for ${inputId(of)}, not the writer's current session`, { task: task.id, participant: p.id });
+      continue;
+    }
+    sendHandoff(c, task, h);
+  }
 }
 
 /**
@@ -798,6 +844,8 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
     if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
     const taken = branchTaken(db, repo, branch, branchUse(repo, branch));
     if (taken) throw new Error(`writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`);
+    const checkout = checkoutTaken(db, repo, branch);
+    if (checkout) throw new Error(`writer task: --branch ${branch} would share a checkout: ${checkout}. Leave out --branch, and Callboard picks a free one`);
   }
   return { i, client, repo, tracks, readers, initiative, title, name, brief, branch };
 }
@@ -832,13 +880,12 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
   const k = checkTaskAsk(db, p, ask, launch);
   const by = p!.agent_name;
   const id = nextTaskId(db, k.initiative);
-  const branch = k.branch ?? freeBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
+  const branch = k.branch ?? freeDocsBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
   const base = defaultBranch(k.repo);
   const what = k.i.kind === 'drift' ? `drift in ${k.i.repo}` : k.i.kind === 'request' ? 'your request' : 'its idea';
   const idea = tx(db, () => {
-    // Checked again where nothing else can write: the input still in progress, its idea still standing.
-    const now0 = inputOf(db, k.i.id)!;
-    if (now0.status !== 'working') throw new Error(`writer task: ${inputId(now0.id)} is ${now0.status}${now0.reason ? `: ${now0.reason}` : ''}; it takes no decision now`);
+    // Checked again where nothing else can write: the input still in progress and this session's, its idea still standing.
+    const now0 = servedInput(db, p, ask.input, 'writer task', launch).i;
     if (closeStopped(now0)) return null;
     let n = k.i.kind === 'idea' ? k.i.idea_id! : null;
     if (n !== null) {
@@ -868,6 +915,39 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
   c.out(`the writer of ${k.client} started docs task ${id} "${k.title}" from ${ideaId(idea)} for ${inputId(k.i.id)}: ${start}`);
 }
 
+/**
+ * Why a new task on this branch would not get checkouts of its own, or null.
+ * Planning names a session's worktree by the branch with each / made -, so
+ * docs/x and docs-x share one; and a directory already there is used as it
+ * is. The docs template's author and reviewer each need theirs.
+ */
+function checkoutTaken(db: DB, repo: string, branch: string): string | null {
+  const slug = branch.replaceAll('/', '-');
+  const other = all<{ id: string; branch: string }>(db, 'SELECT id, branch FROM tasks WHERE repo = ?', repo)
+    .find((t) => t.branch !== branch && t.branch.replaceAll('/', '-') === slug);
+  if (other) return `${other.id}'s branch ${other.branch} has the same worktree directories`;
+  let root: string;
+  try {
+    root = repoRoot(repo);
+  } catch {
+    return null;
+  }
+  for (const role of ['author', 'reviewer']) {
+    const path = join(root, '.callboard-worktrees', `${slug}-${role}`);
+    if (existsSync(path)) return `${path} exists already`;
+  }
+  return null;
+}
+
+/** name, or name-2, name-3, ...: the first that no task, checkout, or origin has, and whose worktrees are free. */
+function freeDocsBranch(db: DB, repo: string, name: string): string {
+  for (let n = 1; n < 100; n++) {
+    const b = n === 1 ? name : `${name}-${n}`;
+    if (!branchTaken(db, repo, b, branchUse(repo, b)) && !checkoutTaken(db, repo, b)) return b;
+  }
+  throw new Error(`writer task: ${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name a branch with --branch`);
+}
+
 /** Plans the docs task and starts it under the ready delegation's rules: only a [ready] task, and never past the memory gate. */
 function startDocsTask(c: Ctx, taskId: string, by: string): string {
   try {
@@ -885,10 +965,14 @@ function startDocsTask(c: Ctx, taskId: string, by: string): string {
 /** The writer closes an input: nothing needs to change, for the reason it gives the developer. */
 export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
   const p = q.participant(c.db, String(d['participant'] ?? ''));
-  const { i } = servedInput(c.db, p, d['input'], 'writer close', launchOf(d));
   const because = String(d['because'] ?? '').replace(/\s+/g, ' ').trim();
   if (!because || because.length > REASON_LIMIT) throw new Error(`writer close: --because says why nothing needs to change, in one line of at most ${REASON_LIMIT} characters`);
-  setInput(c.db, i, 'closed', because, { decided_at: String(d['at'] ?? now()) });
+  // Checked where nothing else can write, so a restart cannot give the input to another session in between.
+  const i = tx(c.db, () => {
+    const { i } = servedInput(c.db, p, d['input'], 'writer close', launchOf(d));
+    setInput(c.db, i, 'closed', because, { decided_at: String(d['at'] ?? now()) });
+    return i;
+  });
   c.out(`the writer of ${i.client} closed ${inputId(i.id)}: ${because}`);
 }
 

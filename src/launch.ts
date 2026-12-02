@@ -20,7 +20,7 @@ import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
-import { writerLaunchText, writerReadDirs } from './writer.ts';
+import { noteWriterLaunch, writerLaunchText, writerReadDirs } from './writer.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -557,6 +557,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       if (problem) throw new Refused(problem);
       run(db, 'UPDATE launches SET adapter_ref = ? WHERE id = ?', ref, r.lastId);
       run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
+      // The writer's session is its input's from the launch on, whether it starts now or after waiting for memory.
+      if (writer) noteWriterLaunch(db, p, r.lastId);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
       return { launchId: r.lastId, cmd, file };

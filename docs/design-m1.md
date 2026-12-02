@@ -2778,7 +2778,9 @@ turn it on: `callboard pref set --client C writer on`.
   While it waits or the writer is on it, it closes, saying why, when you
   queue a task from the idea, drop it, or mark it done; and when you take
   the label off or it comes to need something first, after which the idea
-  enters the queue again once it qualifies. Drift (below). Your request: `callboard writer ask
+  enters the queue again once it qualifies. An input closed this way while
+  the writer is on it is done at once when its session has ended its turn
+  or never started (its launch is called off). Drift (below). Your request: `callboard writer ask
   [--client C] "<request>"` (or `--file`), at most 4000 characters.
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
@@ -2813,7 +2815,8 @@ turn it on: `callboard pref set --client C writer on`.
   client's (an initiative's, a task's, or one the writer tracks); at least
   one reader; an active initiative of the client, named, or the idea's, or
   the client's only one; and a branch no checkout, origin, or task has,
-  named or picked. Then, in one transaction, where the input and its idea
+  whose worktrees (named by the branch with each `/` made `-`) no other
+  task maps to and no directory occupies, named or picked. Then, in one transaction, where the input and its idea
   are checked again (an idea you took elsewhere starts nothing, and closes
   the input): an idea input's idea
   is accepted if proposed; a drift or a request gets a new open idea
@@ -2844,7 +2847,9 @@ turn it on: `callboard pref set --client C writer on`.
   `restart` are never delegated. Each signal carries the session it came
   from: a decision from a session that has since ended decides nothing,
   even for an input a restart gave to the same writer, and a question or a
-  note belongs to the input its session was given.
+  note belongs to the input its session was given, from the moment its
+  launch is created. An answer goes only to the session on its question's
+  input; a later session for that input reads it in its first prompt.
 - **Turned off,** the writer starts nothing new; an input whose session has
   not started yet waits again, and one whose session started finishes.
 - **When it goes wrong.** A session that fails or exits before deciding
