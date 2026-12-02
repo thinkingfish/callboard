@@ -28,13 +28,18 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
   advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a client or an initiative: callboard pref set [--client <client> | --initiative <id>] advisor off' },
-  'advisor.harness': { layers: ['global', 'client'], why: "each client has one advisor, run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
-  'advisor.model': { layers: ['global', 'client'], why: 'each client has one advisor: callboard pref set [--client <client>] advisor.model <model>' },
+  'advisor.harness': { layers: ['global', 'client'], why: "a client's advisors run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
+  'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
+  'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
+
+/** advisor.max-sessions when no layer sets it, and its largest value. */
+export const DEFAULT_ADVISOR_SESSIONS = 3;
+export const MAX_ADVISOR_SESSIONS = 10;
 
 /** Longest list of private names, and longest name. */
 const NAMES_LIMIT = 50;
@@ -194,6 +199,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: "the model the client's advisor uses; unset, its profile's default",
     default: null,
     check: (v) => plainText('advisor.model', v, { multiline: false, limit: 100 }),
+  },
+  {
+    key: 'advisor.max-sessions',
+    help: "how many advisor sessions a client runs at once, one per briefing or per item you ask about; they share the client's one memory",
+    default: String(DEFAULT_ADVISOR_SESSIONS),
+    check: (v) => {
+      const s = v.trim();
+      if (!/^\d+$/.test(s) || Number(s) < 1 || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.max-sessions is a number from 1 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
+      return String(Number(s));
+    },
   },
   {
     key: 'repos.roots',

@@ -28,6 +28,8 @@ import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, latestBriefing, questionsOf } from './advisor.ts';
+import { SECTIONS, parseFindings } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
@@ -168,7 +170,59 @@ export interface TaskView {
   peek: string;
   /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; null without one. */
   pr: { summary: string; url: string } | null;
+  /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
+  briefing: BriefingView | null;
+  /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
+  advisor: AdvisorHold | null;
   error: string | null;
+}
+
+/** The advisor's briefing as the console's briefing pane and the approval dialog show it. */
+export interface BriefingView {
+  id: number;
+  round: number;
+  commit: string;
+  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off';
+  /** Where it stands, as status and attention say it. */
+  line: string;
+  /** The Markdown, once written; null before, and after the task closed. */
+  text: string | null;
+  /** How many questions the advisor asked the author for it, in all and by section title. */
+  questions: number;
+  bySection: [string, number][];
+  /** When it was written, as an age; '' before. */
+  written: string;
+  read: boolean;
+  advisor: string | null;
+}
+
+/** One question the developer asked the advisor about an item, and its answer. */
+export interface ConsultView {
+  id: number;
+  question: string;
+  status: 'waiting' | 'answered' | 'failed';
+  answer: string | null;
+  /** What it waits for, or why it failed. */
+  reason: string | null;
+  asked: string;
+  answered: string;
+  /** The advisor session it went to. */
+  advisor: string | null;
+  /** How many questions the advisor asked the author while answering it. */
+  askedAuthor: number;
+}
+
+/** The advisor's check of a PR body the developer edited and approved. */
+export interface CheckView {
+  id: number;
+  status: CheckRow['status'];
+  reason: string | null;
+  /** The findings' Markdown, and each finding's kind and text. */
+  findings: string | null;
+  items: { kind: string; text: string }[];
+  version: number;
+  decision: CheckRow['decision'];
+  asked: string;
 }
 
 /** What the console does for an item: a command it puts on the command line, or a shell command to run elsewhere. */
@@ -390,6 +444,12 @@ export interface Board {
   ideas: IdeaView[];
   /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
   names: Record<string, string>;
+  /**
+   * The advisor beside what you read: your questions about each item (by
+   * kind:id, such as briefing:demo.1 or idea:I3) with its answers, and the
+   * latest check of each PR-body question's edited body (by Q<n>).
+   */
+  advice: { consults: Record<string, ConsultView[]>; checks: Record<string, CheckView> };
 }
 
 export interface BoardOpts {
@@ -530,6 +590,8 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t.id),
+    briefing: briefingView(c, t.id),
+    advisor: advisorHold(c.db, t.id),
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {
@@ -559,6 +621,43 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     }),
     error: null,
   };
+}
+
+function briefingView(c: Ctx, taskId: string): BriefingView | null {
+  const b = latestBriefing(c.db, taskId);
+  if (!b) return null;
+  const qs = questionsOf(c.db, b.id);
+  const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
+  return {
+    id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
+    text: b.status === 'written' && !b.deleted_at ? b.text : null,
+    questions: qs.length,
+    bySection: SECTIONS.map((x) => [x.title, qs.filter((a) => a.section === x.key).length] as [string, number]).filter(([, n]) => n),
+    written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
+  };
+}
+
+/** Your questions to the advisor and its checks, for the items of the clients in view. */
+function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
+  const consults: Record<string, ConsultView[]> = {};
+  for (const x of all<ConsultRow>(c.db, 'SELECT * FROM advisor_consults WHERE deleted_at IS NULL ORDER BY id')) {
+    if (client && x.client !== client) continue;
+    const askedAuthor = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM advisor_questions WHERE consult_id = ?', x.id)!.n;
+    (consults[x.item] ??= []).push({
+      id: x.id, question: x.question ?? '', status: x.status, answer: x.answer, reason: x.reason, asked: ago(x.asked_at), answered: x.answered_at ? ago(x.answered_at) : '',
+      advisor: x.advisor ? q.participant(c.db, x.advisor)?.agent_name ?? null : null, askedAuthor,
+    });
+  }
+  const checks: Record<string, CheckView> = {};
+  for (const k of all<CheckRow>(c.db, `SELECT k.* FROM advisor_checks k JOIN questions x ON x.id = k.question_id
+    WHERE x.status = 'open' AND k.id = (SELECT MAX(id) FROM advisor_checks WHERE question_id = k.question_id)`)) {
+    if (client && k.client !== client) continue;
+    checks[`Q${k.question_id}`] = {
+      id: k.id, status: k.status, reason: k.reason, findings: k.findings, items: k.findings ? parseFindings(k.findings).findings : [],
+      version: k.version, decision: k.decision, asked: ago(k.requested_at),
+    };
+  }
+  return { consults, checks };
 }
 
 // ---------------------------------------------------------------- attention
@@ -592,6 +691,11 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
       return { command: `cap ${i.task} `, run: null };
+    case 'advisor-full': {
+      // One busy session to free: named; several: you name it.
+      const one = /^callboard advisor free ([\w.-]+)(;|$)/.exec(i.action);
+      return { command: `advisor free ${one ? one[1] : ''}`, run: null };
+    }
     case 'behavior-change':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };
@@ -937,6 +1041,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     ideas,
     names: Object.fromEntries(all<TaskRow & { client: string }>(c.db, 'SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id')
       .filter((t) => !o.client || t.client === o.client).map((t) => [t.id, taskName(t)])),
+    advice: adviceView(c, o.client),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };

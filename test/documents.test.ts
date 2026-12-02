@@ -28,6 +28,8 @@ function asked(e: Env, file: string, body = BODY): number {
 function init(t: Parameters<typeof setup>[0]): Env {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
+  // No advisor: with one, an approved body you edited goes to its check first (test/e2e-advisor-pool.test.ts).
+  e.cb('pref', 'set', 'advisor', 'off');
   return e;
 }
 

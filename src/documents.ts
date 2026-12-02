@@ -5,7 +5,7 @@
 // that file change nothing the developer reviews.
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type DB, now } from './db.ts';
+import { type DB, logEvent, now, tx } from './db.ts';
 import { callboardHome } from './paths.ts';
 import { type DocumentRow, type QuestionRow, q, run } from './store.ts';
 import { diffSummary, docAnswer } from './core/document.ts';
@@ -47,11 +47,28 @@ export function replyToDocument(db: DB, qn: QuestionRow, r: DocReply): { answer:
   const asked = versions[0];
   if (!asked) throw new Error(`Q${qn.id} has no document`);
   const changed = r.body !== null && r.body !== asked.text;
-  const saved = changed ? storeVersion(db, qn.id, 'developer', r.body!, null) : null;
+  // A version already saved with this text (the one the advisor checked) is used again, not copied.
+  const same = changed ? versions.filter((v) => v.by === 'developer').at(-1) : undefined;
+  const saved = changed ? (same && same.text === r.body ? same : storeVersion(db, qn.id, 'developer', r.body!, null)) : null;
   const answer = docAnswer({
     approve: r.approve,
     comment: r.comment,
     edited: saved ? { path: saved.path, base: asked.path, summary: diffSummary(asked.text, saved.text) } : null,
   });
   return { answer, saved };
+}
+
+/**
+ * Answers a question that carries a document, as callboard answer does:
+ * the developer's version saved (or the one already saved reused), the
+ * question answered through Callboard, and the event logged. how is added
+ * to the event, such as "after the advisor's check K3".
+ */
+export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = ''): { answer: string; saved: DocumentRow | null } {
+  return tx(db, () => {
+    const reply = replyToDocument(db, qn, r);
+    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", reply.answer, now(), qn.id);
+    logEvent(db, 'answer', `Q${qn.id} answered through Callboard (${r.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''}${how ? `, ${how}` : ''}): ${reply.answer}`, { task: qn.task_id });
+    return reply;
+  });
 }

@@ -202,14 +202,32 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .buttons button.primary { border-color: var(--go); color: var(--go); font-weight: 700; }
 .dialog .buttons button:disabled { opacity: 0.5; cursor: default; }
 .dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
-.dialog .err { margin-top: 8px; }
+.dialog .err, .dialog .ask-err { margin-top: 8px; }
 .dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
 /* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
 .dialog .report { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; margin-top: 8px; }
 .dialog .report:focus-visible { outline: 1px solid var(--focus); }
 .dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
+.dialog.wide { max-width: 1500px; }
+.beside { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
+.beside > .col { min-width: 0; }
+.ask-panel { margin-top: 6px; }
+.ask-panel .asks { overflow: auto; max-height: 40vh; }
+.hold-block { margin-bottom: 6px; }
+.hold-block ul.read { margin: 0; padding-left: 1.2em; }
+.ask { border-left: 3px solid var(--line); padding: 2px 0 4px 8px; margin: 6px 0; }
+.ask .you { white-space: pre-wrap; }
+.ask .answer { margin: 4px 0; }
+.check { margin-top: 8px; border: 1px solid var(--line); padding: 6px 10px; }
+.check .findings { margin: 6px 0 0; padding-left: 2.5ch; }
+.check .findings .tag { color: var(--hold); font-weight: 700; }
+.check .findings li > .md, .check .findings li > div { display: inline; }
+.change { margin: 6px 0; }
 
+@media (max-width: 1000px) {
+  .beside { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 700px) {
   .crumbs { margin-left: 0; width: 100%; }
 }
@@ -235,6 +253,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <button data-key="o"><kbd>o</kbd> only</button>
     <button data-key="Tab"><kbd>Tab</kbd> mode</button>
     <button data-key="a"><kbd>a</kbd> act</button>
+    <button data-key="b"><kbd>b</kbd> advisor</button>
     <button data-key="i"><kbd>i</kbd> type</button>
     <button data-key=":"><kbd>:</kbd> command</button>
     <button data-key="?"><kbd>?</kbd> keys</button>
@@ -252,9 +271,10 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
+      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing beside the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
@@ -290,8 +310,12 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
       <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream or repository as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task, a session, or something that needs you.</td></tr>
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
-      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same.</td></tr>
+      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
+      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read).</td></tr>
+      <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
+      <tr><td>:advisor free SESSION</td><td>When every advisor session of a client is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
+      <tr><td>:memory [CLIENT]</td><td>What the client's advisor remembers of you and the project, read only, and each change with what prompted it. You never edit it: tell the advisor, and it changes its own notes. Every advisor session of the client shares it.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
       <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
@@ -716,6 +740,7 @@ function taskPane(t) {
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
       row('edit', t.brief !== null ? 'a or :brief edits the brief (until a session starts), :name the name, :title the title' : ':name edits the name, :title the title', 'dim'),
+      t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.read ? 'read' : 'ready, not read yet'}: b reads it, with the advisor beside it` : t.briefing.line, t.briefing.text && !t.briefing.read ? 'hold' : 'dim') : '',
       t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
@@ -931,7 +956,9 @@ function attentionPane(i) {
     sep(),
     MD.render(doc.text),
     sep(),
-    row('act', 'a → read and edit the body, then approve it or send a comment', 'fx'),
+    (() => { const k = B && B.advice && B.advice.checks[`Q${qn.id}`]; return k && !k.decision && k.status !== 'replaced' ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
+    advisorHoldRow(t, 'beside the body'),
+    row('act', 'a → read and edit the body beside your briefing, then approve it or send a comment', 'fx'),
     row('cli', i.action, 'dim'),
     tail(),
   ];
@@ -943,6 +970,9 @@ function attentionPane(i) {
     body: () => doc ? docBody() : [
       delegateRow(i),
       h('div', { class: 'v' }, i.text),
+      i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? 'b reads it, with the advisor beside it' : t.briefing.line}`, t.briefing.text && !t.briefing.read ? 'hold' : 'dim') : '',
+      i.report ? consultRows(`report:R${i.report.id}`) : '',
+      qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
       qn ? row('act', 'a → answer it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
@@ -1224,7 +1254,8 @@ function ideaDetailPane(x) {
       x.children.length ? row('stages', x.children.map((c) => { const k = ideaById(c); return k ? `${c} ${k.shown}` : c; }).join(' · ')) : '',
       x.tasks.length ? [heading(`tasks (${x.tasks.length})`), ideaTaskRows(x)] : '',
       ideaAnswers(x),
-      row('keys', keys, 'dim'),
+      consultRows(`idea:${x.id}`),
+      row('keys', `${keys} · b ask the advisor`, 'dim'),
       heading('brief'),
       x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), h('div', { class: 'dim' }, 'q queues a task with its text as the brief, read when the task is added.'))
         : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet: e adds one.')
@@ -1532,23 +1563,24 @@ function openIdeaAnswer(x) {
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
-  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer ${x.id}`, tabindex: '-1' },
+  const panel = askPanel(`idea:${x.id}`, { rows: 2 });
+  const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer ${x.id}`, tabindex: '-1' },
     h('h2', null, `${x.id} · needs you: ${x.blocker || 'a decision of yours'}`),
     h('div', { class: 'v' }, x.title),
     h('div', { class: 'detail' }, [x.source ? `from ${x.source}` : '', `first discussed ${x.firstDiscussed}`].filter(Boolean).join(' · '),
       x.labels.length ? [' · ', labelChips(x.labels)] : ''),
     x.tasks.length ? [heading(`tasks so far (${x.tasks.length})`), ideaTaskRows(x)] : h('div', { class: 'detail' }, 'No task from it yet.'),
     ideaAnswers(x),
-    heading('brief'),
-    h('div', { class: 'brief' }, brief),
-    answer.el,
+    beside([heading('brief'), h('div', { class: 'brief' }, brief), answer.el], panel.el),
     err,
     h('div', { class: 'buttons' }, answerB, queueB, dropB, cancel),
     h('div', { class: 'help-line' },
       `Answer keeps your answer on ${x.id} with the question, which it clears, so ${x.id} needs you no longer (callboard idea answer). ` +
       `Answer and queue then opens the new-task form from ${x.id}, as q does. Drop drops ${x.id} with what you wrote as the reason, kept so nobody proposes it again (callboard idea drop). ` +
-      'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer.'));
-  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, keys: (e) => {
+      'Beside it, ask the advisor about the idea before you decide. ' +
+      'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer, and b writes a question for the advisor.'));
+  showDialog({ kind: 'idea-answer', x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+    if (e.key === 'b') { e.preventDefault(); panel.focus(); return true; }
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); answer.focus(); return true; }
     return false;
   } });
@@ -2444,7 +2476,7 @@ async function api(path, body) {
 /** Runs a Callboard command through the server; resolves to the server's reply, or null when it could not be reached. */
 async function runAction(cmd, args) {
   // An answer's body can be long: show the command, not the text.
-  say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
+  say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief|question)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   render();
   let r = null;
   try {
@@ -2589,25 +2621,45 @@ function openDialog(item) {
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
-  const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); if (approve) approve.disabled = busy; };
+  // A PR body: the briefing beside it, the advisor to ask, and its check of a body you edit and approve.
+  const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
+  // Any other question: the advisor beside it only when one has taken in the task.
+  const held = !doc && t && t.advisor ? t.advisor : null;
+  const askKey = doc ? `pr-body:Q${qn.id}` : held ? held.item : null;
+  const panel = askKey ? askPanel(askKey, { rows: 2 }) : null;
+  const hold = askKey ? advisorHoldBlock(item.task, askKey) : null;
+  const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
+  const drawBriefing = () => {
+    const b = t ? t.briefing : null;
+    if (b && b.text) briefingEl.replaceChildren(h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}${b.questions ? ` · it asked the author ${plural(b.questions, 'question')}` : ''}`), MD.render(b.text));
+    else briefingEl.replaceChildren(h('div', { class: 'dim' }, b ? `No briefing to read beside it: ${b.line}` : `No briefing on ${item.task}: the advisor briefs a pair task once its review converges.`));
+  };
+  if (doc) drawBriefing();
+  const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); if (approve) approve.disabled = busy; if (check) check.anyway.disabled = busy; };
   const attach = attachLine(qn.attach);
-  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
-    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
-    attach,
-    h('div', { class: 'v' }, qn.text),
+  const main = [
     doc ? h('div', { class: 'detail' }, `You are editing Callboard's copy, ${doc.path}${doc.source ? `, made from ${doc.source} when ${who} asked` : ''}.`) : '',
     body ? body.el : '',
     comment.el,
+  ];
+  const el = h('div', { class: panel ? 'dialog wide' : 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
+    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
+    attach,
+    h('div', { class: 'v' }, qn.text),
+    doc ? beside(main, [hold.el, heading('your briefing'), briefingEl, panel.el]) : panel ? beside(main, [hold.el, panel.el]) : main,
+    check ? check.el : '',
     err,
-    h('div', { class: 'buttons' }, approve, send, cancel),
+    h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
     h('div', { class: 'help-line' }, doc
-      ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it. A comment you wrote goes with the approval as a note. ` +
+      ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
+        `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
-      : `Send answer types your answer into ${who}'s session.`,
+      : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
     ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, attach, busy: false, at: S.focus, keys: (e) => {
+  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, attach, busy: false, at: S.focus, checking: false,
+    refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
     if (e.key === 'p' && body) { e.preventDefault(); body.toggle('preview'); return true; }
@@ -2679,7 +2731,14 @@ function openReport(rep) {
     render();
   }
   const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The text of report R${rep.id}` }, MD.render(rep.text));
-  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Report R${rep.id} on ${rep.task}`, tabindex: '-1' },
+  const panel = askPanel(`report:R${rep.id}`);
+  const hold = advisorHoldBlock(rep.task, `report:R${rep.id}`);
+  d.refreshAdvice = () => { panel.refresh(); hold.draw(); };
+  d.keys = (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    return false;
+  };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Report R${rep.id} on ${rep.task}`, tabindex: '-1' },
     h('h2', null, `R${rep.id} · ${nogo ? 'no-go report' : 'report'} on ${tidText(rep.task, rep.name || nameOf(rep.task))}`),
     attachEl,
     row('task', [tid(rep.task, rep.name || nameOf(rep.task)), rep.title && rep.title !== rep.name ? h('div', { class: 'dim' }, rep.title) : ''], 'dim'),
@@ -2688,15 +2747,14 @@ function openReport(rep) {
     row('when', rep.when, 'dim'),
     row('state', stateEl, rep.acked || rep.superseded ? 'dim' : 'hold'),
     staleEl,
-    body,
-    rep.cut ? h('div', { class: 'hold' }, `The report goes on for ${rep.cut} more characters. To read all of it, run: callboard report show ${rep.task}`) : '',
+    beside([body, rep.cut ? h('div', { class: 'hold' }, `The report goes on for ${rep.cut} more characters. To read all of it, run: callboard report show ${rep.task}`) : ''], [hold.el, panel.el]),
     err,
     h('div', { class: 'buttons' }, ack, close, cancel),
     h('div', { class: 'help-line' },
       rep.superseded
         ? `${rep.task} reopened after this report, so its worker went on working: acknowledge or close it from its latest report. `
         : `Acknowledge records that you read it, and the item leaves attention; the task stays open. Close the task ends its session and removes its worktree, and acknowledges the report too. `,
-      'Esc or Cancel closes this and changes nothing. In a terminal: ', `callboard report show ${rep.task}`, '.'));
+      'Esc or Cancel closes this and changes nothing; i or c writes a question for the advisor. In a terminal: ', `callboard report show ${rep.task}`, '.'));
   showDialog(d);
   d.refresh();
   body.focus();
@@ -2713,7 +2771,8 @@ function closeDialog() {
   $('dialog').replaceChildren();
 }
 
-async function submitAnswer(approve) {
+// anyway: Approve anyway, past the advisor's check of your edited body (callboard answer --anyway).
+async function submitAnswer(approve, anyway) {
   const d = DLG;
   if (!d || d.busy) return;
   const text = d.comment.value().trim();
@@ -2725,6 +2784,7 @@ async function submitAnswer(approve) {
   if (approve) args.push('--approve');
   if (text) args.push(`--comment=${text}`);
   if (d.body && d.body.changed()) args.push(`--body=${d.body.value()}`);
+  if (anyway) args.push('--anyway');
   d.busy = true;
   d.err.textContent = '';
   d.sync();
@@ -2734,6 +2794,14 @@ async function submitAnswer(approve) {
   if (!r || !r.ok) {
     d.err.textContent = r ? (r.error ? r.error : r.output || 'callboard answer failed') : 'callboard answer failed';
     d.sync();
+    return;
+  }
+  // Your edited body went to the advisor's check, not to the author: the dialog stays, showing it, until the approval goes.
+  if (/the advisor checks your body/.test(r.output || '')) {
+    d.checking = true;
+    d.sync();
+    if (d.refreshAdvice) d.refreshAdvice();
+    say(`Q${d.qn.id}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
     return;
   }
   dropDraft(d.qn.id);
@@ -3144,16 +3212,19 @@ function newTaskHere() {
 function openBrief(id) {
   const t = task(id);
   if (!t) return say(`no open task ${id}`, 'bad');
-  if (t.brief === null) return say(`${id} has started, so its brief belongs to the running exchange: tell the author what changed instead (Enter on ${id}, then i types into its session)`, 'hold');
+  // Started: its brief belongs to the running exchange, so it opens to read, with the advisor beside it.
+  if (t.brief === null) return openBriefRead(id);
   const ed = Editor({ label: 'Brief', value: t.brief, original: t.brief, rows: 18, draft: BRIEF_KEY + id, preview: true, opens: 'preview' });
   const err = h('div', { class: 'err bad', role: 'alert' });
   const save = h('button', { type: 'button', class: 'primary' }, 'Save');
-  const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
+  const panel = askPanel(`brief:${id}`, { rows: 2 });
+  const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
     h('h2', null, `${tidText(id)} · edit the brief`), h('div', { class: 'v' }, t.title),
-    ed.el, err,
+    beside(ed.el, panel.el), err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box.`));
-  const d = { kind: 'brief', el, keep: () => {}, busy: false, keys: (e) => {
+    h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; b writes a question for the advisor.`));
+  const d = { kind: 'brief', el, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+    if (e.key === 'b') { e.preventDefault(); panel.focus(); return true; }
     if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); ed.toggle('preview'); return true; }
     if (e.key === 'e') { e.preventDefault(); ed.toggle('edits'); return true; }
@@ -3227,6 +3298,325 @@ function openName(id) {
     h('div', { class: 'help-line' }, `Enter or Save sets it (callboard task name). The name shows beside ${id} in every pane, heading, and push. Saved empty, it is cleared, and the title's first words show instead. The branch keeps its name.`));
   showDialog(d);
   input.focus();
+}
+
+// ---------------------------------------------------------------- the advisor beside what you read
+// askPanel(key) is the one "ask the advisor" panel each place you read
+// something carries: the briefing, a solo task's report, the PR-body
+// approval dialog, an idea's answer dialog, and a task's brief. key names
+// what you read, as kind:id (briefing:demo.1, report:R3, pr-body:Q7,
+// idea:I2, brief:demo.1). It lists your questions about it, each with the
+// advisor's answer, from the board, and Ask runs callboard advisor consult,
+// which gives the question, in your words, to the advisor session for it,
+// or starts one. The advisor asks the author when it cannot settle
+// something itself. b, or :advisor, opens the focused thing with its panel.
+
+const ASK_KEY = 'callboard.ask.';
+const consultsOf = (key) => (B && B.advice && B.advice.consults[key]) || [];
+
+function consultRow(x) {
+  const meta = x.status === 'answered'
+    ? `${x.advisor || 'the advisor'} answered ${x.answered}${x.askedAuthor ? `, after asking the author ${plural(x.askedAuthor, 'question')}` : ''}`
+    : x.status === 'failed' ? `no answer: ${x.reason || 'it failed'}`
+    : `waiting for ${x.advisor || 'an advisor session'}${x.reason ? `: ${x.reason}` : ''}${x.askedAuthor ? `; it asked the author ${plural(x.askedAuthor, 'question')}` : ''}`;
+  return h('div', { class: 'ask', data: { consult: `C${x.id}` } },
+    h('div', { class: 'detail' }, `C${x.id} · you asked ${x.asked}`),
+    h('div', { class: 'v you' }, x.question),
+    x.status === 'answered' ? h('div', { class: 'answer md' }, MD.render(x.answer || '')) : '',
+    h('div', { class: x.status === 'failed' ? 'bad' : x.status === 'answered' ? 'dim' : 'hold' }, meta));
+}
+
+/** Your questions about an item and the advisor's answers, read only: for a pane, which has no room to ask (b opens the panel). */
+function consultRows(key) {
+  const xs = consultsOf(key);
+  return xs.length ? [heading(`the advisor (${xs.length})`), xs.map(consultRow)] : '';
+}
+
+function askPanel(key, o = {}) {
+  const list = h('div', { class: 'asks' });
+  const box = Editor({
+    label: 'Ask the advisor', rows: o.rows || 3, draft: ASK_KEY + key, onInput: () => sync(),
+    placeholder: o.placeholder || 'What you want to know about it. The advisor answers from the code, the review, and what it knows of you, and asks the author when it cannot settle something.',
+  });
+  box.area.setAttribute('data-ask', key);
+  const err = h('div', { class: 'ask-err bad', role: 'alert' });
+  const send = h('button', { type: 'button', onclick: () => submit() }, 'Ask');
+  let busy = false;
+  const sync = () => { send.disabled = busy || !box.value().trim(); };
+  const draw = () => {
+    const xs = consultsOf(key);
+    list.replaceChildren(...(xs.length ? xs.map(consultRow) : [h('div', { class: 'dim' }, 'No questions to the advisor about it yet.')]));
+  };
+  async function submit() {
+    const text = box.value().trim();
+    if (busy || !text) return;
+    busy = true;
+    err.textContent = '';
+    sync();
+    const r = await runAction('advisor', ['consult', key, `--question=${text}`]);
+    busy = false;
+    if (!r || !r.ok) err.textContent = r ? r.error || r.output || 'callboard advisor consult failed' : 'callboard advisor consult failed';
+    else {
+      box.set('');
+      box.dropDraft();
+    }
+    sync();
+    draw();
+  }
+  const el = h('div', { class: 'ask-panel', 'aria-label': 'Ask the advisor' },
+    heading('ask the advisor'), list, box.el, err, h('div', { class: 'buttons' }, send),
+    h('div', { class: 'help-line' }, 'Ask gives your question, in your words, to the advisor session for this, or starts one (callboard advisor consult). ' +
+      'Its answer shows here; your questions and its answers are kept with this while it exists.'));
+  sync();
+  draw();
+  return { el, refresh: draw, focus: () => box.focus(), box };
+}
+
+/** A dialog's two columns: what you read, and beside it the advisor. One column on a narrow screen. */
+const beside = (left, right) => h('div', { class: 'beside' }, h('div', { class: 'col' }, left), h('div', { class: 'col' }, right));
+
+/**
+ * The advisor that has taken in a task, in a dialog opened from its
+ * attention item: which session holds it, what it has read, and how to ask
+ * it (key is the item the dialog's panel asks about). Empty when no advisor
+ * has taken the task in: the dialog then says nothing of the advisor, and
+ * opening it starts nothing. draw() again on each board refresh.
+ */
+function advisorHoldBlock(taskId, key) {
+  const el = h('div', { class: 'hold-block' });
+  const draw = () => {
+    const t = task(taskId);
+    const a = t ? t.advisor : null;
+    el.hidden = !a;
+    if (!a) return el.replaceChildren();
+    el.replaceChildren(
+      heading('the advisor on this task'),
+      row('holds it', a.live ? `${a.advisor}, on ${taskId} now: your question goes to it` : `${a.advisor}; its session has moved on, so your question goes to a fresh advisor session, which reads the same case and the notes`, 'dim'),
+      row('it read', h('ul', { class: 'read' }, a.read.map((x) => h('li', null, x))), 'dim'),
+      row('ask', ['below, or in a terminal: ', h('code', null, `callboard advisor consult ${key} "<question>"`)], 'dim'));
+  };
+  draw();
+  return { el, draw };
+}
+
+/** The pane's line for an item whose task an advisor has taken in; '' when none has. */
+function advisorHoldRow(t, then) {
+  const a = t && t.advisor;
+  return a ? row('advisor', `${a.advisor} has taken in ${t.id}: a, then ask it ${then}`, 'dim') : '';
+}
+
+function closeIfOpen(d) {
+  if (DLG !== d) return;
+  DLG = null;
+  $('dialog').hidden = true;
+  $('dialog').replaceChildren();
+}
+
+/** The briefing's header: what it briefs, how it stands, and how many questions it took. */
+function briefingMeta(id, b) {
+  return [
+    row('round', `${b.round} · commit ${shortSha(b.commit)}`, 'dim'),
+    row('state', b.line, b.status === 'written' ? (b.read ? 'dim' : 'hold') : b.status === 'failed' ? 'bad' : 'hold'),
+    b.status === 'written' ? row('questions', b.questions ? `it asked the author ${plural(b.questions, 'question')}${b.bySection.length ? `: ${b.bySection.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''}` : 'it asked the author nothing', 'dim') : '',
+    b.written ? row('written', `${b.written}${b.advisor ? ` by ${b.advisor}` : ''}`, 'dim') : '',
+  ];
+}
+
+/**
+ * The briefing pane: the advisor's briefing on a converged task, rendered,
+ * with the round it briefs, how many questions it took, and beside it the
+ * advisor, to ask follow-ups. Opening it records your first read (callboard
+ * briefing read). b on the task or its [converged] item, or :briefing.
+ */
+function openBriefing(id) {
+  const t = task(id);
+  if (!t) return say(`no open task ${id}`, 'bad');
+  if (!t.briefing) return say(`${id} has no briefing: the advisor briefs a pair task once its review converges`, 'dim');
+  const meta = h('div');
+  const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${id}` });
+  const panel = askPanel(`briefing:${id}`);
+  const right = h('div');
+  const d = { kind: 'briefing', task: id, el: null, keep: () => {}, busy: false };
+  const draw = () => {
+    const b = (task(id) && task(id).briefing) || t.briefing;
+    meta.replaceChildren(...briefingMeta(id, b));
+    body.replaceChildren(b.text ? MD.render(b.text) : h('div', { class: 'dim' }, `No briefing to read: ${b.line}`));
+    right.replaceChildren(b.text ? panel.el : h('div', { class: 'dim' }, 'Once the briefing is written, you can ask the advisor about it here.'));
+    panel.refresh();
+  };
+  d.refreshAdvice = draw;
+  d.keys = (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    return false;
+  };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Briefing on ${id}`, tabindex: '-1' },
+    h('h2', null, `${tidText(id)} · your briefing from the advisor`),
+    h('div', { class: 'v' }, t.title),
+    beside([meta, body], right),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, `The advisor read the change cold and wrote this for you alone; it is kept while ${id} is open and deleted when it closes. ` +
+      'Esc leaves the text box; Esc again, or Close, closes this. In the dialog: i or c writes a question for the advisor. In a terminal: ', `callboard briefing show ${id}`, '.'));
+  showDialog(d);
+  draw();
+  body.focus();
+  const b = t.briefing;
+  if (b.text && !b.read) runAction('briefing', ['read', id]);
+  return d;
+}
+
+/** A dialog for an idea you read with the advisor beside it: its title, brief, and your questions. */
+function openIdeaAsk(x) {
+  const full = IDEA && IDEA.id === x.id ? IDEA.idea : null;
+  const panel = askPanel(`idea:${x.id}`);
+  const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
+    : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
+    : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief is not read yet: pick the idea in the ideas view first.');
+  const d = { kind: 'ask', el: null, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    return false;
+  } };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Ask the advisor about ${x.id}`, tabindex: '-1' },
+    h('h2', null, `${x.id} · ask the advisor`),
+    h('div', { class: 'v' }, x.title),
+    beside([heading('brief'), h('div', { class: 'brief' }, brief)], panel.el),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, 'Esc leaves the text box; Esc again, or Close, closes this and keeps your draft. In the dialog: i or c writes a question.'));
+  showDialog(d);
+  panel.focus();
+  return d;
+}
+
+/**
+ * A task's brief, read only, with the advisor beside it: for a task that has
+ * started, whose brief now belongs to the running exchange. The board leaves
+ * the text out once it cannot change, so it is read from GET /api/brief.
+ */
+async function openBriefRead(id) {
+  say(`reading ${id}'s brief…`, 'dim');
+  renderCmd();
+  const r = await getJson(`/api/brief?task=${encodeURIComponent(id)}`);
+  if (!r || !r.ok) return say(`E: ${(r && r.error) || 'the brief could not be read'}`, 'bad');
+  if (DLG) return;
+  say('');
+  const panel = askPanel(`brief:${id}`);
+  const d = { kind: 'brief-read', el: null, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    return false;
+  } };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `The brief of ${id}`, tabindex: '-1' },
+    h('h2', null, `${tidText(id)} · the brief`),
+    h('div', { class: 'v' }, r.title),
+    beside(h('div', { class: 'report', tabindex: '0' }, MD.render(r.brief || '(no brief)')), panel.el),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, `${id} has started, so its brief belongs to the running exchange: to change what the author does, tell the author (Enter on ${id}, then i types into its session). ` +
+      'Esc leaves the text box; Esc again, or Close, closes this. In the dialog: i or c writes a question for the advisor.'));
+  showDialog(d);
+  render();
+  return d;
+}
+
+/**
+ * b and :advisor: what you are reading, opened with the advisor beside it. A
+ * task's briefing (or its brief when there is none yet), a [converged]
+ * item's briefing, a PR-body question's approval dialog, a report, or the
+ * picked idea.
+ */
+function askHere(arg) {
+  if (arg) {
+    if (/^I\d+$/i.test(arg)) { const x = ideaById(arg.toUpperCase()); return x ? openIdeaAsk(x) : say(`no idea ${arg}`, 'bad'); }
+    const t = task(arg);
+    if (!t) return say(`no open task ${arg}`, 'bad');
+    return t.briefing && t.briefing.text ? openBriefing(t.id) : t.brief !== null ? openBrief(t.id) : openBriefRead(t.id);
+  }
+  if (S.mode === 'ideas') {
+    const x = pickedIdea();
+    return x ? openIdeaAsk(x) : say('pick an idea first: j and k move the pick', 'dim');
+  }
+  const i = focusedItem();
+  if (i && i.question) return openDialog(i);
+  if (i && i.report) return openReport(i.report);
+  const id = focusedTask();
+  if (!id || !task(id)) return say('E471: focus a task, an item, or an idea first; b opens what you read there with the advisor beside it', 'bad');
+  const t = task(id);
+  if (t.briefing) return openBriefing(id);
+  return t.brief !== null ? openBrief(id) : openBriefRead(id);
+}
+
+/**
+ * :memory: what the client's advisor remembers of you and the project, read
+ * only, and each change with what prompted it. You never edit it: tell the
+ * advisor (ask it about anything you read), and it changes its own notes.
+ */
+async function openMemory(client) {
+  const name = client || (B && B.client) || (() => {
+    const t = task(focusedTask());
+    const st = t ? stream(t.initiative) : null;
+    if (st) return st.client;
+    return B && B.clients.length === 1 ? B.clients[0].name : null;
+  })();
+  if (!name) return say(`E471: name the client: :memory <client>${B ? ` (${B.clients.map((x) => x.name).join(', ')})` : ''}`, 'bad');
+  say(`reading what the advisor for ${name} remembers…`, 'dim');
+  renderCmd();
+  const r = await getJson(`/api/memory?client=${encodeURIComponent(name)}`);
+  if (!r || !r.ok) return say(`E: ${(r && r.error) || 'the memory could not be read'}`, 'bad');
+  if (DLG) return;
+  say('');
+  const m = r.memory;
+  const groups = [];
+  for (const n of m.notes) {
+    const g = groups.find((x) => x.heading === n.heading);
+    if (g) g.notes.push(n);
+    else groups.push({ heading: n.heading, notes: [n] });
+  }
+  const notes = groups.length
+    ? groups.map((g) => [heading(g.heading.toLowerCase()), g.notes.map((n) => row(`N${n.id}`, [h('span', { class: 'dim' }, `[${n.topic}] `), n.text]))])
+    : h('div', { class: 'dim' }, 'No notes yet: the advisor writes them after each briefing, and when your questions teach it something about you or the project.');
+  const log = m.log.length
+    ? m.log.map((x) => h('div', { class: 'change' },
+      h('div', { class: 'detail' }, `${clock(x.at)} · N${x.note} ${x.action === 'add' ? 'added' : x.action === 'change' ? 'changed' : 'removed'}${x.task ? ` · ${x.task}` : ''}`),
+      x.action === 'change' ? h('div', { class: 'del' }, `− ${x.before}`) : '',
+      h('div', { class: x.action === 'remove' ? 'del' : 'add' }, `${x.action === 'remove' ? '−' : '+'} ${x.action === 'remove' ? x.before : x.after}`),
+      row('because', x.because, 'dim'),
+      x.during ? row('during', x.during, 'dim') : ''))
+    : h('div', { class: 'dim' }, 'No changes yet.');
+  const d = { kind: 'memory', client: name, el: null, keep: () => {}, busy: false };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `What the advisor for ${name} remembers`, tabindex: '-1' },
+    h('h2', null, `${name} · what the advisor remembers`),
+    beside([h('div', { class: 'report', tabindex: '0', 'aria-label': 'Its notes' }, notes)],
+      [heading(`changes, newest first (${m.log.length})`), h('div', { class: 'report', tabindex: '0', 'aria-label': 'Each change, with what prompted it' }, log)]),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, `Every advisor session of ${name} reads and writes these notes. You never edit them: to correct one, tell the advisor, by asking about anything you read (b), and it changes its notes itself; each change is listed with what prompted it. ` +
+      `Esc or Close closes this. In a terminal: callboard advisor memory --client ${name} --log.`));
+  showDialog(d);
+  d.el.focus();
+  return d;
+}
+
+/**
+ * The approval dialog's check: the advisor's check of a body you edited
+ * and approved, before the approval goes. Waiting, its findings, or why it
+ * could not be done; Approve anyway (callboard answer --anyway) sends your
+ * body despite it, which is recorded. With nothing found, the approval goes
+ * by itself and the dialog closes.
+ */
+function checkSection(qn, who, onAnyway) {
+  const el = h('div', { class: 'check', role: 'status' });
+  const anyway = h('button', { type: 'button', onclick: () => onAnyway() }, 'Approve anyway');
+  const draw = () => {
+    const k = B && B.advice && B.advice.checks[`Q${qn.id}`];
+    const open = k && !k.decision && (k.status === 'waiting' || k.status === 'findings' || k.status === 'failed');
+    el.hidden = !open;
+    anyway.hidden = !open;
+    if (!open) return el.replaceChildren();
+    const head = k.status === 'waiting'
+      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. If it finds nothing, your approval goes to ${who} at once.`)
+      : k.status === 'failed'
+        ? h('div', { class: 'bad' }, `The advisor could not check your body (K${k.id}): ${k.reason}. Approve again to check it again, or Approve anyway.`)
+        : h('div', { class: 'hold' }, `The advisor's check of your body v${k.version} found ${plural(k.items.length, 'thing')} to look at (K${k.id}). Fix the body and Approve again, or Approve anyway, which is recorded.`);
+    el.replaceChildren(head, k.items.length ? h('ul', { class: 'findings' }, k.items.map((f) => h('li', null, h('span', { class: 'tag' }, `[${f.kind}] `), MD.render(f.text)))) : '');
+  };
+  draw();
+  return { el, anyway, draw };
 }
 
 // ---------------------------------------------------------------- the conversation after an answer
@@ -3426,7 +3816,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -3510,7 +3900,9 @@ function names(head, parts = [head, '']) {
     return A ? [...new Set([...A.sessions.map((r) => `task=${r.task}`), ...AG_STATES.map((x) => `state=${x}`), ...A.profiles.map((p) => `profile=${p.profile}`)])] : [];
   }
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
-  if (head === 'brief') return B.tasks.filter((t) => t.brief !== null).map((t) => t.id);
+  if (head === 'brief' || head === 'advisor') return [...B.tasks.map((t) => t.id), ...(head === 'advisor' ? (B.ideas || []).map((x) => x.id) : [])];
+  if (head === 'briefing') return B.tasks.filter((t) => t.briefing).map((t) => t.id);
+  if (head === 'memory') return B.clients.map((x) => x.name);
   if (head === 'title' || head === 'name') return B.tasks.map((t) => t.id);
   if (head === 'start' || head === 'hold' || head === 'unhold') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
@@ -3570,6 +3962,17 @@ function runCommand(line) {
       if (!t) return need('task');
       return openBrief(t);
     }
+    case 'briefing': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return openBriefing(t);
+    }
+    case 'advisor':
+      // :advisor free <session>: end a busy advisor session so the work waiting for one starts in its slot ([advisor-full]).
+      if (args[0] === 'free') return args[1] ? runAction('advisor', ['free', args[1]]) : say('E471: name the advisor session to free: :advisor free <session>', 'bad');
+      return askHere(args[0]);
+    case 'memory':
+      return openMemory(args[0]);
     case 'name':
     case 'title': {
       // A first word that is a task the board knows, or is shaped like a task ID, names the target, open or not;
@@ -3805,6 +4208,7 @@ function key(k) {
   else if (k === '/' && S.mode === 'repos' && S.level === 0) openSearch();
   else if (k === ' ' && inSearch) toggleMark();
   else if (k === 'n') newTaskHere();
+  else if (k === 'b') askHere();
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
@@ -4026,10 +4430,20 @@ function applyBoard(board) {
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
-    if (!now) DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+    if (!now) {
+      // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
+      if (DLG.checking && task(DLG.item.task)) {
+        const d = DLG;
+        dropDraft(d.qn.id);
+        closeIfOpen(d);
+        say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
+      } else DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+    }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.
-    DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
+    if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
   }
+  // Your questions to the advisor, its answers, and its check, beside what the dialog shows.
+  if (DLG && DLG.refreshAdvice) DLG.refreshAdvice();
   // The report in the report dialog was acknowledged, superseded, or followed by another somewhere else.
   if (DLG && DLG.kind === 'report') DLG.refresh();
   // The idea in the answer dialog was answered, edited, or dropped somewhere else.

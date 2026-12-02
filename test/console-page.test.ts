@@ -1593,15 +1593,17 @@ test(':brief edits a queued task\'s brief through task brief, and says where to 
   save().fire('click');
   await settle();
   assert.match(p.byId('dialog').text, /Nothing changed\./);
-  p.run("(() => { const a = $('dialog').children[0].children.find((x) => x.className === 'editor').children[1]; a.value = 'New brief.'; a.fire('input'); })();");
+  p.run("(() => { const a = $('dialog').children[0].all().find((x) => x.className === 'editor').children[1]; a.value = 'New brief.'; a.fire('input'); })();");
   save().fire('click');
   await settle(); await settle();
   assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['brief', 'demo.3', '--brief=New brief.'] });
   assert.equal(p.run('DLG'), null);
-  // A started task's brief is the exchange's.
+  // A started task's brief is the exchange's: it opens to read, from the server, with the advisor beside it.
   p.run("runCommand(':brief demo.1');");
-  assert.equal(p.run('DLG'), null);
-  assert.match(String(p.run('S.msg')), /^demo\.1 has started, so its brief belongs to the running exchange: tell the author what changed instead/);
+  await settle(); await settle();
+  assert.ok(p.fetched.some((u) => u === '/api/brief?task=demo.1'), 'read from the server');
+  assert.equal(p.run('DLG'), null, 'not opened when the read fails');
+  assert.match(String(p.run('S.msg')), /^E: /);
   // :title with text runs at once; without, it opens a box.
   p.run("runCommand(':title demo.1 Writes the draft');");
   assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['title', 'demo.1', 'Writes the draft'] });
@@ -2099,7 +2101,9 @@ test('a opens the answer dialog only on an open idea that needs you: the questio
   assert.equal(p.run('DLG.kind'), 'idea-answer');
   const text = dialog(p).text;
   assert.match(text, /^I3 · needs you: which tableKeeps ideas in Callboardfirst discussed 2026-11-10 · soonNo task from it yet\.briefThe brief is the document at \/w\/design\.md\./);
-  assert.equal(areas(p).length, 1);
+  // Your answer, and beside it the advisor's box for a question about the idea.
+  assert.equal(areas(p).length, 2);
+  assert.equal(areas(p)[1]!.attrs['data-ask'], 'idea:I3');
   assert.equal(areas(p)[0]!.dataset['edit'], '', "the page's keys leave the box alone");
   for (const b of ['Answer', 'Answer and queue', 'Drop']) assert.equal(button(p, b)!.disabled, true, `${b}: nothing written yet`);
   type(areas(p)[0]!, 'One table, with a labels table beside it.');
@@ -2610,4 +2614,246 @@ test(':name and :title with a task ID that is closed or mistyped change nothing 
     p.run(`runCommand(':${cmd} constructor cleanup');`);
     assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: [cmd, 'demo.1', 'constructor cleanup'] });
   }
+});
+
+// ---------------------------------------------------------------- the advisor beside what you read
+
+const BRIEFING_MD = '## Why it exists\n\nThe retries never stopped.\n\n## The key insight\n\nA budget per operation.';
+const briefed = (o: Record<string, unknown> = {}) => ({
+  id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
+  text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor', ...o,
+});
+const consult = (id: number, o: Record<string, unknown> = {}) => ({
+  id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
+  advisor: 'fake-advisor', askedAuthor: 1, ...o,
+});
+const NO_ADVICE = { consults: {}, checks: {} };
+
+function withBriefing(o: { read?: boolean } = {}): Page {
+  const p = loadPage();
+  const board = { ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing: briefed({ read: !!o.read }) }], advice: NO_ADVICE };
+  p.run(`B = ${JSON.stringify(board)}; runCommand(':attention'); S.focus = 0; render();`);
+  return p;
+}
+
+test('b on a [converged] item opens the briefing, rendered with its round and questions, the advisor beside it; opening records your first read', async () => {
+  const p = withBriefing();
+  assert.match(p.panes()[0]!.text, /briefingb reads it, with the advisor beside it/);
+  p.run("key('b');");
+  assert.equal(p.run('DLG.kind'), 'briefing');
+  const d = dialog(p);
+  assert.match(d.text, /^demo\.2 · your briefing from the advisor/);
+  assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'round2 · commit abcdef1234'));
+  assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
+  assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2'] }], 'the read is recorded');
+  // One box, for a question to the advisor about this briefing.
+  assert.equal(areas(p).length, 1);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'briefing:demo.2');
+  assert.match(d.text, /No questions to the advisor about it yet\./);
+  // Read before: not recorded again. :briefing opens it too.
+  const q = withBriefing({ read: true });
+  q.run("runCommand(':briefing demo.2');");
+  await settle();
+  assert.equal(q.run('DLG.kind'), 'briefing');
+  assert.deepEqual(q.sent, []);
+});
+
+test('Ask sends your question about what you read through advisor consult; the answer shows beside it once the board has it', async () => {
+  const p = withBriefing({ read: true });
+  p.run("key('b');");
+  const ask = button(p, 'Ask')!;
+  assert.equal(ask.disabled, true, 'nothing written yet');
+  type(areas(p)[0]!, 'Why three tries?');
+  assert.equal(ask.disabled, false);
+  ask.fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['consult', 'briefing:demo.2', '--question=Why three tries?'] });
+  assert.equal(areas(p)[0]!.value, '', 'the box is emptied once asked');
+  // The board brings the question, waiting, then the answer, rendered, with who answered and what it asked the author.
+  const board = (c: unknown) => JSON.stringify({ ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing: briefed({ read: true }) }], advice: { consults: { 'briefing:demo.2': [c] }, checks: {} } });
+  p.run(`applyBoard(${board(consult(1, { status: 'waiting', answer: null, answered: '', reason: null, askedAuthor: 0 }))});`);
+  assert.match(dialog(p).text, /C1 · you asked 2m agoWhy three tries\?waiting for fake-advisor/);
+  p.run(`applyBoard(${board(consult(1))});`);
+  const entry = dialog(p).all().find((e) => e.dataset['consult'] === 'C1')!;
+  assert.match(entry.text, /Why three tries\?The old client retried three times\.fake-advisor answered 1m ago, after asking the author 1 question/);
+  assert.ok(entry.all().some((e) => e.tagName === 'STRONG' && e.text === 'old'), 'the answer is rendered as Markdown');
+});
+
+test("the PR-body dialog shows your briefing beside the body; an edited body you approve waits for the advisor's check, its findings show, and Approve anyway sends --anyway", async () => {
+  const p = loadPage({ reply: { ok: true, output: 'your version of the body is saved as /h/documents/Q7/v2-developer.md\nQ7: the advisor checks your body before it goes to the author (K1).' } });
+  const tasks = [{ ...taskView('demo.1'), briefing: briefed({ read: true }) }, taskView('demo.2')];
+  const board = (checks: unknown, attention = QBOARD.attention) => JSON.stringify({ ...QBOARD, attention, tasks, advice: { consults: {}, checks } });
+  p.run(`B = ${board({})}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const d = dialog(p);
+  assert.ok(d.children[0]!.className.includes('wide'));
+  assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
+  const [body, , ask] = areas(p);
+  assert.equal(ask!.attrs['data-ask'], 'pr-body:Q7', 'the advisor, for this PR body');
+  assert.equal(button(p, 'Approve anyway')!.hidden, true, 'no check yet');
+
+  // Approve with your edits: the advisor checks them first, so the dialog stays.
+  const edited = DOC.replace('The body was a path.', 'It is fully tested.');
+  type(body!, edited);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`] });
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(p.run('DLG.checking'), true);
+  p.run(`applyBoard(${board({ Q7: { id: 1, status: 'waiting', reason: null, findings: null, items: [], version: 2, decision: null, asked: 'now' } })});`);
+  assert.match(dialog(p).text, /The advisor is checking your body \(v2, K1, asked now\)\. If it finds nothing, your approval goes to fake-author at once\./);
+  p.run(`applyBoard(${board({ Q7: { id: 1, status: 'findings', reason: null, findings: '-', items: [{ kind: 'overstated', text: '"fully tested": one test covers it.' }], version: 2, decision: null, asked: '1m ago' } })});`);
+  assert.match(dialog(p).text, /The advisor's check of your body v2 found 1 thing to look at \(K1\)\. Fix the body and Approve again, or Approve anyway, which is recorded\.\[overstated\] "fully tested": one test covers it\./);
+  assert.equal(button(p, 'Approve anyway')!.hidden, false);
+
+  // Approve anyway: your body, past the check.
+  p.run("runAction = (cmd, args) => capture(cmd, args).then(() => ({ ok: true, output: 'approved without the advisor\\'s check K1 and its finding; that is recorded\\nQ7 answered' }));");
+  button(p, 'Approve anyway')!.fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`, '--anyway'] });
+  assert.equal(p.run('DLG'), null);
+});
+
+test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {
+  const p = loadPage({ reply: { ok: true, output: 'Q7: the advisor checks your body before it goes to the author (K1).' } });
+  const board = (attention: unknown) => JSON.stringify({ ...QBOARD, attention, advice: { consults: {}, checks: {} } });
+  p.run(`B = ${board(QBOARD.attention)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  type(areas(p)[0]!, DOC.replace('path', 'file'));
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.equal(p.run('DLG.checking'), true);
+  p.run(`applyBoard(${board([QBOARD.attention[0], QBOARD.attention[2]])});`);
+  assert.equal(p.run('DLG'), null);
+  assert.equal(p.run('convos.length'), 0, 'the question is answered: no conversation stays for it');
+  assert.equal(String(p.run('S.msg')), "Q7: you approved your edited body, which the advisor's check found nothing in; it went to demo.1's author.");
+});
+
+test('a report shows the advisor beside it, and its pane lists your questions about it', () => {
+  const p = withReport();
+  p.run(`B.advice = ${JSON.stringify({ consults: { 'report:R2': [consult(4)] }, checks: {} })}; render();`);
+  assert.match(p.panes()[0]!.text, /the advisor \(1\)C4 · you asked 2m agoWhy three tries\?/);
+  p.run("key('a');");
+  assert.equal(areas(p).length, 1);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'report:R2');
+  assert.ok(dialog(p).all().some((e) => e.dataset['consult'] === 'C4'));
+  // i writes a question for the advisor.
+  assert.equal(p.run("DLG.keys({ key: 'i', preventDefault() {} })"), true);
+});
+
+const HOLD = {
+  advisor: 'fake-advisor', live: true, item: 'briefing:demo.1',
+  read: ['your briefing B3 on round 2, which it wrote', 'the case at round 2, commit abcdef1234: the brief, the diff, the review thread, your questions and answers on the task, and its reports'],
+};
+
+test('a question whose task an advisor has taken in: its pane says so, and its dialog shows which advisor holds it, what it read, and how to ask it', async () => {
+  const p = loadPage();
+  const board = (advisor: unknown) => JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), advisor }, taskView('demo.2')], advice: NO_ADVICE });
+  p.run(`B = ${board(HOLD)}; runCommand(':attention'); S.focus = 2; render();`);
+  assert.match(p.panes()[2]!.text, /advisorfake-advisor has taken in demo\.1: a, then ask it beside your answer/);
+  p.run("key('a');");
+  const d = dialog(p);
+  assert.ok(d.children[0]!.className.includes('wide'));
+  assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'holds itfake-advisor, on demo.1 now: your question goes to it'));
+  assert.deepEqual(d.all().filter((e) => e.tagName === 'UL' && e.className === 'read').flatMap((e) => e.children.map((x) => x.text)), HOLD.read);
+  assert.ok(d.all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult briefing:demo.1 "<question>"'));
+  // Your answer, and beside it the panel for that advisor.
+  const [answer, ask] = areas(p);
+  assert.equal(answer!.attrs['data-ask'], undefined);
+  assert.equal(ask!.attrs['data-ask'], 'briefing:demo.1');
+  type(ask!, 'Did the author test the retry cap?');
+  button(p, 'Ask')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['consult', 'briefing:demo.1', '--question=Did the author test the retry cap?'] });
+  // A board refresh: the session moved on, so the next question goes to a fresh one.
+  p.run(`applyBoard(${board({ ...HOLD, live: false })});`);
+  assert.ok(dialog(p).all().some((e) => e.className === 'row' && e.text === 'holds itfake-advisor; its session has moved on, so your question goes to a fresh advisor session, which reads the same case and the notes'));
+});
+
+test('a question whose task no advisor has taken in: neither its pane nor its dialog says anything of the advisor, and opening it asks nothing', async () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), advisor: null }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 2; render();`);
+  assert.doesNotMatch(p.panes()[2]!.text, /advisor/);
+  p.run("key('a');");
+  await settle();
+  const d = dialog(p);
+  assert.equal(d.children[0]!.className.includes('wide'), false);
+  assert.doesNotMatch(d.text, /advisor/);
+  assert.equal(areas(p).length, 1);
+  assert.deepEqual(p.sent, [], 'opening the dialog starts nothing');
+});
+
+test("a report and a PR body whose task an advisor has taken in show it above the panel; without one, only the panel", () => {
+  const holdOf = (p: Page) => dialog(p).all().find((e) => e.className === 'hold-block')!;
+  // A report: solo.1 has an advisor that answered a question of yours on it.
+  const r = withReport();
+  r.run(`B.tasks[0].advisor = ${JSON.stringify({ ...HOLD, live: false, item: 'brief:solo.1', read: ['your 1 question to it on this task (C4), all answered'] })}; render();`);
+  assert.match(r.panes()[0]!.text, /fake-advisor has taken in solo\.1: a, then ask it beside the report/);
+  r.run("key('a');");
+  assert.equal(holdOf(r).hidden, false);
+  assert.match(holdOf(r).text, /it readyour 1 question to it on this task \(C4\), all answered/);
+  assert.ok(holdOf(r).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult report:R2 "<question>"'));
+  const bare = withReport();
+  bare.run("key('a');");
+  assert.equal(holdOf(bare).hidden, true);
+  assert.equal(holdOf(bare).text, '');
+  assert.equal(areas(bare)[0]!.attrs['data-ask'], 'report:R2', 'the panel stays, as beside every report');
+  // A PR body: the advisor that briefed demo.1, above your briefing.
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  assert.match(dialog(p).text, /the advisor on this taskholds itfake-advisor, on demo\.1 now.*your briefinground 2/);
+  assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
+});
+
+test(':advisor free <session> runs advisor free, and says what is missing without one', () => {
+  const p = withBoard();
+  p.run("runCommand(':advisor free advisor-acme.advisor');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['free', 'advisor-acme.advisor'] });
+  p.run("runCommand(':advisor free');");
+  assert.match(String(p.run('S.msg')), /name the advisor session to free/);
+  assert.equal(p.sent.length, 1);
+});
+
+test("b in ideas asks the advisor about the picked idea; its pane lists what you asked", async () => {
+  const p = withIdeas();
+  await settle();
+  p.run(`S.ideas.pick = 'I3'; B.advice = ${JSON.stringify({ consults: { 'idea:I3': [consult(5, { question: 'One table or two?' })] }, checks: {} })}; render();`);
+  assert.match(p.panes()[1]!.text, /the advisor \(1\)C5 · you asked 2m agoOne table or two\?/);
+  assert.match(p.panes()[1]!.text, /b ask the advisor/);
+  p.run("key('b');");
+  assert.equal(p.run('DLG.kind'), 'ask');
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'idea:I3');
+  type(areas(p)[0]!, 'Is it worth it?');
+  button(p, 'Ask')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'advisor', args: ['consult', 'idea:I3', '--question=Is it worth it?'] });
+});
+
+test(':memory shows what the advisor remembers, by kind, and each change with what prompted it, newest first; it has nothing to edit', async () => {
+  const p = withBoard();
+  const memory = {
+    client: 'acme',
+    notes: [{ id: 1, kind: 'asks', heading: 'What the developer asks first', topic: 'retries', text: 'Asks how a limit was chosen.', updated: '' }],
+    log: [
+      { id: 2, note: 1, action: 'change', before: 'asks [retries] Asks about limits.', after: 'asks [retries] Asks how a limit was chosen.', because: 'the developer said so', task: null, during: 'answering your questions about idea I2', at: '2026-12-01T10:00:00Z' },
+      { id: 1, note: 1, action: 'add', before: null, after: 'asks [retries] Asks about limits.', because: 'the briefing on demo.1', task: 'demo.1', during: 'writing briefing B1 on demo.1', at: '2026-12-01T09:00:00Z' },
+    ],
+  };
+  p.run(`B.clients = [{ name: 'acme', profiles: [] }]; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
+  p.run("runCommand(':memory');");
+  await settle(); await settle(); await settle();
+  assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?client=acme']);
+  assert.equal(p.run('DLG.kind'), 'memory');
+  const d = dialog(p);
+  assert.match(d.text, /^acme · what the advisor remembers/);
+  assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'N1[retries] Asks how a limit was chosen.'));
+  const changes = d.all().filter((e) => e.className === 'change').map((e) => e.text);
+  assert.equal(changes.length, 2);
+  assert.match(changes[0]!, /N1 changed− asks \[retries\] Asks about limits\.\+ asks \[retries\] Asks how a limit was chosen\.becausethe developer said soduringanswering your questions about idea I2/);
+  assert.match(changes[1]!, /N1 added · demo\.1\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
+  assert.equal(areas(p).length, 0, 'read only');
+  // With several clients and none in view, it asks which.
+  const q = withBoard();
+  q.run("B.clients = [{ name: 'acme', profiles: [] }, { name: 'beta', profiles: [] }]; runCommand(':memory');");
+  assert.match(String(q.run('S.msg')), /^E471: name the client: :memory <client> \(acme, beta\)/);
 });
