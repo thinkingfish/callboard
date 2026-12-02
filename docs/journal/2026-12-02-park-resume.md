@@ -35,9 +35,10 @@ Written after the work started, from the task brief:
 3. Handoffs created while parked are delivered after `resume`, to the fresh
    sessions, and not before. Refuted by a delivery while parked or a
    handoff left pending after the resumed session is idle.
-4. A resumed session's briefing carries its predecessor's note and every
-   prompt that predecessor received and never finished. Refuted by a fresh
-   session that gets neither (idea I9's gap, for this path).
+4. A resumed session's briefing carries its predecessor's note, and every
+   prompt that predecessor received and never finished is delivered to it
+   again. Refuted by a fresh session that gets neither (idea I9's gap, for
+   this path), or by a resume launch that fails to start and loses them.
 5. A task whose sessions all ended without park is parked as lost after
    `lost-grace`, and resumes the same way, without notes.
 
@@ -74,8 +75,9 @@ Code:
   the lost pass, resume, the resume context for a launch (`resumeFor`,
   `markResumed`), the requeue on any other relaunch (`owedOnRelaunch`,
   `requeueHandoff`), and the attention and status lines.
-- `src/core/prompts.ts`: `parkNotePrompt` and `resumeSection`; a reviewer's
-  resumed briefing drops the "reply only with ready" line.
+- `src/core/prompts.ts`: `parkNotePrompt` (the note on standard input) and
+  `resumeSection`; a resumed briefing names the unfinished prompts and says
+  they come next, in place of the reviewer's "reply only with ready".
 - `src/engine.ts`: `handoff-note` ingestion into `handoff_notes`; the park
   pass before each task's processing; handoffs to a parking or parked task
   held as deferred.
@@ -85,9 +87,31 @@ Code:
   as absent.
 - `src/advisor.ts`: an exited advisor session frees its slot, and its work
   is requeued.
-- `test/sim/`: the developer can resume; agents act on prompts quoted in a
-  resume briefing; invariant 2 (at most once) holds per session, since a
+- `src/close.ts`: `clearDeadPane` kills the tmux session an exited harness
+  left, when a relaunch replaces it or the task is parked as lost.
+- `test/sim/`: the developer can resume; a resumed agent waits for the
+  prompts its briefing says come next; invariant 2 (at most once) holds per session, since a
   relaunch may now get what the session it replaces never finished.
+
+### Review round 1 (codex-reviewer)
+
+Ten findings, all fixed. The two that changed the design:
+
+- The first version quoted the unfinished prompts in the resume briefing
+  and marked them received by the new launch inside the launch
+  transaction. A launch that then failed to start lost them, and a quoted
+  review request skipped delivery's check that it was still current. Now
+  they go back to pending, and delivery sends or cancels them as it does
+  any other.
+- The note went to a file beside the worktree, which a sandboxed harness
+  cannot write. It now comes on standard input.
+
+The rest: `park --now` during a park ends it; park and resume decide the
+step into shutdown with one conditional write each; a start or retry of a
+parked role ends the park instead of reverting to parking; a role waiting
+for memory waits for the resume; the note is recorded against the launch
+that sent it; a closed PR the developer saw no longer hides the parked
+line; dead tmux sessions are killed.
 
 ## Outcome
 

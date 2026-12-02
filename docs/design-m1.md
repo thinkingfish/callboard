@@ -1688,10 +1688,12 @@ may run both, never `resume --force`.
 **The note.** Park asks each live session for a handoff note through a
 prompt from `src/core/prompts.ts` (`parkNotePrompt`): where it is, what is
 committed and what is not, what it was about to do, what it waits on, and
-what to check first. The session writes the note to a file beside its
-worktree (`handoff-notes/<branch>-<role>.md` in the worktrees' directory)
-and sends it with `callboard handoff-note --task T --file F` (a signal, at
-most 64 KiB). The request is a handoff of kind `park-note`, delivered by
+what to check first. The session sends the note on standard input,
+`callboard handoff-note --task T --file -` with a here-document, so it
+writes no file, which a sandboxed harness could not do outside its
+worktree (a signal, at most 64 KiB). The note is recorded against the
+launch that sent it (`CALLBOARD_LAUNCH`), not whichever launch is latest
+when the watcher reads it. The request is a handoff of kind `park-note`, delivered by
 the same rules as any other, and the watcher sends it even with delivery
 off, since parking is the developer's explicit step, as close is. Once
 every note is in, or at `park-timeout` (default 600 s; `callboard config
@@ -1700,23 +1702,33 @@ close does (`/exit`, then a kill past `close-grace`) and records the task
 parked, with the reason, who parked it, and which notes came in. A session
 the developer typed into is never ended: park refuses while one is held,
 and a park in progress waits for the release. `--now` ends the sessions at
-once, without notes. `callboard resume` while the notes are being written
-calls the park off; the sessions keep running.
+once, without notes; given while a park is in progress, it ends that park
+with the notes already in. `callboard resume` while the notes are being
+written calls the park off, and the sessions keep running. The watcher and
+resume each take that step with one conditional write, so whichever comes
+first wins: a park called off never ends a session, and a resume that
+comes after shutdown began says to run it again once the sessions have
+ended. A role still waiting for memory to start does not start while the
+task is parked; resume starts it.
 
 **Resume.** Resume relaunches every role whose session ended, under the
 same launch rules and memory gate as start. The first launch of each role
 after a resume carries a resume section in its briefing: how the previous
 session ended, its note (or that it left none), what Callboard knows (the
 latest submission, the thread and how to read it, the turn, its own open
-questions, the PR), and each prompt that session received and never
-finished, quoted with its marker taken out, to carry out as if it had
-just arrived. A prompt counts as unfinished when the session signed no
-round after it and sent no signal since. A handoff note does not count,
-nor does a plain question to the developer: it pauses the prompt, and the
-answer comes as a prompt of its own (a PR body to approve does count).
-Those prompts are then recorded as received by the new launch; the note is
-recorded as given. A reviewer's resumed briefing leaves out "reply only
-with ready", since it may carry a review request.
+questions, the PR), and which prompts that session received and never
+finished. A prompt counts as unfinished when the session signed no round
+after it and sent no signal since. A handoff note does not count, nor does
+a plain question to the developer: it pauses the prompt, and the answer
+comes as a prompt of its own (a PR body to approve does count). Those
+prompts are not quoted: they are put back to pending, so delivery's own
+rules send each to the new session once it is idle, and cancel one the
+work has moved past (a review request for a revision since replaced). The
+briefing tells the session to read the note and wait for them, in place
+of "reply only with ready". A launch that fails to start leaves them
+pending and the note unused: the next launch of the role, by `retry` or
+the watcher, gets both, since the previous session is the latest one that
+ran, not the latest launch.
 
 **Any other relaunch.** `start` and `retry` of a role whose previous
 session received a prompt and never finished it put that handoff back to
@@ -1733,8 +1745,10 @@ the ended session. Once no session of the task runs and `lost-grace` has
 passed since the last one ended (default 60 s; `callboard config set
 lost-grace <s>`), the watcher parks the task as lost: the same rules as a
 park, without notes, and one line, "its sessions ended unexpectedly at …".
-Starting a role again by `start` or `retry` instead of `resume` ends the
-parked state too.
+It also kills the tmux sessions their exited harnesses left (tmux keeps a
+dead pane), as a relaunch does for the one it replaces. Starting a role
+again by `start` or `retry` instead of `resume` ends the parked state as
+resume does, and that session's briefing carries the resume section.
 
 **Attention while parked.** One `[parked]` line per task: the reason, the
 notes that came in, since when, what it waits on (its open PR, the
@@ -1763,8 +1777,9 @@ by kind:
   missing role), a docs check, a converged or finished task, and a round
   that changed. A PR review is said on the parked line instead of as its
   own `[pr-review]` item ("PR #54: changes are requested … the author has
-  not been told"), with `resume` and `pr seen`; a merged or closed PR
-  replaces the parked line with its own item.
+  not been told"), with `resume` and `pr seen`; a merged PR, or a closed
+  one the developer has not seen, replaces the parked line with its own
+  item. Once `pr seen` clears a closed PR's item, the parked line is back.
 
 `status` shows a `Parked` line, each note's first line, and `callboard
 park show <task>` for the notes in full; the console's task pane shows the

@@ -567,12 +567,6 @@ export function rebasePrompt(t: TaskCtx, a: { id: number; number: number; url: s
 
 // ---------------------------------------------------------------- park and resume
 
-/** Where a session writes its handoff note: beside its worktree, so the note never dirties it. */
-export function handoffNotePath(worktree: string, branch: string, role: string): string {
-  const parent = worktree.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
-  return `${parent}/handoff-notes/${branch.replace(/[^\w.-]+/g, '-')}-${role}.md`;
-}
-
 /** Handoff notes above this size are refused, by the command and again when Callboard ingests the signal. */
 export const NOTE_LIMIT = 64 * 1024;
 
@@ -581,7 +575,7 @@ export const NOTE_LIMIT = 64 * 1024;
  * developer parks. The session's successor starts from the note and nothing
  * else from this conversation, so it asks for what that agent needs.
  */
-export function parkNotePrompt(t: TaskCtx, a: { id: number; reason: string | null; file: string; until: string }): string {
+export function parkNotePrompt(t: TaskCtx, a: { id: number; reason: string | null; until: string }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer is parking task ${t.taskId}${a.reason ? ` (${a.reason})` : ''}: Callboard will end this session and keep your worktree, ` +
@@ -592,8 +586,10 @@ export function parkNotePrompt(t: TaskCtx, a: { id: number; reason: string | nul
     `- What you were about to do next.\n` +
     `- What you are waiting on: a review round, the developer's answer to a question, a PR review, a check.\n` +
     `- What to check first on resuming.\n` +
-    `Write it to ${a.file}, then run:\n` +
-    `  callboard handoff-note --task ${t.taskId} --file ${a.file}\n` +
+    `Send it on standard input, so you write no file:\n` +
+    `  callboard handoff-note --task ${t.taskId} --file - <<'HANDOFF_NOTE'\n` +
+    `  <the note>\n` +
+    `  HANDOFF_NOTE\n` +
     `Then stop, and start nothing new. Callboard ends this session once the note is in, or at ${a.until} without it.`
   );
 }
@@ -606,15 +602,10 @@ export interface ResumeCtx {
   note: { text: string; at: string } | null;
   /** What Callboard knows of the task's state, one line each. */
   known: string[];
-  /** Prompts it was sent and had not finished, oldest first: each handoff's ID, kind, and text, with its marker taken out. */
-  owed: { id: number; kind: string; text: string }[];
-  /** How many prompts reached the task while it was parked, sent once this session is idle. */
+  /** Prompts it was sent and had not finished, oldest first, which Callboard sends again to this session. */
+  owed: { id: number; kind: string }[];
+  /** How many other prompts wait for this session (sent while it had none), sent once it is idle. */
   waiting: number;
-}
-
-/** A prompt's markers taken out, so quoting it in a briefing does not read as that prompt arriving again. */
-export function unmarked(text: string): string {
-  return text.replace(/\[callboard (handoff H\d+|launch L\d+|say M\d+|shadow relay)\]\n?/g, '').trim();
 }
 
 const quoted = (text: string) => `<<<\n${text.trim()}\n>>>`;
@@ -628,10 +619,14 @@ export function resumeSection(t: TaskCtx, p: PartCtx, r: ResumeCtx): string {
     ? `Its handoff note, written ${r.note.at}:\n${quoted(r.note.text)}`
     : 'It left no handoff note.');
   if (r.known.length) out.push(`What Callboard knows:\n${r.known.map((l) => `- ${l}`).join('\n')}`);
-  for (const h of r.owed) {
-    out.push(`Callboard had sent it this prompt (H${h.id}, ${h.kind}), and nothing shows it was finished. Carry it out as if it had just arrived:\n${quoted(h.text)}`);
+  if (r.owed.length) {
+    out.push(`It had taken in ${r.owed.length === 1 ? 'this prompt' : 'these prompts'} and nothing shows it finished: ${r.owed.map((h) => `H${h.id} (${h.kind})`).join(', ')}. ` +
+      `Callboard sends ${r.owed.length === 1 ? 'it' : 'each'} to you again, unless the work has moved past it.`);
   }
+  const prompts = r.owed.length + r.waiting;
   const first = r.note ? 'Read the note and check what it says to check first' : 'Check the worktree (git status, git log) and the thread';
-  out.push(`${first}, then go on.${r.waiting ? ` ${r.waiting === 1 ? 'A prompt that' : `${r.waiting} prompts that`} reached the task while it was parked ${r.waiting === 1 ? 'comes' : 'come'} next, once you are idle.` : ''}`);
+  out.push(prompts
+    ? `${first}. Then stop and wait: ${prompts === 1 ? 'a prompt comes' : `${prompts} prompts come`} next, once you are idle, and you go on from ${prompts === 1 ? 'it' : 'them'}.`
+    : `${first}, then go on where it left off.`);
   return out.join('\n\n');
 }

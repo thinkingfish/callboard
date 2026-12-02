@@ -1815,7 +1815,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     if (!text.trim()) die('the note is empty: say where you are, what is committed and what is not, what you were about to do, what you wait on, and what to check first');
     const size = Buffer.byteLength(text);
     if (size > HANDOFF_NOTE_LIMIT) die(`the note is ${size} bytes; the limit is ${HANDOFF_NOTE_LIMIT}. Shorten it.`);
-    const name = writeSpool('handoff-note', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, at: now() });
+    const name = writeSpool('handoff-note', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, at: now() });
     process.stdout.write(`handoff note queued for ${a.values.task} (${name}). If the task is being parked, stop here: Callboard ends this session once every note is in.\n`);
     return;
   }

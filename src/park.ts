@@ -12,7 +12,7 @@ import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type Ctx, describePrediction, handoffText, isSolo, releaseHold, sendHandoff, signalSince, taskCtx, taskSnapshot, typedHold } from './engine.ts';
 import * as P from './core/prompts.ts';
-import { endLaunchedSession } from './close.ts';
+import { clearDeadPane, endLaunchedSession } from './close.ts';
 import { prSummary } from './prwatch.ts';
 import { labelOf } from './docs.ts';
 import { launchParticipant, type LaunchOpts, type StartResult } from './launch.ts';
@@ -129,12 +129,12 @@ export interface ParkOpts {
 }
 
 /** Why the task cannot be parked now, or null. Nothing has changed when this returns a refusal. */
-export function parkRefusal(db: DB, t: TaskRow): string | null {
+export function parkRefusal(db: DB, t: TaskRow, o: { now?: boolean } = {}): string | null {
   if (t.closed_at) return `${t.id} is closed (${t.outcome}); there is nothing to park`;
   if (!active(db, t)) return `${t.id} is not in an active initiative; only a task Callboard runs can be parked`;
   const s = parkState(t);
   if (s?.kind === 'parked') return `${t.id} is already parked (since ${s.since}); to start it again: callboard resume ${t.id}`;
-  if (s?.kind === 'parking') return `${t.id} is already being parked (since ${s.since}); to park it at once without the notes still missing: callboard park ${t.id} --now`;
+  if (s?.kind === 'parking' && !o.now) return `${t.id} is already being parked (since ${s.since}); to end its sessions now, without the notes still missing: callboard park ${t.id} --now`;
   const sessions = launched(db, t);
   if (!sessions.length) return `${t.id} has no session to park: none has started. A task that has not started waits as it is`;
   for (const { p } of sessions) {
@@ -148,29 +148,41 @@ export function parkRefusal(db: DB, t: TaskRow): string | null {
  * callboard park: records the park, and asks each live session for its
  * handoff note. The watcher sends the requests, and ends the sessions once
  * every note is in, or at park-timeout. With now, or with no live session,
- * the task is parked at once.
+ * the task is parked at once; now also ends a park already in progress,
+ * keeping the notes that came in.
  */
 export function parkTask(c: Ctx, t: TaskRow, o: ParkOpts = {}): string[] {
-  const refused = parkRefusal(c.db, t);
+  const refused = parkRefusal(c.db, t, o);
   if (refused) throw new Error(refused);
+  const by = o.by ?? 'developer';
+  const who = by === 'developer' ? 'the developer' : by;
+  if (parkState(t)?.kind === 'parking') {
+    const missing = missingNotes(c.db, t);
+    logEvent(c.db, 'park', `park --now asked by ${who}: ending the sessions${missing.length ? ` without the notes still missing (${missing.map((p) => p.agent_name).join(', ')})` : ''}`, { task: t.id });
+    return finishPark(c, t, missing.length ? `ended at once by ${who}, without notes from ${missing.map((p) => p.agent_name).join(', ')}` : 'every handoff note is in');
+  }
   const at = now();
   const reason = o.reason?.trim() || null;
-  const by = o.by ?? 'developer';
   run(c.db, 'UPDATE tasks SET park_requested_at = ?, park_reason = ?, park_by = ?, parked_at = NULL, parked_how = NULL WHERE id = ?', at, reason, by, t.id);
-  logEvent(c.db, 'park', `park asked by ${by === 'developer' ? 'the developer' : by}${reason ? `: ${reason}` : ''}${o.now ? '; ending the sessions at once, without notes' : ''}`, { task: t.id });
-  const lines: string[] = [];
-  const live = launched(c.db, t).filter(({ p }) => isLive(p));
-  if (o.now || !live.length) {
-    lines.push(...finishPark(c, q.task(c.db, t.id)!, o.now ? 'you parked it at once, without notes' : 'no session was running'));
-    return lines;
-  }
+  logEvent(c.db, 'park', `park asked by ${who}${reason ? `: ${reason}` : ''}${o.now ? '; ending the sessions at once, without notes' : ''}`, { task: t.id });
   const fresh = q.task(c.db, t.id)!;
+  dropWaits(c, fresh);
+  const live = launched(c.db, fresh).filter(({ p }) => isLive(p));
+  if (o.now || !live.length) return finishPark(c, fresh, o.now ? `ended at once by ${who}, without notes` : 'no session was running');
   for (const { p } of live) askForNote(c, fresh, p);
   const until = new Date(parkDeadline(c.db, fresh)).toISOString();
-  lines.push(`${t.id}: asked ${live.map(({ p }) => `${labelOf(c.db, t, p.role)} ${p.agent_name}`).join(' and ')} for handoff notes. `
+  return [`${t.id}: asked ${live.map(({ p }) => `${labelOf(c.db, t, p.role)} ${p.agent_name}`).join(' and ')} for handoff notes. `
     + `The watcher ends the sessions once ${live.length === 1 ? 'it is' : 'all are'} in, or at ${until} without the rest, and keeps the worktrees. `
-    + `To end them now: callboard park ${t.id} --now; to keep them running: callboard resume ${t.id}`);
-  return lines;
+    + `To end them now: callboard park ${t.id} --now; to keep them running: callboard resume ${t.id}`];
+}
+
+/** A role waiting for memory to start does not start while its task is parked; resume starts it. */
+function dropWaits(c: Ctx, t: TaskRow): void {
+  for (const p of q.participantsOf(c.db, t.id)) {
+    if (!waitOf(c.db, p.id)) continue;
+    dropWait(c.db, p.id);
+    logEvent(c.db, 'park-wait-dropped', `${p.role} no longer waits to start: the task is parked, and callboard resume starts it`, { task: t.id, participant: p.id });
+  }
 }
 
 /** Creates the handoff that asks one session for its note, unless it has one for this park. */
@@ -182,13 +194,12 @@ function askForNote(c: Ctx, t: TaskRow, p: ParticipantRow): void {
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
        VALUES (?, ?, ?, ?, ?, NULL, 0, '', 'pending', ?)`, t.id, key, PARK_NOTE, p.id, t.branch, now());
-    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
-      P.parkNotePrompt(taskCtx(c.db, t), { id: r.lastId, reason: t.park_reason, file: P.handoffNotePath(p.worktree, t.branch, p.role), until }), r.lastId);
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', P.parkNotePrompt(taskCtx(c.db, t), { id: r.lastId, reason: t.park_reason, until }), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${PARK_NOTE} to ${p.agent_name}`, { task: t.id, participant: p.id });
   });
 }
 
-/** The live sessions of a parking task whose note has not come in, with why each is still waited on. */
+/** The live sessions of a parking task whose note has not come in. */
 function missingNotes(db: DB, t: TaskRow): ParticipantRow[] {
   return launched(db, t).filter(({ p, launch }) => isLive(p) && !one(db, 'SELECT 1 FROM handoff_notes WHERE participant_id = ? AND launch_id = ? AND at >= ?', p.id, launch.id, t.park_requested_at!))
     .map(({ p }) => p);
@@ -206,27 +217,39 @@ function parkingPass(c: Ctx, t: TaskRow): void {
   if (held.length) return;
   if (missing.length && nowMs() < parkDeadline(c.db, t)) {
     for (const p of missing) askForNote(c, t, p);
-    for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND kind = ? AND status = \'pending\' ORDER BY id', t.id, PARK_NOTE)) sendHandoff(c, t, h);
+    for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND kind = ? AND status = \'pending\' ORDER BY id', t.id, PARK_NOTE)) {
+      // A resume may have called the park off since this pass read the task.
+      const fresh = q.task(c.db, t.id)!;
+      if (parkState(fresh)?.kind !== 'parking' || fresh.park_requested_at !== t.park_requested_at) return;
+      sendHandoff(c, fresh, h);
+    }
     return;
   }
   const why = missing.length ? `no handoff note from ${missing.map((p) => p.agent_name).join(', ')} within ${parkTimeout(c.db)}s` : 'every handoff note is in';
   for (const line of finishPark(c, t, why)) c.out(line);
 }
 
-/** Ends the task's sessions and records it parked. */
+/**
+ * Ends the task's sessions and records it parked. The step into shutdown is
+ * one conditional write, as resume's calling the park off is: whichever
+ * comes first wins, so a park called off never ends a session, and a resume
+ * after shutdown began is told to wait for it.
+ */
 function finishPark(c: Ctx, t: TaskRow, why: string): string[] {
+  const won = run(c.db,
+    `UPDATE tasks SET parked_at = ?, parked_how = 'park' WHERE id = ? AND park_requested_at = ? AND parked_at IS NULL
+       AND (resumed_at IS NULL OR resumed_at < park_requested_at)`, now(), t.id, t.park_requested_at ?? '').changes;
+  if (!won) return [`${t.id}: the park was called off (callboard resume) before its sessions were ended; they keep running`];
   const lines: string[] = [];
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND kind = ? AND status IN ('pending', 'uncertain')", t.id, PARK_NOTE)) {
     run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: the task was parked (${why})`, h.id);
   }
+  dropWaits(c, t);
   for (const { p, launch } of launched(c.db, t)) {
     if (p.status === 'ended') continue;
     if (typedHold(c.db, p)) releaseHold(c.db, p, 'because its session ended when the task was parked');
-    // A role still waiting for memory to start does not start now.
-    if (waitOf(c.db, p.id)) dropWait(c.db, p.id);
     lines.push(endLaunchedSession(c, p, launch));
   }
-  run(c.db, "UPDATE tasks SET parked_at = ?, parked_how = 'park', park_requested_at = COALESCE(park_requested_at, ?) WHERE id = ?", now(), now(), t.id);
   const notes = parkNotes(c.db, q.task(c.db, t.id)!);
   logEvent(c.db, 'parked', `parked: ${why}; ${notes.length ? `handoff notes from ${notes.map((n) => n.p.agent_name).join(', ')}` : 'no handoff notes'}. ${QUIET}`, { task: t.id });
   lines.push(`${t.id} parked (${why}); its worktrees are kept. Resume it with: callboard resume ${t.id}`);
@@ -236,17 +259,18 @@ function finishPark(c: Ctx, t: TaskRow, why: string): string[] {
 /**
  * Sessions that ended without park: once none of the task's sessions is
  * running and lost-grace has passed since the last one was found gone, the
- * task is parked as lost. A session started again by other means (start,
- * retry) ends a parked state the resume did not end.
+ * task is parked as lost, and the tmux sessions their exited harnesses
+ * left are killed. A session started by start or retry, rather than
+ * resume, after the task was parked ends the parked state, as a resume
+ * would; its briefing carried the note (resumeFor).
  */
 function lostPass(c: Ctx, t: TaskRow): void {
   const parts = launched(c.db, t);
   const s = parkState(t);
   if (s?.kind === 'parked') {
-    const back = parts.filter(({ p }) => isLive(p));
+    const back = parts.filter(({ p, launch }) => isLive(p) && launch.requested_at > s.since);
     if (back.length) {
-      // Not a resume: no briefing carries a note for it.
-      run(c.db, 'UPDATE tasks SET parked_at = NULL, parked_how = NULL WHERE id = ?', t.id);
+      run(c.db, 'UPDATE tasks SET resumed_at = ? WHERE id = ?', now(), t.id);
       logEvent(c.db, 'unparked', `no longer parked: ${back.map(({ p }) => p.agent_name).join(', ')} started again without callboard resume`, { task: t.id });
     }
     return;
@@ -258,6 +282,7 @@ function lostPass(c: Ctx, t: TaskRow): void {
   const last = lost.map(({ p }) => p.state_at ?? '').sort().at(-1)!;
   if (nowMs() - Date.parse(last) < lostGrace(c.db) * 1000) return;
   for (const { p } of parts) if (typedHold(c.db, p)) releaseHold(c.db, p, 'because its session ended');
+  for (const { launch } of lost) clearDeadPane(c, launch);
   run(c.db, "UPDATE tasks SET parked_at = ?, parked_how = 'lost', park_requested_at = NULL, park_reason = NULL, park_by = NULL WHERE id = ?", now(), t.id);
   logEvent(c.db, 'parked', `parked as lost: ${lost.map(({ p }) => `${p.agent_name}'s session ended unexpectedly at ${p.state_at}`).join('; ')}. ${QUIET}`, { task: t.id });
   c.out(`${t.id} parked: its sessions ended unexpectedly`);
@@ -284,29 +309,45 @@ export function resumeRefusal(db: DB, t: TaskRow): string | null {
 
 /**
  * callboard resume: a task being parked keeps its sessions (the notes asked
- * for are no longer needed); a parked task, or one with a session that
- * ended unexpectedly, gets fresh sessions for the roles without one, by the
+ * for are no longer needed), unless shutdown has already begun; a parked
+ * task, or one with a session that ended unexpectedly, gets fresh sessions
+ * for the roles without one, and the roles park kept from starting, by the
  * same launch rules and memory gate as start. Each fresh session's briefing
- * carries its predecessor's note, or what Callboard knows, and the prompts
- * it had not finished.
+ * carries its predecessor's note, or what Callboard knows; the prompts it
+ * had not finished are sent to it again (resumeFor).
  */
-export function resumeTask(c: Ctx, t: TaskRow, o: LaunchOpts = {}): { lines: string[]; results: StartResult[] } {
-  const refused = resumeRefusal(c.db, t);
+export function resumeTask(c: Ctx, t0: TaskRow, o: LaunchOpts = {}): { lines: string[]; results: StartResult[] } {
+  const refused = resumeRefusal(c.db, t0);
   if (refused) throw new Error(refused);
-  const s = parkState(t);
+  let t = t0;
   const lines: string[] = [];
-  if (s?.kind === 'parking') {
-    const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the park was called off' WHERE task_id = ? AND kind = ? AND status IN ('pending', 'uncertain')", t.id, PARK_NOTE).changes;
-    run(c.db, 'UPDATE tasks SET resumed_at = ? WHERE id = ?', now(), t.id);
-    logEvent(c.db, 'resumed', `the park was called off before its sessions ended${cancelled ? `; ${cancelled} note request(s) not sent` : ''}`, { task: t.id });
-    lines.push(`${t.id} is no longer being parked: its sessions keep running, and what waited for the park goes to them`);
-    return { lines, results: [] };
+  const first = parkState(t);
+  if (first?.kind === 'parking') {
+    const won = run(c.db, 'UPDATE tasks SET resumed_at = ? WHERE id = ? AND park_requested_at = ? AND parked_at IS NULL', now(), t.id, first.since).changes;
+    if (won) {
+      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the park was called off' WHERE task_id = ? AND kind = ? AND status IN ('pending', 'uncertain')", t.id, PARK_NOTE).changes;
+      logEvent(c.db, 'resumed', `the park was called off before its sessions ended${cancelled ? `; ${cancelled} note request(s) not sent` : ''}`, { task: t.id });
+      lines.push(`${t.id} is no longer being parked: its sessions keep running, and what waited for the park goes to them`);
+      return { lines, results: [] };
+    }
+    t = q.task(c.db, t.id)!; // The watcher began ending the sessions first.
   }
-  const todo = launched(c.db, t).filter(({ p }) => !isLive(p) && !waitOf(c.db, p.id) && ['ended', 'offline', 'failed'].includes(p.status));
+  const s = parkState(t);
+  if (s?.kind === 'parked') {
+    const ending = launched(c.db, t).filter(({ p, launch }) => isLive(p) && launch.requested_at <= s.since);
+    if (ending.length) {
+      throw new Error(`${t.id}'s sessions are being ended for the park now (${ending.map(({ p }) => p.agent_name).join(', ')}); run callboard resume ${t.id} again once they have ended`);
+    }
+  }
+  const since = t.park_requested_at ?? t.parked_at ?? '';
+  const keptFromStarting = (p: ParticipantRow) => p.status === 'planned'
+    && !!one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-wait-dropped' AND at >= ?", p.id, since);
+  const todo = q.participantsOf(c.db, t.id).filter((p) => p.status !== 'external' && !isLive(p) && !waitOf(c.db, p.id)
+    && ((q.latestLaunch(c.db, p.id) && ['ended', 'offline', 'failed'].includes(p.status)) || keptFromStarting(p)));
   run(c.db, 'UPDATE tasks SET resumed_at = ? WHERE id = ?', now(), t.id);
-  logEvent(c.db, 'resumed', `resumed${s ? ` (parked ${s.how === 'lost' ? 'as lost' : 'by park'} since ${s.since})` : ''}: fresh sessions for ${todo.map(({ p }) => p.agent_name).join(', ') || 'no role'}`, { task: t.id });
+  logEvent(c.db, 'resumed', `resumed${s ? ` (parked ${s.kind === 'parked' && s.how === 'lost' ? 'as lost' : 'by park'} since ${s.since})` : ''}: fresh sessions for ${todo.map((p) => p.agent_name).join(', ') || 'no role'}`, { task: t.id });
   const results: StartResult[] = [];
-  for (const { p } of todo) {
+  for (const p of todo) {
     // Planned again, as reopen does: a launch that waits for memory starts only a planned, failed, or offline role.
     if (p.status === 'ended') run(c.db, "UPDATE participants SET status = 'planned', state = 'unknown' WHERE id = ?", p.id);
     results.push(launchParticipant(c.db, c.adapter, q.participant(c.db, p.id)!, { via: 'start', ...o }));
@@ -316,29 +357,45 @@ export function resumeTask(c: Ctx, t: TaskRow, o: LaunchOpts = {}): { lines: str
 }
 
 /**
- * The resume section for a participant's launch, when this launch is the
- * first since callboard resume for a role that had a session: what ended
- * it, its note, what Callboard knows, and the prompts it had not finished.
- * Null for any other launch (start, retry), which starts as it always has.
+ * The participant's latest session that ran: the one a new launch takes
+ * over from. A failed launch never got past startup, so it took in no
+ * prompt and wrote no note; the session before it did.
+ */
+function lastStarted(db: DB, p: ParticipantRow): LaunchRow | undefined {
+  return one<LaunchRow>(db, "SELECT * FROM launches WHERE participant_id = ? AND started_at IS NOT NULL AND status <> 'failed' ORDER BY id DESC LIMIT 1", p.id);
+}
+
+const CARRIED = 'carried over by callboard resume';
+
+/**
+ * The resume section for a participant's launch, when it is the first
+ * started session since callboard resume (or, for a parked task, since a
+ * start or retry ends the park): what ended the previous session, its note,
+ * what Callboard knows, and which prompts it had not finished. Those
+ * prompts are sent again (markResumed), so delivery's own rules drop one
+ * the work has moved past. Null for any other launch.
  */
 export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: NoteRow | undefined; owed: HandoffRow[] } | null {
   const t = q.task(c.db, p.task_id);
-  if (!t?.resumed_at || p.role === 'advisor') return null;
-  const prev = q.latestLaunch(c.db, p.id);
-  if (!prev || prev.requested_at >= t.resumed_at || !prev.started_at) return null;
+  if (!t || p.role === 'advisor') return null;
+  const since = parkState(t) ? now() : t.resumed_at;
+  const prev = lastStarted(c.db, p);
+  if (!since || !prev || prev.requested_at >= since) return null;
   const note = noteOf(c.db, p, prev.id);
-  const owed = owedHandoffs(c.db, p, prev.id);
+  // With those an earlier resume carried over and whose launch failed to start: still pending, still owed.
+  const carried = all<HandoffRow>(c.db,
+    `SELECT * FROM handoffs h WHERE to_participant = ? AND status = 'pending' AND EXISTS (SELECT 1 FROM events e
+       WHERE e.kind = 'handoff-requeued' AND e.participant_id = h.to_participant AND e.at >= ? AND e.detail LIKE 'H' || h.id || ' %' || ? || '%') ORDER BY id`,
+    p.id, t.resumed_at ?? since, CARRIED);
+  const owed = [...carried, ...owedHandoffs(c.db, p, prev.id)];
   const parkedByPark = t.parked_how === 'park' && prev.status === 'ended';
   const at = (iso: string | null) => (iso ? new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : 'an unknown time');
   const ended = parkedByPark
     ? `was ended when ${t.park_by && t.park_by !== 'developer' ? t.park_by : 'the developer'} parked the task at ${at(t.parked_at)}${t.park_reason ? ` (${t.park_reason})` : ''}`
     : prev.status === 'ended' ? `was ended at ${at(prev.resolved_at)}` : `ended unexpectedly at ${at(p.state_at)}`;
-  const waiting = one<{ n: number }>(c.db, "SELECT COUNT(*) AS n FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind <> ?", p.id, PARK_NOTE)!.n;
+  const waiting = one<{ n: number }>(c.db, "SELECT COUNT(*) AS n FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind <> ?", p.id, PARK_NOTE)!.n - carried.length;
   return {
-    ctx: {
-      ended, note: note ? { text: note.text, at: at(note.at) } : null, known: known(c, t, p),
-      owed: owed.map((h) => ({ id: h.id, kind: h.kind, text: P.unmarked(handoffText({ prompt: h.prompt, prefs: null })) })), waiting,
-    },
+    ctx: { ended, note: note ? { text: note.text, at: at(note.at) } : null, known: known(c, t, p), owed: owed.map((h) => ({ id: h.id, kind: h.kind })), waiting },
     note, owed,
   };
 }
@@ -351,8 +408,8 @@ export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: 
  */
 export function owedOnRelaunch(db: DB, p: ParticipantRow): HandoffRow[] {
   if (p.role === 'advisor') return [];
-  const prev = q.latestLaunch(db, p.id);
-  return prev?.started_at ? owedHandoffs(db, p, prev.id) : [];
+  const prev = lastStarted(db, p);
+  return prev ? owedHandoffs(db, p, prev.id) : [];
 }
 
 /** Puts handoffs a previous session received but never acted on back to pending, for the session of launchId. */
@@ -406,16 +463,15 @@ function known(c: Ctx, t: TaskRow, p: ParticipantRow): string[] {
 
 /**
  * Records what a resumed session's briefing carried: its note is given, and
- * each prompt it repeats counts as sent to, and received by, the new launch.
- * Run inside the launch's transaction.
+ * each prompt it names is pending again, for the new session once it is
+ * idle; delivery drops one the work has moved past. Run inside the
+ * launch's transaction. A launch that then fails leaves them pending, and
+ * the next one takes them, with the note (resumeFor reads past it).
  */
 export function markResumed(db: DB, p: ParticipantRow, launchId: number, r: { note: NoteRow | undefined; owed: HandoffRow[] }): void {
   if (r.note) run(db, 'UPDATE handoff_notes SET given_launch = ? WHERE id = ?', launchId, r.note.id);
-  for (const h of r.owed) {
-    run(db, "UPDATE handoffs SET status = 'sent', hold_reason = NULL, launch_id = ?, received_at = ?, receipt = ?, read_at = NULL, acted_at = NULL WHERE id = ?",
-      launchId, now(), `carried in the briefing of L${launchId} (callboard resume)`, h.id);
-  }
-  const what = [r.note ? `handoff note N${r.note.id}` : 'no handoff note', ...r.owed.map((h) => `H${h.id} (${h.kind})`)];
+  for (const h of r.owed) if (h.status !== 'pending') requeueHandoff(db, h, `${CARRIED}: L${h.launch_id ?? '?'} took it in and ended before finishing it, so the next session gets it`);
+  const what = [r.note ? `handoff note N${r.note.id}` : 'no handoff note', ...r.owed.map((h) => `H${h.id} (${h.kind}), sent again`)];
   logEvent(db, 'resume-briefing', `L${launchId}'s briefing carries ${what.join(', ')}`, { task: p.task_id, participant: p.id });
 }
 
@@ -459,7 +515,8 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
   const s = parkState(t);
   if (!s) return null;
   const pr = q.pr(c.db, t.id);
-  if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return null;
+  // A merged PR, or one closed since the developer last looked, has its own item, which says what to do.
+  if (pr && (pr.state === 'MERGED' || (pr.state === 'CLOSED' && (pr.state_at ?? '') > (pr.seen_at ?? '')))) return null;
   const title = `${t.id} "${t.title || t.branch}"`;
   if (s.kind === 'parking') {
     const missing = missingNotes(c.db, t);

@@ -523,7 +523,10 @@ function ingestNote(c: Ctx, d: Record<string, unknown>): void {
   if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
   const size = Buffer.byteLength(text);
   if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
-  const launch = q.latestLaunch(c.db, by.id);
+  // The note belongs to the session that wrote it, which a relaunch since may have replaced.
+  const named = Number(d['launch'] ?? NaN);
+  const own = Number.isInteger(named) ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ? AND participant_id = ?', named, by.id) : undefined;
+  const launch = own ?? q.latestLaunch(c.db, by.id);
   const r = run(c.db, 'INSERT INTO handoff_notes (task_id, participant_id, launch_id, text, at) VALUES (?, ?, ?, ?, ?)', task.id, by.id, launch?.id ?? null, text, String(d['at'] ?? now()));
   logEvent(c.db, 'handoff-note', `N${r.lastId}: ${by.agent_name} wrote a handoff note (${size} bytes)${launch ? ` in L${launch.id}` : ''}`, { task: task.id, participant: by.id });
   c.out(`handoff note N${r.lastId} recorded for ${by.id}`);

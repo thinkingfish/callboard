@@ -1,5 +1,6 @@
 // Launch plans, the explicit Start, and single-role retry.
 import { markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
+import { clearDeadPane } from './close.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -480,7 +481,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   // Any other relaunch: what the previous session took in and never finished is sent again to the new one.
   const owed = resume ? [] : owedOnRelaunch(db, p);
   if (last && last.status === 'confirmed' && p.status === 'offline') {
-    // The confirmed session has exited; a new launch replaces it.
+    // The confirmed session has exited; a new launch replaces it, and the empty tmux session it left goes.
+    clearDeadPane({ db, adapter, out: () => {} }, last);
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
   } else if (last && LIVE.includes(last.status)) {
     return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };

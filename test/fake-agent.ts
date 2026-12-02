@@ -123,8 +123,8 @@ type Action =
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
   /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
   | { background: string }
-  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, ...); a failure is an error marker. */
-  | { cb: string[] }
+  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, ...), and input, filled too, on its standard input; a failure is an error marker. */
+  | { cb: string[]; input?: string }
   /** Writes a file (placeholders filled in its path and text). */
   | { write: { file: string; text: string } };
 
@@ -190,8 +190,8 @@ const log: string[] = [];
 let busy = false;
 let waitingPermission: (() => void) | null = null;
 
-function sh(cmd: string, args: string[]): string {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+function sh(cmd: string, args: string[], input?: string): string {
+  return execFileSync(cmd, args, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] }).trim();
 }
 
 function sub(s: string, round: number | null, prompt = ''): string {
@@ -205,9 +205,7 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
-    .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
-    // Where a park asks the session to write its handoff note.
-    .replaceAll('{note-file}', /handoff-note --task \S+ --file (\S+)/.exec(prompt)?.[1] ?? '');
+    .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '');
 }
 
 async function act(rule: Rule, prompt: string): Promise<void> {
@@ -315,7 +313,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`$ ${x.background} (in the background)`);
     } else if ('cb' in x) {
       const args = x.cb.map((v) => sub(v, replyRound, prompt));
-      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
+      const input = x.input === undefined ? undefined : sub(x.input, replyRound, prompt);
+      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args, input).split('\n')[0]}`);
       mark('cb', args.slice(0, 2).join(' '));
     } else if ('write' in x) {
       const file = sub(x.write.file, replyRound, prompt);
