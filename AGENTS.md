@@ -94,7 +94,10 @@ text. Change it here, not in a harness-specific copy.
   response's tokens by class (`usage_calls`) and the skills a Codex
   session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
-  background work an idle session waits on in its process tree.
+  background work an idle session waits on in its process tree, and
+  `src/inharness.ts` the work it waits on inside its harness (background
+  subagents and tasks), which the watcher reads from its transcript or
+  rollout.
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its

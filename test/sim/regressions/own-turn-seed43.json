@@ -1,0 +1,78 @@
+{
+ "name": "a Codex reviewer's subagent ends a turn during the briefing turn, before the launch is confirmed; it is not the reviewer's turn end",
+ "inv": "own-turn",
+ "seed": 43,
+ "cfg": {
+  "seed": 43,
+  "author": {
+   "harness": "claude",
+   "mis": {
+    "hookDelay": 0,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0.1,
+    "slowSubmit": 0,
+    "exitDialog": true,
+    "crash": 0,
+    "ask": 0,
+    "noVerdict": 0
+   }
+  },
+  "reviewer": {
+   "harness": "codex",
+   "mis": {
+    "hookDelay": 0.1,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0,
+    "slowSubmit": 0,
+    "exitDialog": false,
+    "crash": 0.005,
+    "ask": 0,
+    "noVerdict": 0.2,
+    "subagentTurnEnd": 0.05
+   }
+  },
+  "findingsRounds": 1,
+  "concurrency": 0,
+  "prFlow": false,
+  "dev": {
+   "type": 0.15,
+   "draft": 0
+  },
+  "maxEvents": 300,
+  "fairEvents": 400
+ },
+ "log": [
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  }
+ ],
+ "found": "A session's own turns: the state Callboard reads from a Codex session's hooks never comes from the turn end of a subagent it spawned, which Codex reports with the subagent's thread\n  codex-reviewer is taken as idle at 2026-12-01T17:00:00.014Z from the turn end of a subagent it spawned (thread 00000000-0000-4000-9000-000000000201), not its own\nseed 43; event log (5 events):\n   1. reviewer step\n          $ callboard client set acme --claude /tmp/cb-sim-owCKhA/profile-claude --codex /tmp/cb-sim-owCKhA/profile-codex \u2192 0\n          $ callboard initiative add demo --client acme --name Demo --goal Ship the demo --repo /tmp/cb-sim-owCKhA/repo \u2192 0\n          $ callboard task add demo --repo /tmp/cb-sim-owCKhA/repo --branch feat/demo --title Demo task --brief Write the draft. \u2192 0\n          $ callboard template set simpair --author claude --reviewer codex \u2192 0\n          $ callboard plan demo.1 --template simpair \u2192 0\n          $ callboard delivery on demo \u2192 0\n          $ callboard start demo.1 \u2192 0\n   2. reviewer step\n   3. reviewer step\n   4. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n   5. watcher pass\n          callboard: demo.1.reviewer was typed into; delivery held until callboard release demo.1.reviewer\n          callboard: P1 demo.1: claude-author (author, claude, profile /tmp/cb-sim-owCKhA/profile-claude) is working: no submission yet; the author is working"
+}
