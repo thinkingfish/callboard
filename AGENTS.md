@@ -35,8 +35,13 @@ text. Change it here, not in a harness-specific copy.
   if a test leaves a directory, tmux session, or tmux server behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
-  ends; each home's sessions run on a tmux server of its own (`e.server`,
-  `e.tmux(...)`), never the developer's. A test that
+  ends. Each home takes no real home's tag, and its sessions run on a
+  tmux server of its own (`e.server`, `e.tmux(...)`), never the developer's.
+  Cleanup kills a test's own server by name and touches the default
+  server only under `CALLBOARD_TEST_SHARED_TMUX=1`, and there only the
+  sessions it can name as the test's own. A test that kills a session
+  names it exactly (`kill-session -t =<name>`); a test of cleanup runs
+  against a scratch default server (`test/e2e-cleanup.test.ts`). A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
   calls `advance(e, ms)` from `test/helpers.ts` instead. A test that
   waits for a real process waits for what happened, with `waitFor` or
@@ -61,7 +66,8 @@ text. Change it here, not in a harness-specific copy.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
   `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
-  names, kills, and checks each test environment's tmux server.
+  names, kills, and checks each test environment's tmux server, and says
+  which tags a test home may take and which sessions a run may kill.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
@@ -98,7 +104,10 @@ text. Change it here, not in a harness-specific copy.
   response's tokens by class (`usage_calls`) and the skills a Codex
   session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
-  background work an idle session waits on in its process tree.
+  background work an idle session waits on in its process tree, and
+  `src/inharness.ts` the work it waits on inside its harness (background
+  subagents and tasks), which the watcher reads from its transcript or
+  rollout.
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its

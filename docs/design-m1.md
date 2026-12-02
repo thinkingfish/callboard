@@ -228,7 +228,9 @@ attaching (`tmux capture-pane`) and the one to attach and answer. Asking
 for a signal: the author's and the worker's briefings, every handoff but
 `push` and `pr-merged` (which end with "stop"), and a relay; the
 reviewer's briefing asks only for "ready". Not listed while background
-work it waits on runs, nor when the developer typed into it last or holds
+work it waits on runs (a command, or a subagent or task inside its harness
+that still makes progress; see Idle, but waiting on background work), nor
+when the developer typed into it last or holds
 it, since the developer is there. The item is the developer's: no
 delegation covers it. It clears when a signal arrives, a new prompt
 arrives, or the developer types. The 30-minute idle-turn item stays for
@@ -2480,6 +2482,20 @@ talk to it over a pipe or socket and run no shell script, so they are left
 out (checked on this machine with Claude Code 2.1.332 and Codex 0.172), as
 are Callboard's own hook and status line commands. The longest-running
 command is shown, with how many others run.
+
+Work inside the harness counts the same: a Claude Code subagent run in
+the background, a background task or monitor, and a Codex subagent the
+session spawned (`subagent: reader_trial, 4m 10s`, `background task: npm
+run check`, `monitor: wait for CI`). It need not show in the process tree,
+so the watcher reads it from the session's own transcript or rollout, the
+files it reads for usage, and from each Codex subagent's rollout under the
+session's profile (src/inharness.ts names the record shapes). A task the
+tree also shows counts once. Work with no progress for longer than the
+idle-after setting shows how long it has been quiet ("no progress for
+45m 00s") and no longer holds back `[stopped]`, so a hung subagent does
+not hide a stuck session. Codex runs its notify program at the end of a
+subagent's turn too, with the subagent's thread: only the session's own
+thread's turn ends count as its turns.
 
 ## Memory and cleanup (decided with Yao)
 

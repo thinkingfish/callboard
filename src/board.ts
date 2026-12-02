@@ -923,7 +923,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const inis = all<InitiativeRow>(c.db, "SELECT * FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")
     .filter((i) => !o.client || i.client === o.client);
   // One look at the sessions' process trees serves the whole board: the session lines and the agents view.
-  const procs = lazyProcs(() => c.adapter.sessions());
+  const procs = lazyProcs(c);
   const items = attentionViews(c, o.client, procs);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.

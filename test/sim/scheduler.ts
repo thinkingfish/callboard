@@ -65,10 +65,13 @@ export function configFor(seed: number): RunConfig {
   };
   const ha: HarnessKind = r.pick(['claude', 'codex']);
   const hr: HarnessKind = r.pick(['claude', 'codex']);
+  // Drawn apart, so the draws above stay what they were for every seed.
+  const sub = new Rng(seed).fork('subagents');
+  const withSubagents = (kind: HarnessKind, m: Misbehavior): Misbehavior => (kind === 'codex' ? { ...m, subagentTurnEnd: sub.pick([0, 0, 0.05, 0.2]) } : m);
   return {
     seed,
-    author: { harness: ha, mis: mis(ha) },
-    reviewer: { harness: hr, mis: mis(hr) },
+    author: { harness: ha, mis: withSubagents(ha, mis(ha)) },
+    reviewer: { harness: hr, mis: withSubagents(hr, mis(hr)) },
     findingsRounds: r.pick([0, 1, 1, 2]),
     concurrency: r.pick([0, 0.1, 0.3, 0.6]),
     prFlow: r.chance(0.5),
@@ -216,6 +219,8 @@ export class World implements RuntimeHost, ActorHost {
   // What happened, for the invariants and the developer.
   readonly deliveries: Delivery[] = [];
   readonly typed: Typed[] = [];
+  /** Threads of Codex subagents whose turn ends reached the spool: never the session's own. */
+  readonly subagentThreads = new Set<string>();
   readonly releases: { participant: string; seq: number }[] = [];
   readonly resends: { h: number; seq: number }[] = [];
   /** Each submit an author made, with the rounds in the thread when it ran, and when Callboard ingested it, the rounds then. */
@@ -347,6 +352,7 @@ export class World implements RuntimeHost, ActorHost {
       }
     }
     if (f.k === 'submit') this.submits.push({ ...f, seq });
+    if (f.k === 'hook' && f.thread && !f.lost) this.subagentThreads.add(f.thread);
   }
 
   newTyped(ref: string, launchId: number, participant: string, _text: string): number {
