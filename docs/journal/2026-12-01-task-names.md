@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-01
 updated: 2026-12-01
 ---
@@ -167,18 +167,42 @@ without touching the drafts.
 
 ## Outcome
 
-Open: implemented and under review. `npm run check` passes on the
-submitted revision (398 unit tests, 127 end-to-end tests, and the
-leftover check). New tests: `test/names.test.ts` (the rule, `titleBeyond`,
-and the push summary); `test/board.test.ts` (the board's names, closed
-tasks included and another client's left out, and `attachOf` for a live,
-an ended, a not-started, and a closed task's session);
-`test/console-page.test.ts` (pane headers and their CSS, rows, crumbs,
-the status line, `:name` and its dialog, the form's name and branch, and
-the attach line on a question and a report with a live and an ended
-session); `test/e2e-task-create.test.ts` (`task add --name`, `task name`,
-`--clear`, the fallback, `status`, `attention`, `log`, and a delegate's
-name). Twenty end-to-end expectations changed with the headers.
+Shipped: branch `task-names` merges it. All six decision criteria are met.
+
+Verification: `npm run check` passes at the converged revision 9e57578
+(400 unit tests, 127 end-to-end tests, and the leftover check). New
+tests:
+
+- `test/names.test.ts`: the rule, `titleBeyond`, and the push summary.
+- `test/board.test.ts`: the board's names, including closed tasks and
+  excluding another client's. `attachOf` for a live session, a vanished
+  one, an exited harness, a reused ref carrying another launch, a ref
+  carrying none, and a closed, a not-started, and an ended task's
+  session.
+- `test/console-page.test.ts`: pane headers and their CSS, rows, crumbs,
+  the status line, `:name` and its dialog, the form's name, branch, and
+  launch-plan heading, the attach line on a question and a report with a
+  live and an ended session and its refresh on board updates, and `:name`
+  and `:title` with a closed, missing, dotted, or ordinary first word.
+- `test/e2e-task-create.test.ts`: `task add --name` and its two lines,
+  `task name`, `--clear`, the fallback, `status`, `attention`, `log`, and
+  a delegate's name.
+
+Twenty end-to-end expectations changed with the headers.
+
+Review: codex-reviewer converged in round 7 after three rounds of
+findings, all fixed.
+
+- Round 1 had six findings:
+  - a name between the ID and "added" stranded the form's task on hold;
+  - the attach command trusted the stored status rather than the runtime;
+  - an open dialog's attach line went stale;
+  - `:name` with an unknown ID renamed the task in view;
+  - the launch-plan heading showed IDs only;
+  - idea rows lost the tagline.
+- Round 3: a dotted initiative ID (`ops.eu.3`) was not read as a target.
+- Round 5: a first word like `constructor` was found on the names map's
+  prototype.
 
 ## Deferred or Reopen Items
 
@@ -186,4 +210,5 @@ name). Twenty end-to-end expectations changed with the headers.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — the author's rounds with codex-reviewer.
