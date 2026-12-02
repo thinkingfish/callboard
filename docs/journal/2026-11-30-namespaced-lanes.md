@@ -163,6 +163,12 @@ in `test/e2e-namespace.test.ts` has it brief from inside the lane. Its
 read commands (`advisor status`, `memory`) say the views are not
 available there, as for any session in a lane.
 
+Merged with main again at 0bdf4ce (#55, the advisor console and pool):
+the pool's sessions are advisor participants that each start through
+`launchParticipant`, so each runs in its client's lane with its checkout
+or home and its case bound as before; `advisor.max-sessions` sits beside
+the `lanes.*` preferences.
+
 Scratch on disk (2026-12-01, added to the brief by the developer through
 the lead after review converged): "for `/tmp`, I'm more worried about
 running out of ram. Any reason we cannot just namespace under the actual

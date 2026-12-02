@@ -498,9 +498,10 @@ CREATE TABLE IF NOT EXISTS skill_uses (
   UNIQUE (participant_id, source, skill)
 );
 
--- A docs task's checks, cached by what they checked. kind is text-only
--- (subject: a commit), scope (subject: S<id>), or skills (subject: S<id> or
--- round:<n>). detail is what failed, as attention shows it.
+-- A docs task's checks, cached by what they checked. kind is behavior-change
+-- (subject: a commit; called text-only before), scope (subject: S<id>), or
+-- skills (subject: S<id> or round:<n>). detail is what failed, as attention
+-- shows it.
 CREATE TABLE IF NOT EXISTS docs_checks (
   task_id TEXT NOT NULL REFERENCES tasks(id),
   kind    TEXT NOT NULL,
@@ -508,12 +509,13 @@ CREATE TABLE IF NOT EXISTS docs_checks (
   ok      INTEGER NOT NULL,
   detail  TEXT NOT NULL,
   at      TEXT NOT NULL,
-  identity TEXT,                     -- a failed text-only check's changes in full, hashed
+  identity TEXT,                     -- no longer written: an acceptance now covers files (problems)
+  problems TEXT,                     -- a failed behavior-change check's files, as JSON [{path, text}]
   PRIMARY KEY (task_id, kind, subject)
 );
 
 -- The developer's decision on a failed check (callboard verdict <task>
--- text-only|skills accept|return).
+-- behavior-change accept|reject, stored as accept|return, or skills accept|return).
 CREATE TABLE IF NOT EXISTS docs_decisions (
   task_id  TEXT NOT NULL REFERENCES tasks(id),
   kind     TEXT NOT NULL,
@@ -654,19 +656,83 @@ CREATE TABLE IF NOT EXISTS briefings (
   UNIQUE (task_id, round)
 );
 
--- The advisor's questions to a task's author while it prepares a briefing,
--- each with the briefing section it served, and the author's answer.
+-- The advisor's questions to a task's author: while it prepares a briefing
+-- (briefing_id, and the section it served), or while it answers the
+-- developer's question in the console (consult_id) or checks the developer's
+-- edited PR body (check_id); and the author's answer.
 CREATE TABLE IF NOT EXISTS advisor_questions (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  briefing_id INTEGER NOT NULL REFERENCES briefings(id),
+  briefing_id INTEGER REFERENCES briefings(id),
   task_id     TEXT NOT NULL REFERENCES tasks(id),
-  section     TEXT NOT NULL,
+  section     TEXT,
   text        TEXT NOT NULL,
   asked_by    TEXT NOT NULL,         -- the advisor's participant id
   asked_at    TEXT NOT NULL,
   answer      TEXT,
   answered_by TEXT,                  -- the author's participant id, or developer
-  answered_at TEXT
+  answered_at TEXT,
+  consult_id  INTEGER,
+  check_id    INTEGER
+);
+
+-- What each of a client's advisor sessions serves. The advisors are a pool
+-- (advisor.max-sessions): each slot is a participant in a task of its own,
+-- and each session serves one briefing or one item's conversation. A later
+-- question on the same task, or on the same idea, goes to it while it lives.
+-- One row per slot, replaced when a fresh session starts in it.
+CREATE TABLE IF NOT EXISTS advisor_sessions (
+  participant TEXT PRIMARY KEY REFERENCES participants(id),
+  client      TEXT NOT NULL,
+  task_id     TEXT,                  -- the task whose case it reads; NULL for an idea's conversation
+  item        TEXT NOT NULL,         -- what it started for: briefing:<task>, or a conversation's item
+  case_dir    TEXT,
+  checkout    TEXT,
+  commit_sha  TEXT,                  -- the commit its checkout holds
+  round       INTEGER,               -- the review round of that commit, 0 when none converged at it
+  assigned_at TEXT NOT NULL,
+  launch_id   INTEGER                -- its session; NULL until the launch is made
+);
+
+-- The developer's questions to the advisor about something they read in the
+-- console (callboard advisor consult): a briefing, a solo task's report, a
+-- PR body, an idea, or a task's brief, named as kind:id. Kept with the item:
+-- a task's are deleted when the task closes (text NULL, deleted_at).
+CREATE TABLE IF NOT EXISTS advisor_consults (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  item        TEXT NOT NULL,         -- briefing:<task> | report:R<n> | pr-body:Q<n> | idea:I<n> | brief:<task>
+  task_id     TEXT,                  -- the item's task, if it has one
+  question    TEXT,
+  asked_at    TEXT NOT NULL,
+  status      TEXT NOT NULL,         -- waiting | answered | failed
+  reason      TEXT,                  -- why it failed, or what it waits for
+  advisor     TEXT,                  -- the advisor participant it went to
+  launch_id   INTEGER,               -- the session it went to
+  answer      TEXT,
+  answered_at TEXT,
+  deleted_at  TEXT
+);
+
+-- The advisor's check of a PR body the developer edited and approved: each
+-- claim against what it learned. The approval waits for it; with no
+-- findings it goes to the author at once.
+CREATE TABLE IF NOT EXISTS advisor_checks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  task_id     TEXT NOT NULL,
+  version     INTEGER NOT NULL,      -- the developer's version of the body (documents.version)
+  comment     TEXT NOT NULL DEFAULT '',  -- the developer's note that goes with the approval
+  status      TEXT NOT NULL,         -- waiting | clean | findings | failed | replaced
+  reason      TEXT,
+  advisor     TEXT,
+  launch_id   INTEGER,
+  findings    TEXT,                  -- Markdown: one list item per finding, each starting with its kind
+  count       INTEGER,
+  requested_at TEXT NOT NULL,
+  done_at     TEXT,
+  decision    TEXT,                  -- sent (nothing found: approved at once) | anyway (approved despite it) | revised (a new body replaced it)
+  decided_at  TEXT
 );
 
 -- The advisor's memory of the developer and the project, per client: never
@@ -693,7 +759,9 @@ CREATE TABLE IF NOT EXISTS advisor_memory_log (
   prompted_by TEXT NOT NULL,         -- what prompted it, in the advisor's words
   task_id     TEXT,                  -- the briefing's task, when a briefing prompted it
   launch_id   INTEGER,
-  at          TEXT NOT NULL
+  at          TEXT NOT NULL,
+  item        TEXT,                  -- what the session that changed it served: briefing:<task>, or a conversation's item
+  briefing_id INTEGER                -- the briefing that session wrote, if it was one
 );
 
 -- Timestamped observations and events: the short history per task.
@@ -719,6 +787,18 @@ CREATE TABLE IF NOT EXISTS hook_events (
 );
 
 CREATE INDEX IF NOT EXISTS hook_events_launch ON hook_events (launch_id, at);
+
+-- How far into each Codex thread of a launch Callboard has judged the input
+-- messages: Codex's notify reports every user message of the thread at each
+-- turn's end, so only those past this point are the turn's prompts. head is
+-- the chain hash of the last judged message (judgeThread), never its text.
+CREATE TABLE IF NOT EXISTS prompt_cursors (
+  launch_id  INTEGER NOT NULL REFERENCES launches(id),
+  session_id TEXT NOT NULL,
+  judged     INTEGER NOT NULL,
+  head       TEXT NOT NULL,
+  PRIMARY KEY (launch_id, session_id)
+);
 
 -- What the watcher read from a launch's transcript (Claude, fake) or rollout
 -- (Codex), for the agents view: the offset it reached, so the next read
@@ -814,19 +894,44 @@ export function openDb(path: string): DB {
   addColumn(db, 'handoffs', 'received_at', 'TEXT');
   addColumn(db, 'handoffs', 'receipt', 'TEXT');
   addColumn(db, 'docs_checks', 'identity', 'TEXT');
+  addColumn(db, 'docs_checks', 'problems', 'TEXT');
   // Reports from before outcomes existed are done.
   addColumn(db, 'reports', 'outcome', "TEXT NOT NULL DEFAULT 'done'");
   addColumn(db, 'predictions', 'delivery', 'INTEGER');
   backfillPredictionDelivery(db);
+  relaxAdvisorQuestions(db);
+  for (const col of ['item', 'briefing_id']) addColumn(db, 'advisor_memory_log', col, col === 'item' ? 'TEXT' : 'INTEGER');
   // The [done] attention kind is now [converged]: carry pushed keys over so
   // nothing already pushed is pushed again under its new key.
   db.exec("UPDATE OR IGNORE notified SET key = 'converged:' || substr(key, 6), kind = 'converged' WHERE key LIKE 'done:%'");
   db.exec("DELETE FROM notified WHERE key LIKE 'done:%'");
+  renameTextOnly(db);
   // Convergences seen before Callboard prompted authors after them were followed up by hand.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
   return db;
+}
+
+/**
+ * The docs check once called text-only is now behavior-change: its stored
+ * checks and decisions, the attention keys already pushed or taken back, and
+ * the triggers of handoffs it caused carry the new name, so nothing is
+ * checked, pushed, or sent again under it. Where a row under the new name
+ * exists already (another process renamed it first), the old row is dropped.
+ */
+function renameTextOnly(db: DB): void {
+  for (const t of ['docs_checks', 'docs_decisions']) {
+    db.exec(`UPDATE OR IGNORE ${t} SET kind = 'behavior-change' WHERE kind = 'text-only'`);
+    db.exec(`DELETE FROM ${t} WHERE kind = 'text-only'`);
+  }
+  db.exec("UPDATE OR IGNORE notified SET key = 'behavior-change:' || substr(key, 11), kind = 'behavior-change' WHERE key LIKE 'text-only:%'");
+  db.exec("DELETE FROM notified WHERE key LIKE 'text-only:%'");
+  db.exec("UPDATE take_backs SET item_key = 'behavior-change:' || substr(item_key, 11) WHERE item_key LIKE 'text-only:%'");
+  // A handoff row may be referenced elsewhere: one left by a conflict stays, under a trigger nothing makes any more.
+  for (const t of ['handoffs', 'relays']) {
+    db.exec(`UPDATE OR IGNORE ${t} SET trigger_key = replace(trigger_key, 'text-only:', 'behavior-change:') WHERE trigger_key LIKE 'docs-return:%text-only:%'`);
+  }
 }
 
 /**
@@ -858,6 +963,50 @@ function backfillPredictionDelivery(db: DB): void {
         AND e.detail IN ('delivery turned on for ' || t.initiative_id, 'delivery turned off for ' || t.initiative_id)
       ORDER BY e.at DESC, e.id DESC LIMIT 1), 0)
     WHERE delivery IS NULL`);
+}
+
+/**
+ * advisor_questions from before the advisor answered the developer's
+ * questions required a briefing and a section; a question for a consult or
+ * a check has neither. SQLite cannot drop NOT NULL in place, so the table is
+ * rebuilt, once, in one write transaction that another process may have run
+ * first.
+ */
+function relaxAdvisorQuestions(db: DB): void {
+  const strict = () => (db.prepare('PRAGMA table_info(advisor_questions)').all() as { name: string; notnull: number }[])
+    .some((c) => c.name === 'briefing_id' && c.notnull === 1);
+  if (!strict()) return;
+  // As SQLite's recipe for changing a table's definition: constraints off around the copy (it cannot change inside a transaction).
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (strict()) {
+      db.exec(`CREATE TABLE advisor_questions_new (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        briefing_id INTEGER REFERENCES briefings(id),
+        task_id     TEXT NOT NULL REFERENCES tasks(id),
+        section     TEXT,
+        text        TEXT NOT NULL,
+        asked_by    TEXT NOT NULL,
+        asked_at    TEXT NOT NULL,
+        answer      TEXT,
+        answered_by TEXT,
+        answered_at TEXT,
+        consult_id  INTEGER,
+        check_id    INTEGER
+      );
+      INSERT INTO advisor_questions_new (id, briefing_id, task_id, section, text, asked_by, asked_at, answer, answered_by, answered_at)
+        SELECT id, briefing_id, task_id, section, text, asked_by, asked_at, answer, answered_by, answered_at FROM advisor_questions;
+      DROP TABLE advisor_questions;
+      ALTER TABLE advisor_questions_new RENAME TO advisor_questions;`);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
 }
 
 /**

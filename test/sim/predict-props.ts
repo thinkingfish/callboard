@@ -17,7 +17,7 @@ const NEXTS: Record<Prediction['next'], true> = {
  */
 export const HOLD_SHOWN: Record<HoldWhy, string> = {
   question: 'the [question] item for the open question',
-  'docs-check': 'the [text-only] or [skills] item',
+  'docs-check': 'the [behavior-change] or [skills] item',
   'no-verdict': 'a [hold-no-verdict] item: callboard verdict',
   'signature-mismatch': 'a [hold-signature-mismatch] item: inspect the thread',
   'round-cap': 'a [hold-round-cap] item: callboard cap',

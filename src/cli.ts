@@ -13,7 +13,7 @@ import { writeSpool } from './spool.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -39,7 +39,7 @@ import {
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
-import { replyToDocument } from './documents.ts';
+import { answerWithDocument, storeVersion } from './documents.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
@@ -53,8 +53,11 @@ import { branchFor, branchTask, branchTaken, branchUse, discardTask, freeBranch,
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
-import { ADVISOR_LIFECYCLE, advisorSignalProblem, memoryText, restartAdvisor, showBriefing, skipBriefing, statusLines } from './advisor.ts';
-import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, sectionOf } from './core/advisor.ts';
+import {
+  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, itemOf, itemText, memoryConflict, memoryText,
+  freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
+} from './advisor.ts';
+import { ANSWER_LIMIT, BRIEFING_LIMIT, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isMemoryKind, missingSections, parseFindings, sectionOf } from './core/advisor.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -109,7 +112,7 @@ Setup
                                         a solo template: one worker does a chore, with no review
   template list                         every template with its roles (built in: pair, solo, docs)
                                         docs: Codex writes, Claude edits (shown as the editor), with the
-                                        writing and diagram skills and the text-only check
+                                        writing and diagram skills and the behavior-change check
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
@@ -202,37 +205,60 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         --all or --status
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
 
-Advisor (one standing session per client that briefs you on each converged pair task before its PR body is drafted)
+Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
+about what you read. Up to advisor.max-sessions sessions per client at once, sharing the client's one memory)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
                                         It is yours alone, kept while the task is open and deleted when it closes
+  briefing read <task>                  record that you read it, without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
-  advisor status [--client C]           its harness, session, memory, and the briefings on open tasks
+  advisor consult <kind:id> "<question>" | --file F|-
+                                        ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
+                                        pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
+                                        the advisor asks the author when it cannot settle something itself
+  advisor consults <kind:id>            your questions about it and the advisor's answers, kept while it exists
+  advisor item <kind:id>                what the advisor reads for it
+  advisor check Q<n>                    the advisor's check of a PR body you edited and approved: when you approve an edited
+                                        body, it checks each claim before the approval goes, which it does at once if it finds
+                                        nothing. To approve without it, or despite its findings: answer Q<n> --approve --body F --anyway
+  advisor status [--client C]           its sessions, memory, and the briefings and questions in progress
   advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with what
-                                        prompted it. You never edit it: tell the advisor in its session, and it changes it
-  advisor restart [--client C]          end its session and start a fresh one with its notes (and the briefing in progress)
+                                        prompted it. You never edit it: tell the advisor, and it changes it
+  advisor restart [--client C]          end its sessions; each briefing in progress starts again in a fresh one
+  advisor free <session>                when every advisor session is busy and work waits (attention's [advisor-full]):
+                                        end this one (its participant ID) so the waiting work starts in its slot; what
+                                        it was doing waits for the next free session
   Settings: callboard pref set [--client C | --initiative I] advisor on|off (default on);
-            callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M.
-            It runs under the client's profile for that harness.
+            callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M,
+            advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
+            for memory. It runs under the client's profile for that harness.
   Run by the advisor and authors:
-  advisor ask --task T --section S "<question>"    the advisor asks the task's author, for one briefing section
+  advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
+                                        the advisor asks the task's author, for a briefing section, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
-  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"
-  advisor forget N<n> --because "<why>" [--task T]  the advisor changes its own notes; each change is logged
+  advisor reply C<n> --file F           the advisor answers your question
+  advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
+  advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n> [--over <change>]] [--task T] "<note>"
+  advisor forget N<n> --because "<why>" [--over <change>] [--task T]  the advisor changes its own notes; each change is logged
   briefing submit --task T --file F     the advisor's briefing, with its fixed sections
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--body F|-] [--comment TEXT]
-                                        approve a PR-body question ("open it"). --body: your edited body
+  answer Q<id> --approve [--body F|-] [--comment TEXT] [--anyway]
+                                        approve a PR-body question ("open it"). --body: your edited body, which the
+                                        advisor checks first (advisor check Q<id>); --anyway: approve without the check
                                         (- reads it from stdin), saved as a new version the asker must use
   answer Q<id> --comment TEXT [--body F|-]
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
   verdict <task> <round> converged|findings   verdict for a reviewer round that has none
-  verdict <task> text-only|skills accept|return [--note TEXT]
-                                        a docs task's [text-only] code changes or [skills] misses: accept them
-                                        (recorded; they stop holding the editor's convergence), or, once the
-                                        editor converges, send them back to be fixed
+  verdict <task> behavior-change accept|reject [--note TEXT]
+                                        a docs task that changes behavior (code or configuration), which a
+                                        docs task normally doesn't: accept the change (recorded; it stops
+                                        holding the editor's convergence), or, once the editor converges,
+                                        reject it, and the author reverts it (text-only accept|return still works)
+  verdict <task> skills accept|return [--note TEXT]
+                                        a docs task's [skills] misses: accept them, or, once the editor
+                                        converges, send them back to be fixed
   cap <task> [<n>]                      the reviewer-round cap in effect for a task and where it comes from;
                                         with n, set this task's own cap, which overrides review.max-rounds
                                         (default ${DEFAULT_MAX_ROUNDS}; set with callboard pref set review.max-rounds <n>)
@@ -424,8 +450,8 @@ function roleOpt(r: string | undefined): TemplateRole[] | undefined {
 }
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
-function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null } {
-  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' } });
+function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean } {
+  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (!qn.kind && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -442,7 +468,8 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
     if (!body.trim()) die('the body is empty: approve without --body to use the copy you reviewed');
     if (Buffer.byteLength(body) > DOC_LIMIT) die(`the body is larger than ${DOC_LIMIT} bytes`);
   }
-  return { approve: !!a.values.approve, comment, body };
+  if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
+  return { approve: !!a.values.approve, comment, body, anyway: !!a.values.anyway };
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -747,6 +774,9 @@ function hookCommand(argv: string[]): void {
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
       ...judgePrompts(prompts),
+      // Codex reports every message of the thread so far: each one judged,
+      // with a chained hash, so ingest judges only those it has not seen.
+      ...(harness === 'codex' ? { messages: judgeThread(prompts) } : {}),
     });
   } catch {
     /* ignore */
@@ -887,7 +917,12 @@ export const LANES: Record<string, LaneEntry> = {
   // Every client's lane: what it binds is the developer's to see, and to try.
   lanes: DEV,
   // The advisor's status and memory are its client's to read; ask, remember, and forget are the advisor's signals, answer the author's.
-  advisor: { subs: { status: READ, memory: READ, ask: SIGNAL, answer: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
+  // advisor item prints what the developer reads, for the advisor answering about it: its own client's only.
+  // reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
+  advisor: {
+    subs: { status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, remember: SIGNAL, forget: SIGNAL, reply: SIGNAL, checked: SIGNAL },
+    other: DEV,
+  },
   // A briefing is the developer's to read; only the advisor submits one.
   briefing: { subs: { submit: SIGNAL }, other: DEV },
 };
@@ -997,6 +1032,20 @@ function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): 
 function ownIdeaScope(args: string[], who: Agent & { client: string }): string[] | { refuse: string } {
   if (flagValues(args, 'client').some((c) => c !== who.client)) return { refuse: `you can read only your own client's ideas (client ${who.client}); leave out --client` };
   return [...args, '--client', who.client];
+}
+
+/** advisor item <kind:id>: only an item of the agent's own client; another client's is refused as one that does not exist. */
+function itemScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const ref = args.find((a) => !a.startsWith('-')) ?? '';
+  let client: string | null = null;
+  try {
+    client = itemOf(db, ref).client;
+  } catch {
+    client = null;
+  }
+  // Not echoed: what the agent named may be another client's identifier.
+  if (client !== who.client) return { refuse: `you can read only your own client's items (client ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas` };
+  return args;
 }
 
 /** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its client in detail and refuses another's --client. */
@@ -1555,7 +1604,8 @@ function advisorSignal(argv: string[]): void {
   const words = `${cmd} ${sub}`;
   const a = args(rest, {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
-    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' },
+    kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, over: { type: 'string' },
+    consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
   });
   const v = a.values;
   const text = (): string => {
@@ -1566,7 +1616,7 @@ function advisorSignal(argv: string[]): void {
       die(`cannot read ${v.file}: ${(e as Error).message}`);
     }
   };
-  const advisorOnly = (task: string | null) => {
+  const advisorOnly = (task: string | null, also?: (rdb: DB) => string | null) => {
     if (!participant) die(`${words}: only a client's advisor runs this. To change what the advisor remembers, tell it in its session; it changes its notes itself`);
     let rdb: DB;
     try {
@@ -1577,6 +1627,10 @@ function advisorSignal(argv: string[]): void {
     const problem = advisorSignalProblem(rdb, participant, task);
     const caller = resolveCaller();
     if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
+    // A check that needs the database, made here so the advisor hears at once; ingest makes it again.
+    const more = also ? also(rdb) : null;
+    rdb.close();
+    if (more) die(`${words}: ${more}`);
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
@@ -1592,12 +1646,43 @@ function advisorSignal(argv: string[]): void {
   }
   if (sub === 'ask') {
     const q0 = text();
-    if (!v.task || !v.section || !q0) die(`usage: advisor ask --task T --section ${SECTIONS.map((x) => x.key).join('|')} "<question>"`);
-    if (!sectionOf(v.section)) die(`--section is one of ${SECTIONS.map((x) => x.key).join(', ')}`);
+    const usage = `usage: advisor ask --task T (--section ${SECTIONS.map((x) => x.key).join('|')} | --consult C<n> | --check K<n>) "<question>"`;
+    const forDev = v.consult ?? v.check;
+    if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
+    if (v.section !== undefined && !sectionOf(v.section)) die(`--section is one of ${SECTIONS.map((x) => x.key).join(', ')}`);
+    if (forDev !== undefined && !/^[CK]?\d+$/i.test(forDev)) die(usage);
     if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
     advisorOnly(v.task);
-    writeSpool('advisor-ask', { ...base, task: v.task, section: v.section, text: q0 });
+    writeSpool('advisor-ask', { ...base, task: v.task, section: v.section ?? null, consult: v.consult ?? null, check: v.check ?? null, text: q0 });
     process.stdout.write(`question for ${v.task}'s author queued; Callboard delivers it, and the answer arrives here. End your turn now.\n`);
+    return;
+  }
+  if (sub === 'reply') {
+    const id = a.positionals[0];
+    if (!id || !/^C?\d+$/i.test(id)) die('usage: advisor reply C<n> --file F');
+    const ans = v.file !== undefined ? text() : a.positionals.slice(1).join(' ').trim();
+    if (!ans) die('usage: advisor reply C<n> --file F (or the answer after C<n>)');
+    if (Buffer.byteLength(ans) > ANSWER_LIMIT) die(`the answer is ${Buffer.byteLength(ans)} bytes; the limit is ${ANSWER_LIMIT}. Shorten it: the developer asked one thing.`);
+    advisorOnly(null);
+    writeSpool('advisor-reply', { ...base, consult: id, text: ans });
+    process.stdout.write(`your answer to ${id} queued; the developer reads it in the console. End your turn.\n`);
+    return;
+  }
+  if (sub === 'checked') {
+    const id = a.positionals[0];
+    if (!id || !/^K?\d+$/i.test(id) || (v.none ? v.file !== undefined : v.file === undefined)) die('usage: advisor checked K<n> --file F | advisor checked K<n> --none');
+    advisorOnly(null);
+    if (v.none) {
+      writeSpool('advisor-checked', { ...base, check: id, none: true });
+      process.stdout.write(`${id}: nothing found; Callboard sends the developer's approval to the author. End your turn.\n`);
+      return;
+    }
+    const body = text();
+    const parsed = parseFindings(body);
+    if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with [unsupported], [overstated], or [left out], with its evidence`);
+    if (Buffer.byteLength(body) > ANSWER_LIMIT) die(`the findings are ${Buffer.byteLength(body)} bytes; the limit is ${ANSWER_LIMIT}`);
+    writeSpool('advisor-checked', { ...base, check: id, text: body });
+    process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued; the developer reads them before the approval goes. End your turn.\n`);
     return;
   }
   if (sub === 'answer') {
@@ -1609,11 +1694,13 @@ function advisorSignal(argv: string[]): void {
     return;
   }
   if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the briefing on a task, or the developer's own words`);
+  if (v.over !== undefined && !/^\d+$/.test(v.over)) die('--over takes the number of the change you read, as the refusal names it');
+  const over = v.over === undefined ? null : Number(v.over);
   if (sub === 'forget') {
     const note = a.positionals[0];
-    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--task T]');
-    advisorOnly(v.task ?? null);
-    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null });
+    if (!note || !/^N?\d+$/.test(note)) die('usage: advisor forget N<n> --because "<why>" [--over <change>] [--task T]');
+    advisorOnly(v.task ?? null, (rdb) => conflictOf(rdb, participant, note, over));
+    writeSpool('advisor-memory', { ...base, action: 'forget', replaces: note, because: v.because, task: v.task ?? null, over });
     process.stdout.write(`removing ${note} from your notes; Callboard logs it with why\n`);
     return;
   }
@@ -1621,10 +1708,17 @@ function advisorSignal(argv: string[]): void {
   if (!v.kind || !v.topic || !note) die(`usage: advisor remember --kind ${MEMORY_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] [--task T] "<note>"`);
   if (!isMemoryKind(v.kind)) die(`--kind is one of ${MEMORY_KINDS.join(', ')}`);
   if (note.length > NOTE_LIMIT) die(`the note is ${note.length} characters; the limit is ${NOTE_LIMIT}: one distilled fact about the developer or the project, never a change's details`);
-  advisorOnly(v.task ?? null);
+  advisorOnly(v.task ?? null, (rdb) => (v.replaces ? conflictOf(rdb, participant, v.replaces, over) : null));
   // note_kind: the spool's own kind field names the signal.
-  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null });
+  writeSpool('advisor-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, task: v.task ?? null, over });
   process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} to your memory; Callboard logs it with why\n`);
+}
+
+/** Another advisor session's change to the note since this one started, said for the advisor; null when there is none. */
+function conflictOf(db: DB, participant: string | null, note: string, over: number | null): string | null {
+  const p = participant ? q.participant(db, participant) : undefined;
+  const id = Number(/^N?(\d+)$/.exec(note)?.[1]);
+  return p && id ? memoryConflict(db, p, id, over) : null;
 }
 
 export function main(argv: string[], given: CliIo = {}): void {
@@ -1797,7 +1891,7 @@ export function main(argv: string[], given: CliIo = {}): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'remember', 'forget'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'remember', 'forget', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
     return advisorSignal(argv);
   }
 
@@ -2348,7 +2442,9 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'advisor': {
       const [sub] = rest;
-      const a = args(rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' } });
+      // consult, consults, item, and check take their own arguments, below.
+      const own = ['consult', 'consults', 'item', 'check'].includes(sub ?? '');
+      const a = args(own ? [] : rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' } });
       const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
       if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
       const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
@@ -2362,6 +2458,16 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(memoryText(db, pick('advisor memory'), !!a.values.log));
         return;
       }
+      if (sub === 'free') {
+        const [ref] = a.positionals;
+        if (!ref || a.positionals.length !== 1) die('usage: advisor free <session>, its participant ID, as callboard advisor status lists it');
+        try {
+          say(freeAdvisor(c, ref));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'restart') {
         try {
           say(restartAdvisor(c, pick('advisor restart')));
@@ -2370,12 +2476,42 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      die('usage: advisor status|memory|restart [--client C] (memory: [--log]); the advisor runs advisor ask, remember, and forget, and an author advisor answer');
+      if (sub === 'consult' || sub === 'consults' || sub === 'item') {
+        const b = args(rest.slice(1), { file: { type: 'string' } });
+        const [ref, ...words] = b.positionals;
+        if (!ref) die(`usage: advisor ${sub} <kind:id>${sub === 'consult' ? ' ("<question>" | --file F|-)' : ''}; kind:id is briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
+        try {
+          if (sub === 'item' || sub === 'consults') {
+            say(sub === 'item' ? itemText(db, ref) : consultsText(db, ref));
+            return;
+          }
+          let question = words.join(' ');
+          if (b.values.file !== undefined) {
+            question = b.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(b.values.file, 'utf8');
+          }
+          say(consult(db, ref, question));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'check') {
+        const id = idNum(rest[1], 'Q');
+        say(checkText(db, id));
+        return;
+      }
+      die('usage: advisor status|memory|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
     }
     case 'briefing': {
       const [sub, task] = rest;
-      if (!task || !['show', 'skip'].includes(sub ?? '')) die('usage: briefing show <task> | briefing skip <task>');
+      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die('usage: briefing show <task> | briefing read <task> | briefing skip <task>');
       try {
+        if (sub === 'read') {
+          // The console's: records your first read, as show does, without printing the briefing it already shows.
+          const out = showBriefing(db, task, { developer: true });
+          say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
+          return;
+        }
         say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'] }) : skipBriefing(db, task));
       } catch (e) {
         die((e as Error).message);
@@ -2447,7 +2583,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!qn) die(`no question Q${id}`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
-      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
       const doc = flags && qn.kind ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
@@ -2462,13 +2598,33 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (cmd === 'answer') {
-        tx(db, () => {
-          const reply = doc ? replyToDocument(db, qn, doc) : null;
-          const answer = reply ? reply.answer : text;
-          run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", answer, now(), id);
-          logEvent(db, 'answer', `Q${id} answered through Callboard${reply ? ` (${doc!.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''})` : ''}: ${answer}`, { task: qn.task_id });
-          if (reply?.saved) say(`your version of the body is saved as ${reply.saved.path}`);
-        });
+        // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
+        const asked = doc ? q.documents(db, id)[0] : undefined;
+        if (doc && doc.approve && !doc.anyway && doc.body !== null && asked && doc.body !== asked.text && checksBody(db, qn)) {
+          const k = tx(db, () => {
+            const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
+            const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
+            return { check: requestCheck(db, qn, saved.version, doc.comment), saved };
+          });
+          say(`your version of the body is saved as ${k.saved.path}`);
+          say(`Q${id}: the advisor checks your body before it goes to the author (K${k.check.id}). If it finds nothing, your approval goes at once; ` +
+            `otherwise its findings show in the console's approval dialog and in: callboard advisor check Q${id}. To approve without the check: add --anyway`);
+          return;
+        }
+        if (doc) {
+          // A check this answer leaves behind: overridden (--anyway), or made moot by a comment or another body.
+          const k = approvedAnyway(db, qn, doc.anyway ? 'anyway' : 'revised');
+          if (k && doc.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
+        }
+        if (doc) {
+          const reply = answerWithDocument(db, qn, doc);
+          if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
+        } else {
+          tx(db, () => {
+            run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
+            logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
+          });
+        }
         say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
@@ -2478,16 +2634,24 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'verdict': {
-      if (rest[1] === 'text-only' || rest[1] === 'skills') {
+      if (rest[1] === 'behavior-change' || rest[1] === 'skills' || rest[1] === 'text-only') {
         const a = args(rest, { note: { type: 'string' } });
-        const [task, kind, decision, ...extra] = a.positionals;
+        const [task, given, said, ...extra] = a.positionals;
+        // text-only accept|return is the old name of behavior-change accept|reject: it still works, and says the new form.
+        const old = given === 'text-only';
+        const kind = old ? 'behavior-change' : given as 'behavior-change' | 'skills';
+        const verbs = kind === 'behavior-change' && !old ? ['accept', 'reject'] : ['accept', 'return'];
         const t = q.task(db, task ?? '');
-        if (!task || (decision !== 'accept' && decision !== 'return') || extra.length) die('usage: verdict <task> text-only|skills accept|return [--note TEXT]');
+        if (!task || !verbs.includes(said ?? '') || extra.length) {
+          die(old ? 'usage: verdict <task> behavior-change accept|reject [--note TEXT] (text-only accept|return is its old name)' : `usage: verdict <task> ${kind} ${verbs.join('|')} [--note TEXT]`);
+        }
         if (!t) die(`no task ${task}`);
         if (t.closed_at) die(`${t.id} is closed (${t.outcome}); reopen it first: callboard reopen ${t.id}`);
+        const decision = said === 'accept' ? 'accept' : 'return';
+        if (old) say(`text-only is now behavior-change; next time run: callboard verdict ${t.id} behavior-change ${decision === 'accept' ? 'accept' : 'reject'}`);
         try {
           const snap = taskSnapshot(c, t);
-          for (const l of decideDocs(db, t, kind as 'text-only' | 'skills', decision, a.values.note?.trim() || null, snap)) say(l);
+          for (const l of decideDocs(db, t, kind, decision, a.values.note?.trim() || null, snap)) say(l);
         } catch (e) {
           die((e as Error).message);
         }
@@ -2495,7 +2659,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       const [task, n, v] = rest;
       const t = q.task(db, task ?? '');
-      if (!task || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> text-only|skills accept|return [--note TEXT]');
+      if (!task || !n || !(Number(n) > 0) || (v !== 'converged' && v !== 'findings')) die('usage: verdict <task> <round> converged|findings | verdict <task> behavior-change accept|reject | verdict <task> skills accept|return [--note TEXT]');
       if (!t) die(`no task ${task}`);
       // A round that carries its own verdict ignores yours: say so rather than record it.
       let own: { verdict: string; agent: string; written: string } | null = null;

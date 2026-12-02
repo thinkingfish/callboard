@@ -17,7 +17,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { confirmStartup, extractNonces, findCodexRollout, type HarnessName, type HookEvidence } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -35,7 +35,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
-import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestMemory } from './advisor.ts';
+import { ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestMemory, ingestReply } from './advisor.ts';
 
 export interface Ctx {
   db: DB;
@@ -79,6 +79,8 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
       else if (kind === 'advisor-memory') ingestMemory(c, data);
+      else if (kind === 'advisor-reply') ingestReply(c, data);
+      else if (kind === 'advisor-checked') ingestChecked(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -178,22 +180,59 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   const at = String(d['at'] ?? now());
   const event = String(d['event'] ?? '');
   const session = (d['session_id'] as string) ?? null;
-  const nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
+  let nonces = Array.isArray(d['nonces']) ? (d['nonces'] as string[]) : [];
   // The hook judges each prompt; a spool entry from before it did falls back to the nonces.
-  const typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
-  const r = run(
-    c.db,
-    'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
-    // internal: some prompt was the harness's own, such as Claude Code's
-    // <task-notification>; it never holds (see judgePrompts). typed: some
-    // prompt carried no tag, so the developer typed it; who spoke last
-    // (src/speakers.ts) reads it.
-    JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal: d['internal'] === true, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
-  );
-  if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+  let typed = typeof d['typed'] === 'boolean' ? d['typed'] : nonces.length === 0;
+  let internal = d['internal'] === true;
+  // A Codex turn's messages: only those past what was judged of the thread are the turn's.
+  const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
+  if (thread) ({ nonces, typed, internal } = thread.turn);
+  // The event, the thread's cursor, and the hold commit together: a cursor
+  // moved past a typed message whose hold was lost would never hold again.
+  // A crash leaves the spool entry to replay whole.
+  const r = tx(c.db, () => {
+    const r = run(
+      c.db,
+      'INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      name, at, launchId, launch?.participant_id ?? null, String(d['harness'] ?? ''), event, session,
+      // internal: some prompt was the harness's own, such as Claude Code's
+      // <task-notification>; it never holds (see judgePrompts). typed: some
+      // prompt carried no tag, so the developer typed it; who spoke last
+      // (src/speakers.ts) reads it.
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed }),
+    );
+    if (r.changes && thread) {
+      run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(launch_id, session_id) DO UPDATE SET judged = excluded.judged, head = excluded.head`,
+        launch!.id, session, thread.cursor.judged, thread.cursor.head);
+    }
+    if (r.changes && thread?.rejudged) {
+      const p = q.participant(c.db, launch!.participant_id);
+      logEvent(c.db, 'prompts-rejudged', `${p?.agent_name ?? launch!.participant_id} (launch L${launch!.id}): Codex reported ${thread.rejudged.now} input messages for thread ${session}, `
+        + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
+        { task: p?.task_id ?? null, participant: launch!.participant_id });
+    }
+    if (r.changes && launch && typed) noteTypedPrompt(c, name, at, launch, event, session);
+    return r;
+  });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/**
+ * A Codex turn's own prompts among the thread's input messages, which
+ * Codex reports whole at every turn's end: those past what Callboard has
+ * judged of this launch's thread, or all of them when the thread no longer
+ * begins with those (rejudged). The cursor to keep once the event is stored.
+ */
+function turnPrompts(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[]): { turn: Judgement; cursor: ThreadCursor; rejudged: { was: number; now: number } | null } {
+  const cursor = one<ThreadCursor>(c.db, 'SELECT judged, head FROM prompt_cursors WHERE launch_id = ? AND session_id = ?', launch.id, session);
+  const { from, rejudged } = unjudgedFrom(cursor, messages.map((m) => m.chain));
+  return {
+    turn: combineJudgements(messages.slice(from)),
+    cursor: { judged: messages.length, head: messages.at(-1)?.chain ?? '' },
+    rejudged: rejudged ? { was: cursor!.judged, now: messages.length } : null,
+  };
 }
 
 /**
@@ -933,7 +972,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   }
   if (p.kind === 'docs-return') {
     const blocks = p.docs ?? [];
-    const kind = blocks.some((b) => b.kind === 'text-only') ? 'text-only' : 'skills';
+    const kind = blocks.some((b) => b.kind === 'behavior-change') ? 'behavior-change' : 'skills';
     const detail = blocks.map((b) => b.detail).join('\n');
     const note = blocks.map((b) => b.note).filter(Boolean).join('; ') || null;
     return `${P.handoffNonce(id)}\n${docsReturnText({ kind, detail, note }, target.role, { taskId: task.id, branch: task.branch }, target.agent_name)}`;
@@ -1196,6 +1235,8 @@ export function signalSince(db: DB, target: ParticipantRow, since: string | null
     UNION ALL SELECT 'advisor question A' || id, asked_at FROM advisor_questions WHERE asked_by = ?1 AND asked_at >= ?2
     UNION ALL SELECT 'answer to A' || id, answered_at FROM advisor_questions WHERE answered_by = ?1 AND answered_at >= ?2
     UNION ALL SELECT 'briefing B' || b.id, b.written_at FROM briefings b JOIN launches l ON l.id = b.launch_id WHERE l.participant_id = ?1 AND b.written_at >= ?2
+    UNION ALL SELECT 'answer to C' || id, answered_at FROM advisor_consults WHERE advisor = ?1 AND answered_at >= ?2
+    UNION ALL SELECT 'check K' || id, done_at FROM advisor_checks WHERE advisor = ?1 AND done_at >= ?2 AND status IN ('clean', 'findings')
     ORDER BY at LIMIT 1`, target.id, since);
   return found?.what ?? null;
 }
@@ -1315,42 +1356,58 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       continue;
     }
     if (h.hold_reason && h.hold_reason.startsWith('the first review needs')) continue;
-    const target = q.participant(c.db, h.to_participant)!;
-    const d = deliverable(c, target);
-    if (!d.ok) {
-      setHold(c, h, `waiting: ${d.why}`);
-      continue;
-    }
-    // A preference set since the session last heard from Callboard reaches it here, and only here.
-    // deliverable() checked that the latest launch is the confirmed one we type into.
-    // The advisor works for the developer across the client's tasks: no task's preferences reach it.
-    const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
-    const into = q.latestLaunch(c.db, target.id)!;
-    const sendingAt = now();
-    run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
-    const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
-    const sentAt = now();
-    crashPoint('after-send', target.role);
-    if (!res.accepted) {
-      run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
-      continue;
-    }
-    // Whether the prompt arrived is not judged here, from the screen a moment
-    // later: a busy machine can leave a submitted prompt on screen for
-    // seconds. Each pass looks for evidence instead (confirmReceipts), and
-    // attention says when none has come within the receipt timeout.
-    tx(c.db, () => {
-      run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
-      // Stamped when typing began: everything the session does about this
-      // prompt (its prompt hook, its Stop) comes after that, however long
-      // this process took to get here.
-      run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
-        `delivered-H${h.id}`, sendingAt, into.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
-      run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
-      logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
-    });
-    c.out(`H${h.id} sent to ${target.agent_name}`);
+    sendHandoff(c, task, h);
   }
+}
+
+/**
+ * Types one pending handoff into its recipient's session when every check
+ * passes, and records it as sent; otherwise records why it waits. Returns
+ * whether it was sent.
+ */
+export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
+  const target = q.participant(c.db, h.to_participant)!;
+  const d = deliverable(c, target);
+  if (!d.ok) {
+    setHold(c, h, `waiting: ${d.why}`);
+    return false;
+  }
+  // A preference set since the session last heard from Callboard reaches it here, and only here.
+  // deliverable() checked that the latest launch is the confirmed one we type into.
+  // The advisor works for the developer across the client's tasks: no task's preferences reach it.
+  const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
+  const into = q.latestLaunch(c.db, target.id)!;
+  const sendingAt = now();
+  run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ?", sendingAt, prefs, into.id, h.id);
+  const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
+  const sentAt = now();
+  crashPoint('after-send', target.role);
+  if (!res.accepted) {
+    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
+    return false;
+  }
+  // Whether the prompt arrived is not judged here, from the screen a moment
+  // later: a busy machine can leave a submitted prompt on screen for
+  // seconds. Each pass looks for evidence instead (confirmReceipts), and
+  // attention says when none has come within the receipt timeout.
+  tx(c.db, () => {
+    run(c.db, "UPDATE handoffs SET status = 'sent', sent_at = ?, hold_reason = NULL WHERE id = ?", sentAt, h.id);
+    // Stamped when typing began: everything the session does about this
+    // prompt (its prompt hook, its Stop) comes after that, however long
+    // this process took to get here.
+    run(c.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'delivered', NULL, ?)",
+      `delivered-H${h.id}`, sendingAt, into.id, target.id, JSON.stringify({ nonces: [P.handoffNonce(h.id)] }));
+    run(c.db, "UPDATE participants SET state = 'working', state_at = ? WHERE id = ?", sentAt, target.id);
+    logEvent(c.db, 'handoff-sent', `H${h.id} ${h.kind} sent to ${target.agent_name} via ${target.adapter_ref}`, { task: task.id, participant: target.id });
+  });
+  c.out(`H${h.id} sent to ${target.agent_name}`);
+  return true;
+}
+
+/** Receipts for a task that has no review thread (an advisor's own): interrupted sends resolved, and evidence of arrival recorded. */
+export function settleHandoffs(c: Ctx, task: TaskRow): void {
+  reconcileSending(c, task, []);
+  confirmReceipts(c, task, []);
 }
 
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {

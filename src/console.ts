@@ -46,6 +46,8 @@ import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
 import { parseMarkdown } from './core/markdown.ts';
+import { parseItem } from './core/advisor.ts';
+import { memoryView } from './advisor.ts';
 import { codeDiff } from './codediff.ts';
 import type { Round } from './core/thread.ts';
 
@@ -150,7 +152,7 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --client.
  */
-type Target = { kind: 'question' | 'idea'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
+type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -183,16 +185,18 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     const n = qid(a[0]);
     // The answer dialog's form: --approve, --comment=<text>, --body=<the edited body>.
     // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
-    if (a.slice(1).some((x) => /^--(approve|comment|body)(=|$)/.test(x))) {
+    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x))) {
       const argv = ['answer', `Q${n}`];
       let input: string | undefined;
       for (const x of a.slice(1)) {
         if (x === '--approve') argv.push('--approve');
+        // Approve anyway: past the advisor's check of your edited body.
+        else if (x === '--anyway') argv.push('--anyway');
         else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
         else if (x.startsWith('--body=') && input === undefined) {
           input = x.slice('--body='.length);
           argv.push('--body', '-');
-        } else throw new HttpError(400, `answer takes --approve, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+        } else throw new HttpError(400, `answer takes --approve, --anyway, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
       }
       return { argv, target: { kind: 'question', id: n }, input };
     }
@@ -208,8 +212,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   verdict: (a) => {
     const [task, n, v] = a;
     // A docs task's failed check: accept it, or send it back.
-    if (task && ID.test(task) && (n === 'text-only' || n === 'skills')) {
-      if (v !== 'accept' && v !== 'return') throw new HttpError(400, `usage: :verdict <task> ${n} accept|return`);
+    // text-only accept|return is behavior-change's old name: the CLI runs it and says the new form.
+    if (task && ID.test(task) && (n === 'behavior-change' || n === 'skills' || n === 'text-only')) {
+      const verbs = n === 'behavior-change' ? ['accept', 'reject'] : ['accept', 'return'];
+      if (!v || !verbs.includes(v)) throw new HttpError(400, `usage: :verdict <task> ${n} ${verbs.join('|')}`);
       return { argv: ['verdict', task, n, v], target: { kind: 'task', id: task } };
     }
     if (!task || !ID.test(task) || !/^\d+$/.test(n ?? '') || (v !== 'converged' && v !== 'findings')) throw new HttpError(400, 'usage: :verdict <task> <round> converged|findings');
@@ -381,6 +387,23 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       target: { kind: 'client', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
     };
   },
+  // The advisor beside what you read: your question about an item, which reaches the CLI on stdin.
+  advisor: (a) => {
+    const [sub, ref, ...rest] = a;
+    // Ending a busy advisor session, for the work waiting for one ([advisor-full]).
+    if (sub === 'free' && ref && /^[\w.-]+$/.test(ref) && !rest.length) return { argv: ['advisor', 'free', ref], target: { kind: 'participant', id: ref } };
+    if (sub !== 'consult' || !ref) throw new HttpError(400, 'usage: advisor consult <kind:id> --question=<text>, or advisor free <session>');
+    const flags = namedFlags(rest, ['question'], 'advisor consult takes --question=<text>');
+    const question = flags[0]?.value.trim() ?? '';
+    if (!question) throw new HttpError(400, 'write your question for the advisor');
+    return { argv: ['advisor', 'consult', ref, '--file', '-'], target: itemTarget(ref), input: question };
+  },
+  // Opening the briefing pane records your first read, as briefing show does.
+  briefing: (a) => {
+    const [sub, task] = a;
+    if (sub !== 'read' || !task || !ID.test(task) || a.length !== 2) throw new HttpError(400, 'usage: briefing read <task>');
+    return { argv: ['briefing', 'read', task], target: { kind: 'task', id: task } };
+  },
   close: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :close <task> [--force] [--abandon --reason=<text>]');
@@ -388,6 +411,15 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return { argv: ['close', task, ...flags], target: { kind: 'task', id: task } };
   },
 };
+
+/** What a question to the advisor is about, as the scope check knows it: its task, question, report, or idea. */
+function itemTarget(ref: string): Target {
+  const item = parseItem(ref);
+  if (!item) throw new HttpError(400, `"${ref}" names nothing to ask about: briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
+  if (item.kind === 'briefing' || item.kind === 'brief') return { kind: 'task', id: item.id };
+  const n = Number(item.id.slice(1));
+  return item.kind === 'pr-body' ? { kind: 'question', id: n } : item.kind === 'report' ? { kind: 'report', id: n } : { kind: 'idea', id: n };
+}
 
 /** The idea an action names, as I3. */
 function ideaTarget(s: string | undefined): { kind: 'idea'; id: number } {
@@ -602,6 +634,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     }
     const row = t.kind === 'idea'
       ? one<{ client: string }>(db, 'SELECT client FROM ideas WHERE id = ?', t.id)
+      : t.kind === 'report'
+      ? one<{ client: string }>(db, 'SELECT i.client FROM reports r JOIN tasks t ON t.id = r.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE r.id = ?', t.id)
       : t.kind === 'question'
       ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
       : t.kind === 'task'
@@ -617,7 +651,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = clientOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.id;
       throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
     }
   };
@@ -750,6 +784,23 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const t = ideaTarget(u.searchParams.get('id') ?? '');
       checkScope(t);
       sendJson(res, 200, { ok: true, idea: ideaView(db, t.id) });
+      return;
+    }
+    if (route === 'GET /api/memory') {
+      // The memory view: what a client's advisor remembers, and each change with what prompted it. Read only: the advisor changes it.
+      const client = u.searchParams.get('client') ?? o.client ?? '';
+      if (!client || !ID.test(client)) throw new HttpError(400, 'name the client whose advisor\'s memory to show: client=<name>');
+      checkScope({ kind: 'client', id: client });
+      sendJson(res, 200, { ok: true, memory: memoryView(db, client) });
+      return;
+    }
+    if (route === 'GET /api/brief') {
+      // A task's brief, to read beside the advisor once the task has started (the board carries it only while it can change).
+      const id = u.searchParams.get('task') ?? '';
+      if (!ID.test(id)) throw new HttpError(400, 'name a task: task=<id>');
+      checkScope({ kind: 'task', id });
+      const t = q.task(db, id)!;
+      sendJson(res, 200, { ok: true, task: id, title: t.title || t.branch, brief: t.brief });
       return;
     }
     if (route === 'GET /api/repos') {

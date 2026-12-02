@@ -51,10 +51,16 @@ export const dirs = (n: number, what = '') => `${n} ${what ? `${what} ` : ''}dir
 /** Participants whose session Callboard launched and has not seen end. */
 const LIVE_PARTS = "('launching', 'running', 'unconfirmed', 'ambiguous')";
 
-/** Callboard's live sessions, of one client or of all. */
-export function sessionCount(db: DB, client?: string | null): number {
+/**
+ * Callboard's live sessions, of one client or of all. The advisors' are
+ * counted apart (advisors: 'only'), or with the rest (advisors: 'too'):
+ * resources.max-sessions limits the others, and advisor.max-sessions the
+ * advisors (initiatives with lifecycle 'advisor', src/advisor.ts).
+ */
+export function sessionCount(db: DB, client?: string | null, o: { advisors?: 'apart' | 'only' | 'too' } = {}): number {
+  const which = o.advisors === 'only' ? "AND i.lifecycle = 'advisor'" : o.advisors === 'too' ? '' : "AND i.lifecycle <> 'advisor'";
   return one<{ n: number }>(db, `SELECT COUNT(*) AS n FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-    WHERE p.status IN ${LIVE_PARTS} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]))!.n;
+    WHERE p.status IN ${LIVE_PARTS} ${which} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]))!.n;
 }
 
 export function clientOfTask(db: DB, task: TaskRow): string {
@@ -131,6 +137,8 @@ export interface Gate {
 export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): Gate {
   const t = thresholds(prefsForTask(db, task));
   const client = clientOfTask(db, task);
+  // An advisor's launch is limited by advisor.max-sessions, which src/advisor.ts keeps, and by the machine; not by resources.max-sessions.
+  const advisor = q.initiative(db, task.initiative_id)!.lifecycle === 'advisor';
   const sessions = sessionCount(db, client);
   const reserved = reservedByOthers(db, client);
   const reasons: string[] = [];
@@ -146,7 +154,7 @@ export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): G
     reasons.push(`memory pressure is ${mem.pressure}% (some avg10), above the ${t.maxPressure}% threshold (resources.max-pressure)`);
     keys.push('resources.max-pressure');
   }
-  if (t.maxSessions !== null && sessions >= t.maxSessions) {
+  if (!advisor && t.maxSessions !== null && sessions >= t.maxSessions) {
     reasons.push(`${sessions} ${sessions === 1 ? 'session' : 'sessions'} of client ${client} ${sessions === 1 ? 'is' : 'are'} running, the limit set by resources.max-sessions`);
     keys.push('resources.max-sessions');
   }
@@ -604,7 +612,7 @@ const LOW_SINCE = 'memory_low_since';
 /** Kept by each pass, so a [memory] item stays one item while memory stays short. */
 export function trackMemory(db: DB): void {
   const mem = readMemory();
-  const low = mem.available !== null && mem.available < globalThresholds(db).minAvailable && sessionCount(db) > 0;
+  const low = mem.available !== null && mem.available < globalThresholds(db).minAvailable && sessionCount(db, null, { advisors: 'too' }) > 0;
   const since = getSetting(db, LOW_SINCE, '');
   if (low && !since) setSetting(db, LOW_SINCE, now());
   if (!low && since) setSetting(db, LOW_SINCE, '');
@@ -630,7 +638,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;
   const mem0 = readMemory();
-  const sessions = sessionCount(c.db, v.client);
+  const sessions = sessionCount(c.db, v.client, { advisors: 'too' });
   if (waits.length || (lowNow(mem0) && sessions > 0)) m = measure(c, v);
   for (const w of waits) {
     const p = q.participant(c.db, w.participant_id)!;
@@ -711,7 +719,9 @@ export function resourcesText(c: Ctx, client?: string): string {
     out.push(`${pad('Pressure')}${mem.pressure === null ? `unknown (${mem.unknown ?? 'no PSI'})` : `${mem.pressure}% (some avg10)`}; a launch waits above ${t.maxPressure}% (resources.max-pressure)`);
   }
   const sessions = sessionCount(c.db, v.client);
-  const limit = t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per client (resources.max-sessions)`;
+  const advisors = sessionCount(c.db, v.client, { advisors: 'only' });
+  const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per client (resources.max-sessions)`) +
+    (advisors ? `; and ${plural(advisors, 'advisor session')}, which advisor.max-sessions limits instead` : '');
   const own = m.tasks.reduce((s, x) => s + x.total, 0);
   if (v.client === null) {
     out.push(`${pad('Sessions')}${plural(sessions, 'Callboard session')} running; ${limit}`);

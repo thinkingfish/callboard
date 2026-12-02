@@ -43,7 +43,7 @@ export function describeWhen(s: SkillEntry): string {
 
 export const DOCS_CHARTER = `This is a docs task. Its goal is documentation and code comments that are accurate and easy to read for the readers named below.
 
-Scope. Nothing here changes what software does. You may change documentation files and the comments in code, and nothing else in a source file. User-facing text in code, such as CLI output, help text, and error messages, is software authorship, so it is out of scope: list proposed changes to it in your round, for a follow-up pair task, instead of making them. Callboard checks every submission: a change to a source file that is not a comment or a blank line raises a [text-only] item, and the editor cannot converge past it until the developer accepts it.
+Scope. Nothing here changes what software does. You may change documentation files and the comments in code, and nothing else in a source file. User-facing text in code, such as CLI output, help text, and error messages, is software authorship, so it is out of scope: list proposed changes to it in your round, for a follow-up pair task, instead of making them. Callboard checks every submission: a change to a source file that is not a comment or a blank line raises a [behavior-change] item, and the editor cannot converge past it until the developer accepts it.
 
 Accuracy. Check every claim against the tracked repositories at their pinned revisions, which are listed below and are read-only: never commit, check out, or edit anything in them. Cite repo@rev:path:line where a reader would want to verify a claim. The editor checks claims against the code, not against the author's description of it.
 
@@ -181,7 +181,7 @@ export interface DocsCtx {
   tracked: TrackedCtx[];
   /** Each role's skills, preferences resolved. */
   skills: Partial<Record<Role, Skill[]>>;
-  /** Whether the text-only check applies (a docs template). */
+  /** Whether the behavior-change check applies (a docs template). */
   textOnly: boolean;
 }
 
@@ -218,7 +218,7 @@ export function docsSection(d: DocsCtx, role: Role): string {
 }
 
 export interface DocsReturn {
-  kind: 'text-only' | 'skills';
+  kind: 'behavior-change' | 'skills';
   /** What the developer sent back, as attention showed it. */
   detail: string;
   note: string | null;
@@ -227,7 +227,7 @@ export interface DocsReturn {
 /** The prompt that hands a failed check the developer sent back to the role that has to fix it. */
 export function docsReturnText(r: DocsReturn, role: Role, t: { taskId: string; branch: string }, agentName: string): string {
   const note = r.note ? `\nThe developer's note: ${r.note}\n` : '';
-  if (r.kind === 'text-only') {
+  if (r.kind === 'behavior-change') {
     return (
       `The developer sent back changes on ${t.branch} that are not documentation or comments. A docs task changes nothing the code does.\n` +
       `${r.detail}\n${note}` +

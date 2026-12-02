@@ -26,7 +26,8 @@ import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { briefingLine, briefingOf } from './advisor.ts';
+import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
+import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -650,7 +651,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         });
       }
       items.push(...docsItems(c, t, snap.rounds, p));
-      // A docs check that holds convergence is listed as its own [text-only] or [skills] item.
+      // A docs check that holds convergence is listed as its own [behavior-change] or [skills] item.
       if (p.next === 'waiting-on-yao' && p.why !== 'question' && p.why !== 'docs-check') {
         const action = p.why === 'no-verdict' ? `read the round, then: callboard verdict ${t.id} ${p.round?.n} converged|findings` :
           p.why === 'round-cap' && snap.cap ? roundCapAction(t.id, snap.cap) :
@@ -696,6 +697,26 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     });
   }
   items.push(...resourceItems(c, client));
+  // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
+  for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
+    const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
+    items.push({
+      key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at,
+      text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
+    });
+  }
+  // Every advisor session of a client is busy and work waits for one: said at once, so you can free one or allow more.
+  for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
+    const f = advisorsFull(c.db, cl.name);
+    if (!f) continue;
+    const free = f.sessions.length === 1 ? `callboard advisor free ${f.sessions[0]}` : `callboard advisor free <session> (${f.sessions.join(', ')})`;
+    items.push({
+      key: `advisor-full:${cl.name}`, kind: 'advisor-full', initiative: `Advisor for ${cl.name}`, task: '-', at: f.since,
+      text: `Every advisor session of ${cl.name} is busy, so ${f.waiting.join(', ')} ${f.waiting.length === 1 ? 'waits' : 'wait'}: ${f.why}. ` +
+        `Free one for it, and what it is doing waits for the next free session${f.max < MAX_ADVISOR_SESSIONS ? `; or allow more sessions (now ${f.max})` : ''}.`,
+      action: f.max < MAX_ADVISOR_SESSIONS ? `${free}; or: callboard pref set --client ${cl.name} advisor.max-sessions ${f.max + 1}` : free,
+    });
+  }
   // A session refused repeatedly (keyed lane:<participant>) belongs to its client; other rejected signals only to the full view.
   const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
     `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
@@ -710,7 +731,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
@@ -723,8 +744,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
 
 /**
  * A docs task's failed checks: [docs-scope] when a session changed a
- * tracked worktree, [text-only] when a commit changes more than
- * documentation and comments, [skills] when a round misses a skill its
+ * tracked worktree, [behavior-change] when a commit changes behavior
+ * (more than documentation and comments), [skills] when a round misses a skill its
  * role always uses. The last two hold the editor's convergence.
  */
 function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p: Prediction): AttentionItem[] {
@@ -741,14 +762,14 @@ function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p
         brief: `${ch.subject} of ${t.id}: a session changed a tracked repository`,
         action: `look at the change with git -C <worktree> status and git -C <worktree> log; tell the session in its terminal to move what belongs in the docs to the task branch and leave the tracked worktree as it was. The item clears when the next submission finds every tracked worktree unchanged`,
       });
-    } else if (ch.kind === 'text-only') {
+    } else if (ch.kind === 'behavior-change') {
       items.push({
-        key: `text-only:${t.id}:${ch.subject}`, kind: 'text-only', initiative: t.ini_name, task: t.id, at: ch.at,
-        text: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments, so the ${editor} cannot converge past it:\n   ${ch.detail.split('\n').join('\n   ')}`,
-        brief: `Commit ${short(ch.subject)} of ${t.id} changes more than documentation and comments`,
+        key: `behavior-change:${t.id}:${ch.subject}`, kind: 'behavior-change', initiative: t.ini_name, task: t.id, at: ch.at,
+        text: `${t.id} changes behavior (code or configuration) in commit ${short(ch.subject)}, which a docs task normally doesn't, so the ${editor} cannot converge past it:\n   ${ch.detail.split('\n').join('\n   ')}`,
+        brief: `${t.id} changes behavior (code or configuration) in commit ${short(ch.subject)}`,
         action: atHold
-          ? `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; to have the author revert it: callboard verdict ${t.id} text-only return [--note TEXT]`
-          : `if the change belongs in this docs task: callboard verdict ${t.id} text-only accept; otherwise wait: once the ${editor} converges you can send it back with callboard verdict ${t.id} text-only return`,
+          ? `accept it here with callboard verdict ${t.id} behavior-change accept, or reject it to have the author revert it: callboard verdict ${t.id} behavior-change reject [--note TEXT]`
+          : `accept it here with callboard verdict ${t.id} behavior-change accept; or wait until the ${editor} converges, then reject it to have the author revert it: callboard verdict ${t.id} behavior-change reject`,
       });
     } else if (ch.kind === 'skills') {
       items.push({

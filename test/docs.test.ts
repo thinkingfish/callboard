@@ -1,4 +1,4 @@
-// Docs tasks without tmux: the comment lexer, the text-only check against a
+// Docs tasks without tmux: the comment lexer, the behavior-change check against a
 // real repository (with and without typescript to transpile), template
 // fields and their defaults, the docs briefing, and the convergence hold.
 import { test } from 'node:test';
@@ -15,7 +15,7 @@ import { briefing, convergedPrompt } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
-import { checkTextOnly, decisionOf, hasTypescript, lastChecked, recordChecked } from '../src/docs.ts';
+import { checkTextOnly, decideDocs, decisionOf, docsBlocks, hasTypescript, lastChecked, openChecks, recordChecked } from '../src/docs.ts';
 import { q, run } from '../src/store.ts';
 import { tempDir } from './helpers.ts';
 
@@ -148,12 +148,12 @@ test('a failed docs check holds the editor\'s convergence until accepted; sent b
   const rounds = [round(1, 'reviewer', 'converged', 'c1')];
   const input = { rounds, author, reviewer: editor, submission: sub, submissions: [sub], openQuestions: [] };
   assert.equal(predict(input).next, 'converged');
-  const block: DocsBlock = { kind: 'text-only', subject: 'c1', reason: 'commit c1 changes more than documentation and comments', detail: 'src/a.ts: changes code', returnTo: null, note: null };
+  const block: DocsBlock = { kind: 'behavior-change', subject: 'c1', reason: 'commit c1 changes behavior (code or configuration)', detail: 'src/a.ts: changes code', returnTo: null, note: null };
   const held = predict({ ...input, docs: [block] });
   assert.ok(held.next === 'waiting-on-yao' && held.why === 'docs-check', JSON.stringify(held));
-  assert.match(held.reason, /round 1 converged, but commit c1 changes more/);
+  assert.match(held.reason, /round 1 converged, but commit c1 changes behavior \(code or configuration\)/);
   const back = predict({ ...input, docs: [{ ...block, returnTo: 'author' }] });
-  assert.ok(back.next === 'author' && back.kind === 'docs-return' && back.trigger === 'docs-return:text-only:c1', JSON.stringify(back));
+  assert.ok(back.next === 'author' && back.kind === 'docs-return' && back.trigger === 'docs-return:behavior-change:c1', JSON.stringify(back));
   const skills = predict({ ...input, docs: [{ ...block, kind: 'skills', subject: 'round:1', returnTo: 'reviewer' }] });
   assert.ok(skills.next === 'reviewer' && skills.kind === 'docs-return');
 });
@@ -183,7 +183,7 @@ function world(t: Parameters<typeof tempDir>[0]): { db: DB; repo: string; git: (
   return { db, repo, git, commit };
 }
 
-test('the text-only check passes documentation and comments, and lists the hunks that change code', (t) => {
+test('the behavior-change check passes documentation and comments, and lists the hunks that change code', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;
   const ok = w.commit({ 'README.md': '# R\n\nMore.\n', 'docs/guide.md': 'guide\n', 'src/b.py': 'x = 1  # the first\n' });
@@ -221,50 +221,158 @@ test('with typescript in the target repository, scripts are compared by transpil
   assert.match(r2.detail, /src\/a\.ts: changes code: its transpiled output differs/);
 });
 
-test('an accepted code change carries over only to exactly the same changes, every line and file of them', (t) => {
+test('an acceptance of behavior changes carries forward: later commits are covered until one changes a file outside the accepted set, which alone is listed', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;
   w.git('checkout', '-q', 'main');
-  const lines = (f: (i: number) => string) => Array.from({ length: 20 }, (_, i) => `v${i} = ${f(i)}\n`).join('');
-  w.commit({ 'src/c.py': lines(() => '1'), 'package.json': '{}\n' });
+  w.commit({ 'src/c.py': 'c = 1\n', 'package.json': '{}\n', 'src/d.js': 'console.log("side effect");\n' });
   w.git('checkout', '-qB', 'docs/x');
-  const accept = (commit: string) => run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'text-only', ?, 'accept', NULL, 'now')", commit);
-  const all2 = w.commit({ 'src/c.py': lines(() => '2'), 'package.json': '{"a": 1}\n' });
-  assert.equal(checkTextOnly(w.db, task, all2).ok, 0);
-  accept(all2);
-  // The same changes, with the docs around them moved: still accepted.
+  // What attention lists for a converged commit, and whether it holds.
+  const open = (commit: string) => openChecks(w.db, task, [round(1, 'reviewer', 'converged', commit)]).filter((c) => c.kind === 'behavior-change');
+  const first = w.commit({ 'src/c.py': 'c = 2\n', 'package.json': '{"a": 1}\n' });
+  assert.deepEqual(open(first).map((c) => c.subject), [first]);
+  assert.deepEqual(decideDocs(w.db, task, 'behavior-change', 'accept', null, { rounds: [round(1, 'reviewer', 'converged', first)], submissions: [] }),
+    [`d.1: accepted the behavior changes in commit ${first.slice(0, 7)}; recorded with your decision, and they no longer hold the editor's convergence.`]);
+  assert.deepEqual(open(first), []);
+  // A docs-only commit: the same files change behavior, still covered.
   const docs = w.commit({ 'README.md': '# R\n\nMore.\n' });
   assert.equal(checkTextOnly(w.db, task, docs).ok, 0);
-  assert.equal(decisionOf(w.db, 'd.1', 'text-only', docs)?.decision, 'accept');
-  // One more change past the six lines attention shows: not accepted.
-  const more = w.commit({ 'src/c.py': lines((i) => (i === 19 ? '999' : '2')) });
-  const r = checkTextOnly(w.db, task, more);
-  assert.equal(r.detail, checkTextOnly(w.db, task, all2).detail, 'the shortened detail cannot tell them apart');
-  assert.equal(decisionOf(w.db, 'd.1', 'text-only', more), null);
-  // A file Callboard cannot read changed again at the same path: not accepted either.
-  w.commit({ 'src/c.py': lines(() => '2') });
-  const json = w.commit({ 'package.json': '{"a": 2}\n' });
-  checkTextOnly(w.db, task, json);
-  assert.equal(decisionOf(w.db, 'd.1', 'text-only', json), null);
+  assert.deepEqual(open(docs), []);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', docs)?.decision, 'accept');
+  // A commit that changes an accepted file again: covered too.
+  const again = w.commit({ 'src/c.py': 'c = 3\n', 'package.json': '{"a": 2}\n' });
+  assert.deepEqual(open(again), []);
+  // A file outside the accepted set: the item comes back, listing only that file.
+  const fresh = w.commit({ 'src/d.js': '/*\nconsole.log("side effect");\n*/\n' });
+  const [item] = open(fresh);
+  assert.ok(item, 'the new file brings the item back');
+  assert.match(item.detail, /^src\/d\.js: changes code, not only comments\n/);
+  assert.doesNotMatch(item.detail, /src\/c\.py|package\.json/);
+  assert.match(item.detail, /\n\(2 more files you accepted earlier left out\)$/);
+  assert.match(checkTextOnly(w.db, task, fresh).detail, /^package\.json: [^]*\nsrc\/c\.py: [^]*\nsrc\/d\.js: /, 'the check itself still lists every file');
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', fresh), null);
+  // Rejected, it goes back to the author with only the new file.
+  assert.match(decideDocs(w.db, task, 'behavior-change', 'return', null, { rounds: [round(1, 'reviewer', 'converged', fresh)], submissions: [] })[0]!, /sent the behavior changes in commit [0-9a-f]{7} back to the author/);
+  const [block] = docsBlocks(w.db, task, [round(1, 'reviewer', 'converged', fresh)], []);
+  assert.equal(block!.returnTo, 'author');
+  assert.doesNotMatch(block!.detail, /src\/c\.py/);
 });
 
-test('an accepted code change does not cover a comment opener added later that turns other code into comment', (t) => {
+test('a check stored before its files were: decided, it keeps only the files its detail named; undecided, it is checked again from its commit', (t) => {
   const w = world(t);
   const task = q.task(w.db, 'd.1')!;
   w.git('checkout', '-q', 'main');
-  w.commit({ 'src/d.js': 'const a = 1;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
+  w.commit({ 'src/c.py': 'c = 1\n' });
   w.git('checkout', '-qB', 'docs/x');
-  const edit = w.commit({ 'src/d.js': 'const a = 2;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
-  assert.equal(checkTextOnly(w.db, task, edit).ok, 0);
-  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'text-only', ?, 'accept', NULL, 'now')", edit);
-  // A comment reworded in the same file: the same code change, still accepted.
-  const reworded = w.commit({ 'src/d.js': '// The answer.\nconst a = 2;\n\nconsole.log(a);\n\nconsole.log("side effect");\n' });
-  assert.equal(checkTextOnly(w.db, task, reworded).ok, 0);
-  assert.equal(decisionOf(w.db, 'd.1', 'text-only', reworded)?.decision, 'accept');
-  // The side effect commented out on lines of its own: a new change, not accepted.
-  const muted = w.commit({ 'src/d.js': '// The answer.\nconst a = 2;\n\nconsole.log(a);\n\n/*\nconsole.log("side effect");\n*/\n' });
-  assert.equal(checkTextOnly(w.db, task, muted).ok, 0);
-  assert.equal(decisionOf(w.db, 'd.1', 'text-only', muted), null);
+  const open = (commit: string) => openChecks(w.db, task, [round(1, 'reviewer', 'converged', commit)]).filter((c) => c.kind === 'behavior-change');
+  // As an earlier version left them: no files, and a detail cut off after the first file.
+  const legacy = (commit: string) => {
+    const r = checkTextOnly(w.db, task, commit);
+    run(w.db, 'UPDATE docs_checks SET problems = NULL, detail = ? WHERE subject = ?', `${r.detail.split('\n')[0]}\n  … (cut off)`, commit);
+  };
+  const stored = (commit: string) => ({ ...w.db.prepare("SELECT detail, problems FROM docs_checks WHERE kind = 'behavior-change' AND subject = ?").get(commit) });
+  const first = w.commit({ 'src/c.py': 'c = 2\n', 'package.json': '{}\n' });
+  legacy(first);
+  const before = stored(first);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', 'fine', 'then')", first);
+  // A later commit to the file the accepted detail named is covered.
+  const json = w.commit({ 'package.json': '{"a": 1}\n' });
+  assert.match(checkTextOnly(w.db, task, json).detail, /src\/c\.py/, 'the branch still changes src/c.py since its base');
+  // src/c.py was past the cut, so you never saw it: it is listed, not covered.
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', json), null);
+  assert.match(open(json)[0]!.detail, /^src\/c\.py: changes code, not only comments\n[^]*\n\(1 more file you accepted earlier left out\)$/);
+  // An undecided stored check is checked again: a new file past its cut is found and listed, with src/c.py.
+  const added = w.commit({ 'src/z.py': 'z = 1\n' });
+  legacy(added);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', added), null);
+  assert.deepEqual(open(added)[0]!.detail.split('\n').filter((l) => /^\S/.test(l)), ['src/c.py: changes code, not only comments', 'src/z.py: a new source file with code in it', '(1 more file you accepted earlier left out)']);
+  // The accepted row itself is never checked again or rewritten: it stays the record of what you decided.
+  assert.deepEqual(stored(first), before);
+  // A stored check whose commit is gone: its files cannot be known, so only your own decision covers it.
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, 'package.json: not documentation', 'then')", 'f'.repeat(40));
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', 'f'.repeat(40)), null);
+});
+
+test('an acceptance stored before files were covers only what it listed then, even when the check would now list more', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  w.commit({ 'src/app.py': 'a = 1\n', 'config.json': '{}\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  // The commit you accepted changed config.json and src/app.py; the check then listed only config.json
+  // (as with TypeScript installed, which passed a type-only change that the comment lexer now flags).
+  const accepted = w.commit({ 'config.json': '{"a": 1}\n', 'src/app.py': 'a = 1  # was typed\nb = 0\n' });
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, 'config.json: not documentation, and not a source file whose comments Callboard can read', 'then')", accepted);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // A real runtime change to src/app.py later: not covered by that acceptance, and listed alone.
+  const runtime = w.commit({ 'src/app.py': 'a = 2  # was typed\nb = 0\n' });
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', runtime), null);
+  const item = openChecks(w.db, task, [round(1, 'reviewer', 'converged', runtime)]).find((c) => c.kind === 'behavior-change')!;
+  assert.match(item.detail, /^src\/app\.py: changes code, not only comments\n[^]*\(1 more file you accepted earlier left out\)$/);
+});
+
+test("an old acceptance of a file whose name holds ': ' and a reason's words covers that file, never the shorter name inside it", (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  w.commit({ 'config.json': '{}\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  const long = 'config.json: changes code notes.txt.bak';
+  const accepted = w.commit({ [long]: 'backup\n' });
+  // As an earlier version stored and you accepted it: the detail line, with no files.
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, ?, 'then')",
+    accepted, `${long}: not documentation, and not a source file whose comments Callboard can read`);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The backup changed again: covered, as the file you accepted.
+  const again = w.commit({ [long]: 'backup 2\n' });
+  assert.equal(checkTextOnly(w.db, task, again).ok, 0);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', again)?.decision, 'accept');
+  // The backup reverted and the real config.json changed: not covered, and listed.
+  w.git('rm', '-q', '--', long);
+  const real = w.commit({ 'config.json': '{"a": 1}\n' });
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', real), null);
+  const item = openChecks(w.db, task, [round(1, 'reviewer', 'converged', real)]).find((c) => c.kind === 'behavior-change')!;
+  assert.match(item.detail, /^config\.json: not documentation/);
+});
+
+test('an old acceptance of a commit that changes a file whose name holds a line break covers nothing', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-qB', 'docs/x');
+  // The name's second line reads as a line of its own in the stored detail, naming config.json.
+  const odd = 'notes\nconfig.json';
+  const accepted = w.commit({ [odd]: 'x\n', 'config.json': '{}\n' });
+  run(w.db, "INSERT INTO docs_checks (task_id, kind, subject, ok, detail, at) VALUES ('d.1', 'behavior-change', ?, 0, ?, 'then')",
+    accepted, `config.json: not documentation, and not a source file whose comments Callboard can read\n${odd}: not documentation, and not a source file whose comments Callboard can read`);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The odd file removed, so only config.json is left to judge.
+  w.git('rm', '-q', '--', odd);
+  const later = w.commit({ 'config.json': '{"a": 1}\n' });
+  assert.match(checkTextOnly(w.db, task, later).detail, /^config\.json: not documentation[^\n]*$/);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', later), null);
+});
+
+test('an old acceptance of a rename whose source name holds a line break covers nothing', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  w.git('checkout', '-q', 'main');
+  // The source's middle line reads, in the stored detail, as a reason for app.py.
+  const source = 'notes\napp.py: changes code, not only comments\nold.py';
+  w.commit({ [source]: 'def f():\n    return 1\n', 'app.py': 'a = 1\n' });
+  w.git('checkout', '-qB', 'docs/x');
+  w.git('mv', '--', source, 'module.py');
+  // The rename, and a comment-only change to app.py, which the check passes.
+  const accepted = w.commit({ 'app.py': 'a = 1  # one\n' });
+  const listed = checkTextOnly(w.db, task, accepted).detail;
+  assert.match(listed, /^module\.py: renamed from notes\napp\.py: changes code, not only comments\nold\.py, which changes how code finds it$/);
+  // As an earlier version stored and you accepted it.
+  run(w.db, "UPDATE docs_checks SET problems = NULL WHERE kind = 'behavior-change' AND subject = ?", accepted);
+  run(w.db, "INSERT INTO docs_decisions (task_id, kind, subject, decision, note, at) VALUES ('d.1', 'behavior-change', ?, 'accept', NULL, 'then')", accepted);
+  // The rename undone and app.py changed at runtime: app.py was never accepted.
+  w.git('mv', '--', 'module.py', source);
+  const later = w.commit({ 'app.py': 'a = 2  # one\n' });
+  assert.match(checkTextOnly(w.db, task, later).detail, /^app\.py: changes code, not only comments\n/);
+  assert.equal(decisionOf(w.db, 'd.1', 'behavior-change', later), null);
 });
 
 test('deleting the last source file does not switch the check off', (t) => {
