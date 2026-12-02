@@ -11,12 +11,11 @@
 // real session on the machine. So a test home never takes a tag in use (see
 // takenTags), cleanup touches the default server only for a home that ran
 // its sessions there (CALLBOARD_TEST_SHARED_TMUX=1), and there it kills only
-// sessions it can name as the test's own (ownSharedSessions).
+// the test's own sessions (ownSharedSessions), by id.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { defaultHome } from '../src/paths.ts';
 
 /** The tmux server (-L) of the test environment whose sessions are named with this tag (cb1a2b-). */
@@ -53,13 +52,30 @@ export function realHomeTags(): Set<string> {
   return new Set([defaultHome(), ...(startedHome ? [startedHome] : [])].map(tagOf));
 }
 
-/** The sessions on the default tmux server (the one tmux picks without -L), with the directory each works in. */
-export function defaultSessions(): { name: string; path: string }[] {
-  const out = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
+/** The default tmux server's socket, which tmux picks without -L or -S: $TMUX's inside tmux, else <TMUX_TMPDIR>/tmux-<uid>/default. */
+export function defaultSocket(): string {
+  return process.env['TMUX']?.split(',')[0] || serverSocket('default');
+}
+
+/** A tmux session: its id ($3), which the server never gives another session, its name, and the directory it works in. */
+export interface Session {
+  id: string;
+  name: string;
+  path: string;
+}
+
+/** The sessions on the tmux server at a socket; none when no server runs there. */
+export function sessionsOn(socket: string): Session[] {
+  const out = spawnSync('tmux', ['-S', socket, 'list-sessions', '-F', '#{session_id}\t#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
   return out.split('\n').filter(Boolean).map((l) => {
-    const [name = '', path = ''] = l.split('\t');
-    return { name, path };
+    const [id = '', name = '', path = ''] = l.split('\t');
+    return { id, name, path };
   });
+}
+
+/** The sessions on the default tmux server. */
+export function defaultSessions(): Session[] {
+  return sessionsOn(defaultSocket());
 }
 
 /**
@@ -86,40 +102,24 @@ function inside(path: string, dir: string): boolean {
   return p === d || p.startsWith(d + sep);
 }
 
-/** The session names a home's database launched, while the home is there to read. */
-function launchedBy(home: string): Set<string> {
-  const db = join(home, 'callboard.db');
-  if (!existsSync(db)) return new Set();
-  try {
-    const conn = new DatabaseSync(db, { readOnly: true });
-    try {
-      const rows = conn.prepare('SELECT adapter_ref FROM launches WHERE adapter_ref IS NOT NULL').all() as { adapter_ref: string }[];
-      return new Set(rows.map((r) => r.adapter_ref));
-    } finally {
-      conn.close();
-    }
-  } catch {
-    return new Set();
-  }
+/**
+ * A shared-server test's own sessions on the server at a socket: named with
+ * its tag and working inside `where` (the test's directory, or its run's
+ * root), where no real session works. A session's name is no proof: a real
+ * home with the same tag names its sessions the same way. None when the tag
+ * is a real home's.
+ */
+export function ownSharedSessions(socket: string, tag: string, where: string): Session[] {
+  if (realHomeTags().has(tag)) return [];
+  return sessionsOn(socket).filter(({ name, path }) => name.startsWith(tag) && inside(path, where));
 }
 
 /**
- * The sessions on the default server that are a shared-server test's own:
- * named with its tag, and either launched by its home's database or working
- * inside its directory. None when the tag is a real home's: a real
- * session's name can equal a test's launch name exactly.
+ * Kills sessions by id, which the server never gives another session, so a
+ * session started under the same name since they were listed is not killed.
  */
-export function ownSharedSessions(tag: string, dir: string, home: string): string[] {
-  if (realHomeTags().has(tag)) return [];
-  const launched = launchedBy(home);
-  return defaultSessions()
-    .filter(({ name, path }) => name.startsWith(tag) && (launched.has(name) || inside(path, dir)))
-    .map(({ name }) => name);
-}
-
-/** Kills sessions on the default server by exact name. */
-export function killDefaultSessions(names: string[]): void {
-  for (const n of names) spawnSync('tmux', ['kill-session', '-t', `=${n}`], { stdio: 'ignore' });
+export function killSessions(socket: string, sessions: Session[]): void {
+  for (const { id } of sessions) spawnSync('tmux', ['-S', socket, 'kill-session', '-t', id], { stdio: 'ignore' });
 }
 
 function lines(path: string): string[] {
@@ -132,16 +132,17 @@ function lines(path: string): string[] {
 
 /**
  * Kills the tmux servers of the Callboard homes a run's tests made (its
- * tags.txt), and, for the homes that ran on the default server (its
- * shared.txt), those homes' own sessions there; then removes the run's root.
- * A run that shared no home never touches the default server.
+ * tags.txt), and, for the homes that ran on a default server (its
+ * shared.txt: the tag and that server's socket), their sessions there that
+ * work inside the run's root; then removes the root. A run that shared no
+ * home never touches a default server.
  */
 export function sweepRun(root: string): void {
   const tags = new Set(lines(join(root, 'tags.txt')));
   for (const t of tags) killServer(testServer(t));
   for (const l of lines(join(root, 'shared.txt'))) {
-    const [tag = '', dir = ''] = l.split('\t');
-    if (tags.has(tag) && dir) killDefaultSessions(ownSharedSessions(tag, dir, join(dir, 'home')));
+    const [tag = '', socket = ''] = l.split('\t');
+    if (tags.has(tag) && socket) killSessions(socket, ownSharedSessions(socket, tag, root));
   }
   rmSync(root, { recursive: true, force: true });
 }

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { killDefaultSessions, killServer, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
+import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
@@ -130,7 +130,8 @@ export function tempDir(t: Cleanup, prefix = 'cb-test-'): string {
 /**
  * Records a line in a run file: a Callboard home's tag (tags.txt), for the
  * run's sweep and leftover check, and a home that runs its sessions on the
- * default server (shared.txt), whose own sessions there the sweep ends.
+ * default server (shared.txt: its tag and the server's socket), whose own
+ * sessions there the sweep ends.
  */
 function record(file: 'tags.txt' | 'shared.txt', line: string): void {
   const run = process.env['CALLBOARD_TEST_TMP'];
@@ -204,7 +205,9 @@ export function setup(t: Cleanup): Env {
   // server, so tests on a shared server queue behind each other and behind
   // the developer's sessions, and their cleanup would run there too.
   const server = process.env['CALLBOARD_TEST_SHARED_TMUX'] === '1' ? '' : testServer(tag);
-  if (!server) record('shared.txt', `${tag}\t${dir}`);
+  // The default server this test shares, as tmux resolves it for Callboard here.
+  const socket = server ? '' : defaultSocket();
+  if (!server) record('shared.txt', `${tag}\t${socket}`);
   if (server) env['CALLBOARD_TMUX_SERVER'] = server;
   else delete env['CALLBOARD_TMUX_SERVER'];
   const onServer = (args: string[]) => [...(server ? ['-L', server] : []), ...args];
@@ -231,10 +234,10 @@ export function setup(t: Cleanup): Env {
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
   // Only this test's own server; on the default server, only the sessions
-  // this test's home launched or that work inside its directory, by name.
-  const killSessions = () => {
+  // with this test's tag that work inside its directory, by id.
+  const killOwn = () => {
     if (server) killServer(server);
-    else killDefaultSessions(ownSharedSessions(tag, dir, home));
+    else killSessions(socket, ownSharedSessions(socket, tag, dir));
   };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
@@ -245,11 +248,11 @@ export function setup(t: Cleanup): Env {
         /* best effort, like the rest of the cleanup */
       }
     }
-    killSessions();
+    killOwn();
     endProcessesOf(home);
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
-    killSessions();
+    killOwn();
   });
   t.after(cleanup);
   const e: Env = {

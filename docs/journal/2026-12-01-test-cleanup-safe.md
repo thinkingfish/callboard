@@ -69,7 +69,8 @@ Three layers, each enough alone for the incidents seen:
 
 1. **The default server only when shared.** `setup` records a home that
    runs its sessions on the default server in the run's `shared.txt`
-   (tag and directory). `sweepRun` (moved to `test/tmux-server.ts` so a
+   (its tag and that server's socket, so a sweep reaches the server the
+   home used, whatever the sweeping process's environment). `sweepRun` (moved to `test/tmux-server.ts` so a
    test can call it) kills each recorded tag's own server by its exact
    name, and lists the default server only for the homes in
    `shared.txt`. Its decision rests on what the run recorded, not on the
@@ -84,12 +85,22 @@ Three layers, each enough alone for the incidents seen:
    tags are unchanged; `tagOf` in `test/tmux-server.ts` mirrors
    `homeTagOf`, and a test checks they agree.
 3. **Exact identity on the shared server.** `ownSharedSessions` names a
-   shared home's own sessions: named with its tag, and either recorded as
-   a launch's `adapter_ref` in that home's database or working inside the
-   test's directory. A session of a real home's tag is never named, since
-   a real session's name can equal a test's launch name exactly (both are
-   `<tag><task>-<n>-<role>-L<launch>`). Each is killed by exact name
-   (`kill-session -t =<name>`).
+   shared home's own sessions: named with its tag and working inside the
+   test's directory (a test's cleanup) or the run's root (the run's
+   sweep), where no real session works. A name is no proof: a real home
+   with the same tag names its sessions `<tag><task>-<n>-<role>-L<launch>`
+   too, so a real session can take a test launch's exact name once the
+   test's session has exited. A session of a real home's tag is never
+   named. Each is killed by its tmux session id (`$3`), which the server
+   never gives another session, so a session started under the same name
+   after the listing is not killed.
+
+   Revision 1 also accepted a session whose name the home's database
+   recorded as a launch (`launches.adapter_ref`). Review round 1 refuted
+   that: a launch's name outlives its session, so cleanup would kill a
+   real same-tag home's later session of that name working elsewhere. The
+   rule was dropped; no end-to-end test launches a session outside its own
+   directory (launches work in worktrees under the test's repository).
 
 `test/leftovers.check.ts` now counts a default-server session as left by
 the run only when it works inside the run's root, so a real session that
@@ -97,7 +108,11 @@ shares a recorded tag is not reported as the run's.
 
 `test/e2e-cleanup.test.ts` runs every case against a scratch default
 server: it unsets `TMUX` and points `TMUX_TMPDIR` at a directory of its
-own before any tmux call, and checks the scratch server starts empty.
+own before any tmux call, and checks the scratch server starts empty. It
+also points `CALLBOARD_TEST_TMP` at that directory, so the homes it makes
+are recorded in a registry of its own and never in the outer run's, and
+it sets shared or isolated mode explicitly in each case, so it passes
+under `CALLBOARD_TEST_SHARED_TMUX=1` too.
 
 ## Outcome
 
@@ -105,12 +120,15 @@ Implemented; the entry stays open until the change merges.
 
 Verification:
 
-- `test/e2e-cleanup.test.ts`, 6 tests, pass. With the old prefix kill put
-  back into `sweepRun` and into `setup`'s cleanup, three of them fail:
-  the real session is killed by a test's cleanup, by a run's sweep, and
-  by a shared run's sweep naming a real home's tag.
-- `npm run check` on 2026-12-01: typecheck clean; 410 unit and 140
-  end-to-end tests pass; the leftover check passes.
+- `test/e2e-cleanup.test.ts`, 6 tests, pass, with and without
+  `CALLBOARD_TEST_SHARED_TMUX=1`. At revision 1, with the old prefix kill
+  put back into `sweepRun` and into `setup`'s cleanup, three of them
+  failed: the real session was killed by a test's cleanup, by a run's
+  sweep, and by a shared run's sweep naming a real home's tag. A case
+  added in revision 2 ends a test launch and starts a same-name session
+  elsewhere before cleanup; it survives.
+- `npm run check` on 2026-12-01 at revisions 1 and 2: typecheck clean; 410 unit
+  and 140 end-to-end tests pass; the leftover check passes.
 
 ## Derived Documents
 
