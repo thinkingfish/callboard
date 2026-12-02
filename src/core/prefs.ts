@@ -31,6 +31,9 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'advisor.harness': { layers: ['global', 'client'], why: "a client's advisors run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
   'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
   'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
+  writer: { layers: ['global', 'client'], why: "a client has one writer, for all its docs: callboard pref set [--client <client>] writer on" },
+  'writer.harness': { layers: ['global', 'client'], why: "a client's writer runs under that client's profile: callboard pref set [--client <client>] writer.harness codex" },
+  'writer.model': { layers: ['global', 'client'], why: "a client's writer uses one model: callboard pref set [--client <client>] writer.model <model>" },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
@@ -213,6 +216,32 @@ export const PREF_KEYS: readonly PrefKey[] = [
       if (!/^\d+$/.test(s) || Number(s) < 1 || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.max-sessions is a number from 1 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
       return String(Number(s));
     },
+  },
+  {
+    key: 'writer',
+    help: "on: the client's writer keeps its docs current, turning docs ideas, drift in the repositories its tasks changed, and your requests into docs tasks it starts and follows to the PR; off: no writer runs",
+    default: 'off',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_SWITCH as readonly string[]).includes(s)) throw new Error(`writer is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'writer.harness',
+    help: "the harness the client's writer runs on, under the client's profile for it",
+    default: 'codex',
+    check: (v) => {
+      const s = v.trim();
+      if (!(ADVISOR_HARNESSES as readonly string[]).includes(s)) throw new Error(`writer.harness is ${ADVISOR_HARNESSES.join(', ')}, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'writer.model',
+    help: "the model the client's writer uses; unset, its profile's default",
+    default: null,
+    check: (v) => plainText('writer.model', v, { multiline: false, limit: 100 }),
   },
   {
     key: 'briefing.depth',

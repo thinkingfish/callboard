@@ -58,6 +58,10 @@ import {
   evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
+  WRITER_LIFECYCLE, checkTaskAsk, requestDocs, restartWriter, retryInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
+} from './writer.ts';
+import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
+import {
   ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, DOCS_SECTIONS, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isDepth, isMemoryKind, missingSections, parseFindings, sectionOf, sectionsFor,
   type BriefingKind,
 } from './core/advisor.ts';
@@ -258,6 +262,35 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
                                         the advisor's briefing, with its fixed sections, the depth it chose, and its
                                         note for the docs (proposed to you as an idea labeled docs when the task
                                         closes), or why it has none
+
+Writer (keeps a client's docs current: one session per client at most, off until you turn it on. It takes one input at a
+time, oldest first: an idea labeled docs, drift in a repository it tracks, or your request. For each it starts a docs task
+from the idea, under the rules a delegate with ready follows, and follows it to the PR; or closes the input with the
+reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs helped, and merging stay yours)
+  writer status [--client C]            its session, its queue and what it decided, the docs tasks it started and where
+                                        each stands, its memory, and the repositories it tracks for drift and why
+  writer ask [--client C] "<request>" | --file F|-
+                                        ask it for docs, such as a tutorial: queued after the inputs waiting
+  writer track <repo> [--client C]      check a repository no task of the client has changed for drift too. Each
+                                        repository where a task's PR merged is tracked from that merge, with nothing to set up
+  writer untrack <repo> [--client C]    stop checking it; a later merge there does not track it again
+  writer memory [--client C] [--log]    what it remembers of the docs (structure, voice, readers, your decisions), and
+                                        (--log) each change with what prompted it. You never edit it: tell the writer
+  writer restart [--client C]           end its session; the input it was on starts again in a fresh one
+  writer retry W<n>                     a failed input waits again
+  Settings: callboard pref set [--client C] writer on|off (default off); writer.harness codex|claude|fake (default
+            codex), writer.model M. It runs under the client's profile for that harness, counted apart from
+            resources.max-sessions; a launch still waits for memory.
+  Drift: when a tracked repository's default branch moves, as its refs show it (Callboard never fetches), and the
+  change touches files that docs name, the writer gets the range, the commits, and the docs that cite them.
+  Run by the writer:
+  writer task W<n> --brief-file F --repo R --reader "<reader and goal>"... [--track <repo>[@rev][:paths]]...
+              [--initiative I] [--title T] [--name N] [--branch B]
+                                        start a docs task for the input, from its idea (a drift or request gets an
+                                        idea labeled docs, filed for it)
+  writer close W<n> --because "<why>"   nothing needs to change, and why
+  writer remember --kind structure|voice|readers|decision --topic "<topic>" --because "<why>" [--replaces N<n>] "<note>"
+  writer forget N<n> --because "<why>"  the writer changes its own notes; each change is logged
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
@@ -931,6 +964,9 @@ export const LANES: Record<string, LaneEntry> = {
   },
   // A briefing is the developer's to read; only the advisor submits one.
   briefing: { subs: { submit: SIGNAL }, other: DEV },
+  // The writer's status and memory are its client's to read; task, close, remember, and forget are its signals.
+  // Asking it for docs, what it tracks, and restarting or retrying it are the developer's.
+  writer: { subs: { status: READ, memory: READ, task: SIGNAL, close: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
 };
 
 /** The signals that name a task, which must be the session's own. */
@@ -1105,6 +1141,11 @@ export function laneGate(argv: string[]): string[] {
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
     const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer');
+    // The writer asks the developer on its own task; the rest of its work goes to the docs tasks it starts.
+    if (taskSignal && caller.participant.endsWith('.writer') && argv[0] !== 'ask') {
+      refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the writer sends no task signal but callboard ask. A change to the docs goes to a docs task: callboard writer task W<n> ...; ` +
+        'work for later goes in a docs task\'s brief, or ask the developer');
+    }
     // The advisor's own task is only where its session lives: what it cannot settle goes in the briefing.
     if (taskSignal && caller.participant.endsWith('.advisor')) {
       refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the advisor sends no task signals. What you cannot settle goes in the briefing's section for it; questions for the author go through callboard advisor ask`);
@@ -1195,6 +1236,11 @@ function agentDelegateGate(caller: Agent, argv: string[], shown: string): string
   const part = q.participant(db, caller.participant);
   // A session Callboard does not know, or whose task is closed, holds no delegation: the plain refusal, as before delegations.
   if (who.kind !== 'agent' || who.problem || !who.client || !part) refuseAgent(caller, argv, 'developer', plain);
+  // The writer holds no delegation: each docs task's PR body, verdicts, docs helped, merging, plan, and start stay the developer's.
+  if (part.role === 'writer') {
+    refuseAgent(caller, argv, 'developer', `${shown}: this is the developer's, and the writer holds no delegation. A docs task you start with callboard writer task is planned and started for you; ` +
+      `anything else you need from the developer: callboard ask --task ${caller.task} "<what you need and why>"`);
+  }
   const { rest, as } = withoutAs(argv);
   if (as.some((a) => a !== part.agent_name)) {
     refuseAgent(caller, argv, 'developer', `${shown}: this session acts only as ${part.agent_name}, its own agent name`);
@@ -1733,6 +1779,100 @@ function advisorSignal(argv: string[]): void {
   process.stdout.write(`${v.replaces ? `changing ${v.replaces}` : 'adding a note'} to your memory; Callboard logs it with why\n`);
 }
 
+/**
+ * writer task, close, remember, and forget: the writer's signals. Checked
+ * here first (a session that is not its client's writer is refused at once,
+ * and a docs task outside its client's lane is refused with what to do),
+ * then written to the spool, where ingest checks them again.
+ */
+function writerSignal(argv: string[]): void {
+  const [cmd, sub, ...rest] = argv as [string, string, ...string[]];
+  const participant = process.env['CALLBOARD_PARTICIPANT'] || null;
+  const words = `${cmd} ${sub}`;
+  const a = args(rest, {
+    'brief-file': { type: 'string' }, repo: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
+    initiative: { type: 'string' }, title: { type: 'string' }, name: { type: 'string' }, branch: { type: 'string' },
+    because: { type: 'string' }, kind: { type: 'string' }, topic: { type: 'string' }, replaces: { type: 'string' },
+  });
+  const v = a.values;
+  const problem = (rdb: DB) => writerSignalProblem(rdb, participant ?? undefined);
+  const writerOnly = (also?: (rdb: DB) => string | null) => {
+    if (!participant) die(`${words}: only a client's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask "<request>"`);
+    let rdb: DB;
+    try {
+      rdb = openDbReadOnly(dbPath());
+    } catch {
+      return; // Ingest checks it.
+    }
+    const caller = resolveCaller();
+    const p0 = problem(rdb);
+    if (p0 && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${p0}`);
+    let more: string | null = null;
+    try {
+      more = also ? also(rdb) : null;
+    } catch (e) {
+      more = (e as Error).message.replace(/^writer (task|close|memory): /, '');
+    }
+    rdb.close();
+    if (more) die(`${words}: ${more}`);
+  };
+  const base = { participant, at: now() };
+  if (sub === 'task') {
+    const usage = 'usage: writer task W<n> --brief-file F --repo R --reader "<reader and goal>" [--reader ...] [--track <repo>[@rev][:paths] ...] [--initiative I] [--title T] [--name N] [--branch B]';
+    const [input] = a.positionals;
+    if (!input || v['brief-file'] === undefined || !v.repo) die(usage);
+    let brief: string;
+    try {
+      brief = readFileSync(v['brief-file'], 'utf8');
+    } catch (e) {
+      die(`cannot read ${v['brief-file']}: ${(e as Error).message}`);
+    }
+    const abs = (x: string) => resolve(expandHome(x));
+    const ask: TaskAsk = {
+      input, brief, repo: abs(v.repo), tracks: (v.track ?? []).map((t) => {
+        try {
+          const x = parseTrack(t);
+          return `${abs(x.repo)}${x.rev ? `@${x.rev}` : ''}${x.paths.length ? `:${x.paths.join(',')}` : ''}`;
+        } catch (e) {
+          die((e as Error).message);
+        }
+      }), readers: v.reader ?? [], initiative: v.initiative ?? null, title: v.title ?? null, name: v.name ?? null, branch: v.branch ?? null,
+    };
+    writerOnly((rdb) => {
+      checkTaskAsk(rdb, q.participant(rdb, participant!), ask);
+      return null;
+    });
+    writeSpool('writer-task', { ...base, ...ask });
+    process.stdout.write(`${input}: Callboard adds the docs task on its next pass, plans it from the docs template, and starts it when it is ready; writer status shows it. ` +
+      'Now update your notes with what this input taught you about the docs, then end your turn.\n');
+    return;
+  }
+  if (sub === 'close') {
+    const [input] = a.positionals;
+    if (!input || !v.because?.trim()) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    writerOnly();
+    writeSpool('writer-close', { ...base, input, because: v.because });
+    process.stdout.write(`${input}: closed on Callboard's next pass, with your reason for the developer. Now update your notes, then end your turn.\n`);
+    return;
+  }
+  if (!v.because?.trim()) die(`${words} needs --because "<what prompted it>": the input, or the developer's own words`);
+  if (sub === 'forget') {
+    const [note] = a.positionals;
+    if (!note || !/^N?\d+$/.test(note)) die('usage: writer forget N<n> --because "<why>"');
+    writerOnly();
+    writeSpool('writer-memory', { ...base, action: 'forget', replaces: note, because: v.because });
+    process.stdout.write(`${note}: removed on Callboard's next pass.\n`);
+    return;
+  }
+  const note = a.positionals.join(' ').trim();
+  if (!v.kind || !v.topic || !note) die(`usage: writer remember --kind ${WRITER_KINDS.join('|')} --topic "<topic>" --because "<why>" [--replaces N<n>] "<note>"`);
+  if (!isWriterKind(v.kind)) die(`--kind is one of ${WRITER_KINDS.join(', ')}`);
+  if (note.length > NOTE_LIMIT) die(`a note is at most ${NOTE_LIMIT} characters: one distilled fact about the docs, not a change's details`);
+  writerOnly();
+  writeSpool('writer-memory', { ...base, action: 'remember', note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null });
+  process.stdout.write(`note ${v.replaces ? `${v.replaces} changed` : 'added'} on Callboard's next pass.\n`);
+}
+
 /** Another advisor session's change to the note since this one started, said for the advisor; null when there is none. */
 function conflictOf(db: DB, participant: string | null, note: string, over: number | null): string | null {
   const p = participant ? q.participant(db, participant) : undefined;
@@ -1913,6 +2053,10 @@ export function main(argv: string[], given: CliIo = {}): void {
   if ((cmd === 'advisor' && ['ask', 'answer', 'remember', 'forget', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
     return advisorSignal(argv);
   }
+  // The writer's signals: through the spool, like every signal.
+  if (cmd === 'writer' && ['task', 'close', 'remember', 'forget'].includes(rest[0] ?? '')) {
+    return writerSignal(argv);
+  }
 
   const db = io.db ?? openDb(dbPath());
   const c = ctx(db);
@@ -1975,6 +2119,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       // The advisor's own initiative is Callboard's: it is never archived, reopened, or given progress or scope.
       if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a client's advisor, not your work; see it with callboard advisor status`);
+      if (q.initiative(db, id)?.lifecycle === WRITER_LIFECYCLE) die(`${id} holds a client's writer, not your work; see it with callboard writer status`);
       if (sub === 'archive') {
         if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
@@ -2493,6 +2638,50 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       die('usage: advisor status|memory|briefings|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
+    }
+    case 'writer': {
+      const [sub] = rest;
+      const a = args(rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' }, file: { type: 'string' } });
+      const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+      if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
+      const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
+      try {
+        if (sub === 'status') {
+          const shown = a.values.client ? [a.values.client] : clients;
+          if (!shown.length) die('no client is set up: callboard client set <name> ...');
+          say(shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n'));
+          return;
+        }
+        if (sub === 'memory') {
+          say(writerMemoryText(db, pick('writer memory'), !!a.values.log));
+          return;
+        }
+        if (sub === 'ask') {
+          let text = a.positionals.join(' ');
+          if (a.values.file !== undefined) text = a.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.file, 'utf8');
+          say(requestDocs(db, pick('writer ask'), text));
+          return;
+        }
+        if (sub === 'track' || sub === 'untrack') {
+          const [repo] = a.positionals;
+          if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
+          say(sub === 'track' ? trackRepo(db, pick(`writer ${sub}`), repo) : untrackRepo(db, pick(`writer ${sub}`), repo));
+          return;
+        }
+        if (sub === 'restart') {
+          say(restartWriter(c, pick('writer restart')));
+          return;
+        }
+        if (sub === 'retry') {
+          const [ref] = a.positionals;
+          if (!ref) die('usage: writer retry W<n>');
+          say(retryInput(db, ref));
+          return;
+        }
+      } catch (e) {
+        die((e as Error).message);
+      }
+      die('usage: writer status|memory|restart [--client C] (memory: [--log]) | writer ask [--client C] "<request>" | --file F|- | writer track|untrack <repo> [--client C] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
     }
     case 'briefing': {
       const [sub, task, which] = rest;

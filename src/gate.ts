@@ -51,13 +51,15 @@ export const dirs = (n: number, what = '') => `${n} ${what ? `${what} ` : ''}dir
 const LIVE_PARTS = "('launching', 'running', 'unconfirmed', 'ambiguous')";
 
 /**
- * Callboard's live sessions, of one client or of all. The advisors' are
- * counted apart (advisors: 'only'), or with the rest (advisors: 'too'):
- * resources.max-sessions limits the others, and advisor.max-sessions the
- * advisors (initiatives with lifecycle 'advisor', src/advisor.ts).
+ * Callboard's live sessions, of one client or of all. The standing ones, the
+ * advisors' and the writer's, are counted apart (advisors: 'only'), or with
+ * the rest (advisors: 'too'): resources.max-sessions limits the others,
+ * advisor.max-sessions the advisors (initiatives with lifecycle 'advisor',
+ * src/advisor.ts), and a client has one writer (lifecycle 'writer',
+ * src/writer.ts).
  */
 export function sessionCount(db: DB, client?: string | null, o: { advisors?: 'apart' | 'only' | 'too' } = {}): number {
-  const which = o.advisors === 'only' ? "AND i.lifecycle = 'advisor'" : o.advisors === 'too' ? '' : "AND i.lifecycle <> 'advisor'";
+  const which = o.advisors === 'only' ? "AND i.lifecycle IN ('advisor', 'writer')" : o.advisors === 'too' ? '' : "AND i.lifecycle NOT IN ('advisor', 'writer')";
   return one<{ n: number }>(db, `SELECT COUNT(*) AS n FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE p.status IN ${LIVE_PARTS} ${which} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]))!.n;
 }
@@ -136,8 +138,9 @@ export interface Gate {
 export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): Gate {
   const t = thresholds(prefsForTask(db, task));
   const client = clientOfTask(db, task);
-  // An advisor's launch is limited by advisor.max-sessions, which src/advisor.ts keeps, and by the machine; not by resources.max-sessions.
-  const advisor = q.initiative(db, task.initiative_id)!.lifecycle === 'advisor';
+  // An advisor's launch is limited by advisor.max-sessions, which src/advisor.ts keeps, and the writer is one session (src/writer.ts);
+  // both by the machine, not by resources.max-sessions.
+  const advisor = ['advisor', 'writer'].includes(q.initiative(db, task.initiative_id)!.lifecycle);
   const sessions = sessionCount(db, client);
   const reserved = reservedByOthers(db, client);
   const reasons: string[] = [];
@@ -647,7 +650,7 @@ export function resourcesText(c: Ctx, client?: string): string {
   const sessions = sessionCount(c.db, v.client);
   const advisors = sessionCount(c.db, v.client, { advisors: 'only' });
   const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per client (resources.max-sessions)`) +
-    (advisors ? `; and ${plural(advisors, 'advisor session')}, which advisor.max-sessions limits instead` : '');
+    (advisors ? `; and ${plural(advisors, 'advisor or writer session')}, which it does not count: advisor.max-sessions limits the advisors, and a client has one writer` : '');
   const own = m.tasks.reduce((s, x) => s + x.total, 0);
   if (v.client === null) {
     out.push(`${pad('Sessions')}${plural(sessions, 'Callboard session')} running; ${limit}`);

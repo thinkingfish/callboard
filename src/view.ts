@@ -26,6 +26,7 @@ import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
+import { writerItems } from './writer.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { taskName, titleBeyond } from './core/names.ts';
 
@@ -128,7 +129,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
   const procs = lazyProcs(c);
-  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle != 'advisor'" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
+  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle NOT IN ('advisor', 'writer')" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
@@ -729,6 +730,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
     });
   }
+  // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
+  items.push(...writerItems(c, client));
   // Every advisor session of a client is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

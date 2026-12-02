@@ -68,8 +68,8 @@ export interface DerivationRow {
 export interface ParticipantRow {
   id: string;
   task_id: string;
-  /** advisor: the client's standing advisor (src/advisor.ts), in a task of its own. */
-  role: 'author' | 'reviewer' | 'worker' | 'advisor';
+  /** advisor: the client's standing advisor (src/advisor.ts); writer: its standing docs writer (src/writer.ts); each in a task of its own. */
+  role: 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
   harness: 'claude' | 'codex' | 'fake';
   model: string;
   permission_mode: string;

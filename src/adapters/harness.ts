@@ -43,6 +43,12 @@ export interface LaunchSpec {
    * (not --add-dir, which asks the developer to trust the directory).
    */
   writableDirs?: string[];
+  /**
+   * Directories outside the worktree the session reads without asking, and
+   * never writes: the writer's client's repositories. Claude Code gets Read
+   * rules for them; Codex reads outside its workspace already.
+   */
+  readableDirs?: string[];
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -146,6 +152,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     const allow = [
       ...(spec.briefingFile ? [`Read(/${resolve(spec.briefingFile)})`] : []),
       ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
+      ...(spec.readableDirs ?? []).map((d) => `Read(/${resolve(d)}/**)`),
     ];
     const permissions = allow.length ? { permissions: { allow } } : {};
     const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions })];

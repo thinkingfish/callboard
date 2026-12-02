@@ -357,7 +357,7 @@ export function agentEvents(profile: string): AgentEvent[] {
     return out;
   }
   for (const f of files) {
-    const [, role = '', session = ''] = /^(author|reviewer|worker|advisor|unknown)-(.*)\.log$/.exec(f) ?? [];
+    const [, role = '', session = ''] = /^(author|reviewer|worker|advisor|writer|unknown)-(.*)\.log$/.exec(f) ?? [];
     let text = '';
     try {
       text = readFileSync(join(dir, f), 'utf8');

@@ -1,0 +1,1092 @@
+// The writer: one standing docs session per client that keeps the client's
+// documentation current (docs/journal/2026-12-02-writer.md). It is organized
+// like the advisor (src/advisor.ts): its participant lives in a task and an
+// initiative of its own, whose lifecycle is 'writer', so it launches, reports
+// hooks, counts usage, and keeps to its client's lane like every session,
+// while the views of active work leave it out. Unlike the advisor it is never
+// a pool: one participant per client, and at most one session.
+//
+// Its inputs wait in one queue, oldest first: ideas labeled docs in its
+// client; drift, when a repository it tracks merges changes that docs cite;
+// and the developer's requests (callboard writer ask). Each input gets a
+// fresh session with only the writer's notes. For each, the writer either
+// starts a docs task (Callboard files the idea, adds the task from it, plans
+// it from the docs template, and starts it under the ready delegation's
+// rules), or closes the input with the reason. It never edits docs itself.
+// Once its turn ends after the decision, its notes are in: the session ends,
+// and the next input starts a fresh one.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { type DB, logEvent, now, tx } from './db.ts';
+import { nowMs } from './clock.ts';
+import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { launchParticipant, planTask, repoRoot, resolveProfile, startTask } from './launch.ts';
+import { prefsFor } from './prefs.ts';
+import { valueOf } from './core/prefs.ts';
+import { callboardHome, expandHome } from './paths.ts';
+import { dropWait, waitOf } from './gate.ts';
+import { ago, plural } from './view.ts';
+import { addTracked, setReaders } from './docs.ts';
+import { parseTrack } from './core/docs.ts';
+import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
+import { ideaId } from './core/ideas.ts';
+import { DOCS_LABEL } from './core/advisor.ts';
+import { branchFor, defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
+import { isTaskHeld, notReadyReason } from './queue.ts';
+import { prSummary } from './prwatch.ts';
+import { nameProblem, nameText, taskName } from './core/names.ts';
+import {
+  BRIEF_LIMIT, DOC_GLOBS, NOTE_LIMIT, REASON_LIMIT, REQUEST_LIMIT, TOPIC_LIMIT, WRITER_KINDS, WRITER_KIND_HEADING,
+  citeNeedles, driftText, inputId, inputLine, isDocPath, isWriterKind, parseInputId, renderWriterMemory, writerBriefing,
+  type Cite, type InputKind, type InputStatus, type WriterKind, type WriterNote,
+} from './core/writer.ts';
+import type { HarnessName } from './adapters/harness.ts';
+
+/** A writer initiative's lifecycle: never 'active', so no view of active work lists it. */
+export const WRITER_LIFECYCLE = 'writer';
+
+/** How often each tracked repository is checked for drift. Callboard never fetches: it reads the refs as they are. */
+export const DRIFT_EVERY_MS = 5 * 60_000;
+
+/** How long an input may wait, or a session work on it, before attention flags it. */
+export const WRITER_FLAG_AFTER_MS = 30 * 60_000;
+
+const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
+
+export interface InputRow {
+  id: number;
+  client: string;
+  kind: InputKind;
+  idea_id: number | null;
+  repo: string | null;
+  from_rev: string | null;
+  to_rev: string | null;
+  text: string;
+  status: InputStatus;
+  reason: string | null;
+  task_id: string | null;
+  launch_id: number | null;
+  created_at: string;
+  started_at: string | null;
+  decided_at: string | null;
+  done_at: string | null;
+}
+
+export interface WriterRepoRow {
+  client: string;
+  repo: string;
+  why: 'merged' | 'added';
+  task_id: string | null;
+  since: string;
+  checked_rev: string | null;
+  checked_at: string | null;
+  result: string | null;
+  untracked_at: string | null;
+}
+
+interface NoteRow extends WriterNote {
+  client: string;
+  created_at: string;
+  updated_at: string;
+  removed_at: string | null;
+}
+
+/** The client's writer initiative, task, and participant. */
+export function writerIds(client: string): { initiative: string; task: string; participant: string } {
+  const id = `writer-${client}`;
+  return { initiative: id, task: id, participant: `${id}.writer` };
+}
+
+/** The writer's own directory: its working directory, where it drafts each docs task's brief. */
+export function writerHome(client: string): string {
+  return join(callboardHome(), 'writers', client);
+}
+
+/** The client's writer, if one was ever set up. */
+export function writerOf(db: DB, client: string): ParticipantRow | undefined {
+  const p = q.participant(db, writerIds(client).participant);
+  return p?.role === 'writer' ? p : undefined;
+}
+
+/** The client a writer participant writes for, or null for any other participant. */
+export function writerClient(db: DB, p: ParticipantRow | undefined): string | null {
+  if (!p || p.role !== 'writer') return null;
+  const ini = one<{ client: string; lifecycle: string }>(db,
+    'SELECT i.client, i.lifecycle FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', p.task_id);
+  return ini?.lifecycle === WRITER_LIFECYCLE ? ini.client : null;
+}
+
+/** Whether the client has a writer: the writer preference, on the client's layer or globally. Off by default. */
+export function writerOn(db: DB, client: string): boolean {
+  return valueOf(prefsFor(db, { client }), 'writer') === 'on';
+}
+
+/** The harness and model the client's writer runs on: writer.harness and writer.model. */
+export function writerSettings(db: DB, client: string): { harness: HarnessName; model: string } {
+  const eff = prefsFor(db, { client });
+  return { harness: (valueOf(eff, 'writer.harness') ?? 'codex') as HarnessName, model: valueOf(eff, 'writer.model') ?? '' };
+}
+
+/**
+ * Sets up the client's writer (its initiative, task, and participant) the
+ * first time it is needed, and brings its harness, model, and profile up to
+ * date while it has no live session. Throws when the client cannot run one.
+ */
+export function ensureWriter(db: DB, client: string): ParticipantRow {
+  const s = writerSettings(db, client);
+  const prof = resolveProfile(db, client, s.harness);
+  if (!prof.ok) throw new Error(prof.problem!);
+  const ids = writerIds(client);
+  const home = writerHome(client);
+  const ini = q.initiative(db, ids.initiative);
+  if (ini && ini.lifecycle !== WRITER_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the writer's; rename it to give client ${client} a writer`);
+  const task = q.task(db, ids.task);
+  if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not the writer's; rename it to give client ${client} a writer`);
+  const name = `${s.harness}-writer`;
+  tx(db, () => {
+    if (!ini) {
+      run(db, 'INSERT INTO initiatives (id, name, client, goal, lifecycle, delivery, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
+        ids.initiative, `Writer for ${client}`, client, "Keep the client's documentation current", WRITER_LIFECYCLE, now());
+      logEvent(db, 'writer', `writer set up for client ${client}`, { task: ids.task });
+    }
+    if (!task) {
+      run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, 'writer', '', ?, ?)",
+        ids.task, ids.initiative, home, `Writer for client ${client}`, now());
+    }
+    const p = q.participant(db, ids.participant);
+    const live = p && LIVE.includes(q.latestLaunch(db, p.id)?.status ?? '');
+    if (!p) {
+      run(db, `INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, context_json, status)
+               VALUES (?, ?, 'writer', ?, ?, '', ?, ?, ?, '[]', 'planned')`,
+        ids.participant, ids.task, s.harness, s.model, home, name, prof.profile);
+    } else if (!live && (p.harness !== s.harness || p.model !== s.model || p.profile !== prof.profile)) {
+      run(db, 'UPDATE participants SET harness = ?, model = ?, agent_name = ?, profile = ? WHERE id = ?', s.harness, s.model, name, prof.profile, p.id);
+      logEvent(db, 'writer', `writer ${p.id} now runs on ${s.harness}${s.model ? ` (model ${s.model})` : ''} under ${prof.profile}`, { task: ids.task, participant: p.id });
+    }
+  });
+  return q.participant(db, ids.participant)!;
+}
+
+function liveLaunch(db: DB, p: ParticipantRow | undefined): LaunchRow | undefined {
+  const l = p ? q.latestLaunch(db, p.id) : undefined;
+  return l && LIVE.includes(l.status) ? l : undefined;
+}
+
+// ---------------------------------------------------------------- inputs
+
+export function inputOf(db: DB, id: number): InputRow | undefined {
+  return one<InputRow>(db, 'SELECT * FROM writer_inputs WHERE id = ?', id);
+}
+
+export function inputsOf(db: DB, client: string): InputRow[] {
+  return all<InputRow>(db, 'SELECT * FROM writer_inputs WHERE client = ? ORDER BY id', client);
+}
+
+function addInput(db: DB, client: string, f: { kind: InputKind; text: string; idea?: number | null; repo?: string | null; from?: string | null; to?: string | null }): number {
+  const r = run(db, "INSERT INTO writer_inputs (client, kind, idea_id, repo, from_rev, to_rev, text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+    client, f.kind, f.idea ?? null, f.repo ?? null, f.from ?? null, f.to ?? null, f.text, now());
+  logEvent(db, 'writer-input', `${inputId(r.lastId)} for the writer of ${client}: ${f.kind === 'idea' ? `idea ${ideaId(f.idea!)}` : f.kind === 'drift' ? `drift in ${f.repo}` : 'your request'}`,
+    { task: writerIds(client).task });
+  return r.lastId;
+}
+
+function setInput(db: DB, i: InputRow, status: InputStatus, reason: string | null, extra: Partial<InputRow> = {}): void {
+  const cols = Object.keys(extra);
+  run(db, `UPDATE writer_inputs SET status = ?, reason = ?${cols.map((k) => `, ${k} = ?`).join('')} WHERE id = ?`,
+    status, reason, ...cols.map((k) => (extra as Record<string, string | number | null>)[k]!), i.id);
+  if (status !== i.status) logEvent(db, `writer-${status}`, `${inputId(i.id)}${reason ? `: ${reason}` : ''}`, { task: writerIds(i.client).task });
+}
+
+/** The developer's request to the writer: the next input, after those already waiting. */
+export function requestDocs(db: DB, client: string, text: string): string {
+  if (!q.client(db, client)) throw new Error(`no client ${client}`);
+  const t = text.trim();
+  if (!t) throw new Error('say what you want documented: callboard writer ask "<request>"');
+  if (t.length > REQUEST_LIMIT) throw new Error(`the request is ${t.length} characters; keep it to ${REQUEST_LIMIT}, or make it an idea labeled ${DOCS_LABEL} with a brief`);
+  const n = addInput(db, client, { kind: 'request', text: t });
+  const ahead = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM writer_inputs WHERE client = ? AND status IN ('waiting', 'working') AND id < ?", client, n)!.n;
+  const off = writerOn(db, client) ? '' : ` The writer is off for ${client}, so it waits until you turn it on: callboard pref set --client ${client} writer on`;
+  return `${inputId(n)} queued for the writer of ${client}${ahead ? `, after ${plural(ahead, 'input')} ahead of it` : ''}. callboard writer status shows what it decides.${off}`;
+}
+
+// ---------------------------------------------------------------- what the writer tracks
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+}
+
+function gitOr(cwd: string, args: string[]): string | null {
+  try {
+    return git(cwd, args).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tip of a repository's default branch, as its refs show it now: the
+ * local branch or origin's copy, whichever is ahead (origin's when they have
+ * diverged). Callboard never fetches, so a merge shows once it is pulled or
+ * fetched, as for merged tasks (src/queue.ts mergedInto).
+ */
+export function defaultTip(repo: string): { branch: string; sha: string } | null {
+  const branch = defaultBranch(repo);
+  const local = gitOr(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  const remote = gitOr(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
+  if (!local && !remote) return null;
+  if (!local || !remote || local === remote) return { branch, sha: (remote ?? local)! };
+  return { branch, sha: isAncestor(repo, remote, local) ? local : remote };
+}
+
+function isAncestor(repo: string, a: string, b: string): boolean {
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: repo, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function trackedOf(db: DB, client: string, withUntracked = false): WriterRepoRow[] {
+  return all<WriterRepoRow>(db, `SELECT * FROM writer_repos WHERE client = ?${withUntracked ? '' : ' AND untracked_at IS NULL'} ORDER BY since, repo`, client);
+}
+
+/**
+ * Tracks each repository of the client where a task's PR merged, from the
+ * first such merge on: its baseline is the merge's first parent when the
+ * repository has that commit, else its default branch's tip now. A
+ * repository the developer untracked stays untracked.
+ */
+export function trackMerged(db: DB, client: string): string[] {
+  const rows = all<{ id: string; repo: string; merge_commit: string | null; merged_at: string | null }>(db,
+    `SELECT t.id, t.repo, p.merge_commit, COALESCE(p.merged_at, p.state_at, p.recorded_at) AS merged_at FROM prs p JOIN tasks t ON t.id = p.task_id
+     JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ? AND i.lifecycle NOT IN ('advisor', 'writer') AND p.state = 'MERGED'
+     ORDER BY merged_at, t.id`, client);
+  const added: string[] = [];
+  for (const r of rows) {
+    if (one(db, 'SELECT 1 FROM writer_repos WHERE client = ? AND repo = ?', client, r.repo)) continue;
+    const parent = r.merge_commit ? gitOr(r.repo, ['rev-parse', '--verify', '--quiet', `${r.merge_commit}^1^{commit}`]) : null;
+    const tip = defaultTip(r.repo);
+    const base = parent ?? tip?.sha ?? null;
+    run(db, "INSERT INTO writer_repos (client, repo, why, task_id, since, checked_rev, result) VALUES (?, ?, 'merged', ?, ?, ?, ?)",
+      client, r.repo, r.id, r.merged_at ?? now(), base,
+      parent ? `tracked from ${r.id}'s merge (checked from ${parent.slice(0, 10)}, before it)` : `tracked from ${r.id}'s merge (checked from ${base ? base.slice(0, 10) : 'its first commit found'})`);
+    logEvent(db, 'writer-track', `${r.repo}: tracked for drift since ${r.id}'s PR merged there`, { task: writerIds(client).task });
+    added.push(r.repo);
+  }
+  return added;
+}
+
+/** The repositories that are the client's: its initiatives', its tasks', and those its writer tracks. */
+export function clientRepos(db: DB, client: string): Set<string> {
+  return new Set(all<{ path: string }>(db,
+    `SELECT r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')
+     UNION SELECT t.repo FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')
+     UNION SELECT repo FROM writer_repos WHERE client = ?1 AND untracked_at IS NULL`, client).map((r) => r.path));
+}
+
+function rootOf(path: string): string {
+  return repoRoot(resolve(expandHome(path)));
+}
+
+/** callboard writer track <repo>: the developer adds a repository no task has changed. */
+export function trackRepo(db: DB, client: string, path: string): string {
+  if (!q.client(db, client)) throw new Error(`no client ${client}`);
+  let repo: string;
+  try {
+    repo = rootOf(path);
+  } catch {
+    throw new Error(`${path} is not a git repository`);
+  }
+  const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
+  if (was && !was.untracked_at) return `${repo} is tracked already (${was.why === 'merged' ? `since ${was.task_id}'s PR merged there` : 'you added it'})`;
+  const tip = defaultTip(repo);
+  if (!tip) throw new Error(`${repo} has no default branch to check: no main, master, or origin HEAD`);
+  run(db, `INSERT INTO writer_repos (client, repo, why, since, checked_rev, checked_at, result) VALUES (?, ?, 'added', ?, ?, ?, ?)
+           ON CONFLICT(client, repo) DO UPDATE SET why = 'added', task_id = NULL, since = excluded.since, checked_rev = excluded.checked_rev,
+           checked_at = excluded.checked_at, result = excluded.result, untracked_at = NULL`,
+    client, repo, now(), tip.sha, now(), `tracked by you from ${tip.branch} at ${tip.sha.slice(0, 10)}`);
+  logEvent(db, 'writer-track', `${repo}: tracked for drift by the developer, from ${tip.sha.slice(0, 10)}`, { task: writerIds(client).task });
+  return `${repo} is tracked for drift from ${tip.branch} at ${tip.sha.slice(0, 10)}: a change merged there that docs cite goes to the writer`;
+}
+
+/** callboard writer untrack <repo>: the developer stops the drift check there; a later merge does not track it again. */
+export function untrackRepo(db: DB, client: string, path: string): string {
+  let repo = resolve(expandHome(path));
+  try {
+    repo = rootOf(path);
+  } catch {
+    /* a repository that is gone can still be untracked by its path */
+  }
+  const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
+  if (!was || was.untracked_at) throw new Error(`the writer of ${client} does not track ${repo}; callboard writer status lists what it tracks`);
+  run(db, 'UPDATE writer_repos SET untracked_at = ? WHERE client = ? AND repo = ?', now(), client, repo);
+  logEvent(db, 'writer-untrack', `${repo}: no longer tracked for drift, by the developer`, { task: writerIds(client).task });
+  const waiting = run(db, "UPDATE writer_inputs SET status = 'closed', reason = 'you stopped tracking its repository', decided_at = ? WHERE client = ? AND kind = 'drift' AND repo = ? AND status = 'waiting'",
+    now(), client, repo).changes;
+  return `${repo} is no longer tracked for drift; a later merge there does not track it again (callboard writer track ${repo} does)${waiting ? `. Its drift waiting for the writer is closed` : ''}`;
+}
+
+// ---------------------------------------------------------------- drift
+
+/**
+ * The docs among the client's tracked repositories that name a changed
+ * file: by its path, or its distinctive file name. The changed repository is
+ * read at its new tip, the others at their default branch's tip.
+ */
+function citingDocs(db: DB, client: string, repo: string, tip: string, changed: string[]): Cite[] {
+  const needles = new Map<string, string[]>();
+  for (const p of changed.slice(0, 200)) for (const n of citeNeedles(p)) needles.set(n, [...(needles.get(n) ?? []), p]);
+  if (!needles.size) return [];
+  const where = [{ repo, rev: tip }, ...trackedOf(db, client).filter((r) => r.repo !== repo).map((r) => ({ repo: r.repo, rev: defaultTip(r.repo)?.sha ?? null }))];
+  const out: Cite[] = [];
+  for (const w of where) {
+    if (!w.rev) continue;
+    let hits = '';
+    try {
+      hits = git(w.repo, ['grep', '-I', '-o', '-F', ...[...needles.keys()].flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
+    } catch {
+      continue; // git grep exits 1 when nothing matches
+    }
+    const byDoc = new Map<string, Set<string>>();
+    for (const line of hits.split('\n')) {
+      if (!line.startsWith(`${w.rev}:`)) continue;
+      const rest = line.slice(w.rev.length + 1);
+      const at = rest.indexOf(':');
+      if (at < 0) continue;
+      const doc = rest.slice(0, at);
+      const hit = rest.slice(at + 1);
+      for (const p of needles.get(hit) ?? []) byDoc.set(doc, (byDoc.get(doc) ?? new Set()).add(p));
+    }
+    for (const [doc, ps] of [...byDoc].sort(([a], [b]) => (a < b ? -1 : 1))) out.push({ repo: w.repo, doc, paths: [...ps].sort() });
+  }
+  return out;
+}
+
+/**
+ * Checks one tracked repository for drift: when its default branch moved,
+ * and the change touches files that docs cite, the writer gets a drift input
+ * (or the one waiting for the repository grows to the new tip). A change to
+ * docs only, or to files no doc names, is checked and passed.
+ */
+export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = false): string {
+  if (!force && r.checked_at && nowMs() - Date.parse(r.checked_at) < DRIFT_EVERY_MS) return r.result ?? '';
+  const done = (result: string, rev: string | null = r.checked_rev) => {
+    run(db, 'UPDATE writer_repos SET checked_rev = ?, checked_at = ?, result = ? WHERE client = ? AND repo = ?', rev, now(), result, client, r.repo);
+    return result;
+  };
+  const tip = defaultTip(r.repo);
+  if (!tip) return done('cannot check: it has no default branch (main, master, or origin HEAD)');
+  if (!r.checked_rev) return done(`checked from ${tip.branch} at ${tip.sha.slice(0, 10)}`, tip.sha);
+  if (tip.sha === r.checked_rev) return done(r.result && !r.result.startsWith('cannot') ? r.result : `checked to ${tip.sha.slice(0, 10)}: nothing new`);
+  if (!gitOr(r.repo, ['rev-parse', '--verify', '--quiet', `${r.checked_rev}^{commit}`])) {
+    return done(`checked from ${tip.sha.slice(0, 10)}: the commit last checked, ${r.checked_rev.slice(0, 10)}, is gone from the repository`, tip.sha);
+  }
+  const waiting = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'drift' AND repo = ? AND status = 'waiting' ORDER BY id DESC LIMIT 1", client, r.repo);
+  const from = waiting?.from_rev ?? r.checked_rev;
+  const changed = (gitOr(r.repo, ['diff', '--name-only', r.checked_rev, tip.sha]) ?? '').split('\n').filter(Boolean);
+  const code = changed.filter((p) => !isDocPath(p));
+  if (!code.length) return done(`checked to ${tip.sha.slice(0, 10)}: only docs changed`, tip.sha);
+  const cites = citingDocs(db, client, r.repo, tip.sha, code);
+  if (!cites.length) return done(`checked to ${tip.sha.slice(0, 10)}: ${plural(code.length, 'file')} changed, and no doc names them`, tip.sha);
+  // The text covers the whole range the writer is asked about: a waiting input's, grown to the new tip.
+  const all = waiting ? (gitOr(r.repo, ['diff', '--name-only', from, tip.sha]) ?? '').split('\n').filter((p) => p && !isDocPath(p)) : code;
+  const commits = (gitOr(r.repo, ['log', '--first-parent', '--format=%h %s', `${from}..${tip.sha}`]) ?? '').split('\n').filter(Boolean);
+  const text = driftText({ repo: r.repo, branch: tip.branch, from, to: tip.sha, commits, changed: all, cites: waiting ? citingDocs(db, client, r.repo, tip.sha, all) : cites });
+  if (waiting) {
+    run(db, 'UPDATE writer_inputs SET to_rev = ?, text = ? WHERE id = ?', tip.sha, text, waiting.id);
+    logEvent(db, 'writer-drift', `${inputId(waiting.id)} grows to ${tip.sha.slice(0, 10)} in ${r.repo}`, { task: writerIds(client).task });
+    return done(`checked to ${tip.sha.slice(0, 10)}: drift, added to ${inputId(waiting.id)}`, tip.sha);
+  }
+  const n = addInput(db, client, { kind: 'drift', text, repo: r.repo, from, to: tip.sha });
+  return done(`checked to ${tip.sha.slice(0, 10)}: drift, ${plural(cites.length, 'doc')} cite what changed (${inputId(n)})`, tip.sha);
+}
+
+// ---------------------------------------------------------------- the queue
+
+/**
+ * Each docs idea of the client the writer has not taken yet enters its
+ * queue: labeled docs, proposed or open, needing nothing from the developer,
+ * and with no task queued from it.
+ */
+export function collectIdeas(db: DB, client: string): number[] {
+  const rows = all<{ id: number; title: string }>(db,
+    `SELECT x.id, x.title FROM ideas x JOIN idea_labels l ON l.idea_id = x.id AND l.label = ?
+     WHERE x.client = ? AND x.status IN ('proposed', 'open') AND x.blocker_kind = 'none'
+       AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.idea = x.id) AND NOT EXISTS (SELECT 1 FROM writer_inputs w WHERE w.idea_id = x.id)
+     ORDER BY x.created_at, x.id`, DOCS_LABEL, client);
+  return rows.map((x) => addInput(db, client, { kind: 'idea', idea: x.id, text: x.title }));
+}
+
+/** A waiting idea input closes when the developer took the idea elsewhere: queued a task from it, dropped it, or marked it done. */
+function settleWaitingIdeas(db: DB, client: string): void {
+  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND kind = 'idea' AND status = 'waiting'", client)) {
+    const x = i.idea_id ? getIdea(db, i.idea_id) : undefined;
+    const t = i.idea_id ? one<{ id: string }>(db, 'SELECT id FROM tasks WHERE idea = ? ORDER BY created_at LIMIT 1', i.idea_id) : undefined;
+    const why = !x ? 'the idea is gone' : t ? `you queued ${t.id} from ${ideaId(x.id)}` : x.status === 'dropped' ? `you dropped ${ideaId(x.id)}` : x.status === 'done' ? `you marked ${ideaId(x.id)} done` : null;
+    if (why) setInput(db, i, 'closed', why, { decided_at: now() });
+  }
+}
+
+/** The launch serving an input: the one recorded, or the writer's first since the input started. */
+function launchFor(db: DB, i: InputRow): LaunchRow | undefined {
+  if (i.launch_id) return one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', i.launch_id);
+  if (!i.started_at) return undefined;
+  return one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND requested_at >= ? ORDER BY id LIMIT 1', writerIds(i.client).participant, i.started_at);
+}
+
+/** An input in progress fails when its session failed or exited before the writer decided. */
+function checkWorking(c: Ctx, i: InputRow): void {
+  const db = c.db;
+  const p = writerOf(db, i.client);
+  if (!p) return setInput(db, i, 'failed', 'the writer is gone');
+  const launch = launchFor(db, i);
+  if (!launch) {
+    if (waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
+    return setInput(db, i, 'failed', `the writer's session never started${p.status === 'failed' ? '' : ` (it is ${p.status})`}`);
+  }
+  if (!i.launch_id) run(db, 'UPDATE writer_inputs SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, i.id);
+  if (['failed', 'superseded', 'ended'].includes(launch.status)) {
+    return setInput(db, i, 'failed', `the writer's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'} before it decided${launch.cause ? `: ${launch.cause}` : ''}`);
+  }
+  if (launch.status === 'confirmed' && q.latestLaunch(db, p.id)?.id === launch.id && p.status === 'offline') {
+    return setInput(db, i, 'failed', `the writer's session L${launch.id} exited before it decided`);
+  }
+  // Its turn ended with no decision and nothing asked of the developer: say so, and leave the session for them.
+  const ev = eventState(db, p);
+  const asked = one(db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'open'", p.task_id);
+  const why = ev.state === 'idle' && !asked && i.started_at && (ev.at ?? '') > i.started_at
+    ? `it ended its turn without deciding; read it (attach) and tell it to decide, or start it over: callboard writer restart --client ${i.client}`
+    : null;
+  if ((i.reason ?? null) !== why) run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', why, i.id);
+}
+
+/** The decided input's session ended its turn after deciding, so its notes are in; or it is gone and can add none. */
+function memoryDone(c: Ctx, i: InputRow): boolean {
+  const p = writerOf(c.db, i.client);
+  const launch = launchFor(c.db, i);
+  const latest = p ? q.latestLaunch(c.db, p.id) : undefined;
+  let done = !p || !launch || latest?.id !== launch.id || !LIVE.includes(launch.status) || ['offline', 'failed', 'ended'].includes(p.status);
+  if (!done) {
+    const ev = eventState(c.db, p!);
+    done = ev.state === 'idle' && !!ev.at && ev.at >= (i.decided_at ?? '');
+  }
+  if (done) {
+    run(c.db, 'UPDATE writer_inputs SET done_at = ? WHERE id = ?', now(), i.id);
+    logEvent(c.db, 'writer-done', `${inputId(i.id)}: the writer's turn ended after its decision`, { task: writerIds(i.client).task });
+  }
+  return done;
+}
+
+/** Ends the writer's current session at once: it is idle, or the developer said restart, so nothing is lost. */
+function endSession(c: Ctx, p: ParticipantRow, launch: LaunchRow, why: string): void {
+  const info = launch.adapter_ref ? c.adapter.inspect(launch.adapter_ref) : null;
+  if (info && info.launchId === launch.id) c.adapter.kill(launch.adapter_ref);
+  tx(c.db, () => {
+    run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ?", why, now(), launch.id);
+    run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+    logEvent(c.db, 'session-ended', `L${launch.id} writer ${p.harness} ${launch.adapter_ref}: ${why}`, { task: p.task_id, participant: p.id });
+  });
+}
+
+/** Starts a fresh session for the input: the old one, if any, ends first. One writer per client, so one session. */
+function startFor(c: Ctx, client: string, i: InputRow): void {
+  const db = c.db;
+  let p: ParticipantRow;
+  try {
+    p = ensureWriter(db, client);
+  } catch (e) {
+    return setInput(db, i, 'failed', `the writer cannot start: ${(e as Error).message}`, { decided_at: now() });
+  }
+  const live = liveLaunch(db, p);
+  if (live) endSession(c, p, live, `replaced by a fresh session for ${inputId(i.id)}`);
+  dropWait(db, p.id);
+  const home = writerHome(client);
+  mkdirSync(home, { recursive: true });
+  const at = now();
+  tx(db, () => {
+    // Planned again: a launch that waits for memory is started by the watcher, which starts only planned, failed, or offline roles.
+    run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, p.id);
+    setInput(db, i, 'working', null, { started_at: at, launch_id: null });
+  });
+  const r = launchParticipant(db, c.adapter, q.participant(db, p.id)!, { via: 'watcher', by: { by: 'callboard' } });
+  if (r.outcome.startsWith('started')) {
+    run(db, 'UPDATE writer_inputs SET launch_id = ? WHERE id = ?', r.launch, i.id);
+    c.out(`the writer of ${client} takes ${inputId(i.id)} (${r.outcome})`);
+    return;
+  }
+  if (r.outcome.startsWith('waiting:')) {
+    run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', `its session ${r.outcome}`, i.id);
+    return;
+  }
+  setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.outcome}`, { decided_at: now() });
+}
+
+/** Types the developer's answers to the writer's questions into its session, when it is free; and records their receipts. */
+function deliverAnswers(c: Ctx, client: string): void {
+  const p = writerOf(c.db, client);
+  const task = p ? q.task(c.db, p.task_id) : undefined;
+  if (!p || !task) return;
+  ensureAnswerHandoffs(c, task, []);
+  settleHandoffs(c, task);
+  for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
+}
+
+/**
+ * Moves one client's writer along. With the writer on: tracks the
+ * repositories its tasks merged into, takes in docs ideas, and checks the
+ * tracked repositories for drift. Then: an input in progress fails when its
+ * session does; a decided one holds the session until its turn ends; with
+ * none in progress, the oldest waiting input starts a fresh session; and
+ * with nothing left, an idle session ends.
+ */
+export function driveWriter(c: Ctx, client: string): void {
+  const db = c.db;
+  const on = writerOn(db, client);
+  if (on) {
+    trackMerged(db, client);
+    collectIdeas(db, client);
+    for (const r of trackedOf(db, client)) {
+      try {
+        checkDrift(db, client, r);
+      } catch (e) {
+        run(db, 'UPDATE writer_repos SET checked_at = ?, result = ? WHERE client = ? AND repo = ?', now(), `cannot check: ${(e as Error).message.split('\n')[0]}`, client, r.repo);
+      }
+    }
+  }
+  settleWaitingIdeas(db, client);
+  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id", client)) checkWorking(c, i);
+  for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status IN ('tasked', 'closed') AND decided_at IS NOT NULL AND done_at IS NULL AND started_at IS NOT NULL ORDER BY id", client)) memoryDone(c, i);
+  deliverAnswers(c, client);
+  const busy = one<InputRow>(db, `SELECT * FROM writer_inputs WHERE client = ? AND (status = 'working'
+    OR (status IN ('tasked', 'closed') AND started_at IS NOT NULL AND done_at IS NULL)) ORDER BY id LIMIT 1`, client);
+  if (busy) return;
+  const next = on ? one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'waiting' ORDER BY id LIMIT 1", client) : undefined;
+  const p = writerOf(db, client);
+  if (next) {
+    // A session the developer is typing into stays theirs until they release it.
+    const held = p && liveLaunch(db, p) ? typedHold(db, p) : null;
+    if (held) {
+      const why = `the writer's session is yours since ${held.at}; release it to hand it back: callboard release ${p!.id}`;
+      if (next.reason !== why) run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', why, next.id);
+      return;
+    }
+    startFor(c, client, next);
+    return;
+  }
+  // Nothing left: an idle session ends, unless the developer is talking to it or it waits on them.
+  const live = liveLaunch(db, p);
+  if (!p || !live || live.status !== 'confirmed') return;
+  if (typedHold(db, p) || q.openQuestions(db, p.task_id).length) return;
+  if (one(db, "SELECT 1 FROM handoffs WHERE task_id = ? AND (status IN ('pending', 'sending', 'uncertain') OR (status = 'sent' AND received_at IS NULL))", p.task_id)) return;
+  if (eventState(db, p).state !== 'idle') return;
+  endSession(c, p, live, 'idle: no input waits');
+}
+
+/** Every client with a writer on, or with writer work still to finish: the watcher moves each one along. */
+export function writers(c: Ctx): void {
+  const clients = all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name)
+    .filter((cl) => writerOn(c.db, cl) || !!one(c.db, `SELECT 1 FROM writer_inputs WHERE client = ? AND (status = 'working' OR (started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')))`, cl)
+      || !!liveLaunch(c.db, writerOf(c.db, cl)));
+  for (const client of clients) {
+    try {
+      driveWriter(c, client);
+    } catch (e) {
+      logEvent(c.db, 'error', `writer for ${client}: ${(e as Error).message}`);
+      c.out(`error in the writer for ${client}: ${(e as Error).message}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- signals
+
+/** The input the writer names, which this session serves: its client's, in progress, and given to this session. */
+function servedInput(db: DB, p: ParticipantRow | undefined, ref: unknown, what: string): { i: InputRow; client: string } {
+  const client = writerClient(db, p);
+  if (!p || !client) throw new Error(`${what} comes only from a client's writer; ${p ? p.id : 'this session'} is not one`);
+  const n = parseInputId(typeof ref === 'string' ? ref : undefined);
+  const i = n === null ? undefined : inputOf(db, n);
+  if (!i || i.client !== client) throw new Error(`${what}: the writer of ${client} has no input ${String(ref ?? '')}; callboard writer status lists them`);
+  if (i.status !== 'working') throw new Error(`${what}: ${inputId(i.id)} is ${i.status}${i.task_id ? ` (${i.task_id})` : ''}${i.reason ? `: ${i.reason}` : ''}; it takes no decision now`);
+  const latest = q.latestLaunch(db, p.id);
+  if (i.launch_id && latest && i.launch_id !== latest.id) throw new Error(`${what}: ${inputId(i.id)} belongs to an earlier session of the writer`);
+  return { i, client };
+}
+
+export interface TaskAsk {
+  input: string;
+  brief: string;
+  repo: string;
+  tracks: string[];
+  readers: string[];
+  initiative: string | null;
+  title: string | null;
+  name: string | null;
+  branch: string | null;
+}
+
+interface Checked {
+  i: InputRow;
+  client: string;
+  repo: string;
+  tracks: { repo: string; rev: string | null; paths: string[] }[];
+  readers: string[];
+  initiative: string;
+  title: string;
+  name: string;
+  brief: string;
+}
+
+/** The writer's docs task as asked, checked against its client's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
+export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk): Checked {
+  const { i, client } = servedInput(db, p, a.input, 'writer task');
+  const brief = a.brief.trim();
+  if (!brief) throw new Error('writer task: the brief is empty');
+  if (Buffer.byteLength(brief) > BRIEF_LIMIT) throw new Error(`writer task: the brief is larger than ${BRIEF_LIMIT / 1024} KiB`);
+  const readers = a.readers.map((r) => r.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (!readers.length) throw new Error('writer task: name each reader and what they want to do with --reader "<reader and goal>"; a docs task cannot start without one');
+  const mine = clientRepos(db, client);
+  const own = (path: string, flag: string) => {
+    let root: string;
+    try {
+      root = rootOf(path);
+    } catch {
+      throw new Error(`writer task: ${flag} ${path} is not a git repository`);
+    }
+    if (!mine.has(root)) {
+      throw new Error(`writer task: ${flag} ${path} is not one of client ${client}'s repositories. Ask the developer to add it: callboard ask --task ${writerIds(client).task} "may I track ${root}?" (they run callboard writer track ${root})`);
+    }
+    return root;
+  };
+  const repo = own(a.repo, '--repo');
+  const tracks = a.tracks.map((spec) => {
+    const t = parseTrack(spec);
+    return { ...t, repo: own(t.repo, '--track') };
+  });
+  const idea = i.kind === 'idea' && i.idea_id ? getIdea(db, i.idea_id) : undefined;
+  const actives = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", client).map((r) => r.id);
+  let initiative = a.initiative ?? null;
+  if (initiative !== null && !actives.includes(initiative)) {
+    throw new Error(`writer task: --initiative ${initiative} is not an active initiative of client ${client}; ${actives.length ? `one of ${actives.join(', ')}` : 'it has none'}`);
+  }
+  if (initiative === null && idea?.initiative && actives.includes(idea.initiative)) initiative = idea.initiative;
+  if (initiative === null && actives.length === 1) initiative = actives[0]!;
+  if (initiative === null) {
+    throw new Error(`writer task: name the initiative the docs task belongs to with --initiative: ${actives.length ? `one of ${actives.join(', ')}` : `client ${client} has no active initiative; ask the developer which to use`}`);
+  }
+  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(brief)?.[1] ?? '';
+  const title = (a.title ?? idea?.title ?? heading).replace(/\s+/g, ' ').trim();
+  if (!title) throw new Error('writer task: give the task a title with --title "<one line>", or start the brief with "# <title>"');
+  if (title.length > 200) throw new Error('writer task: the title is one line of at most 200 characters');
+  const name = nameText(a.name ?? '');
+  if (a.name) {
+    const problem = nameProblem(name);
+    if (problem) throw new Error(`writer task: --name: ${problem}`);
+  }
+  return { i, client, repo, tracks, readers, initiative, title, name, brief };
+}
+
+/**
+ * The writer starts a docs task for its input. Callboard files an idea
+ * labeled docs for a drift or a request (an idea input is its own, accepted
+ * if proposed), adds the task from it with the writer's brief, readers, and
+ * tracked repositories, plans it from the docs template, and starts it when
+ * it is [ready] and the memory gate allows, as a delegate with ready would.
+ */
+export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
+  const db = c.db;
+  const p = q.participant(db, String(d['participant'] ?? ''));
+  const ask: TaskAsk = {
+    input: String(d['input'] ?? ''), brief: String(d['brief'] ?? ''), repo: String(d['repo'] ?? ''),
+    tracks: Array.isArray(d['tracks']) ? d['tracks'].map(String) : [], readers: Array.isArray(d['readers']) ? d['readers'].map(String) : [],
+    initiative: d['initiative'] ? String(d['initiative']) : null, title: d['title'] ? String(d['title']) : null,
+    name: d['name'] ? String(d['name']) : null, branch: d['branch'] ? String(d['branch']) : null,
+  };
+  const k = checkTaskAsk(db, p, ask);
+  const by = p!.agent_name;
+  const id = nextTaskId(db, k.initiative);
+  const branch = ask.branch ?? freeBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
+  if (ask.branch && one(db, 'SELECT 1 FROM tasks WHERE repo = ? AND branch = ?', k.repo, ask.branch)) {
+    throw new Error(`writer task: a task already has branch ${ask.branch} in ${k.repo}; leave out --branch for a new one`);
+  }
+  const base = defaultBranch(k.repo);
+  const what = k.i.kind === 'drift' ? `drift in ${k.i.repo}` : k.i.kind === 'request' ? 'your request' : 'its idea';
+  const idea = tx(db, () => {
+    let n = k.i.kind === 'idea' ? k.i.idea_id! : null;
+    if (n !== null) {
+      const x = getIdea(db, n);
+      if (x?.status === 'proposed') {
+        run(db, "UPDATE ideas SET status = 'open', updated_at = ? WHERE id = ?", now(), n);
+        logEvent(db, 'idea', `${ideaId(n)} accepted by the writer ${by}, which queues a docs task from it`);
+      }
+      if (!labelsOf(db, n).includes(DOCS_LABEL)) run(db, 'INSERT OR IGNORE INTO idea_labels (idea_id, label) VALUES (?, ?)', n, DOCS_LABEL);
+    } else {
+      n = insertProposal(db, k.client, { title: k.title, initiative: k.initiative, brief: k.brief, source: `filed by ${by} (writer, from ${inputId(k.i.id)}: ${what})` }, by, [DOCS_LABEL]);
+      run(db, "UPDATE ideas SET status = 'open', updated_at = ? WHERE id = ?", now(), n);
+      run(db, 'UPDATE writer_inputs SET idea_id = ? WHERE id = ?', n, k.i.id);
+    }
+    run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'docs', ?, NULL)`, id, k.initiative, k.repo, branch, base, k.title, k.name, k.brief, now(), n);
+    run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', k.initiative, k.repo);
+    addTracked(db, id, k.tracks);
+    setReaders(db, id, k.readers);
+    logEvent(db, 'idea', `${id} queued from ${ideaId(n)} by the writer ${by}`, { task: id });
+    logEvent(db, 'writer-task', `${id} added by the writer ${by} for ${inputId(k.i.id)} (${what})`, { task: id });
+    setInput(db, k.i, 'tasked', null, { task_id: id, decided_at: String(d['at'] ?? now()) });
+    return n;
+  });
+  const start = startDocsTask(c, id, by);
+  logEvent(db, 'writer-task', `${id}: ${start}`, { task: id });
+  c.out(`the writer of ${k.client} started docs task ${id} "${k.title}" from ${ideaId(idea)} for ${inputId(k.i.id)}: ${start}`);
+}
+
+/** Plans the docs task and starts it under the ready delegation's rules: only a [ready] task, and never past the memory gate. */
+function startDocsTask(c: Ctx, taskId: string, by: string): string {
+  try {
+    planTask(c.db, taskId, { template: 'docs' });
+  } catch (e) {
+    return `queued, not planned: ${(e as Error).message.split('\n')[0]}. The developer plans it: callboard plan ${taskId}`;
+  }
+  const t = q.task(c.db, taskId)!;
+  const why = notReadyReason(c.db, t);
+  if (why) return `planned, not started: ${why}`;
+  const results = startTask(c.db, c.adapter, taskId, undefined, { via: 'start', by: { by: 'delegate', agent: by } });
+  return results.map((r) => `${r.participant}: ${r.outcome}`).join('; ');
+}
+
+/** The writer closes an input: nothing needs to change, for the reason it gives the developer. */
+export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
+  const p = q.participant(c.db, String(d['participant'] ?? ''));
+  const { i } = servedInput(c.db, p, d['input'], 'writer close');
+  const because = String(d['because'] ?? '').replace(/\s+/g, ' ').trim();
+  if (!because || because.length > REASON_LIMIT) throw new Error(`writer close: --because says why nothing needs to change, in one line of at most ${REASON_LIMIT} characters`);
+  setInput(c.db, i, 'closed', because, { decided_at: String(d['at'] ?? now()) });
+  c.out(`the writer of ${i.client} closed ${inputId(i.id)}: ${because}`);
+}
+
+export function ingestWriterMemory(c: Ctx, d: Record<string, unknown>): void {
+  const db = c.db;
+  const p = q.participant(db, String(d['participant'] ?? ''));
+  const client = writerClient(db, p);
+  if (!p || !client) throw new Error("writer remember and forget come only from a client's writer");
+  const because = String(d['because'] ?? '').trim();
+  if (!because) throw new Error('writer memory: --because says what prompted the change');
+  const at = String(d['at'] ?? now());
+  const launch = q.latestLaunch(db, p.id)?.id ?? null;
+  const input = one<{ id: number }>(db, 'SELECT id FROM writer_inputs WHERE client = ? AND launch_id = ? ORDER BY id DESC LIMIT 1', client, launch ?? -1)?.id ?? null;
+  const replaces = d['replaces'] ? Number(/^N?(\d+)$/.exec(String(d['replaces']))?.[1]) : null;
+  const old = replaces ? one<NoteRow>(db, 'SELECT * FROM writer_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
+  if (replaces && !old) throw new Error(`writer memory: the writer of ${client} has no note N${String(d['replaces']).replace(/^N/, '')}`);
+  const log = (noteId: number, act: string, before: string | null, after: string | null) =>
+    run(db, 'INSERT INTO writer_memory_log (client, note_id, action, before, after, prompted_by, input_id, launch_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      client, noteId, act, before, after, because, input, launch, at);
+  const show = (n: { kind: string; topic: string; text: string }) => `${n.kind} [${n.topic}] ${n.text}`;
+  const action = String(d['action'] ?? '');
+  if (action === 'forget') {
+    if (!old) throw new Error('writer forget names the note to remove');
+    tx(db, () => {
+      run(db, 'UPDATE writer_notes SET removed_at = ?, updated_at = ? WHERE id = ?', at, at, old.id);
+      log(old.id, 'remove', show(old), null);
+    });
+    logEvent(db, 'writer-memory', `N${old.id} removed: ${because}`, { task: p.task_id, participant: p.id });
+    return;
+  }
+  if (action !== 'remember') throw new Error(`unknown writer memory action "${action}"`);
+  const kind = String(d['note_kind'] ?? '');
+  if (!isWriterKind(kind)) throw new Error(`writer remember: --kind is one of ${WRITER_KINDS.join(', ')}, not "${kind}"`);
+  const topic = String(d['topic'] ?? '').trim();
+  const text = String(d['text'] ?? '').trim();
+  if (!topic || topic.length > TOPIC_LIMIT || topic.includes('\n')) throw new Error(`writer remember: --topic is one line of at most ${TOPIC_LIMIT} characters`);
+  if (!text || text.length > NOTE_LIMIT) throw new Error(`writer remember: a note is at most ${NOTE_LIMIT} characters: one distilled fact about the docs, not a change's details`);
+  const after = show({ kind, topic, text });
+  if (old) {
+    tx(db, () => {
+      run(db, 'UPDATE writer_notes SET kind = ?, topic = ?, text = ?, updated_at = ? WHERE id = ?', kind, topic, text, at, old.id);
+      log(old.id, 'change', show(old), after);
+    });
+    logEvent(db, 'writer-memory', `N${old.id} changed: ${because}`, { task: p.task_id, participant: p.id });
+    return;
+  }
+  tx(db, () => {
+    const r = run(db, 'INSERT INTO writer_notes (client, kind, topic, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', client, kind, topic, text, at, at);
+    log(r.lastId, 'add', null, after);
+  });
+  logEvent(db, 'writer-memory', `note added (${kind} [${topic}]): ${because}`, { task: p.task_id, participant: p.id });
+}
+
+/** Whether a participant may send this writer signal at all: the CLI's first check, which ingest repeats. */
+export function writerSignalProblem(db: DB, participant: string | undefined): string | null {
+  if (!participant) return "only a client's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask \"<request>\"";
+  return writerClient(db, q.participant(db, participant)) ? null : "only a client's writer sends this; it is not yours to run";
+}
+
+// ---------------------------------------------------------------- memory
+
+export function writerNotes(db: DB, client: string): WriterNote[] {
+  return all<NoteRow>(db, 'SELECT * FROM writer_notes WHERE client = ? AND removed_at IS NULL ORDER BY kind, id', client)
+    .map((n) => ({ id: n.id, kind: n.kind as WriterKind, topic: n.topic, text: n.text }));
+}
+
+interface LogRow { id: number; note_id: number; action: string; before: string | null; after: string | null; prompted_by: string; input_id: number | null; at: string }
+
+export function writerMemoryText(db: DB, client: string, log: boolean): string {
+  const out = [`What the writer for ${client} remembers of its docs (it changes this itself; tell it what is wrong by talking to it):`, '', renderWriterMemory(writerNotes(db, client))];
+  if (log) {
+    const rows = all<LogRow>(db, 'SELECT * FROM writer_memory_log WHERE client = ? ORDER BY id', client);
+    out.push('', `Changes (${rows.length}):`);
+    for (const r of rows) {
+      out.push(`${r.at.slice(0, 16).replace('T', ' ')}  N${r.note_id} ${r.action}${r.input_id ? ` (${inputId(r.input_id)})` : ''}: ${r.after ?? r.before}`);
+      if (r.action === 'change') out.push(`    was: ${r.before}`);
+      out.push(`    because: ${r.prompted_by}`);
+    }
+    if (!rows.length) out.push('None yet.');
+  }
+  return out.join('\n');
+}
+
+/** The memory and its log, for the console: newest change first. */
+export function writerMemoryView(db: DB, client: string): {
+  client: string; notes: { id: number; kind: WriterKind; heading: string; topic: string; text: string; updated: string }[];
+  log: { id: number; note: number; action: string; before: string | null; after: string | null; because: string; input: string | null; at: string }[];
+} {
+  const notes = all<NoteRow>(db, 'SELECT * FROM writer_notes WHERE client = ? AND removed_at IS NULL ORDER BY kind, id', client);
+  return {
+    client,
+    notes: WRITER_KINDS.flatMap((k) => notes.filter((n) => n.kind === k).map((n) => ({ id: n.id, kind: k, heading: WRITER_KIND_HEADING[k], topic: n.topic, text: n.text, updated: n.updated_at }))),
+    log: all<LogRow>(db, 'SELECT * FROM writer_memory_log WHERE client = ? ORDER BY id DESC', client).map((r) => ({
+      id: r.id, note: r.note_id, action: r.action, before: r.before, after: r.after, because: r.prompted_by, input: r.input_id ? inputId(r.input_id) : null, at: r.at,
+    })),
+  };
+}
+
+// ---------------------------------------------------------------- the writer's first prompt
+
+/** Where the docs task's brief is drafted for an input: in the writer's own directory. */
+export function briefFile(client: string, n: number): string {
+  return join(writerHome(client), `${inputId(n)}-brief.md`);
+}
+
+/** Where a docs task the writer started stands, in a few words. */
+export function taskStage(db: DB, taskId: string): string {
+  const t = q.task(db, taskId);
+  if (!t) return 'deleted';
+  const pr = q.pr(db, t.id);
+  if (pr) return prSummary(pr)!;
+  if (t.closed_at) return `closed${t.outcome ? ` (${t.outcome})` : ''}`;
+  const parts = q.participantsOf(db, t.id);
+  const wait = parts.map((p) => waitOf(db, p.id)).find(Boolean);
+  if (wait) return `waiting to start: ${wait.reason}`;
+  if (parts.some((p) => q.latestLaunch(db, p.id))) {
+    const pred = q.lastPrediction(db, t.id);
+    return pred ? `running: ${pred.reason}` : 'running';
+  }
+  if (isTaskHeld(t)) return `held by you (callboard task unhold ${t.id})`;
+  const why = notReadyReason(db, t);
+  if (why) return `not started: ${why.replace(`${t.id} is not [ready]: `, '')}`;
+  return parts.length ? `planned, not started: callboard start ${t.id}` : `queued: callboard plan ${t.id}, then callboard start ${t.id}`;
+}
+
+/** The writer's first prompt, for launchParticipant: its notes, and the input this session decides. */
+export function writerLaunchText(db: DB, p: ParticipantRow): string {
+  const client = writerClient(db, p)!;
+  const i = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", client);
+  const initiatives = all<{ id: string; name: string }>(db, "SELECT id, name FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", client)
+    .map((x) => ({ ...x, repos: all<{ path: string }>(db, 'SELECT path FROM repos WHERE initiative_id = ? ORDER BY path', x.id).map((r) => r.path) }));
+  const started = all<{ task_id: string }>(db, "SELECT task_id FROM writer_inputs WHERE client = ? AND task_id IS NOT NULL ORDER BY id DESC LIMIT 10", client)
+    .map((r) => ({ task: r.task_id, title: q.task(db, r.task_id)?.title ?? '', stage: taskStage(db, r.task_id) }));
+  let input = null;
+  let asked: { id: number; question: string; answer: string | null }[] = [];
+  if (i) {
+    const x = i.idea_id && i.kind === 'idea' ? getIdea(db, i.idea_id) : undefined;
+    input = {
+      id: i.id, kind: i.kind, text: i.text, created: i.created_at, repo: i.repo,
+      idea: x ? {
+        id: ideaId(x.id), title: x.title, status: x.status, brief: x.brief, briefPath: x.brief_path, source: x.source, initiative: x.initiative,
+        answers: all<{ question: string | null; answer: string }>(db, 'SELECT question, answer FROM idea_answers WHERE idea_id = ? ORDER BY at, id', x.id),
+      } : null,
+    };
+    asked = all<{ id: number; text: string; answer: string | null; status: string }>(db, 'SELECT id, text, answer, status FROM questions WHERE task_id = ? AND created_at >= ? ORDER BY id', p.task_id, i.created_at)
+      .map((x) => ({ id: x.id, question: x.text, answer: x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : null }));
+  }
+  const waiting = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM writer_inputs WHERE client = ? AND status = 'waiting'", client)!.n;
+  mkdirSync(writerHome(client), { recursive: true });
+  return writerBriefing({
+    client, agentName: p.agent_name, worktree: p.worktree, ownTask: p.task_id, memory: writerNotes(db, client), input,
+    briefFile: briefFile(client, i?.id ?? 0), initiatives, tracked: trackedOf(db, client).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'the developer added it' })),
+    started, asked, waiting,
+  });
+}
+
+/** The repositories the writer's launch reads without asking: its client's. Codex reads them anyway; Claude Code gets Read rules. */
+export function writerReadDirs(db: DB, p: ParticipantRow): string[] {
+  const client = writerClient(db, p);
+  return client ? [...clientRepos(db, client)].sort() : [];
+}
+
+// ---------------------------------------------------------------- the developer's view and commands
+
+/** Where an input stands, as status and the console show it. */
+export function inputView(db: DB, i: InputRow): { id: string; kind: InputKind; status: InputStatus; line: string; idea: string | null; task: string | null; stage: string | null; reason: string | null; at: string } {
+  const stage = i.task_id ? taskStage(db, i.task_id) : null;
+  const idea = i.idea_id ? ideaId(i.idea_id) : null;
+  return {
+    id: inputId(i.id), kind: i.kind, status: i.status, idea, task: i.task_id, stage, reason: i.reason, at: localTime(i.created_at),
+    line: inputLine({ id: i.id, kind: i.kind, status: i.status, text: i.text, idea, repo: i.repo, reason: i.reason, task: i.task_id, stage, at: localTime(i.created_at) }),
+  };
+}
+
+/** Whether an input is finished: closed, failed, or its docs task closed or has its PR. */
+function finished(db: DB, i: InputRow): boolean {
+  if (i.status === 'closed' || i.status === 'failed') return true;
+  if (i.status !== 'tasked' || !i.task_id) return false;
+  const t = q.task(db, i.task_id);
+  return !t || !!t.closed_at || one<{ state: string | null }>(db, 'SELECT state FROM prs WHERE task_id = ?', t.id)?.state === 'MERGED';
+}
+
+/** The writer's session in a line: its state and what it serves. */
+function sessionLine(c: Ctx, client: string): string {
+  const db = c.db;
+  const p = writerOf(db, client);
+  if (!p) return 'no session yet: one starts when an input waits';
+  const live = liveLaunch(db, p);
+  if (!live) {
+    const l = q.latestLaunch(db, p.id);
+    return `${p.agent_name}: no session${l ? ` (last: L${l.id} ${l.status}${l.cause ? `, ${l.cause}` : ''})` : ''}; one starts when an input waits`;
+  }
+  const i = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND (status = 'working' OR (started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed'))) ORDER BY id LIMIT 1", client);
+  const what = i ? (i.status === 'working' ? `on ${inputId(i.id)}` : `updating its notes after ${inputId(i.id)}`) : 'with no input';
+  const held = typedHold(db, p);
+  return `${p.agent_name} (${p.id}): L${live.id} ${live.status}, ${p.state}, ${what}${held ? `; you typed into it at ${held.at} (callboard release ${p.id})` : ''}; attach: ${c.adapter.attachCommand(live.adapter_ref)}`;
+}
+
+/** callboard writer status: the session, the queue, the memory, what it tracks, and the tasks it started. */
+export function writerStatusLines(c: Ctx, client: string): string[] {
+  const db = c.db;
+  const s = writerSettings(db, client);
+  const on = writerOn(db, client);
+  const out = [`Writer for client ${client}: ${s.harness}-writer on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, one session at most; ` +
+    (on ? 'on' : `off (to turn it on: callboard pref set --client ${client} writer on)`)];
+  const prof = resolveProfile(db, client, s.harness);
+  if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
+  out.push(`  session: ${sessionLine(c, client)}`);
+  const rows = inputsOf(db, client);
+  const open = rows.filter((i) => !finished(db, i));
+  const waiting = open.filter((i) => i.status === 'waiting').length;
+  out.push(open.length ? `  queue (${plural(waiting, 'input')} waiting, oldest first; then what it decided and is following to the PR):` : '  queue: empty. Ask for docs: callboard writer ask "<request>"');
+  for (const i of open) out.push(`    ${inputView(db, i).line}`);
+  const done = rows.filter((i) => finished(db, i)).slice(-10);
+  if (done.length) {
+    out.push(`  decided (the last ${done.length} of ${rows.length - open.length}):`);
+    for (const i of done) out.push(`    ${inputView(db, i).line}`);
+  }
+  const notes = writerNotes(db, client).length;
+  const changes = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM writer_memory_log WHERE client = ?', client)!.n;
+  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')} (callboard writer memory --client ${client} [--log])`);
+  const tracked = trackedOf(db, client, true);
+  out.push(tracked.length ? '  tracks for drift:' : '  tracks for drift: nothing yet; each repository where a task of this client merges is tracked from then on (or: callboard writer track <repo>)');
+  for (const r of tracked) {
+    const why = r.untracked_at ? `untracked by you ${ago(r.untracked_at)} (callboard writer track ${r.repo} to track it again)`
+      : r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'you added it';
+    out.push(`    ${r.repo}: ${why}${r.untracked_at ? '' : `; ${r.result ?? 'not checked yet'}${r.checked_at ? `, ${ago(r.checked_at)}` : ''}`}`);
+  }
+  return out;
+}
+
+/** The writer's part of the board: its session, queue, and what it tracks, for the console. */
+export function writerView(c: Ctx, client: string): {
+  client: string; on: boolean; agent: string; session: string; live: boolean;
+  queue: ReturnType<typeof inputView>[]; decided: ReturnType<typeof inputView>[];
+  tracked: { repo: string; why: string; result: string | null; untracked: boolean }[]; notes: number;
+} | null {
+  const db = c.db;
+  const on = writerOn(db, client);
+  const rows = inputsOf(db, client);
+  if (!on && !rows.length && !writerOf(db, client)) return null;
+  const p = writerOf(db, client);
+  return {
+    client, on, agent: p?.agent_name ?? `${writerSettings(db, client).harness}-writer`, session: sessionLine(c, client), live: !!liveLaunch(db, p),
+    queue: rows.filter((i) => !finished(db, i)).map((i) => inputView(db, i)),
+    decided: rows.filter((i) => finished(db, i)).slice(-10).reverse().map((i) => inputView(db, i)),
+    tracked: trackedOf(db, client, true).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'you added it', result: r.result, untracked: !!r.untracked_at })),
+    notes: writerNotes(db, client).length,
+  };
+}
+
+/** The writer's input for an idea, if it took one: for the ideas view. */
+export function inputForIdea(db: DB, n: number): ReturnType<typeof inputView> | null {
+  const i = one<InputRow>(db, 'SELECT * FROM writer_inputs WHERE idea_id = ? ORDER BY id DESC LIMIT 1', n);
+  return i ? inputView(db, i) : null;
+}
+
+/**
+ * callboard writer restart: ends the writer's session. An input in progress
+ * goes back to wait, oldest first, and starts again in a fresh session on
+ * the next pass; so does one that failed, with retry.
+ */
+export function restartWriter(c: Ctx, client: string): string {
+  const db = c.db;
+  const p = writerOf(db, client);
+  const live = liveLaunch(db, p);
+  if (p && live) endSession(c, p, live, 'restarted by the developer');
+  if (p) dropWait(db, p.id);
+  const back = all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working'", client);
+  for (const i of back) setInput(db, i, 'waiting', 'you restarted the writer; it starts again in a fresh session', { launch_id: null, started_at: null });
+  // A decided input whose notes may be missing: the session that would add them is gone.
+  run(db, "UPDATE writer_inputs SET done_at = ? WHERE client = ? AND started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')", now(), client);
+  driveWriter(c, client);
+  const now2 = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", client);
+  return [
+    live ? `the writer's session L${live.id} ended` : 'the writer had no session',
+    back.length ? `${back.map((i) => inputId(i.id)).join(', ')} went back to wait` : '',
+    now2 ? `a fresh session takes ${inputId(now2.id)}` : writerOn(db, client) ? 'no input waits, so no session starts' : `the writer is off for ${client}, so no session starts`,
+  ].filter(Boolean).join('; ');
+}
+
+/** callboard writer retry W<n>: a failed input waits again, after those waiting. */
+export function retryInput(db: DB, ref: string): string {
+  const n = parseInputId(ref);
+  const i = n === null ? undefined : inputOf(db, n);
+  if (!i) throw new Error(`no writer input ${ref}; callboard writer status lists them`);
+  if (i.status !== 'failed') throw new Error(`${inputId(i.id)} is ${i.status}; only a failed input is retried`);
+  setInput(db, i, 'waiting', null, { launch_id: null, started_at: null, decided_at: null, done_at: null });
+  return `${inputId(i.id)} waits for the writer again; it starts on the next pass when no other input is in progress`;
+}
+
+/** Writer work that needs the developer, for attention: its questions, failed inputs, and an input that has stalled. */
+export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; action: string; brief?: string }[] {
+  const db = c.db;
+  const out: ReturnType<typeof writerItems> = [];
+  const clients = all<{ client: string }>(db, `SELECT DISTINCT client FROM writer_inputs UNION SELECT i.client FROM initiatives i WHERE i.lifecycle = 'writer'`)
+    .map((r) => r.client).filter((cl) => !client || cl === client);
+  for (const cl of clients) {
+    const ids = writerIds(cl);
+    const ini = `Writer for ${cl}`;
+    const p = writerOf(db, cl);
+    for (const qn of p ? q.openQuestions(db, p.task_id) : []) {
+      const where = p!.adapter_ref ? `, or reply in ${c.adapter.attachCommand(p!.adapter_ref)} then: callboard answered Q${qn.id}` : '';
+      out.push({
+        key: `decision:Q${qn.id}`, kind: 'decision', initiative: ini, task: ids.task, at: qn.created_at, participant: p!.id,
+        text: `Q${qn.id} from the writer ${p!.agent_name} for client ${cl}, about the docs: ${qn.text}`, brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
+        action: `callboard answer Q${qn.id} "<answer>"${where}`,
+      });
+    }
+    for (const i of all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'failed' ORDER BY id", cl)) {
+      out.push({
+        key: `writer-failed:${inputId(i.id)}`, kind: 'writer-failed', initiative: ini, task: ids.task, at: i.decided_at ?? i.created_at, participant: p?.id,
+        text: `The writer of ${cl} could not decide ${inputView(db, i).line.replace(/: failed: .*$/, '')}: ${i.reason}.`,
+        action: `callboard writer retry ${inputId(i.id)}; or leave it: callboard writer status --client ${cl} lists it`,
+      });
+    }
+    const w = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", cl);
+    if (w && (w.reason || (w.started_at && nowMs() - Date.parse(w.started_at) > WRITER_FLAG_AFTER_MS)) && !(p && q.openQuestions(db, p.task_id).length)) {
+      out.push({
+        key: `writer-waiting:${inputId(w.id)}`, kind: 'writer-waiting', initiative: ini, task: ids.task, at: w.started_at, participant: p?.id,
+        text: `The writer of ${cl} has worked on ${inputId(w.id)} since ${ago(w.started_at)}${w.reason ? `: ${w.reason}` : ''}.`,
+        action: `see it: callboard writer status --client ${cl}; to start it over: callboard writer restart --client ${cl}`,
+      });
+    }
+  }
+  return out;
+}

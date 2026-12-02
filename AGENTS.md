@@ -126,6 +126,13 @@ text. Change it here, not in a harness-specific copy.
   case each session reads; `src/core/advisor.ts` holds its prompt text, the
   briefing's sections, the items and the check's findings, and how memory
   reads.
+- `src/writer.ts` is the writer: one standing docs session per client
+  (lifecycle `writer`, off until the `writer` preference is on), its queue
+  of inputs (ideas labeled `docs`, drift in the repositories where its
+  client's tasks merged, and the developer's requests), the drift check,
+  the docs tasks it starts and follows to their PRs, its memory, and
+  `callboard writer`; `src/core/writer.ts` holds its prompt text, the
+  memory's kinds, and what counts as a doc and as a citation of a file.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);
