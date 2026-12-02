@@ -105,6 +105,17 @@ test('the developer last looked at a task when they last answered, read, asked, 
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('title', '2026-12-01T10:36:00.000Z', 2, 'demo.1.author', 'fake', 'UserPromptSubmit', 'thread-hidden', ?)",
     JSON.stringify({ nonces: [], typed: true }));
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' }, 'the hidden thread is not theirs');
+  // Before a Codex launch is confirmed, a turn end counts only once its thread is known to be the session's (ownThread).
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'codex', '/w2', 'codex-reviewer', 'running')");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (3, 'demo.1.reviewer', 'started', 'r3', ?, ?)", AT, AT);
+  const turn = (name: string, at: string, session: string, source?: string) =>
+    run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, 3, 'demo.1.reviewer', 'codex', 'agent-turn-complete', ?, ?)",
+      name, at, session, JSON.stringify({ nonces: [], typed: true, ...(source ? { source } : {}) }));
+  turn('child', '2026-12-01T10:37:00.000Z', 'thread-child', 'subagent');
+  turn('unknown', '2026-12-01T10:38:00.000Z', 'thread-unknown');
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:30:00.000Z', what: 'typed into fake-author' }, "a subagent's turn, or an unclassified thread's, is not theirs");
+  turn('own', '2026-12-01T10:39:00.000Z', 'thread-own', 'session');
+  assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:39:00.000Z', what: 'typed into codex-reviewer' }, "the session's own thread is");
   run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', '2026-12-01T10:40:00.000Z', 'waiting')");
   assert.deepEqual(lastLooked(db, 'demo.1'), { at: '2026-12-01T10:40:00.000Z', what: 'asked the advisor C1' });
 });

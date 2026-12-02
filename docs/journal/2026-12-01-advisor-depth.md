@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Briefings that fit what the developer knows, cover docs tasks, and hand notes to the docs
@@ -68,10 +68,12 @@ delegate that acknowledged a convergence; acknowledgements made before the
 column existed take it from the `ack` event's text. Typing is read from the
 sessions' prompt hooks (`developerTypedLast` in `src/speakers.ts`), not from
 `participants.typed_at`: that column also moves on a delegate's `callboard
-say` and is cleared on release (review round 1, finding 4). As for a hold,
-only the launch's own harness session counts, so a prompt from another thread
-of the harness, such as Codex's title generation, does not (round 3,
-finding 1).
+say` and is cleared on release (review round 1, finding 4). Only each
+launch's own thread counts (`ownThread`, through `ownThreadOf` for a query
+over several launches), so a prompt from another thread of the harness, such
+as Codex's title generation or a subagent, does not (round 3, finding 1);
+before a Codex launch is confirmed, a turn end counts only once its thread is
+known to be the session's (round 6).
 
 The advisor decides the depth, not Callboard: Callboard gives it the facts,
 and `briefing submit --depth` is required and stored. `briefing show` and the
@@ -155,7 +157,8 @@ Tests:
   prompt's note instructions.
 - `test/advisor-depth.test.ts` (new): `ingestBriefing` refusals and storage,
   a docs task's sections, `depthDefault` by layer, `lastLooked` (a delegate's
-  ack and say, and another harness thread's prompt, do not count; a reread
+  ack and say, another harness thread's prompt, and an unconfirmed Codex
+  launch's subagent or unclassified turn end do not count; a reread
   moves it), a console read of a briefing older than the latest, the close
   proposal (once,
   labeled, in the client and initiative, and once again when a second close

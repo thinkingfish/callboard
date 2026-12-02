@@ -834,12 +834,18 @@ export function stateOfEvent(harness: string, event: string, payload: string): s
  * threads, until a pass classifies it.
  */
 export function ownThread(launch: Pick<LaunchRow, 'id' | 'harness_session'>): { sql: string; args: (string | null)[] } {
-  return {
-    // Null-safe throughout: a NULL here would drop the event from every reader.
-    sql: `NOT COALESCE(event = 'agent-turn-complete' AND session_id IS NOT NULL AND CASE WHEN ? IS NOT NULL THEN session_id <> ?
-      ELSE COALESCE(json_extract(payload, '$.source'), 'unknown') <> 'session' END, 0)`,
-    args: [launch.harness_session, launch.harness_session],
-  };
+  return { sql: ownThreadOf('hook_events', '?'), args: [launch.harness_session, launch.harness_session] };
+}
+
+/**
+ * ownThread's condition for a query over several launches: h names the
+ * hook_events table (or its alias), and session the SQL for the event's
+ * launch's harness_session, such as l.harness_session.
+ */
+export function ownThreadOf(h: string, session: string): string {
+  // Null-safe throughout: a NULL here would drop the event from every reader.
+  return `NOT COALESCE(${h}.event = 'agent-turn-complete' AND ${h}.session_id IS NOT NULL AND CASE WHEN ${session} IS NOT NULL THEN ${h}.session_id <> ${session}
+      ELSE COALESCE(json_extract(${h}.payload, '$.source'), 'unknown') <> 'session' END, 0)`;
 }
 
 export function eventState(db: DB, p: ParticipantRow): { state: string; at: string | null } {
