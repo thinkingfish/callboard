@@ -1410,6 +1410,11 @@ export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, rounds: number): vo
   }
 }
 
+/** The advisor's questions about the task that are unanswered and still waited for, oldest first, whether or not they reached the author. */
+export function awaitedQuestions(db: DB, taskId: string): number[] {
+  return all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? AND a.answered_at IS NULL ORDER BY a.id`, taskId).filter(stillWanted).map((x) => x.id);
+}
+
 function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, compose: (id: number) => string): void {
   if (one(db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
   tx(db, () => {

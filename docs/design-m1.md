@@ -2075,9 +2075,11 @@ by kind:
   are such handoffs.
   Only the task's own sessions wait: the client's advisor is in a task of
   its own and runs on, so an answer to the advisor's question goes to it at
-  once. Its question to the parked author waits, and the `[parked]` line
-  names it with `callboard advisor answer`, so the developer can answer
-  for the author instead of holding the briefing until the resume. Park
+  once. Its question to the parked author waits. Every question the
+  advisor still waits on is named on the `[parked]` line with
+  `callboard advisor answer`, whether it was asked after the park or the
+  author took it in before and had not answered. The developer can then
+  answer for the author instead of holding the briefing until the resume. Park
   and resume never touch the advisor's sessions, standby or the
   memory-maker: they belong to the client's advisor initiative, which is
   not one park takes.

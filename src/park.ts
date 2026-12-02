@@ -18,6 +18,7 @@ import { labelOf } from './docs.ts';
 import { launchParticipant, type LaunchOpts, type StartResult } from './launch.ts';
 import { waitOf } from './gate.ts';
 import { readSpool } from './spool.ts';
+import { awaitedQuestions } from './advisor.ts';
 import type { AttentionItem } from './view.ts';
 
 export const PARK_TIMEOUT_SETTING = 'park_timeout_s';
@@ -647,9 +648,8 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => n.p.agent_name).join(', ')}` : 'no handoff notes'}`;
   const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
   const news = review ? ` PR #${review.number}: ${review.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented'} (${review.url}); the author has not been told.` : '';
-  // The advisor's questions to the parked author: its advisor session waits on them, and the developer can answer for the author.
-  const asks = all<{ trigger_key: string }>(c.db, "SELECT trigger_key FROM handoffs WHERE task_id = ? AND kind = 'advisor-question' AND status = 'pending' ORDER BY id", t.id)
-    .map((h) => /:(A\d+)$/.exec(h.trigger_key)?.[1]).filter((a): a is string => !!a);
+  // The advisor's questions to the parked author, sent before the park or held since: its advisor session waits on them, and the developer can answer for the author.
+  const asks = awaitedQuestions(c.db, t.id).map((id) => `A${id}`);
   const asked = asks.length
     ? ` The advisor asks the author ${asks.join(', ')} and waits for ${asks.length === 1 ? 'the answer' : 'the answers'}; to answer yourself: ${asks.map((a) => `callboard advisor answer --task ${t.id} --question ${a} "<answer>"`).join('; ')}.`
     : '';

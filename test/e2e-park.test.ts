@@ -434,62 +434,74 @@ test('a note written for a park that was called off is not the handoff for a lat
   assert.equal(rows(e, 'SELECT 1 FROM handoff_notes WHERE given_launch IS NOT NULL').length, 0);
 });
 
-test("the advisor's question to a parked author waits for the resume, the developer may answer it, and the answer reaches the advisor while the task stays parked", async (t) => {
-  const e = setup(t);
-  const prof = e.profile('acme', {
-    author: [
-      noteRule('author'),
-      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
-    ],
-    reviewer: [noteRule('reviewer'), { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
+for (const sentFirst of [false, true]) {
+  test(`the advisor's question to a parked author, ${sentFirst ? 'delivered before the park' : 'asked after it, which waits for the resume'}: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked`, async (t) => {
+    const e = setup(t);
+    const prof = e.profile('acme', {
+      author: [
+        noteRule('author'),
+        { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
+      ],
+      reviewer: [noteRule('reviewer'), { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
+    });
+    const briefingText = [
+      '## Why it exists', 'The developer asked for {task}. [author]',
+      '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
+      '## What changed, as behavior', 'A failing operation gives up after three tries. [unverified]',
+      '## Judgment calls', 'Three tries, not five. [developer]',
+      '## Correctness assurance', 'The reviewer converged. [reviewer]',
+      '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
+      "## Questions the advisor couldn't settle", 'None.',
+      '## What collaborators need to know', 'Lead with the retry budget for {task}.',
+    ].join('\n');
+    writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
+      // It asks only once the test opens the gate, by when the task is parked.
+      { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries?'] }] },
+      { match: 'answered your question A', do: [
+        { write: { file: '{draft}', text: briefingText } },
+        { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
+      ] },
+    ]));
+    writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
+    const task = basicInitiative(e, { profileDir: prof });
+    e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+    e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+    e.cb('plan', task, '--template', 'fakepair');
+    e.cb('delivery', 'on', 'demo');
+    e.cb('start', task);
+    await e.tickUntil('the advisor at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'ask' }) > 0);
+    if (sentFirst) {
+      // The author takes the question in and stops without answering it; then the task is parked.
+      openGate(prof, 'ask');
+      await e.tickUntil('the question delivered', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'sent'").length);
+      await e.tickUntil('the author took it in', () => agentDid(prof, 'turn-end', { role: 'author', detail: 'no rule' }) > 0);
+    }
+    await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+
+    e.cb('park', task);
+    await e.tickUntil('the task parked', () => taskRow(e, task).parked_at);
+    if (sentFirst) {
+      assert.equal(rows<{ status: string }>(e, "SELECT status FROM handoffs WHERE kind = 'advisor-question'")[0]!.status, 'sent');
+    } else {
+      openGate(prof, 'ask');
+      // The question is the parked author's, so it waits; the advisor's session runs on, waiting on it.
+      await e.tickUntil('the question held for the resume', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'pending' AND hold_reason = ?", DEFERRED).length);
+    }
+    assert.equal(part(e, 'advisor-acme.advisor').status, 'running');
+    // Beside the [parked] line, the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
+    const att = e.cb('attention');
+    assert.deepEqual(kindsFor(att, task), ['parked', 'converged']);
+    assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
+
+    // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.
+    e.cb('advisor', 'answer', '--task', task, '--question', 'A1', 'Three tries matched the old client.');
+    await e.tickUntil('the briefing written', () => rows(e, "SELECT 1 FROM briefings WHERE task_id = ? AND status = 'written'", task).length);
+    assert.deepEqual(rows<{ kind: string; status: string }>(e, "SELECT kind, status FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id").map((h) => `${h.kind}:${h.status}`),
+      [`advisor-question:${sentFirst ? 'sent' : 'cancelled'}`, 'advisor-answer:sent']);
+    assert.equal(rows<{ answered_by: string }>(e, 'SELECT answered_by FROM advisor_questions')[0]!.answered_by, 'developer');
+    assert.ok(taskRow(e, task).parked_at, 'still parked');
+    assert.doesNotMatch(e.cb('attention'), /The advisor asks the author/);
+    // What the author would get next waits for the resume.
+    assert.equal(rows<{ hold_reason: string }>(e, "SELECT hold_reason FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0]?.hold_reason, DEFERRED);
   });
-  const briefingText = [
-    '## Why it exists', 'The developer asked for {task}. [author]',
-    '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-    '## What changed, as behavior', 'A failing operation gives up after three tries. [unverified]',
-    '## Judgment calls', 'Three tries, not five. [developer]',
-    '## Correctness assurance', 'The reviewer converged. [reviewer]',
-    '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
-    "## Questions the advisor couldn't settle", 'None.',
-    '## What collaborators need to know', 'Lead with the retry budget for {task}.',
-  ].join('\n');
-  writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
-    // It asks only once the test opens the gate, by when the task is parked.
-    { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries?'] }] },
-    { match: 'answered your question A', do: [
-      { write: { file: '{draft}', text: briefingText } },
-      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
-    ] },
-  ]));
-  writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
-  const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('start', task);
-  await e.tickUntil('the advisor at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'ask' }) > 0);
-  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
-
-  e.cb('park', task);
-  await e.tickUntil('the task parked', () => taskRow(e, task).parked_at);
-  openGate(prof, 'ask');
-  // The question is the parked author's, so it waits; the advisor's session runs on, waiting on it.
-  await e.tickUntil('the question held for the resume', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'pending' AND hold_reason = ?", DEFERRED).length);
-  assert.equal(part(e, 'advisor-acme.advisor').status, 'running');
-  // Beside the [parked] line, the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
-  const att = e.cb('attention');
-  assert.deepEqual(kindsFor(att, task), ['parked', 'converged']);
-  assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
-
-  // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.
-  e.cb('advisor', 'answer', '--task', task, '--question', 'A1', 'Three tries matched the old client.');
-  await e.tickUntil('the briefing written', () => rows(e, "SELECT 1 FROM briefings WHERE task_id = ? AND status = 'written'", task).length);
-  assert.deepEqual(rows<{ kind: string; status: string }>(e, "SELECT kind, status FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id").map((h) => `${h.kind}:${h.status}`),
-    ['advisor-question:cancelled', 'advisor-answer:sent']);
-  assert.equal(rows<{ answered_by: string }>(e, 'SELECT answered_by FROM advisor_questions')[0]!.answered_by, 'developer');
-  assert.ok(taskRow(e, task).parked_at, 'still parked');
-  assert.doesNotMatch(e.cb('attention'), /The advisor asks the author/);
-  // What the author would get next waits for the resume.
-  assert.equal(rows<{ hold_reason: string }>(e, "SELECT hold_reason FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0]?.hold_reason, DEFERRED);
-});
+}
