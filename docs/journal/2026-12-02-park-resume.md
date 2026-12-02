@@ -145,6 +145,13 @@ typed has neither a typed hold nor a queued hook until its turn ends, so
 shutdown could kill it. Shutdown now leaves a session alone whose screen
 is busy while its hooks say it is idle, until that turn ends.
 
+### Review round 9 (codex-reviewer)
+
+One finding, fixed: the `park-busy` event quoted the adapter's reason,
+which for a draft in the input box includes the start of the draft. The
+stored reasons (that event, and close's causes for a session it kills or
+leaves) now say only that the input box holds unsent text.
+
 ## Outcome
 
 Open: implemented, in review.

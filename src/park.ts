@@ -18,6 +18,7 @@ import { labelOf } from './docs.ts';
 import { launchParticipant, type LaunchOpts, type StartResult } from './launch.ts';
 import { waitOf } from './gate.ts';
 import { readSpool } from './spool.ts';
+import { withoutDraft } from './adapters/tmux.ts';
 import type { AttentionItem } from './view.ts';
 
 export const PARK_TIMEOUT_SETTING = 'park_timeout_s';
@@ -298,7 +299,7 @@ function busyUnaccounted(c: Ctx, t: TaskRow, p: ParticipantRow): boolean {
   const s = c.adapter.settledIdle(p.adapter_ref!);
   if (!s.info || s.idle) return false;
   if (!one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!)) {
-    logEvent(c.db, 'park-busy', `${p.agent_name} left running for now: it is busy (${s.why}) with nothing Callboard sent it in progress, perhaps a prompt the developer typed; it is ended once that turn ends`, { task: t.id, participant: p.id });
+    logEvent(c.db, 'park-busy', `${p.agent_name} left running for now: it is busy (${withoutDraft(s.why)}) with nothing Callboard sent it in progress, perhaps a prompt the developer typed; it is ended once that turn ends`, { task: t.id, participant: p.id });
   }
   return true;
 }

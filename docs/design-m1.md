@@ -1720,8 +1720,9 @@ left running, and so is one with a prompt hook still unread in the spool,
 until a pass has read it, and one whose screen shows it busy while its
 hooks say nothing Callboard sent is in progress: Codex reports a typed
 prompt only when that turn ends, so until then the busy screen is the
-only sign of it. The `[parked]` line names such a session and how to exit
-it sooner; it is ended once the turn ends. The `[parked]` line says to release a held
+only sign of it, and so is a draft in its input box. The `[parked]` line
+names such a session and how to exit it sooner; it is ended once the turn
+ends. What the event log stores of the reason never quotes a draft. The `[parked]` line says to release a held
 session, and resume refuses until it has ended. A session from before the
 park whose harness had already exited is ended too, which kills the tmux
 session its dead pane kept. Ending a session records its participant as

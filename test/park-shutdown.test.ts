@@ -12,6 +12,7 @@ import type { Ctx } from '../src/engine.ts';
 import { removeSpool, writeSpool } from '../src/spool.ts';
 import { parkPass, parkTask } from '../src/park.ts';
 import { endLaunchedSession } from '../src/close.ts';
+import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
@@ -23,7 +24,7 @@ interface Fake { ctx: Ctx; db: DB; inspected: string[]; killed: string[]; typed:
  * running. sessions maps a ref to what inspect says of it: alive, an exited
  * pane, or no session (absent).
  */
-function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, 'alive' | 'busy' | 'dead'> = {}): Fake {
+function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, 'alive' | 'busy' | 'draft' | 'dead'> = {}): Fake {
   const dir = tempDir(t);
   const was = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = dir;
@@ -49,6 +50,8 @@ function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, '
     },
     settledIdle: (ref: string) => {
       const info = adapter.inspect(ref);
+      // A draft's reason is the real adapter's, which quotes the start of it.
+      if (sessions[ref] === 'draft') return { idle: false, why: TmuxAdapter.prototype.screenLooksIdle.call(null, { alive: true, screen: '', rawScreen: '› private draft marker' } as never).why, info };
       return sessions[ref] === 'busy' ? { idle: false, why: 'working', info } : { idle: true, why: 'idle at input', info };
     },
     kill: (ref: string) => void f.killed.push(ref),
@@ -116,7 +119,7 @@ test('park ends a role whose harness had exited before it, killing the tmux sess
 });
 
 test('shutdown leaves a Codex session running while it works on something Callboard did not send, and ends it once that turn ends', (t) => {
-  const sessions: Record<string, 'alive' | 'busy' | 'dead'> = { r2: 'busy' };
+  const sessions: Record<string, 'alive' | 'busy' | 'draft' | 'dead'> = { r2: 'busy' };
   const f = pair(t, sessions);
   run(f.db, "UPDATE participants SET harness = 'codex' WHERE id = 'demo.1.reviewer'");
   run(f.db, "UPDATE tasks SET park_requested_at = ?, parked_at = ?, parked_how = 'park' WHERE id = 'demo.1'", AT, '2026-12-01T10:05:00.000Z');
@@ -134,4 +137,15 @@ test('shutdown leaves a Codex session running while it works on something Callbo
   sessions['r2'] = 'alive';
   parkPass(f.ctx, q.task(f.db, 'demo.1')!);
   assert.equal(status(f.db, 'demo.1.reviewer'), 'ended');
+});
+
+test('a session left running for a draft in its input box: the event log says so without the draft', (t) => {
+  const f = pair(t, { r2: 'draft' });
+  run(f.db, "UPDATE tasks SET park_requested_at = ?, parked_at = ?, parked_how = 'park' WHERE id = 'demo.1'", AT, '2026-12-01T10:05:00.000Z');
+  run(f.db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.author'");
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.equal(status(f.db, 'demo.1.reviewer'), 'running');
+  const logged = (f.db.prepare('SELECT detail FROM events').all() as { detail: string }[]).map((r) => r.detail).join('\n');
+  assert.match(logged, /claude-reviewer left running for now: it is busy \(input box holds unsent text\) with nothing Callboard sent it in progress/);
+  assert.doesNotMatch(logged, /private draft marker/);
 });
