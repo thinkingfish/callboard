@@ -521,6 +521,21 @@ changed only with SQL, and so could a title.
   time, since a title is only shown; the developer wants it to be a
   one-sentence tagline of what the task does. Each change is a `brief`
   or `title` event that keeps the previous text (`callboard log`).
+- **The name.** A task's name is two to four words, at most 32
+  characters (`lanes`, `advisor console`), set with `task add --name` or
+  `task name <task> "<words>"` (`--clear` drops it) at any time, by the
+  developer or by a delegate whose delegation covers the task. It is
+  shown beside the ID wherever a task is named: `status` (with the title
+  on a `Title` line below it), the headers of `attention`, `delegated`,
+  `log`, `report show`, and `briefing show`, each push's summary, and,
+  in the console, every pane header, list row, and dialog heading that
+  names a task. A task without a name shows its title's first four words
+  (cut at 32 characters, with `…` when words were left out), and a task
+  without a title its branch, so nothing is ever shown beside an ID
+  alone. `taskName` in `src/core/names.ts` is the one rule. A new task's
+  branch is named from its name when it has one; an existing branch
+  keeps its name. In a pane header the ID never shrinks: the name, in
+  dim, is cut first, then the tag. Each change is a `name` event.
 - **Discard.** `task discard <task>` removes a task no session has
   started, with its plan and any launch waiting for memory. It is
   refused while another task waits for it, or for a derived task or one
@@ -1764,8 +1779,8 @@ watcher has stopped.
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
 `:start <task>` and `:start <task> --role <role> --force` (to start a
-launch that waits for memory), `:title` and `:brief` (`task title`,
-`task brief`), and the new-task form's `initiative add`, `task add`,
+launch that waits for memory), `:title`, `:name`, and `:brief` (`task title`,
+`task name`, `task brief`), and the new-task form's `initiative add`, `task add`,
 `plan`, and `task discard` each run the `callboard` command of the same
 name as a child process, so they share
 its code, its checks, and its messages. `a` on an attention item puts the
@@ -1775,7 +1790,14 @@ decision or `:release <participant>` for a typed hold; Enter runs it.
 `ask`, `done`, `derive`) are not actions. A question is the exception to
 `a`: it opens the answer dialog (below). A `[finished]` or `[no-go]` item
 is the other: it opens the report dialog (see *Reading it* under solo
-tasks).
+tasks). Both dialogs show, under a heading that names the task by ID and
+name, the exact command to attach to the session the item is about (the
+asker's, or the worker's) with a button that copies it, for when an answer
+in the dialog is not enough. When that session is not running, the line
+says what happened to it instead (ended, with `callboard retry
+<participant>` while the task is open; an external session; a session
+Callboard does not know), never a dead command. The board computes it
+(`attachOf` in `src/board.ts`), so a closed task's report says so too.
 
 **Pane geometry (requested by Yao on 2026-11-29).** Columns side by side
 fail at both ends: a dozen attention items make slivers that wrap a

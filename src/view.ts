@@ -26,6 +26,7 @@ import { prSummary } from './prwatch.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { briefingLine, briefingOf } from './advisor.ts';
+import { taskName, titleBeyond } from './core/names.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -142,7 +143,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (t.closed_at) {
         // Hidden unless --all, where it shows how it ended.
         if (!opts.all) continue;
-        out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
         const last = lastDelegatedAction(c.db, t.id);
@@ -157,7 +159,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       try {
         snap = taskSnapshot(c, t);
       } catch (e) {
-        out.push(`  ▸ ${t.id} ${t.title || t.branch}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
+        out.push(`  ▸ ${t.id}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
         continue;
       }
       const pending = openHandoffs(c.db, t.id);
@@ -165,7 +167,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
       // A template without a reviewer reads no bridge, so none is shown.
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
-      out.push(`  ▸ ${t.id}  ${t.title || t.branch}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
+      out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
+      if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
@@ -259,6 +262,28 @@ export interface AttentionItem {
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
   takenBack?: { agent: string; at: string };
+  /** The task's name as it is shown beside its ID (taskName); unset for an item of no task. */
+  name?: string;
+}
+
+/** Each item with its task's name, read once per task. */
+export function withNames<T extends AttentionItem>(db: DB, items: T[]): T[] {
+  const names = new Map<string, string>();
+  for (const i of items) {
+    if (i.task === '-' || i.name !== undefined) continue;
+    if (!names.has(i.task)) {
+      const t = q.task(db, i.task);
+      names.set(i.task, t ? taskName(t) : '');
+    }
+    const n = names.get(i.task)!;
+    if (n) i.name = n;
+  }
+  return items;
+}
+
+/** "callboard.48 lanes": an item's task with its name, as attention's headers show it; "-" for an item of no task. */
+export function itemTask(i: AttentionItem): string {
+  return i.name ? `${i.task} ${i.name}` : i.task;
 }
 
 /**
@@ -711,7 +736,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
-  return items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''));
+  return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
 }
 
 /**
@@ -814,7 +839,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       });
     }
   }
-  return items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+  return withNames(c.db, items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '')));
 }
 
 /**
@@ -831,7 +856,7 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    return `${label} [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
   const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
   if (idle.length) {
@@ -869,7 +894,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
     out.push(`Delegated to ${agent} (${plural(group.length, 'item')}):`);
     for (const i of group) {
       const d = i.delegated!;
-      out.push(`- [${i.kind}] ${i.initiative} · ${i.task}${i.at ? ` · ${ago(i.at)}` : ''}`);
+      out.push(`- [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
       out.push(`   ${statusOf(d)}`);
       out.push(`   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
       out.push(`   ${i.text}`);

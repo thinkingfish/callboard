@@ -449,7 +449,8 @@ test("a PR-body question's pane shows its summary, its task, the path as a detai
   assert.equal(pane.dataset['key'], 'att:decision:Q7');
   assert.match(pane.text, /\[PR body\] demo\.1/);
   assert.match(pane.text, /PR body ready for b-demo\.1: the answer dialog/);
-  assert.match(pane.text, /demo\.1 "demo\.1"/);
+  // The task's row: its ID (this board names no task), then its title.
+  assert.match(pane.text, /taskdemo\.1demo\.1/);
   const detail = pane.all().find((e) => e.className === 'detail')!;
   assert.match(detail.text, /\/home\/cb\/documents\/Q7\/v1-agent\.md · copied from \/w\/pr\.md/);
   const md = pane.all().find((e) => e.className === 'md')!;
@@ -1401,7 +1402,8 @@ function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?
       const u = new URL(url, 'http://x');
       let body: unknown = { ok: false, error: 'no' };
       if (u.pathname === '/api/branch') {
-        const name = u.searchParams.get('name') || (u.searchParams.get('title') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 3).join('-') || 'demo-3';
+        const name = u.searchParams.get('name') || (u.searchParams.get('taskname') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 4).join('-')
+          || (u.searchParams.get('title') || '').toLowerCase().split(/\W+/).filter(Boolean).slice(0, 3).join('-') || 'demo-3';
         body = { ok: true, name, suggested: !u.searchParams.get('name'), valid: !name.startsWith('-'), where: o.taken?.[name] ?? null, remoteChecked: true };
       } else if (u.pathname === '/api/repos') {
         const q = u.searchParams.get('q') ?? '';
@@ -1873,7 +1875,7 @@ const IDEAS = [
   ideaView(5, { status: 'proposed', shown: 'proposed', proposedBy: 'fake-reviewer', title: 'Pages the list', firstDiscussed: '2026-11-29', source: 'proposed by fake-reviewer (reviewer on demo.1)', hasBrief: true }),
   ideaView(4, { shown: 'in progress', progress: '2 tasks: 1 merged, 1 running', title: 'Shows ideas in the console', labels: ['console', 'soon'], firstDiscussed: '2026-11-20',
     blockerKind: 'task', blockerRef: 'demo.2', blockerLabel: 'waits on demo.2', hasBrief: true, initiative: 'demo',
-    tasks: [{ id: 'demo.1', title: 'Shows ideas', stage: 'merged', closed: true }, { id: 'demo.2', title: 'Filters', stage: 'running', closed: false }] }),
+    tasks: [{ id: 'demo.1', title: 'Shows ideas in the console', name: 'Shows ideas', stage: 'merged', closed: true }, { id: 'demo.2', title: 'Filters the ideas', name: 'Filters', stage: 'running', closed: false }] }),
   ideaView(3, { title: 'Keeps ideas in Callboard', firstDiscussed: '2026-11-10', blockerKind: 'decision', blocker: 'which table', blockerLabel: 'needs you', briefPath: '/w/design.md', hasBrief: true, labels: ['soon'] }),
   ideaView(2, { status: 'done', shown: 'done', firstDiscussed: '2026-11-05' }),
   ideaView(1, { status: 'dropped', shown: 'dropped', dropReason: 'not needed', firstDiscussed: '2026-11-01' }),
@@ -1940,7 +1942,7 @@ test('the picked idea shows its brief rendered, or its document\'s path, with it
   assert.equal(p.run('S.ideas.pick'), 'I4');
   assert.match(detail.text, /progress2 tasks: 1 merged, 1 running/);
   assert.match(detail.text, /blockerwaits on demo\.2/);
-  assert.match(detail.text, /tasks \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(detail.text, /tasks \(2\)demo\.1Shows ideas · mergeddemo\.2Filters · running/);
   // The brief, drawn by the Markdown renderer.
   const md = detail.all().find((e) => e.className === 'md')!;
   assert.ok(md, 'the brief is rendered');
@@ -2173,7 +2175,7 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   assert.equal(p.run('DLG.kind'), 'idea-answer');
   const d = dialog(p);
   assert.match(d.text, /^I4 · needs you: which order/);
-  assert.match(d.text, /tasks so far \(2\)demo\.1merged · Shows ideasdemo\.2running · Filters/);
+  assert.match(d.text, /tasks so far \(2\)demo\.1Shows ideas · mergeddemo\.2Filters · running/);
   assert.match(d.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\.\nBefore agents\./);
   assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
   p.run('closeDialog(); render();');
@@ -2292,11 +2294,12 @@ test(':accept, :done, :drop, :reopen, :label, :split, and :e I<n> do what the id
 
 const REPORT_MD = '## Done\n\nRotated the keys with `rotate.sh`; see [the runbook](https://example.com/run).\n\n- one\n- two\n';
 const reportView = (id: number, o: Record<string, unknown> = {}) => ({
-  id, task: 'solo.1', title: 'Rotate the keys', worker: 'fake-worker', outcome: 'done', at: '', when: '14:02',
+  id, task: 'solo.1', title: 'Rotate the keys', name: 'key rotation', worker: 'fake-worker',
+  attach: { command: "tmux attach -t '=cb-solo-1-worker'", note: 'worker fake-worker\'s session' }, outcome: 'done', at: '', when: '14:02',
   state: 'not acknowledged yet', acked: false, superseded: false, text: REPORT_MD, cut: 0, ...o,
 });
 const soloTask = (reports: ReturnType<typeof reportView>[]) => ({
-  ...taskView('solo.1'), title: 'Rotate the keys', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
+  ...taskView('solo.1'), title: 'Rotate the keys', name: 'key rotation', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
   thread: reports.map((r) => ({ label: `R${r.id}`, text: 'report from the worker', tone: 'go', at: null, report: r })),
 });
 function withReport(o: Parameters<typeof loadPage>[0] = {}, reports = [reportView(2)]): Page {
@@ -2313,8 +2316,8 @@ test('a on a [finished] item opens the report rendered, with its header; Acknowl
   assert.equal(dialog(p).hidden, false);
   assert.equal(p.run('DLG.kind'), 'report');
   const d = dialog(p);
-  assert.match(d.text, /R2 · report on solo\.1/);
-  for (const [k, v] of [['task', 'solo.1 "Rotate the keys"'], ['worker', 'fake-worker'], ['outcome', 'done'], ['when', '14:02'], ['state', 'not acknowledged yet']]) {
+  assert.match(d.text, /R2 · report on solo\.1 key rotation/);
+  for (const [k, v] of [['task', 'solo.1 key rotationRotate the keys'], ['worker', 'fake-worker'], ['outcome', 'done'], ['when', '14:02'], ['state', 'not acknowledged yet']]) {
     assert.ok(d.all().some((e) => e.className === 'row' && e.text === `${k}${v}`), `the header shows ${k}: ${v}`);
   }
   // The report itself, as Markdown: a heading, code, a link that opens in a new tab, a list.
@@ -2397,3 +2400,146 @@ test('a report the board cut short says how to read all of it', () => {
   p.run("key('a');");
   assert.match(dialog(p).text, /goes on for 5000 more characters\. To read all of it, run: callboard report show solo\.1/);
 });
+
+// ---------------------------------------------------------------- task names beside IDs, and the attach command in attention's dialogs
+
+const NAMED = {
+  ...BOARD,
+  tasks: BOARD.tasks.map((t) => ({ ...t, name: t.id === 'demo.1' ? 'advisor console' : 'lanes', ownName: t.id === 'demo.1' ? 'advisor console' : '', title: `Tagline of ${t.id}.` })),
+  // demo.0 is closed: only the board's names know it.
+  names: { 'demo.0': 'old work', 'demo.1': 'advisor console', 'demo.2': 'lanes' },
+};
+/** A pane's title row: [number, ID part, name, tag], as text. */
+const titleRow = (pane: El) => pane.children[0]!.children.map((e) => ({ cls: e.className, text: e.text }));
+
+test('every pane that names a task shows its name after the ID, set apart; the ID never shrinks, the name gives way first', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(NAMED)}; runCommand(':attention'); render();`);
+  const heads = p.panes().map(titleRow);
+  // Attention: the kind and ID, then the name, dim and apart; a closed task's name comes from the board's names.
+  assert.deepEqual(heads.map((h) => h.slice(1, 3).map((x) => x.text)), [
+    ['[typed] demo.1', 'advisor console'], ['[close-left] demo.0', 'old work'], ['[converged] demo.2', 'lanes'],
+  ].sort((a, b) => heads.findIndex((h) => h[1]!.text === a[0]) - heads.findIndex((h) => h[1]!.text === b[0])));
+  for (const h of heads) {
+    assert.match(h[1]!.cls, /\bname id\b/, 'the ID part does not shrink');
+    assert.equal(h[2]!.cls, 'sub', 'the name is apart, and the part that is cut');
+  }
+  // The CSS: the ID part never shrinks, the name is cut with an ellipsis before the tag gives way.
+  const css = /<style>([\s\S]*?)<\/style>/.exec(pageSource())![1]!;
+  assert.match(css, /\.pane-title \.name\.id \{ flex: none; \}/);
+  assert.match(css, /\.pane-title \.sub \{[^}]*text-overflow: ellipsis;[^}]*flex: 0 1000 auto;/);
+  assert.match(css, /\.pane-title \{[^}]*white-space: nowrap;/, 'one line');
+
+  // The workstream's rows, the task pane and its thread pane, the crumbs, and the status line.
+  p.run("runCommand(':streams'); render();");
+  const stream = p.panes()[0]!;
+  assert.match(stream.text, /● 1advisor console/);
+  assert.match(stream.text, /● 2lanes/);
+  p.run("S.stream = 'demo'; S.level = 1; render();");
+  const taskHead = p.panes().map(titleRow).find((h) => h[1]!.text === 'demo.1')!;
+  assert.deepEqual(taskHead.slice(1).map((x) => x.text), ['demo.1', 'advisor console', 'pair · b-demo.1']);
+  assert.match(p.panes().find((e) => e.dataset['key'] === 'task:demo.1')!.text, /Tagline of demo\.1\./, 'the tagline stays in the task pane');
+  p.run("openTask('demo.1', 'streams'); render();");
+  const shown = p.panes().map(titleRow);
+  assert.ok(shown.some((h) => h[1]!.text === 'thread · demo.1' && h[2]!.text === 'advisor console'));
+  assert.match(p.byId('crumbs').text, /demo\.1 advisor console/);
+  p.run('S.focus = 2; render();');
+  assert.match(p.byId('status').text, /thread · demo\.1 advisor console/, 'the status line names the focused pane, with its name');
+});
+
+test('repository rows, idea task rows, agents rows, usage labels, and the brief and title dialogs name the task too', () => {
+  const p = loadPage();
+  const board = {
+    ...NAMED,
+    repos: [{ key: 'app', path: '/w/app', name: 'app', remote: null, initiatives: ['demo'], bridge: 3, worktrees: [], sessions: [], quiet: false, defaultBranch: 'main',
+      primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null },
+      prs: { yours: { status: 'ok', note: '', prs: [{ number: 9, title: 'Lanes', branch: 'b-demo.2', draft: false, ci: 'passing', url: '', task: 'demo.2' }] }, review: { status: 'ok', note: '', prs: [] } },
+      tasks: [{ id: 'demo.2', initiative: 'demo', title: 'Tagline of demo.2.', name: '', branch: 'b-demo.2', state: 'live', next: 'author', template: 'pair' }] }],
+    tasks: NAMED.tasks.map((t) => ({ ...t, brief: 'A brief.', ownTitle: t.title })),
+  };
+  p.run(`B = ${JSON.stringify(board)}; runCommand(':repos'); render();`);
+  const repo = p.panes()[0]!.text;
+  assert.match(repo, /● demo\.2lanes · b-demo\.2 · pair · demo/);
+  assert.match(repo, /#9Lanes · b-demo\.2 · demo\.2 lanes/);
+  assert.equal(p.run("useLabel('task', 'demo.0')"), 'demo.0 old work');
+  assert.equal(p.run("useLabel('task', 'other')"), 'other');
+  p.run("openBrief('demo.1');");
+  assert.equal(dialog(p).children[0]!.children.find((e) => e.tagName === 'H2')!.text, 'demo.1 advisor console · edit the brief');
+});
+
+test(':name names a task through task name, or opens a box; the new-task form takes a name and names the branch from it', async () => {
+  const p = withRepos({ board: { ...NEW_BOARD, tasks: NEW_BOARD.tasks.map((t) => ({ ...t, name: t.id, ownName: '' })) } });
+  p.run("runCommand(':name demo.1 advisor console');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.1', 'advisor console'] });
+  p.run("runCommand(':name demo.2');");
+  assert.equal(p.run('DLG.kind'), 'name');
+  assert.match(dialog(p).text, /demo\.2 demo\.2 · edit the name/);
+  const input = dialog(p).all().find((e) => e.tagName === 'INPUT')!;
+  input.value = 'x'.repeat(33);
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'Save')!.fire('click');
+  await settle();
+  assert.match(dialog(p).text, /The name is 33 characters: keep it to two to four words, at most 32\./);
+  input.value = '  lanes  ';
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'Save')!.fire('click');
+  await settle(); await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['name', 'demo.2', 'lanes'] });
+  assert.equal(p.run('DLG'), null);
+
+  p.run("render(); S.focus = 0; key('n');");
+  await settle(); await settle();
+  setField(p, 'title', 'Shows each task by name beside its ID');
+  setField(p, 'tname', 'task names');
+  await p.run('DLG.checkBranch()');
+  assert.equal(p.run('DLG.fields.branch.value'), 'task-names', 'named from the name, not the title');
+  assert.match(p.byId('dialog').text, /named from the name; free here and on origin/);
+  p.run("DLG.fields.brief.set('Name the tasks.');");
+  await p.run('DLG.submit()');
+  assert.deepEqual(p.sent.find((x) => x.args[0] === 'add')!.args.filter((a) => /^--(name|title|branch)=/.test(a)),
+    ['--branch=task-names', '--title=Shows each task by name beside its ID', '--name=task names']);
+});
+
+/** A question or report board whose asker's or worker's session is live, or has ended. */
+const attachOf = (live: boolean, who: string, part: string) => (live
+  ? { command: `tmux attach -t '=cb-${part.replace(/\./g, '-')}'`, note: `${who}'s session` }
+  : { command: null, note: `${who}'s session has ended (ended), so there is nothing to attach to; to start it again: callboard retry ${part}` });
+
+for (const live of [true, false]) {
+  test(`a question's dialog shows, beside the task's ID and name, ${live ? 'the command to attach to the asker\'s session, with copy' : 'that the asker\'s session has ended, instead of a command'}`, async () => {
+    const copied: string[] = [];
+    const p = loadPage();
+    p.run('navigator.clipboard = { writeText: (t) => { globalThis.__copied.push(t); return Promise.resolve(); } };');
+    p.run(`globalThis.__copied = [];`);
+    const q = prItem(8, 'plain');
+    const board = { ...NAMED, attention: [{ ...q, question: { ...q.question, attach: attachOf(live, 'author fake-author', 'demo.1.author') } }] };
+    p.run(`B = ${JSON.stringify(board)}; runCommand(':attention'); S.focus = 0; render(); key('a');`);
+    assert.equal(p.run('DLG.kind'), 'answer');
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    assert.equal(d.children[h2]!.text, 'Q8 · answer fake-author on demo.1 advisor console');
+    const line = d.children[h2 + 1]!;
+    assert.match(line.className, /\battach\b/);
+    if (live) {
+      assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-demo-1-author'");
+      assert.match(line.text, /^author fake-author's session: /);
+      line.all().find((e) => e.tagName === 'BUTTON' && e.text === 'copy')!.fire('click', { stopPropagation() {} });
+      await settle();
+      copied.push(...(p.run('globalThis.__copied') as string[]));
+      assert.deepEqual(copied, ["tmux attach -t '=cb-demo-1-author'"]);
+      assert.match(line.text, /copied$/);
+    } else {
+      assert.equal(line.all().find((e) => e.tagName === 'CODE'), undefined, 'no dead command');
+      assert.match(line.text, /author fake-author's session has ended \(ended\), so there is nothing to attach to; to start it again: callboard retry demo\.1\.author/);
+    }
+  });
+
+  test(`a report's dialog shows ${live ? 'the command to attach to the worker\'s session' : 'that the worker\'s session has ended'} under its heading`, () => {
+    const p = withReport({}, [reportView(2, { attach: attachOf(live, 'worker fake-worker', 'solo.1.worker') })]);
+    p.run("key('a');");
+    const d = dialog(p).children[0]!;
+    const h2 = d.children.findIndex((e) => e.tagName === 'H2');
+    assert.equal(d.children[h2]!.text, 'R2 · report on solo.1 key rotation');
+    const line = d.children[h2 + 1]!;
+    if (live) assert.equal(line.all().find((e) => e.tagName === 'CODE')!.text, "tmux attach -t '=cb-solo-1-worker'");
+    else assert.match(line.text, /^worker fake-worker's session has ended \(ended\).*callboard retry solo\.1\.worker$/);
+  });
+}

@@ -10,7 +10,7 @@ import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { PR_LIMIT, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
+import { PR_LIMIT, attachOf, buildBoard, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
 import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
@@ -247,7 +247,7 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.deepEqual(item.act, { command: 'ack two.1', run: null });
   // The console's report dialog: the item and the timeline row carry the report, whole, with where it stands.
   assert.deepEqual({ ...item.report!, when: '', at: '' }, {
-    id: 2, task: 'two.1', title: two.title, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
+    id: 2, task: 'two.1', title: two.title, name: two.name, attach: { command: null, note: "worker fake-worker's session has not started, so there is nothing to attach to yet; to start it: callboard start two.1" }, worker: 'fake-worker', outcome: 'no-go', at: '', when: '',
     state: 'not acknowledged yet', acked: false, superseded: false, text: 'Could not build: cargo fails.\nMechanism: E0433.', cut: 0,
   });
   assert.deepEqual(two.thread.map((r) => [r.report!.id, r.report!.superseded, r.report!.state.split(' at ')[0]]), [[1, true, 'superseded when the task reopened'], [2, false, 'not acknowledged yet']]);
@@ -279,4 +279,30 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   assert.deepEqual({ tasks: busy.tasks, quiet: busy.quiet }, { tasks: ['calm.2'], quiet: false });
   assert.ok(busy.last > '2026-11-03', 'the new task is its last activity');
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
+});
+
+test("the board names every task in view, and an attention dialog's attach line is the live session's command or why there is none", () => {
+  run(db, "UPDATE tasks SET name = 'one first' WHERE id = 'one.1'");
+  try {
+    const b = buildBoard(c, { client: 'acme' });
+    assert.equal(b.tasks.find((t) => t.id === 'one.1')!.name, 'one first');
+    assert.equal(b.tasks.find((t) => t.id === 'two.1')!.name, 'First of two', 'no name: the title, short enough to show whole');
+    // Closed tasks too, for agents and usage; never another client's.
+    assert.equal(b.names['one.2'], 'Old work');
+    assert.equal(b.names['hush.1'], undefined);
+    const qn = b.attention.find((i) => i.kind === 'decision')!;
+    assert.equal(qn.name, 'one first');
+    assert.deepEqual(qn.question!.attach, { command: "tmux attach -t '=cbxx-one-1-author-L1'", note: "author fake-author's session" });
+  } finally {
+    run(db, "UPDATE tasks SET name = '' WHERE id = 'one.1'");
+  }
+  assert.deepEqual(attachOf(c, 'one.2.author', 'author'), { command: null, note: "author fake-author's session has ended (ended), so there is nothing to attach to; one.2 is closed (abandoned)" });
+  assert.deepEqual(attachOf(c, 'two.1.worker', 'worker'), { command: null, note: "worker fake-worker's session has not started, so there is nothing to attach to yet; to start it: callboard start two.1" });
+  run(db, "UPDATE participants SET status = 'ended' WHERE id = 'two.1.worker'");
+  try {
+    assert.match(attachOf(c, 'two.1.worker', 'worker').note, /has ended \(ended\), so there is nothing to attach to; to start it again: callboard retry two\.1\.worker$/);
+  } finally {
+    run(db, "UPDATE participants SET status = 'planned' WHERE id = 'two.1.worker'");
+  }
+  assert.equal(attachOf(c, null, 'the asker').command, null);
 });

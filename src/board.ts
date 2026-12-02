@@ -28,6 +28,7 @@ import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
+import { taskName } from './core/names.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -109,6 +110,10 @@ export interface ReportView {
   task: string;
   /** The task's title, or its branch when it has none. */
   title: string;
+  /** The task's name, shown beside its ID (taskName). */
+  name: string;
+  /** How to reach the worker's session in a terminal (attachOf). */
+  attach: AttachView;
   /** The worker's agent name. */
   worker: string;
   outcome: 'done' | 'no-go';
@@ -132,6 +137,10 @@ export interface TaskView {
   title: string;
   /** The title as set, '' for none: what "edit title" starts from. */
   ownTitle: string;
+  /** The name shown beside the ID: its own, else the title's first words, else the branch (taskName). */
+  name: string;
+  /** The name as set, '' for none: what "edit name" starts from. */
+  ownName: string;
   /** The brief, while it can still change (no session has started); null after. */
   brief: string | null;
   repo: string;
@@ -179,6 +188,37 @@ export interface QuestionView {
   asker: string | null;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** How to reach the asker's session in a terminal (attachOf). */
+  attach: AttachView;
+}
+
+/**
+ * The session an attention dialog is about, for the developer to reach in a
+ * terminal when an answer in the dialog is not enough: the exact attach
+ * command while the session lives; otherwise, instead of a dead command,
+ * what happened to it and what to do.
+ */
+export interface AttachView {
+  /** "tmux attach -t '=…'", or null when there is no live session to attach to. */
+  command: string | null;
+  /** Whose session it is, with the command, or why there is none: "the session has ended (ended); to start it again: callboard retry …". */
+  note: string;
+}
+
+/** Statuses in which a launched session's tmux session exists. */
+const LIVE = ['launching', 'running', 'unconfirmed', 'ambiguous'];
+
+export function attachOf(c: Ctx, participantId: string | null, who: string): AttachView {
+  const p = participantId ? q.participant(c.db, participantId) : undefined;
+  if (!p) return { command: null, note: `Callboard does not know ${who}'s session, so there is no command to attach to it` };
+  const name = `${who} ${p.agent_name}`;
+  if (p.status === 'external') return { command: null, note: `${name} is an external session: Callboard did not launch it, so switch to it where it runs` };
+  if (p.adapter_ref && LIVE.includes(p.status)) return { command: c.adapter.attachCommand(p.adapter_ref), note: `${name}'s session` };
+  const t = q.task(c.db, p.task_id);
+  if (t?.closed_at) return { command: null, note: `${name}'s session has ended (${p.status}), so there is nothing to attach to; ${t.id} is closed (${t.outcome})` };
+  if (p.status === 'planned') return { command: null, note: `${name}'s session has not started, so there is nothing to attach to yet; to start it: callboard start ${p.task_id}` };
+  const what = p.status === 'failed' ? 'failed to start' : `has ended (${p.status})`;
+  return { command: null, note: `${name}'s session ${what}, so there is nothing to attach to; to start it again: callboard retry ${p.id}` };
 }
 
 export interface AttentionView extends AttentionItem {
@@ -266,6 +306,7 @@ export interface RepoTask {
   id: string;
   initiative: string;
   title: string;
+  name: string;
   branch: string;
   state: TaskState;
   next: string;
@@ -329,6 +370,8 @@ export interface Board {
   agents: AgentsView;
   /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it). */
   ideas: IdeaView[];
+  /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
+  names: Record<string, string>;
 }
 
 export interface BoardOpts {
@@ -389,7 +432,7 @@ const REPORT_LIMIT = 64 * 1024;
 export function reportView(c: Ctx, t: TaskRow, r: ReportRow): ReportView {
   const by = q.participant(c.db, r.by_participant);
   return {
-    id: r.id, task: t.id, title: t.title || t.branch, worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
+    id: r.id, task: t.id, title: t.title || t.branch, name: taskName(t), attach: attachOf(c, r.by_participant, labelOf(c.db, t, by?.role ?? 'worker')), worker: by?.agent_name ?? r.by_participant, outcome: r.outcome,
     at: r.at, when: clock(r.at), state: reportState(r), acked: !!r.acked_at, superseded: !!r.superseded_at,
     text: r.text.slice(0, REPORT_LIMIT), cut: Math.max(0, r.text.length - REPORT_LIMIT),
   };
@@ -464,7 +507,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
   const base = {
-    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, ownTitle: t.title, brief: startedReason(c.db, t.id) ? null : t.brief,
+    id: t.id, initiative: t.initiative_id, title: t.title || t.branch, ownTitle: t.title, name: taskName(t), ownName: t.name, brief: startedReason(c.db, t.id) ? null : t.brief,
     repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
@@ -548,6 +591,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   return {
     id: qn.id, kind: qn.kind ?? 'plain', text: qn.text, asker: asker?.id ?? null,
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null,
+    attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
 
@@ -780,7 +824,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
     if (!existsSync(path)) {
       out.push({
         key, path, name, remote: null, initiatives, bridge: 0, worktrees: [], sessions: [],
-        tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+        tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, name: t.name, branch: t.branch, state: t.state, next: t.next, template: t.template })),
         primary: { branch: null, dirty: 0, paths: [], warning: null, error: 'the repository is not there' },
         prs: bothPrs({ status: 'unavailable', note: 'the repository is not there', prs: [] }),
         defaultBranch: 'main', quiet: !mine.length,
@@ -802,7 +846,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
     }
     out.push({
       key, path, name, remote, initiatives, bridge: bridgeVersion(path),
-      tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, branch: t.branch, state: t.state, next: t.next, template: t.template })),
+      tasks: mine.map((t) => ({ id: t.id, initiative: t.initiative, title: t.title, name: t.name, branch: t.branch, state: t.state, next: t.next, template: t.template })),
       worktrees, sessions, primary: primaryView(path),
       prs: prs ? prs(remote, mine) : NO_PRS,
       defaultBranch: defaultBranch(path),
@@ -873,6 +917,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       })),
     agents: agentsView(c, { client: o.client, all: true }, procs),
     ideas,
+    names: Object.fromEntries(all<TaskRow & { client: string }>(c.db, 'SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id')
+      .filter((t) => !o.client || t.client === o.client).map((t) => [t.id, taskName(t)])),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       return { resources: resourceSummary(c, o.client), watcher: h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null };

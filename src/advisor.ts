@@ -26,6 +26,7 @@ import {
   sectionOf, sectionText, type BriefingNote, type CaseCtx, type MemoryKind, type Note, type SectionKey,
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
+import { taskLabel, titleBeyond } from './core/names.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
 export const ADVISOR_LIFECYCLE = 'advisor';
@@ -705,7 +706,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean 
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = SECTIONS.map((s) => [s.title, qs.filter((x) => x.section === s.key).length] as const).filter(([, n]) => n);
   return [
-    `Briefing on ${taskId} "${task.title || task.branch}", round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}.`,
+    `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}.`,
     `It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`,
     '',
     b.text,

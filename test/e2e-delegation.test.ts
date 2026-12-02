@@ -43,7 +43,7 @@ test('a converged task delegated to claude-lead is listed by callboard delegated
   assert.match(yours(att), /^Nothing needs your attention\./);
   assert.match(att, /\n\n1 delegated to claude-lead: see callboard delegated\n?$/);
   assert.doesNotMatch(att, /\[converged\]/, 'attention keeps one line for it, not the item');
-  assert.match(e.cb('delegated'), /^Delegated to claude-lead \(1 item\):\n- \[converged\] Initiative demo · demo\.2 · .*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  assert.match(e.cb('delegated'), /^Delegated to claude-lead \(1 item\):\n- \[converged\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
   assert.equal(e.cb('attention', '--delegated').replace(/\d+s ago/g, ''), e.cb('delegated').replace(/\d+s ago/g, ''));
 
   // The delegate's status line.
@@ -55,7 +55,7 @@ test('a converged task delegated to claude-lead is listed by callboard delegated
   e.cb('ask', '--task', task, 'Approve the PR body in pr-body.md?', '--as', 'claude-author');
   e.cb('tick');
   att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 · .*\n {3}Q1 from claude-author \(author, claude, .*\), blocking task demo\.2 "Task on feat\/two": Approve the PR body in pr-body\.md\?/);
+  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Q1 from claude-author \(author, claude, .*\), blocking task demo\.2 "Task on feat\/two": Approve the PR body in pr-body\.md\?/);
   assert.doesNotMatch(yours(att), /\n2\. /, 'only the question counts');
   // While the question is open the task is held on it, so its [converged] item steps aside; the delegate stays on the task.
   assert.doesNotMatch(att, /\[converged\]/);
@@ -70,7 +70,7 @@ test('a converged task delegated to claude-lead is listed by callboard delegated
   assert.match(e.cb('config', 'show'), /delegate-stale 30 min/);
   advance(e, 31 * 60_000);
   att = e.cb('attention');
-  assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 · .* · delegated to claude-lead, no update for 31 min\n {3}claude-lead: "drafting the PR body"/);
+  assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 [^·\n]+ · .* · delegated to claude-lead, no update for 31 min\n {3}claude-lead: "drafting the PR body"/);
   assert.doesNotMatch(att, /delegated to claude-lead: see/);
   assert.match(e.cb('delegated'), /^Nothing is delegated right now/);
 });
@@ -87,7 +87,7 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 · [^\n]*\n {3}Q1 from claude-author [^\n]*Approve this PR body\? \(the body to approve: /);
+  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author [^\n]*Approve this PR body\? \(the body to approve: /);
   assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
   assert.doesNotMatch(att, /delegated to claude-lead: see/);
   // Never answered under a delegation.
@@ -143,7 +143,7 @@ test('a delegate acts only where a delegation covers it, and never on what stays
   // The next task is [ready] once it waits only for the closed demo.2, and delegated: plan is the delegate's; start --force never is.
   e.cb('task', 'after', next, two);
   e.cb('task', 'after', next, '--clear', 'demo.1');
-  assert.match(e.cb('delegated'), /Delegated to claude-lead \(1 item\):\n- \[ready\] Initiative demo · demo\.3 · /);
+  assert.match(e.cb('delegated'), /Delegated to claude-lead \(1 item\):\n- \[ready\] Initiative demo · demo\.3 [^·\n]+ · /);
   assert.match(e.cbRaw({}, 'start', next, '--force', '--as', 'claude-lead').out, /starting past the memory gate stays the developer's/);
   e.cb('plan', next, '--template', 'fakepair', '--as', 'claude-lead');
   assert.match(e.cb('log', next), /plan of demo\.3 \(author fake, reviewer fake\) by claude-lead under delegation \(ready\)/);
@@ -221,7 +221,7 @@ test('a task added with nothing to wait for is [ready] at once, so a delegate pl
   e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');
   // demo.1 was added with no --after and no --hold: ready, and the delegate's.
   assert.match(e.cb('status'), /demo\.1[\s\S]*Stage {3}queued, ready\n/);
-  assert.match(e.cb('delegated'), /\[ready\] Initiative demo · demo\.1 · [\s\S]*callboard plan demo\.1 --as claude-lead, then callboard start demo\.1 --as claude-lead/);
+  assert.match(e.cb('delegated'), /\[ready\] Initiative demo · demo\.1 [^·\n]+ · [\s\S]*callboard plan demo\.1 --as claude-lead, then callboard start demo\.1 --as claude-lead/);
 
   // demo.2 is added held: no [ready], and plan and start under the delegation are refused, naming the hold.
   assert.match(e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/held', '--title', 'Held', '--brief', 'Later.', '--hold'),

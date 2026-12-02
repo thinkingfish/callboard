@@ -64,7 +64,7 @@ async function renderedInATerminal(e: Env, task: string): Promise<void> {
   e.tmux('kill-session', '-t', `=${tall.screen}`);
   assert.ok(!existsSync(tall.paged), 'it fits: no pager');
   const lines = screen.split('\n');
-  assert.match(lines[0]!, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d;/);
+  assert.match(lines[0]!, /^Report R1 on ops\.1 Refresh skills from fake-worker, \d\d:\d\d;/);
   assert.ok(lines.includes('─'.repeat(60)), 'a rule across the terminal under the header');
   assert.doesNotMatch(screen, /^-----$/m);
   // Wrapped to 60 columns at spaces; each line of the report's paragraph starts a line.
@@ -134,10 +134,10 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(att, /→ read it in the console, where a on this \[finished\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [finished] push', () => existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8')), { env: e });
-  assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
+  assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1 [^:\n]+: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
 
   const shown = e.cb('report', 'show', task);
-  assert.match(shown, /^Report R1 on ops\.1 "Refresh skills" from fake-worker, \d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
+  assert.match(shown, /^Report R1 on ops\.1 Refresh skills from fake-worker, \d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
   assert.ok(shown.includes(REPORT.trimEnd()), 'the full report');
   // Piped, as here, or with --raw: the Markdown as written, so scripts and agents keep the source.
   assert.equal(e.cb('report', 'show', task, '--raw'), shown);
@@ -216,7 +216,7 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   assert.match(att, /→ read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [no-go] push', () => existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8')), { env: e });
-  assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1: Task ops\.1 "Refresh skills" is a no-go: /m);
+  assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1 [^:\n]+: Task ops\.1 "Refresh skills" is a no-go: /m);
   assert.match(e.cb('report', 'show', task), /; outcome no-go; not acknowledged yet\n-----\n# Could not build skills-mcp/);
 
   // A no-go is how the task ended: close takes it without --abandon and records it.
