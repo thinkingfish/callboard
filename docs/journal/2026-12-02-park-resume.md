@@ -163,7 +163,7 @@ quotes it, so no hold, event, or cause can store it.
 
 Shipped on branch `park-resume`, which merges this entry. Review converged
 at round 13 (codex-reviewer, commit `b64dc36`), after six author rounds
-answering 22 findings, all fixed. The last full `npm run check` on
+answering 23 findings, all fixed. The last full `npm run check` on
 `b64dc36` passed 432 unit and 153 end-to-end tests. The last simulator run
 (`npm run sim -- --seeds 300`, on `5e294ec`) had no failures. Its four
 stalled seeds (76, 88, 122, 147) stall the same way on main.
