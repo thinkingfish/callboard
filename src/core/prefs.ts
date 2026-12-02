@@ -31,6 +31,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'advisor.harness': { layers: ['global', 'client'], why: "a client's advisors run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
   'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
   'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
+  'advisor.standby': { layers: ['global', 'client'], why: "standby sessions are a client's, ready for its next briefing or question: callboard pref set [--client <client>] advisor.standby 2" },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
@@ -44,6 +45,8 @@ export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
 export const MAX_ADVISOR_SESSIONS = 10;
+/** advisor.standby when no layer sets it: sessions kept started and idle, within advisor.max-sessions. */
+export const DEFAULT_ADVISOR_STANDBY = 2;
 
 /** Longest list of private names, and longest name. */
 const NAMES_LIMIT = 50;
@@ -211,6 +214,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     check: (v) => {
       const s = v.trim();
       if (!/^\d+$/.test(s) || Number(s) < 1 || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.max-sessions is a number from 1 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
+      return String(Number(s));
+    },
+  },
+  {
+    key: 'advisor.standby',
+    help: "how many of a client's advisor sessions to keep started and idle, with its memory loaded, so a briefing or your question starts at once; within advisor.max-sessions, and the first ended when memory runs short",
+    default: String(DEFAULT_ADVISOR_STANDBY),
+    check: (v) => {
+      const s = v.trim();
+      if (!/^\d+$/.test(s) || Number(s) > MAX_ADVISOR_SESSIONS) throw new Error(`advisor.standby is a number from 0 to ${MAX_ADVISOR_SESSIONS}, not "${v}"`);
       return String(Number(s));
     },
   },

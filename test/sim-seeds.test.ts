@@ -1,6 +1,7 @@
 // A fixed set of simulator seeds in npm test (see test/sim/): each runs one
 // pair task from its start to its close, or as far as it gets, with
-// invariants 1, 2, 3, and 6 checked after every event. npm run sim -- --seeds N
+// invariants 1, 2, 3, and 6, and the advisor's memory and pool, checked
+// after every event. npm run sim -- --seeds N
 // explores more; test/sim-engine.test.ts holds the scenarios and regressions.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +29,7 @@ function judge(t: TestContext, r: RunResult): void {
 }
 
 for (const seed of SEEDS) {
-  test(`seed ${seed}: invariants 1, 2, 3, and 6 hold after every event`, (t) => {
+  test(`seed ${seed}: invariants 1, 2, 3, and 6, and the advisor's memory and pool, hold after every event`, (t) => {
     judge(t, runSim(configFor(seed)));
   });
 }

@@ -795,13 +795,17 @@ test("the advisor beside what you read: your question about an item, the memory 
     const n = db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at) VALUES (?, 'asks', 'retries', ?, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00.000Z')").run(client, text);
     db.prepare("INSERT INTO advisor_memory_log (client, note_id, action, after, prompted_by, at, item) VALUES (?, ?, 'add', ?, 'the developer said so', '2026-12-01T10:00:00.000Z', 'idea:I1')").run(client, Number(n.lastInsertRowid), `asks [retries] ${text}`);
   }
+  // And a proposal waiting for acme's memory-maker, the developer's own words.
+  db.prepare(`INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, words, proposed_by, proposed_at, status)
+              VALUES ('acme', 'add', 'decided', 'retries', 'Three tries, never five.', 'the developer said so', 'developer', 'three, never five', 'advisor-acme.advisor', '2026-12-01T11:00:00.000Z', 'waiting')`).run();
   db.close();
 
   const c = await startConsole(e, 'console', '--client', 'acme');
-  const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[] } }>(c, '/api/memory');
+  const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[]; waiting: { text: string; source: string }[] } }>(c, '/api/memory');
   assert.equal(mem.status, 200);
   assert.deepEqual([mem.memory.client, mem.memory.notes.map((n) => n.text), mem.memory.log.map((l) => `${l.because} · ${l.during}`)],
     ['acme', ['Asks how a limit was chosen.'], ['the developer said so · answering your questions about idea I1']]);
+  assert.deepEqual(mem.memory.waiting.map((x) => `${x.source}: ${x.text}`), [`developer: P1, from the developer's own words, "three, never five", via advisor-acme.advisor: add decided [retries] Three tries, never five. Because: the developer said so`]);
   const theirs = await getJson<{ error: string }>(c, '/api/memory?client=globex');
   assert.deepEqual([theirs.status, theirs.error], [404, 'no client globex for client acme']);
 
