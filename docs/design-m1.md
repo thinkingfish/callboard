@@ -1185,8 +1185,8 @@ briefing of a session in a lane has a "Your lane" section saying all of
 this. Unsetting `CALLBOARD_LANE` gains nothing: the database is still
 not there.
 
-Two of the advisor's prompts name read commands, and in a lane Callboard
-carries what they would read instead:
+Three of the advisor's checks or prompts need the database, and in a
+lane Callboard carries what they would read instead:
 
 - **The item of a question or check.** Outside a lane, a consult or a
   PR-body check tells the advisor to run `callboard advisor item`. For a
@@ -1212,6 +1212,15 @@ carries what they would read instead:
   was replaced creates none. The change is then lost the way a change
   that was never ingested would be, and no session that did not make it
   is told to redo it.
+- **Which sections a briefing needs.** `briefing submit` checks the
+  briefing's `##` headings before it spools, against a code change's
+  sections or a docs task's, which it learns from the task in the
+  database. For a laned client the briefing prompt adds `--kind code` or
+  `--kind docs`, and the command checks against that kind; with the
+  database readable, a `--kind` that disagrees with the task is refused.
+  Without `--kind` and without the database, it refuses a briefing that
+  is complete for neither kind. A briefing written for the wrong kind
+  then still reaches ingest, which refuses it for the developer.
 
 Both follow `lanes.enabled` when Callboard assigns the work or ingests
 the change. A session started before the developer changed it keeps the

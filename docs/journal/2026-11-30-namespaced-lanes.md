@@ -240,7 +240,11 @@ review exchange first converged at round 3 (claude-reviewer, `verdict:
 converged`) on 349bd4b, after round 1's five findings were fixed there
 (see Evidence and "After review round 1"). Scratch on disk, the bwrap
 option file, and two merges with main reopened it; it converged again at
-round 13 on 0ceeadb.
+round 13 on 0ceeadb. A third merge with main (5a2db6f, #57 and #58) made
+a briefing's sections depend on the task's kind, which `briefing submit`
+read from the database; in a lane it then skipped the headings check
+(review round 15). The laned briefing prompt now passes `--kind`, and
+without it the command refuses a briefing complete for neither kind.
 
 Against the decision criteria:
 

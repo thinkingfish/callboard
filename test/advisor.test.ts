@@ -9,6 +9,10 @@ import {
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, tempDir } from './helpers.ts';
 
 const full = SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
 
@@ -133,6 +137,36 @@ test('in a lane, a question or check names the file Callboard wrote the item to,
   assert.doesNotMatch(laned, /callboard advisor memory/);
   assert.match(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null }), /read the note again \(callboard advisor memory\)/);
   assert.match(memoryRefusedPrompt({ id: 11, refusal: 'N1 was changed.' }), /^.*\nCallboard did not save your last change to your notes: N1 was changed\.\n/);
+});
+
+test('in a lane, the briefing prompt passes its kind to briefing submit, which cannot read the task there; outside one it does not', () => {
+  const submit = (b: string) => b.split('\n').find((l) => l.includes('callboard briefing submit'))!;
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k, lane: true })), / --kind code$/);
+  assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' }, lane: true })), / --kind docs$/);
+  assert.doesNotMatch(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k })), /--kind/);
+});
+
+test('briefing submit with no database to read, as in a lane, still refuses a briefing missing a heading, so the advisor hears it, not the developer', (t) => {
+  const home = tempDir(t);
+  const draft = join(home, 'briefing.md');
+  const submit = (body: string, ...more: string[]) => {
+    writeFileSync(draft, body);
+    return spawnSync(join(ROOT, 'bin', 'callboard'), ['briefing', 'submit', '--task', 'demo.4', '--file', draft, '--depth', 'normal', '--no-docs', 'nothing new', ...more], {
+      encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: join(home, 'cb'), CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
+    });
+  };
+  const docsFull = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
+  // Without --kind, a briefing complete for neither kind is refused, naming what each lacks.
+  const none = submit('## Nothing');
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /the briefing has no ## heading for: Why it exists;.*or, for a docs task, /s);
+  // With --kind, it is checked against that kind's sections.
+  const wrong = submit(docsFull, '--kind', 'code');
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /the briefing has no ## heading for: Why it exists/);
+  assert.equal(submit(full, '--kind', 'code').status, 0);
+  assert.equal(submit(docsFull, '--kind', 'docs').status, 0);
+  assert.match(submit(full, '--kind', 'other').stderr, /--kind is code or docs/);
 });
 
 test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {

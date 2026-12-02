@@ -395,7 +395,7 @@ export function advisorBriefing(a: AdvisorCtx): string {
     `\nLeave out what the docs already explain${docs ? '. This task wrote docs, so hand over only what it left out, such as a gap a reader trial found outside its scope' : ''}. ` +
     `At close, Callboard proposes it to the developer as an idea labeled ${DOCS_LABEL}. With nothing worth documenting, say why with --no-docs instead.\n` +
     `\nWrite the briefing to ${k.draft}, outside the checkout, and submit it with the depth you chose:\n` +
-    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs}\n` +
+    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs}${a.lane ? ` --kind ${k.kind}` : ''}\n` +
     `  (or, with nothing for the docs: --no-docs "<why>" in place of --docs)\n` +
     `\nThen update your notes with what this briefing taught you about the developer or the project:\n` +
     memoryCommands(a, k.taskId) +

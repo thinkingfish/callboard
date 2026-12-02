@@ -255,7 +255,7 @@ about what you read. Up to advisor.max-sessions sessions per client at once, sha
   advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
   advisor remember --kind K --topic "<topic>" --because "<why>" [--replaces N<n> [--over <change>]] [--task T] "<note>"
   advisor forget N<n> --because "<why>" [--over <change>] [--task T]  the advisor changes its own notes; each change is logged
-  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>")
+  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>") [--kind code|docs]
                                         the advisor's briefing, with its fixed sections, the depth it chose, and its
                                         note for the docs (proposed to you as an idea labeled docs when the task
                                         closes), or why it has none
@@ -1664,19 +1664,29 @@ function advisorSignal(argv: string[]): void {
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
-    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>")`;
+    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>") [--kind code|docs]`;
     if (!v.task || v.file === undefined) die(usage);
     if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
-    // Which sections it needs: a docs task's, or a code change's. Unknown when the database cannot be read here; ingest checks them then.
+    if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
+    // Which sections it needs: a docs task's, or a code change's. In a lane the database cannot be read here, so the prompt passes --kind.
     let kind: BriefingKind | null = null;
     advisorOnly(v.task, (rdb) => {
       const t = q.task(rdb, v.task!);
       kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
-      return null;
+      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}: its briefing has the ${kind} sections` : null;
     });
+    kind ??= (v.kind as BriefingKind | undefined) ?? null;
     const body = text();
-    const missing = kind ? missingSections(body, kind) : [];
-    if (kind && missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}`);
+    const sectionsLine = (k: BriefingKind) => sectionsFor(k).map((x) => x.title).join('; ');
+    if (kind) {
+      const missing = missingSections(body, kind);
+      if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsLine(kind)}`);
+    } else {
+      // Neither the database nor --kind says which: refuse a briefing complete for neither kind, so the advisor hears it here rather than the developer at ingest.
+      const code = missingSections(body, 'code');
+      const docs = missingSections(body, 'docs');
+      if (code.length && docs.length) die(`the briefing has no ## heading for: ${code.join('; ')} (a code change's sections: ${sectionsLine('code')}); or, for a docs task, ${docs.join('; ')} (${sectionsLine('docs')})`);
+    }
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
     let docs: string | null = null;
     if (v.docs !== undefined) {
