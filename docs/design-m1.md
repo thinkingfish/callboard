@@ -2510,8 +2510,8 @@ state, or profile.
 focus **sessions**. In the first column, look for the session name at the
 end of the dim second line. If several clients have a `claude-advisor`,
 use the first line to tell them apart. For example, in
-`advisor-acme advisor · demo.1`, `advisor-acme` identifies the advisor
-for client `acme`, and `demo.1` is the task it serves. A second advisor
+`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of client
+`acme`'s advisor. The task it serves is `demo.1`. A second advisor
 for that client is named `claude-advisor-2` on task `advisor-acme-2`.
 A row labeled `advisor · standby` has its notes loaded and no assigned case.
 
@@ -2529,8 +2529,9 @@ picks and opens a row. Hovering over it shows its destination.
 ```
 
 *Agents panes in focus order. Use `h` and `l` for the previous and next
-panes, or press a pane’s number to focus it. Opening an advisor or memory-maker pane inserts it second. Closing it
-moves each later pane one place earlier.*
+panes, or press a pane's number to focus it. Opening an advisor or
+memory-maker pane inserts it second. Closing it moves each later pane
+one place earlier.*
 
 **Read the advisor's pane.** Opening the serving advisor's row focuses
 `claude-advisor · advisor · acme` beside **sessions**. The **serves**
@@ -2542,24 +2543,27 @@ advisor is writing a briefing or answering a question. When it says
 is waiting for follow-up questions. If **doing** reports that you typed
 into the session, it gives the time and the `callboard release` command
 to hand it back. To attach in a terminal, copy the command under
-**attach** and run it. If no command is available, the field reads
-`no session to attach to`.
+**attach** and run it. Watching does not hold the session. Sending a prompt
+from that terminal holds it until you release it. If no command is
+available, the field reads `no session to attach to`.
 
 - **Read the open task with the advisor.** From the advisor's pane,
   press `b`. The reading dialog shows the briefing, or the task brief
   before a briefing is written, with a box beside it for your question.
+  The question goes to the advisor that serves the case.
 - **Follow the open task in Workstreams.** From the same pane, press
   `a` or click the task link under **serves** to open its sessions and
-  thread. You can also press `b` on the task there. Use `:6` to return
-  to Agents.
+  thread. Press `b` from any of the task's panes to read it with the
+  advisor. Use `:6` to return to Agents.
 - **Return to the session list.** Press Esc from the advisor's pane to
   close it and focus **sessions**.
 
 These task actions require an open task under **serves**. A closed task
 appears as text, for example `demo.1 (closed)`. A case can also be an
 item such as `idea:I2`. To read that idea with the advisor, open Ideas
-(`:5`), pick `I2`, and press `b`. For an item without an open task,
-`a` in the advisor's pane gives the command for the client's advisor pool.
+(`:5`), move to `I2` with `j` and `k`, and press `b`. For an item without
+an open task, `a` in the advisor's pane gives the command for the client's
+advisor pool.
 
 **Standby and ended advisors.** A standby advisor's pane shows
 **standby** and **since**. If you typed into that session, **typed**
@@ -3407,9 +3411,10 @@ turn it on: `callboard pref set --client C writer on`.
   while it runs, its terminal attach command. Its **queue** lists inputs,
   and **decided** shows up to ten recent decisions. For an older task,
   look under **docs tasks it started**. It lists every input that
-  produced a docs task, with the input ID beside the task. Click an open
-  task's link to follow it in Workstreams. A closed task remains as text
-  marked `(closed)`. The **tracks for drift** section lists the repositories
+  produced a docs task, closed tasks included, with the input ID beside
+  the task. Click an open task's link to follow it in Workstreams. A
+  closed task remains as text marked `(closed)`. The console does not
+  open it. The **tracks for drift** section lists the repositories
   the writer watches. The ideas view shows the same pane after the ideas,
   and a docs idea the writer took in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
