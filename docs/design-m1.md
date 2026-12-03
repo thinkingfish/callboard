@@ -3038,7 +3038,8 @@ turn it on: `callboard pref set --client C writer on`.
   `<home>/writers/<client>/`, where it drafts each brief. With
   `lanes.enabled` on, it starts in its client's lane. Unlike the client's
   other sessions, it writes only its directory: the client's repositories,
-  the ones it tracks among them, the client's worktrees, and their git
+  the ones it tracks among them, the source repositories its docs tasks
+  track, the client's worktrees, and their git
   metadata are all bound read-only, even where `lanes.paths` asks for a
   writable path inside them. Its prompt says the views are not
   there, and carries the text of an idea's brief document, which the lane

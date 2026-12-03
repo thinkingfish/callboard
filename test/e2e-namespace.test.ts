@@ -560,13 +560,17 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const [wt] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'custwork.1.author'");
   execFileSync('git', ['worktree', 'add', '-q', wt!.worktree, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
-  // A writable path the client's lane names inside its repository: the client's other sessions write there, the writer does not.
+  // A docs task that reads a separate source repository (--track), outside the client's repositories and worktrees.
+  const source = gitRepo(e, 'customer-source');
+  mkdirSync(join(source, 'gen'));
+  e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'docs/source', '--title', 'Document the source', '--brief', 'Explain it.', '--track', source);
+  // Writable paths the client's lane names inside its repository and that source: the client's other sessions write there, the writer does not.
   mkdirSync(join(custRepo, 'build'));
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw`);
+  e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw\n${source}:rw\n${join(source, 'gen')}:rw`);
 
   await e.tickUntil('W1 tasked', () => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = 1')[0]?.status === 'tasked');
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
-  assert.deepEqual(rows<{ brief: string }>(e, "SELECT brief FROM tasks WHERE id = 'custwork.2'").map((r) => r.brief), ['# Explain the spec\n\nSay what spec.md asks for.']);
+  assert.deepEqual(rows<{ brief: string }>(e, "SELECT t.brief FROM tasks t JOIN writer_inputs w ON w.task_id = t.id WHERE w.id = 1").map((r) => r.brief), ['# Explain the spec\n\nSay what spec.md asks for.']);
   await e.tickUntil('the note kept', () => rows(e, 'SELECT 1 FROM writer_notes').length === 1);
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'writer-customer.writer'")[0]!.detail, /in client customer's lane/);
   const [l] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id");
@@ -582,6 +586,12 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
   assert.deepEqual(writable.filter((x) => x === realpathSync(custRepo) || x.startsWith(realpathSync(custRepo) + '/')), []);
   assert.ok(bound(realpathSync(join(custRepo, 'build'))).every((o) => /^--ro-bind/.test(o)), 'lanes.paths :rw inside the repository is read-only for the writer');
+  // The tracked source repository, and a configured path inside it, are read-only too, and bound.
+  for (const x of [source, join(source, 'gen')]) {
+    const flags = bound(realpathSync(x));
+    assert.ok(flags.length > 0 && flags.every((o) => /^--ro-bind/.test(o)), `${x}: ${flags.join(' ')}`);
+  }
+  assert.deepEqual(writable.filter((x) => x === realpathSync(source) || x.startsWith(realpathSync(source) + '/')), []);
   openGate(custProfile, 'bound');
   await e.tickUntil('the idle writer ended', () => rows<{ status: string }>(e, "SELECT status FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id")[0]?.status === 'ended');
 });
