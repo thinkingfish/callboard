@@ -42,17 +42,31 @@ profile or binding at fault.
 
 ## Design and Implementation
 
-An agent name says the harness and role by convention (`claude-author`,
-`codex-reviewer`), so the text drops the parentheses. A custom template can
-give two sessions of one task the same name; then the text adds the role,
-`codex-author (author)`, so they stay apart.
+Callboard names each planned session after its harness and role, even with
+a custom template (`callboard@4482f98:src/launch.ts:276`). For an external
+participant, `callboard assign` records the name supplied with `--agent`
+(`callboard@4482f98:src/cli.ts:2975`). To reproduce the collision, follow
+[Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
+Before starting the pair, assign the external author the planned reviewer’s
+name, `codex-reviewer`, on the same task. After submission, `Next` shows
+`codex-reviewer (reviewer)'s turn`. The suffix is the underlying role.
+Attention uses the template’s role label, so on a docs task the same
+reviewer appears as `codex-reviewer (editor)`.
+
+The regression test first checks that `Next` and the `[stopped]` item show
+the author’s name alone. Its comment points to `callboard assign` as a way
+to create a collision. The test itself sets the reviewer’s name to the
+author’s name directly in SQLite, then checks that `Next`, `[stopped]`,
+and `[typed]` show `codex-author (author)`
+(`callboard@4482f98:test/speakers.test.ts:238`).
 
 - `Assigned` (`src/core/predict.ts`) gains an optional `shared` flag, set
   by `assigned()` in `src/engine.ts` when another participant of the task
-  has the same agent name. `describePrediction` reads it; the prediction
-  key does not, so recorded predictions are unaffected.
+  has the same agent name. `describePrediction` reads it
+  (`callboard@4482f98:src/engine.ts:1232`). The prediction key omits it,
+  so recorded predictions are unaffected.
 - `sessionName()` in `src/view.ts` does the same check for attention items,
-  naming the role by the template's label.
+  naming the role by the template's label (`callboard@4482f98:src/view.ts:632`).
 - Review round 1 found sentences the first revision missed: the relay's
   paste destination and the handoff items kept the bare name when two
   sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
