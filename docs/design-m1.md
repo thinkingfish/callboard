@@ -1193,18 +1193,28 @@ not there.
 Two of the advisor's steps need the database, and in a lane Callboard
 carries what they would read instead:
 
-- **The item of a question or check.** Outside a lane, a consult or a
-  PR-body check tells the advisor to run `callboard advisor item`. For a
-  client whose lane is on, `assign` writes that command's text (the
-  item, the author's draft and the developer's edit for a check, and the
-  earlier questions) to `item-C<n>.md` or `item-K<n>.md` beside the
-  answer or findings file, in the session's case or directory, which the
-  lane binds read-write, and the prompt names that file. It is a copy as
-  of the assignment, like the case. This follows `lanes.enabled` when
-  Callboard assigns the work, so a session started before the developer
-  changed it can get the other form until it is relaunched: the file
-  where the command would have worked, or the command where only the
-  file would.
+- **The item of a question or check.** Look in the prompt for the item
+  path or command. Callboard chooses it using the client's `lanes.enabled`
+  setting at assignment. A running advisor keeps the access it had at launch.
+
+  Suppose your advisor session started with the lane off. While you are
+  still serving `demo.4`, the developer turns the lane on. When Callboard
+  assigns question C4 about `briefing:demo.4`, it writes `item-C4.md`
+  beside `answer-C4.md`. Suppose the briefing changes while the prompt
+  waits for delivery. Which version will you read? Your session can open
+  `item-C4.md` at the path in the prompt. It contains the briefing as it
+  stood when Callboard assigned C4, before the edit.
+
+  Conversely, suppose your session started in the lane and the developer
+  turned it off before C4's assignment. The prompt gives
+  `callboard advisor item briefing:demo.4`. Your session still runs in the
+  lane, so it cannot run that database read. This assignment created no
+  item file.
+
+  A PR-body check follows the same rule. With the lane on at assignment,
+  the prompt names `item-K<n>.md` beside the findings file. The copy
+  includes the author's draft, the developer's edit, and earlier questions
+  about the item.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
