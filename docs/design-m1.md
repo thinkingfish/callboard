@@ -2566,9 +2566,9 @@ Run the command as shown in a terminal to hand the session back.
 These task actions require an open task under **serves**. A closed task
 appears as text, for example `demo.1 (closed)`. A case can also be an
 item such as `idea:I2`. To read that idea with the advisor, open Ideas
-(`:5`), move to `I2` with `j` and `k`, and press `b`. For an item without
-an open task, `a` in the advisor's pane gives the command for the client's
-advisor pool.
+(`:5`), move to `I2` with `j` and `k`, and press `b`. Your question goes
+to the advisor that serves `idea:I2`. For an item without an open task,
+`a` in the advisor's pane gives the command for the client's advisor pool.
 
 **Standby and ended advisors.** A standby advisor's pane shows
 **standby** and **since**. If you typed into that session, **typed**
@@ -3417,9 +3417,10 @@ turn it on: `callboard pref set --client C writer on`.
   and **decided** shows up to ten recent decisions. For an older task,
   look under **docs tasks it started**. It lists every input that
   produced a docs task, closed tasks included, with the input ID beside
-  the task. Click an open task's link to follow it in Workstreams. A
-  closed task remains as text marked `(closed)`. The console does not
-  open it. The **tracks for drift** section lists the repositories
+  the task. Click an open task's link to follow it in Workstreams. The
+  writer pane has no keyboard shortcut for these links. A closed task
+  remains as text marked `(closed)`. The console does not open it.
+  The **tracks for drift** section lists the repositories
   the writer watches. The ideas view shows the same pane after the ideas,
   and a docs idea the writer took in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
