@@ -25,9 +25,10 @@ text. Change it here, not in a harness-specific copy.
   take one more run, starts in the order runs arrived, and starts at once
   when no other run is in progress or waiting. At most two runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs of unit files only start beside anything
-  (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
-  at once; admissions and what each run added are logged to
+  at a time); runs of unit files only start beside anything, and ahead
+  of earlier runs that wait on that limit (`test/admission.ts`;
+  `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
+  and what each run added are logged to
   `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
   (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
   (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its

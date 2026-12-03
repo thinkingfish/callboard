@@ -11,7 +11,8 @@
 //   already in progress, projects what this run will add from what earlier
 //   runs added, and says why while it waits. CALLBOARD_TEST_SLOTS,
 //   when set, is the most runs at once; CALLBOARD_TEST_E2E_RUNS (default
-//   2) is the most runs with end-to-end files at once. Each admitted run
+//   2) is the most runs with end-to-end files at once; a run of unit files
+//   only goes ahead of earlier runs that wait on it. Each admitted run
 //   holds a flock(1) lock under $XDG_RUNTIME_DIR for the whole run, so a
 //   run killed outright frees its place. Where flock is missing, runs go
 //   one at a time with a pid lock file instead.

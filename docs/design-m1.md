@@ -3134,8 +3134,8 @@ day). `test/admission.ts` decides:
   one (`callboard-test-slot-<n>.lock`), with its pid written in them, so a
   runner on a branch without this change waits for it, and this runner
   does not count it twice; a slot another run of this runner holds is
-  left to it. Waiting is still first come, first served, so a unit-only
-  run that arrives after a waiting full suite waits behind it.
+  left to it. A unit-only run goes ahead of a waiting run that this
+  limit holds (below).
 - **First come, first served.** A waiting run holds a ticket,
   `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
   arrival time, locked with flock(1) like a run's lock file. Only the
@@ -3148,6 +3148,21 @@ day). `test/admission.ts` decides:
   2026-11-29 after a run waited 31 minutes on the old single slot while
   later runs took it first. Runners from before this change take their
   slot without a ticket, so they can still go out of turn.
+- **Unit-only runs pass runs held by the end-to-end limit.** The ticket
+  also says whether the run has end-to-end files and the limit it waits
+  under. A run of unit files only goes ahead of an earlier run with
+  end-to-end files when, at this check, that many runs with end-to-end
+  files are in progress: that run cannot start before one of them ends,
+  whatever else holds it. It still waits for its own room on the machine,
+  and behind earlier unit-only runs, tickets of unknown kind, and runs
+  with end-to-end files that the limit lets go. Those wait on CPU, disk,
+  memory, or pressure alone, which a unit run would take, so a stream of
+  unit runs cannot starve them: once the limit lets a full run go, no
+  new run passes it. Such a run says so, waiting or starting ("starting
+  ahead of 2 earlier runs that wait on the end-to-end limit (this run
+  has unit files only): …"), and its admission logs `passed=<n>`. Asked
+  on 2026-12-03 after a one-file unit rerun waited over 40 minutes
+  behind three full runs at 12 of 16 cores busy.
 
 The two preferences are read from the global layer of the developer's
 Callboard database, read-only (a runner on another branch must not
