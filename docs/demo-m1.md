@@ -85,11 +85,71 @@ The author's brief tells it to commit a draft and run
 Callboard then sends the reviewer the revision and exactly that input.
 
 ```sh
-callboard status                 # what each participant is doing or waiting for
+callboard status
 callboard handoff list demo-a.1
 callboard handoff show H1        # the exact prompt text sent
 callboard log demo-a.1           # sent, read, and acted-on events per handoff
 ```
+
+After the author submits, find `demo-a.1` in status. Here is an excerpt
+from a simulated run just after Callboard sent the first review request:
+
+```text
+Next    codex-reviewer's turn: author submitted 29318181c0 (HEAD) for review
+...
+author   claude-author · claude · running/idle, ...
+         waiting for the reviewer
+reviewer codex-reviewer · codex · running/working, ...
+         working on H1 (first-review)
+```
+
+Match `codex-reviewer` in `Next` to the row labeled `reviewer`. That
+session owes the review. The line underneath names the handoff (`H1`
+here), which you can inspect with `callboard handoff show`. A row shows
+the agent name, harness, model (when set), and session state. For the
+client profile, see Demo 1's launch preview. A row can say `running/idle`
+even when that session owes the next action. Read `Next` for whose turn it is.
+
+If round 1 has findings, `Next` says
+`claude-author's turn: reviewer round 1 has findings`. Follow the
+`author` row. When no session owes an action, `Next` begins with
+`nobody` and gives the reason, such as `nobody, the review has converged`.
+When a question pauses the task, as in Demo 3, look for
+`nobody, waiting on Yao (question): question Q1 is open` followed by the
+question you need to answer.
+
+Even with a custom template, `plan` names each session after its harness
+and role. You can choose an external session's name with `callboard assign`.
+Two tasks can each have a `helper` and show that name alone. Names need a
+role in parentheses only when two participants on the same task share one.
+
+> **Shared-name example.** On a fresh run of Demo 1, you could record an
+> external Claude author before starting the planned pair:
+>
+> ```sh
+> callboard assign demo-a.1 --role author --agent codex-reviewer \
+>   --harness claude --profile ~/.claude
+> callboard start demo-a.1
+> ```
+>
+> Callboard starts only the reviewer. Both rows show the bare name
+> `codex-reviewer`. The headings on the left, `author` and `reviewer`,
+> tell them apart. After submission, `codex-reviewer (reviewer)'s turn`
+> points to the reviewer row. If you park this task with
+> `callboard park demo-a.1`, Callboard asks launched sessions for handoff
+> notes before ending those sessions. The `Parked` line in status and the
+> single `[parked]` item in Attention both include
+> `waiting for handoff notes from codex-reviewer (reviewer)`. Only the
+> launched reviewer owes a note. The external author still shares its name.
+
+After a shared name, the parentheses in `Next` hold the role (`author` or
+`reviewer`). In `Parked` and Attention they hold the label heading the row.
+A pair template you make with `callboard template set` uses `author` and
+`reviewer` as both roles and labels. You can use `callboard assign` for
+either role before launch, as in the example above. The built-in `docs`
+template keeps the `author` label and calls the reviewer `editor`, so
+`(reviewer)` in `Next` points to the `editor` row. That same session gets
+`(editor)` in `Parked` and Attention when its name is shared.
 
 `brief-a.md` states an assumption, ASSUME-PRIVATE-42, that only the author
 sees. To check that it stays private, run
