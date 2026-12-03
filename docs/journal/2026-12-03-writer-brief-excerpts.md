@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [69]
 ---
 
 # What reaches the writer from an idea's brief document
