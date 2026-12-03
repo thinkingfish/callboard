@@ -85,8 +85,10 @@ Shipped on branch `short-agent-names`. The task's `Next` line, the
 attention items, and the park text in `status` and attention name a
 session by its agent name alone, adding the role only when two sessions
 of a task share a name. Review converged in round 5 at `0a8454e`, after
-two rounds of findings, each about sentences still showing the long
-form. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
+two rounds of findings. Round 1 found sentences that kept the role,
+harness, or tmux session, and relay and handoff text that left two
+sessions of one name indistinguishable; round 3 found the same ambiguity
+in the park text. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
 tests, 0 failures.
 
 ## Appendix: Skills Invoked
