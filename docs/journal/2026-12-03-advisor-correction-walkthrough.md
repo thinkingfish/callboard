@@ -1,0 +1,28 @@
+---
+status: open
+opened: 2026-12-03
+updated: 2026-12-03
+---
+
+# Follow a developer correction across advisor sessions
+
+Demo 5 ended when the reviewer converged. A developer running several
+advisors still needed a way to see whether a correction made during one
+briefing reached the advisor answering the next question.
+
+The [walkthrough](../demo-m1.md#demo-5-convergence) follows one quote from
+proposal P7 to shared note N4. It reserves a standby launch before the
+correction so the developer can inspect the case that delivered the new
+note. A separate pair then converges and shows where the advisor records
+its chosen depth and docs disposition.
+
+The command forms, sample output and test observations use
+`callboard@bacb8c3`. The [memory-maker journal](2026-12-01-memory-maker.md)
+covers scheduling and recovery. This single-PR effort changes the demo
+and its coverage guide.
+
+## Appendix: Skills Invoked
+
+- `technical-prose` for the developer and advisor instructions.
+- `dataflow-diagram` for the figure tracing the shared note to a case.
+- `engineering-journal` for this entry.
