@@ -94,6 +94,25 @@ export interface DocAnswer {
  * the developer's version when there is one; a comment is the developer's
  * words, followed by their version when they also edited the document.
  */
+/**
+ * Whether an answer to a PR-body question approves it: "open it" alone (a
+ * full stop or "!" allowed), or the approval the decision dialog writes
+ * (docAnswer). "open it once the date is set" is a comment, not an
+ * approval: Callboard acts on an approval at once, so it must be
+ * unconditional.
+ */
+export function approves(answer: string): boolean {
+  const a = answer.trim();
+  return /^open it[.!]?$/i.test(a)
+    || a.startsWith('open it\n\nA note from the developer: ')
+    || /^open it\. Use the body at \S+ exactly, without changes: /.test(a);
+}
+
+/** Whether an answer to the no-PR decision closes the task: "close it" alone. Anything else sends it back. */
+export function closesWithNoPr(answer: string): boolean {
+  return /^close it[.!]?$/i.test(answer.trim());
+}
+
 export function docAnswer(a: DocAnswer): string {
   const comment = a.comment.trim();
   const against = a.edited ? `(compared with the copy you asked about, ${a.edited.base}: ${a.edited.summary})` : '';

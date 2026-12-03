@@ -371,10 +371,12 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
   const file = join(e.dir, 'pr-body.md');
   const prof = e.profile('acme', {
     author: [
-      { match: 'You are the author', do: [{ askDoc: { file, text: body, question: 'PR body ready for feat/demo: the answer dialog' } }, { commit: { file: 'draft.md', text: 'later\n', message: 'edit after asking' } }] },
+      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
+      // Asked once the review converged (before that it would wait); the author's file changes after asking.
+      { match: 'draft the PR body', do: [{ askDoc: { file, text: body, question: 'PR body ready for feat/demo: the answer dialog' } }, { write: { file, text: 'the author edited the file after asking\n' } }] },
       { match: 'The developer answered', do: [{ quote: '^Answer: ' }] },
     ],
-    reviewer: [],
+    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
   });
   const task = basicInitiative(e, { profileDir: prof });
   // No advisor here: with one, an edited body goes to its check first (test/e2e-advisor-pool.test.ts).
@@ -387,7 +389,6 @@ test('a PR body asked with --kind pr-body is read, edited, and approved from the
 
   // The author asks; the board carries the body Callboard copied, which the page renders.
   await e.tickUntil('the open question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length > 0);
-  writeFileSync(file, 'the author edited the file after asking\n');
   const asked = await sse.until((b) => b.attention.some((i) => i.question?.kind === 'pr-body'), 'the PR-body question');
   const q = asked.attention.find((i) => i.question?.kind === 'pr-body')!.question!;
   assert.equal(q.doc!.text, body, 'the copy from when the author asked');

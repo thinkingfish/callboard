@@ -559,7 +559,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
-      action: `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}`,
+      action: failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });
   }
   const pr = q.pr(c.db, t.id);

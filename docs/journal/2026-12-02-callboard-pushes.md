@@ -94,9 +94,10 @@ See `docs/design-m1.md`, "After convergence: to an open PR, and watching it".
   review. It waits (`status = 'waiting'`) while a submitted revision's
   review has not converged; a newer submission sends an unanswered one back
   to waiting; it is raised again, for the new converged commit, when that
-  review converges. Asked before any submission it is open: there is no
-  review to hold, and nothing is pushed before one converges. A newer
-  PR-body question withdraws an unanswered older one.
+  review converges, before the first submission too; at a convergence with
+  no commits it is withdrawn. A task with no review has nothing to wait
+  for, so its question is open. A newer PR-body question withdraws an
+  unanswered older one.
 - **A branch with no commits** (added 2026-12-03). At a convergence whose
   commit is where the branch forked from its base, Callboard drafts nothing
   and publishes nothing: it asks the developer one question itself, on the
@@ -119,6 +120,30 @@ See `docs/design-m1.md`, "After convergence: to an open PR, and watching it".
   Filling it at merge was rejected: Callboard would have to commit to the
   base branch, outside any review. Until the entry closes, `callboard
   journal` in the developer's shell shows the number Callboard recorded.
+
+### Review round 1 (2026-12-03)
+
+The reviewer found six holes, all fixed in the same branch:
+
+- An answer that starts "open it" or "close it" but adds a condition was
+  taken as consent, and Callboard acts at once. Only "open it" or "close
+  it" alone, or the dialog's approval, counts; the backfill of old answers
+  uses the same rule (`approves`, `closesWithNoPr` in `src/core/document.ts`).
+- The developer's edit of a body was published without the private-name
+  check the author ran on its draft. The approval now checks the approved
+  title and body, and the publisher checks again before `gh pr create` or
+  `gh pr edit`.
+- A PR could open on someone else's commit: Callboard trusted its own
+  earlier push. It now pushes the converged commit again just before
+  creating the PR, which git refuses if the branch moved.
+- A body asked before the first submission was approvable, and could be
+  published for an empty branch. A pair task's body question now waits for
+  a converged review, an empty convergence withdraws it, and the publisher
+  skips an empty branch.
+- A no-PR decision could close newer work. It is keyed by review round,
+  withdrawn when it no longer fits, and checked again when answered.
+- A later push hid an earlier failure to open the PR from attention. The
+  item is now chosen per operation.
 
 ## Outcome
 

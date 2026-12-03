@@ -199,6 +199,8 @@ export interface QuestionRow {
   title: string | null;
   /** For an approved pr-body question, the document version the developer approved. */
   approved_doc: number | null;
+  /** A no-pr decision's converged review round. */
+  round: number | null;
 }
 
 export interface DocumentRow {

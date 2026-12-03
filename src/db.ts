@@ -2,6 +2,7 @@
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
 import { nowIso } from './clock.ts';
+import { approves } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -992,6 +993,8 @@ export function openDb(path: string): DB {
   addColumn(db, 'prs', 'body_question', 'INTEGER');
   // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
   addColumn(db, 'questions', 'title', 'TEXT');
+  // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.
+  addColumn(db, 'questions', 'round', 'INTEGER');
   if (!(db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some((c) => c.name === 'approved_doc')) {
     addColumn(db, 'questions', 'approved_doc', 'INTEGER');
     backfillApprovals(db);
@@ -1046,14 +1049,17 @@ export function openDb(path: string): DB {
 
 /**
  * PR-body questions answered before approvals were recorded: an answer that
- * starts with "open it" approved the developer's version it names, else the
- * asker's copy. A recorded PR carries the latest approved body.
+ * approves (approves: "open it" alone, or the dialog's approval) approved the
+ * developer's version it names, else the asker's copy. A recorded PR carries
+ * the latest approved body.
  */
 function backfillApprovals(db: DB): void {
-  db.exec(`UPDATE questions SET approved_doc = COALESCE(
+  const answered = db.prepare("SELECT id, answer FROM questions WHERE kind = 'pr-body' AND status = 'answered' AND answer IS NOT NULL").all() as { id: number; answer: string }[];
+  const set = db.prepare(`UPDATE questions SET approved_doc = COALESCE(
       (SELECT d.id FROM documents d WHERE d.question_id = questions.id AND d.by = 'developer' AND instr(questions.answer, d.path) > 0 ORDER BY d.version DESC LIMIT 1),
       (SELECT d.id FROM documents d WHERE d.question_id = questions.id AND d.version = 1))
-    WHERE kind = 'pr-body' AND status = 'answered' AND lower(ltrim(answer)) LIKE 'open it%'`);
+    WHERE id = ?`);
+  for (const r of answered) if (approves(r.answer)) set.run(r.id);
   db.exec(`UPDATE prs SET body_question = (SELECT MAX(id) FROM questions x WHERE x.task_id = prs.task_id AND x.approved_doc IS NOT NULL) WHERE body_question IS NULL`);
 }
 

@@ -1740,9 +1740,14 @@ this order:
 3. **The branch has no commits beyond its base** (`no-pr`, callboard.70,
    asked by the developer on 2026-12-03): nothing to push, so no PR body.
    Callboard asks the developer one question itself, on the author's behalf:
-   answer `close it` and the task closes with no PR (its close reason says
-   so); any other answer goes to the author as the task sent back, with what
-   the developer expected. Like a PR body, the decision is about publishing,
+   answer `close it` alone and the task closes with no PR (its close reason
+   says so); any other answer ("close it after the artifacts are delivered"
+   too) goes to the author as the task sent back, with what the developer
+   expected. The decision stands for one converged review round
+   (`questions.round`): a newer submission, a later convergence (a revision
+   sent back and reviewed again at the same commit gets a fresh decision),
+   commits on the branch, or a PR withdraws it, and an answer to it is
+   checked against the task once more before anything closes. Like a PR body, the decision is about publishing,
    so it does not hold the exchange. A branch that gains commits returns to
    the steps here at its next convergence. The briefing is still offered
    when the advisor is on.
@@ -1770,19 +1775,28 @@ files alone).
 
 **When a PR-body question is before the developer.** A PR body is about
 publishing, not about the review, so its question never holds the exchange
-(`predict` counts only plain questions). It waits (`waiting`), out of
-attention, while a submitted revision's review has not converged: asked
-then, it waits; a newer submission sends an unanswered one back to waiting;
-when that review converges it is raised again, for the newly converged
-commit. Asked before anything was submitted, it is open, since there is no
-review to hold, and nothing is pushed before a review converges anyway. A newer PR-body question from the task withdraws an unanswered one
-(`withdrawn`). `callboard answer` on a waiting or withdrawn question says
-so and records nothing (idea I54).
+(`predict` counts only plain questions). On a pair task it waits
+(`waiting`), out of attention, until the latest submission's review has
+converged, before the first submission too: a newer submission sends an
+unanswered one back to waiting, and when that review converges it is
+raised again, for the newly converged commit. So no body is approved
+before a review converged. A convergence with no commits beyond the base
+withdraws it (`withdrawn`): that branch gets the no-PR decision instead. A
+task with no review (no author and reviewer) has nothing to wait for, so
+its question is open; nothing is ever published for it. A newer PR-body
+question from the task withdraws an unanswered one. `callboard answer` on
+a waiting or withdrawn question says so, with the reason, and records
+nothing (idea I54).
 
 **The answer.** A PR-body question is one asked with `--kind pr-body`
 (see the decision dialog below). The developer approves it with the
 console's Approve, `callboard answer Q<n> --approve`, or the answer `open
-it`; the question records the document version approved
+it` alone (a full stop allowed). Since Callboard acts on an approval at
+once, it must be unconditional: "open it once CI is green" is a comment.
+Before the approval is recorded, the title and the body approved are
+checked for names marked private (when the repository may be public); a
+hit refuses the approval and names the places, never the names. The
+question records the document version approved
 (`questions.approved_doc`): the developer's edit when they made one, else
 the asker's copy. Callboard tells the author it needs to do nothing. Any
 other answer is a comment: the author revises the body and asks again.
@@ -1804,20 +1818,34 @@ with delivery on or off and whether or not its sessions run:
   `--force-with-lease` command for the developer to run. A push that git
   rejects is the same. The commit is pushed once `origin/<branch>` is it,
   by Callboard or by hand.
-- **Open.** With no PR recorded and the commit on origin, `gh pr create
-  --repo <owner/name> --base <base> --head <branch> --title <approved title>
-  --body-file <approved copy>`, recorded as `callboard pr` records one
-  (`recorded_by` callboard). Approvals from before this version
+- **Open.** With no PR recorded and the commit on origin, Callboard pushes
+  the converged commit again (a no-op while origin has it; git refuses when
+  someone moved the branch since, which is raised instead), then runs `gh
+  pr create --repo <owner/name> --base <base> --head <branch> --title
+  <approved title> --body-file <approved copy>`, recorded as `callboard pr`
+  records one (`recorded_by` callboard). A PR so never opens on commits
+  whose review did not converge, whatever this machine's `origin/<branch>`
+  last showed. Approvals from before this version
   (`publishes_since`) were pushed and opened by their authors: Callboard
   opens no PR for them, and pushes their later convergences.
 - **A new body.** With a PR open and a newer approved PR-body question,
   `gh pr edit <url> --title … --body-file …`. Callboard never edits a body
   otherwise.
+- **Private names.** Before opening the PR or setting a body, the approved
+  title and body are checked again, for names marked private since the
+  approval: a hit is a failure, shown with the places only. The branch's
+  commits are checked as before, and a hit holds the push.
+- **No commits.** A converged commit with no commits beyond the base is
+  never pushed and gets no PR, whatever was approved.
 - **Failures.** Every attempt is a `publishes` row. A failed one raises
   `[publish]` with git's or gh's error and the command to run by hand, and
   is not tried again until `callboard pr retry <task>`. It clears when the
   work is done by hand: `origin/<branch>` at the commit, or a PR recorded
-  with `callboard pr --task T --url <url>`.
+  with `callboard pr --task T --url <url>`, or when a newer approval or
+  pushed commit replaces it. Each operation (a push of one commit, opening
+  the PR or setting a body for one question) is judged by its own latest
+  attempt, so a later success at another (a newer commit pushed) never
+  hides a failure still outstanding.
 - **An edited body.** The watcher reads the PR's `body`. When it differs
   from the approved body Callboard last set (line ends and trailing space
   aside), `[pr-body-edited]` shows the lines that differ. `callboard pr

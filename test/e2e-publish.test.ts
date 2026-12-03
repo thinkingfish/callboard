@@ -3,8 +3,11 @@
 // tried again only when they ask; a rebased branch never force-pushed; a
 // body edited on GitHub shown with its difference, restored or kept; a new
 // approved body set on the open PR; a parked task's PR opened with no
-// session; and a PR-body question that waits for its review to converge, so
-// it never holds a newer one. Fake harness, fake gh, and a bare origin.
+// session; a PR opened only on the converged commit, and a failure that a
+// later push does not hide; a private name in an approved body held back; a
+// PR-body question that waits for its review to converge, so it never holds
+// a newer one; and a branch with no commits, whose decision fits only the
+// round it was asked for. Fake harness, fake gh, and a bare origin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -215,7 +218,7 @@ test('a PR-body question waits while a newer revision is under review, never hol
   const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
   await e.tickUntil('the question waiting', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'waiting'", first.id).length);
   assert.doesNotMatch(e.cb('attention'), /\[decision\]/);
-  assert.match(e.cbRaw({}, 'answer', `Q${first.id}`, 'open it').out, /Q1 waits: a newer revision of demo\.1 is under review, so its PR body is not before you yet/);
+  assert.match(e.cbRaw({}, 'answer', `Q${first.id}`, 'open it').out, /Q1 waits: the review of demo\.1's latest revision has not converged, so its PR body is not before you yet/);
   await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 1, 'the author is not asked for a body again');
@@ -228,7 +231,49 @@ test('a PR-body question waits while a newer revision is under review, never hol
   e.cb('tick');
   const states = rows<{ id: number; status: string; title: string }>(e, "SELECT id, status, title FROM questions WHERE kind = 'pr-body' ORDER BY id");
   assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
-  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 was withdrawn: a newer PR-body question on demo\.1 replaced it/);
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 withdrawn: Q2 replaces its PR body\. Nothing was recorded/);
+});
+
+test('a failed gh pr create stays before the developer after a later push; on retry the PR opens only if origin still has the converged commit', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  gh.failCreate('HTTP 502: Bad Gateway');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR refused', () => /could not open the PR/.test(e.cb('attention')));
+
+  // A later revision converges and is pushed: the failure to open the PR is still the developer's to see.
+  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  await e.tickUntil('the new commit pushed', () => onOrigin(gh, 'feat/demo') === next);
+  assert.match(e.cb('attention'), /\[publish\][^\n]*\n {3}Callboard could not open the PR for feat\/demo with the body you approved in Q1: HTTP 502: Bad Gateway\./);
+
+  // Someone else pushes on top of it before the developer asks again: the PR is not opened on their commit.
+  const other = e.git('commit-tree', '-p', next, '-m', 'Someone else', `${next}^{tree}`);
+  execFileSync('git', ['push', '-q', gh.remote, `${other}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
+  gh.failCreate(null);
+  const creates = gh.calls().filter((c) => c.startsWith('pr create')).length;
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the moved branch reported', () => /is no longer the converged commit/.test(e.cb('attention')));
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`Callboard could not open the PR for feat/demo with the body you approved in Q1: feat/demo on origin is no longer the converged commit ${next.slice(0, 10)}: pushing it again to check, git refused \\(.*rejected.*\\)\\. Callboard opens the PR only on the commit whose review converged`));
+  assert.match(att, /→ fix the cause, then: callboard pr retry demo\.1/);
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
+  assert.equal(onOrigin(gh, 'feat/demo'), other, 'nothing was forced');
+  assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
+});
+
+test('an approved body that holds a name marked private since is not published; the item names the places, never the name', async (t) => {
+  const e = setup(t);
+  const { gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  // Marked private after the approval, before Callboard's pass: the body says "## Summary".
+  e.cb('pref', 'set', 'privacy.names', 'Summary');
+  await e.tickUntil('the [publish] item', () => /\[publish\]/.test(e.cb('attention')));
+  const att = e.cb('attention');
+  assert.match(att, /could not open the PR for feat\/demo with the body you approved in Q1: the title or body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:1, so Callboard does not publish it/);
+  assert.doesNotMatch(att.split('\n').filter((l) => /\[publish\]|Callboard could not/.test(l)).join('\n'), /Summary/);
+  assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
 });
 
 /** A pair task whose author submits its branch as it was created, with no commits beyond main. */
@@ -273,6 +318,41 @@ test('a converged branch with no commits gets one decision, close with no PR, ne
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer'").length, 0, 'nothing goes to the author');
   assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
   assert.equal(onOrigin(gh, 'feat/demo'), null);
+});
+
+test('a PR body asked before the review converged waits, and a convergence with no commits withdraws it; nothing is pushed', async (t) => {
+  const e = setup(t);
+  const body = join(e.dir, 'early.md');
+  const { task, gh } = emptyTask(e, [{ match: 'You are the author', do: [{ askDoc: { file: body, text: '## Summary\n\nEarly.\n', question: 'PR body ready early' } }, { submit: { inputs: [] } }] }]);
+  await e.tickUntil('the early question waiting', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'waiting'").length);
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 waits/);
+  await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
+  assert.deepEqual(rows<{ status: string }>(e, "SELECT status FROM questions WHERE kind = 'pr-body'").map((r) => r.status), ['withdrawn']);
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 withdrawn: feat\/demo has no commits beyond main, so there is no PR to open; you decide its close instead/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(rows(e, 'SELECT 1 FROM publishes').length, 0);
+  assert.equal(onOrigin(gh, 'feat/demo'), null);
+  assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NULL', task).length, 1);
+});
+
+test('a no-PR decision fits only its round: a newer submission withdraws it, and its answer then closes nothing; a review again at the same commit asks again', async (t) => {
+  const e = setup(t);
+  const { task } = emptyTask(e, [{ match: 'sent task demo\\.1 back', do: [{ submit: { inputs: [] } }] }]);
+  await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
+  assert.deepEqual(rows<{ round: number }>(e, "SELECT round FROM questions WHERE id = 1").map((r) => r.round), [1]);
+
+  // Sent back with nothing to change, the author submits the same commit; its review converges again: a fresh decision.
+  e.cb('answer', 'Q1', 'Check the artifact once more');
+  await e.tickUntil('a second decision, for round 2', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open' AND round = 2").length);
+  const second = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'no-pr' AND status = 'open'")[0]!.id;
+
+  // Before the developer answers, the author commits and submits: the decision no longer fits, and goes.
+  submitAsAuthor(e, task, 'draft.md', 'draft\n');
+  await e.tickUntil('the decision withdrawn', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'withdrawn'", second).length);
+  const r = e.cbRaw({}, 'answer', `Q${second}`, 'close it');
+  assert.equal(r.status, 2);
+  assert.match(r.out, new RegExp(`Q${second} withdrawn: a newer revision of feat/demo is under review\\. Nothing was recorded`));
+  assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NULL', task).length, 1, 'not closed');
 });
 
 test('a branch with no commits sent back returns to the normal path once it has commits', async (t) => {

@@ -650,7 +650,7 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   const title = kind === 'pr-body' && typeof d['title'] === 'string' && d['title'].trim() ? d['title'].replace(/\s+/g, ' ').trim() : null;
   // The commit a PR body describes: the converged commit of the latest submission. While a revision is under review, the question waits.
   const asked = kind === 'pr-body' ? askedCommit(c, task) : null;
-  const status = kind === 'pr-body' && !asked?.converged ? 'waiting' : 'open';
+  const status = asked?.state === 'empty' ? 'withdrawn' : asked?.state === 'waiting' ? 'waiting' : 'open';
   const r = tx(c.db, () => {
     // A newer PR body replaces one the developer has not answered.
     const replaced = kind === 'pr-body'
@@ -668,60 +668,97 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
     if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: the latest revision's review has not converged; it is raised to you once it does`, { task: task.id, participant: by?.id });
+    if (status === 'withdrawn') logEvent(c.db, 'question-withdrawn', `Q${r.lastId} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id, participant: by?.id });
     return r;
   });
-  c.out(`question Q${r.lastId} ${status === 'waiting' ? 'waits for convergence' : 'opened'} on ${task.id}`);
+  c.out(`question Q${r.lastId} ${status === 'waiting' ? 'waits for convergence' : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
 }
 
+type BodySnap = { parts: ParticipantRow[]; converged: Round | null };
+
 /**
- * Whether a revision of the task is under review: one was submitted, or a
- * round written, and the latest review has not converged. A PR-body question
- * waits while one is, so it never holds that review; with nothing submitted
- * there is no review to hold, and it is open (nothing is published before a
- * review converges all the same).
+ * Where a PR-body question stands, from the task's review:
+ * - open: the latest submission's review converged on a commit beyond the
+ *   base, or the task has no review (no author and reviewer), so nothing
+ *   is ever published for it and there is no review to hold;
+ * - waiting: a pair task whose latest review has not converged, before the
+ *   first submission too, so it never holds that review and is never
+ *   approved before one converges;
+ * - empty: the review converged on a branch with no commits beyond its
+ *   base, which gets no PR (the no-pr decision instead): the question is
+ *   withdrawn.
  */
-function underReview(snap: { rounds: Round[]; submissions: SubmissionRef[]; converged: Round | null }): boolean {
-  return !snap.converged && (snap.rounds.length > 0 || snap.submissions.length > 0);
+function bodyState(task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
+  if (snap.converged) return hasCommits(task.repo, task.base, snap.converged.commit) ? 'open' : 'empty';
+  const reviewed = snap.parts.some((p) => p.role === 'author') && snap.parts.some((p) => p.role === 'reviewer');
+  return reviewed ? 'waiting' : 'open';
 }
+
+const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${task.base}, so there is no PR to open; you decide its close instead`;
 
 /**
  * The commit a PR-body question is asked for: the converged commit when the
  * latest submission's review has converged, else the task's latest converged
- * commit, else none; and whether it is open (no revision under review). A
- * thread that cannot be read records none, and the question is raised as
- * asked.
+ * commit, else none; and where the question stands (bodyState). A thread that
+ * cannot be read records none, and the question is raised as asked.
  */
-function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; converged: boolean } {
+function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty' } {
   try {
     const snap = taskSnapshot(c, task);
-    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, converged: !underReview(snap) };
+    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(task, snap) };
   } catch {
-    return { commit: null, converged: true };
+    return { commit: null, state: 'open' };
   }
 }
 
 /**
- * A PR-body question is before the developer only while no revision is under
- * review: one that waits is raised when that review converges, for its
- * commit, and one still unanswered goes back to waiting when a newer revision
- * is submitted, so it never holds that review.
+ * Keeps each unanswered PR-body question where bodyState puts it: one that
+ * waits is raised when the review converges, for its commit; one still
+ * unanswered goes back to waiting when a newer revision is submitted, so it
+ * never holds that review; and at a convergence with no commits beyond the
+ * base it is withdrawn. A no-pr decision that no longer fits the task (a
+ * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
-function settleBodyQuestions(c: Ctx, task: TaskRow, snap: { rounds: Round[]; submissions: SubmissionRef[]; converged: Round | null }): void {
-  const reviewing = underReview(snap);
+function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
+  const state = bodyState(task, snap);
   const converged = snap.converged;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
-    if (!reviewing && qn.status === 'waiting') {
+    if (state === 'empty') {
+      run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
+      logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id });
+      c.out(`question Q${qn.id} withdrawn on ${task.id}`);
+    } else if (state === 'open' && qn.status === 'waiting') {
       run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
         ? `Q${qn.id} raised: the review converged at round ${converged.n} (commit ${converged.commit.slice(0, 10)})`
-        : `Q${qn.id} raised: no revision is under review`, { task: task.id });
+        : `Q${qn.id} raised: the task has no review to wait for`, { task: task.id });
       c.out(`question Q${qn.id} raised on ${task.id}`);
-    } else if (reviewing && qn.status === 'open') {
+    } else if (state === 'waiting' && qn.status === 'open') {
       run(c.db, "UPDATE questions SET status = 'waiting' WHERE id = ? AND status = 'open'", qn.id);
       logEvent(c.db, 'question-waiting', `Q${qn.id} waits: a newer revision is under review; it is raised to you again once that review converges`, { task: task.id });
       c.out(`question Q${qn.id} waits on ${task.id}`);
     }
   }
+  for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'no-pr' AND status = 'open'", task.id)) {
+    const why = noPrStale(c.db, task, qn, converged);
+    if (!why) continue;
+    run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
+    logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${why}`, { task: task.id });
+    c.out(`question Q${qn.id} withdrawn on ${task.id}`);
+  }
+}
+
+/**
+ * Why a no-pr decision no longer fits its task, or null while it does: it
+ * stands for one converged review round of a branch with no commits beyond
+ * its base and no PR.
+ */
+export function noPrStale(db: DB, task: TaskRow, qn: QuestionRow, converged: Round | null): string | null {
+  if (q.pr(db, task.id)) return `${task.id} has a PR now`;
+  if (!converged) return `a newer revision of ${task.branch} is under review`;
+  if (qn.round !== null && converged.n !== qn.round) return `the review converged again since, at round ${converged.n}`;
+  if (hasCommits(task.repo, task.base, converged.commit)) return `${task.branch} has commits beyond ${task.base} now`;
+  return null;
 }
 
 // ---------------------------------------------------------------- launches
@@ -1444,11 +1481,12 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
  * task (callboard answer does); anything else goes to the author.
  */
 function raiseNoPr(c: Ctx, task: TaskRow, author: ParticipantRow, round: Round): void {
-  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'no-pr' AND commit_sha = ?", task.id, round.commit)) return;
+  // One decision per converged round: a revision sent back and reviewed again at the same commit gets a fresh one.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'no-pr' AND round = ?", task.id, round.n)) return;
   const text = P.noPrQuestion(taskCtx(c.db, task), round.commit);
   const id = tx(c.db, () => {
-    const r = run(c.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha) VALUES (?, ?, ?, 'open', ?, 'no-pr', ?)",
-      task.id, author.id, text, now(), round.commit);
+    const r = run(c.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, round) VALUES (?, ?, ?, 'open', ?, 'no-pr', ?, ?)",
+      task.id, author.id, text, now(), round.commit, round.n);
     logEvent(c.db, 'question', `Q${r.lastId} raised by Callboard (no-pr): ${text}`, { task: task.id });
     return r.lastId;
   });
@@ -1695,7 +1733,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   const snap = taskSnapshot(c, task);
   recordRounds(c, task, snap.rounds);
   if (!snap.solo) {
-    settleBodyQuestions(c, task, snap);
+    settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
     publishPass(c, task, snap.converged?.commit ?? null);
   }

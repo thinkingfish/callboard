@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
-import { diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
+import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { approves, closesWithNoPr, diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
 import { answerPrompt, briefing } from '../src/core/prompts.ts';
 
 const BODY = '## Summary\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
@@ -200,6 +200,40 @@ test("approving the copy unchanged approves Callboard's copy, not the author's f
   assert.match(h!.prompt, /Answer: open it\n/);
   assert.equal(rows<{ approved_doc: number }>(e, 'SELECT approved_doc FROM questions WHERE id = 1')[0]!.approved_doc, 1, "Callboard's copy, v1, is the approved body");
   assert.ok(h!.prompt.includes(`opens the PR with the approved title and body exactly (${v1!.path}); you do nothing for it.`), h!.prompt);
+});
+
+test('only an unconditional answer approves: "open it" alone or the dialog\'s approval; "close it" alone closes', (t) => {
+  for (const a of ['open it', 'Open it.', ' open it! ', docAnswer({ approve: true, comment: '', edited: null }), docAnswer({ approve: true, comment: 'thanks', edited: null }),
+    docAnswer({ approve: true, comment: '', edited: { path: '/h/v2-developer.md', base: 'v1', summary: '1 line changed' } })]) assert.ok(approves(a), a);
+  for (const a of ['open it only after I confirm the release date', 'open it once CI is green', 'opening it later', 'do not open it', 'open it?']) assert.ok(!approves(a), a);
+  assert.ok(closesWithNoPr('close it') && closesWithNoPr('Close it.'));
+  for (const a of ['close it after the artifacts are delivered', 'close it?', 'do not close it']) assert.ok(!closesWithNoPr(a), a);
+
+  // Typed, a conditional answer is a comment: the body is not approved, so nothing is published.
+  const e = init(t);
+  const qid = asked(e, join(e.dir, 'pr.md'));
+  e.cb('answer', `Q${qid}`, 'open it only after I confirm the release date');
+  assert.deepEqual({ ...rows<{ answer: string; approved_doc: number | null }>(e, 'SELECT answer, approved_doc FROM questions WHERE id = ?', qid)[0]! },
+    { answer: 'open it only after I confirm the release date', approved_doc: null });
+});
+
+test('an approval whose title or body holds a private name is refused before it is recorded; the places are shown, never the name', (t) => {
+  const e = init(t);
+  fakeGh(e);
+  e.cb('pref', 'set', 'privacy.names', 'Globex');
+  const file = join(e.dir, 'pr.md');
+  const qid = asked(e, file);
+  const mine = join(e.dir, 'mine.md');
+  writeFileSync(mine, `${BODY}\nBuilt for Globex.\n`);
+  const r = e.cbRaw({}, 'answer', `Q${qid}`, '--approve', '--body', mine);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, new RegExp(`Q${qid} not approved: a name marked private \\(not shown here\\) is in your version of the body:9\\. Callboard would publish it as approved`));
+  assert.doesNotMatch(r.out, /Globex/);
+  assert.deepEqual({ ...answer(e, qid) }, { status: 'open', answer: null as unknown as string }, 'nothing recorded');
+  assert.equal(docs(e, qid).length, 1, 'no version saved');
+  // The copy it asked about is clean: approving it goes.
+  e.cb('answer', `Q${qid}`, '--approve');
+  assert.equal(answer(e, qid).status, 'answered');
 });
 
 test('the line diff and the answer text', () => {

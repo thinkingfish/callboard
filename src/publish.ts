@@ -9,11 +9,12 @@
 import { execFileSync } from 'node:child_process';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { remoteOf } from './derive.ts';
-import { isAncestor } from './followup.ts';
-import { blocks, checkCommit, gh, githubSlug } from './privacy.ts';
+import { hasCommits, isAncestor } from './followup.ts';
+import { blocks, checkCommit, gh, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { placesOf, scanText } from './core/privacy.ts';
 import { parsePrUrl } from './prwatch.ts';
 import { storeVersion } from './documents.ts';
-import { one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
+import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
 import { lineDiff, type DiffLine } from './core/document.ts';
 
 type Out = { db: DB; out: (s: string) => void };
@@ -22,11 +23,6 @@ type Out = { db: DB; out: (s: string) => void };
 export function sameBody(a: string, b: string): boolean {
   const norm = (s: string) => s.replace(/\r\n?/g, '\n').trimEnd();
   return norm(a) === norm(b);
-}
-
-/** Whether an answer to a PR-body question approves it: the developer answered 'open it'. */
-export function approves(answer: string): boolean {
-  return /^open it\b/i.test(answer.trim());
 }
 
 /** The task's latest approved PR-body question, with the body version the developer approved. */
@@ -43,6 +39,17 @@ export function bodyOnPr(db: DB, pr: PrRow): { qn: QuestionRow; doc: DocumentRow
   const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', pr.body_question);
   const doc = qn?.approved_doc ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
   return qn && doc ? { qn, doc } : undefined;
+}
+
+/**
+ * Where a PR title or body would publish a name the developer marked
+ * private, as places (never the names): empty when no names are marked, or
+ * the repository is known to be private.
+ */
+export function privateInBody(db: DB, task: TaskRow, title: string, text: string, label: string): string[] {
+  const names = privateNamesFor(db, task);
+  if (!names.length || !mayBePublic(visibilityOf(remoteOf(task.repo), db).visibility)) return [];
+  return placesOf([...scanText('the PR title', title, names), ...scanText(label, text, names)]);
 }
 
 /** The PR's title: the one the developer approved with the body, else the task's title, else its branch. */
@@ -139,11 +146,28 @@ function push(c: Out, task: TaskRow, commit: string): boolean {
   return true;
 }
 
-/** Opens the PR with the approved title and body, and records it as callboard pr would. */
-function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
+/** A failed attempt for an approved body that would publish a private name: the places, never the names. */
+function privateFailure(c: Out, task: TaskRow, step: 'open' | 'body', a: { qn: QuestionRow; doc: DocumentRow }, places: string[]): void {
+  const error = `the title or body you approved in Q${a.qn.id} holds a name marked private (not shown here), at ${places.join(', ')}, so Callboard does not publish it. ` +
+    `Approve a body without it (the author asks again), or take the name off the list if it may appear here`;
+  record(c, task, { step, commit_sha: null, question_id: a.qn.id, status: 'failed', error, command: null });
+  logEvent(c.db, 'publish-failed', `did not ${step === 'open' ? 'open the PR' : 'set the PR body'}: Q${a.qn.id}'s title or body holds a private name, at ${places.join(', ')}`, { task: task.id });
+  c.out(`${task.id}: Q${a.qn.id} holds a private name; not published`);
+}
+
+/**
+ * Opens the PR on the converged commit with the approved title and body,
+ * and records it as callboard pr would. The commit is pushed again first,
+ * never forced: it is a no-op when origin's branch is that commit, and git
+ * refuses when someone moved it since, so a PR never opens on commits whose
+ * review did not converge.
+ */
+function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string): void {
   if (waiting(lastAttempt(c.db, task.id, 'open', { question: a.qn.id }))) return;
   const slug = githubSlug(remoteOf(task.repo));
   const title = prTitle(task, a.qn);
+  const places = privateInBody(c.db, task, title, a.doc.text, a.doc.path);
+  if (places.length) return privateFailure(c, task, 'open', a, places);
   const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, '--body-file', a.doc.path];
   const byHand = `${command(['gh', ...argv])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`;
   const fail = (error: string) => {
@@ -152,6 +176,18 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }): 
     c.out(`${task.id}: PR not opened: ${error}`);
   };
   if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
+  try {
+    gitPush(task.repo, commit, task.branch);
+  } catch (e) {
+    record(c, task, {
+      step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', command: null,
+      error: `${task.branch} on origin is no longer the converged commit ${commit.slice(0, 10)}: pushing it again to check, git refused (${(e as Error).message}). ` +
+        `Callboard opens the PR only on the commit whose review converged; see who moved the branch`,
+    });
+    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin's branch is no longer ${commit.slice(0, 10)}`, { task: task.id });
+    c.out(`${task.id}: PR not opened: ${task.branch} on origin moved`);
+    return;
+  }
   let url: string | undefined;
   try {
     const out = gh(argv, task.repo);
@@ -174,6 +210,8 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }): 
 /** Sets a newly approved title and body on the open PR. */
 function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
   if (waiting(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))) return;
+  const places = privateInBody(c.db, task, prTitle(task, a.qn), a.doc.text, a.doc.path);
+  if (places.length) return privateFailure(c, task, 'body', a, places);
   const argv = ['pr', 'edit', pr.url, '--title', prTitle(task, a.qn), '--body-file', a.doc.path];
   try {
     gh(argv, task.repo);
@@ -206,26 +244,42 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null): vo
   const pr = q.pr(c.db, task.id);
   if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
   if (converged) {
+    // Nothing beyond the base: nothing to push and no PR (the developer decides the task's close instead).
+    if (!hasCommits(task.repo, task.base, converged)) return;
     if (blocks(checkCommit(c.db, task, converged))) return;
     if (!push(c, task, converged)) return;
   }
   if (!pr) {
     // Bodies approved before Callboard published were pushed and opened by their authors.
-    if (converged && (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '')) open(c, task, a);
+    if (converged && (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '')) open(c, task, a, converged);
     return;
   }
   if (pr.body_question !== a.qn.id) setBody(c, task, pr, a);
 }
 
-/** What Callboard could not publish for the task and still waits on the developer, or undefined. */
+/**
+ * What Callboard could not publish for the task and still waits on the
+ * developer, or undefined: the latest failure among the operations still
+ * outstanding. Each operation (a push of one commit, opening the PR or
+ * setting a body for one question) counts by its own latest attempt, so a
+ * later success elsewhere (a push of a newer commit) never hides it. An
+ * operation is no longer outstanding once its work is done, by Callboard or
+ * by hand, or a newer approval or commit replaced it.
+ */
 export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
-  const r = one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
-  if (!waiting(r)) return undefined;
   const pr = q.pr(db, task.id);
-  if (r!.step === 'push' && pushed(db, task, r!.commit_sha!)) return undefined;
-  if (r!.step === 'open' && pr) return undefined;
-  if (r!.step === 'body' && pr?.body_question === r!.question_id) return undefined;
-  return r;
+  const approved = approvedBody(db, task.id)?.qn.id;
+  const head = remoteHead(task.repo, task.branch);
+  const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
+  for (const r of failed) {
+    const latest = r.step === 'push' ? lastAttempt(db, task.id, 'push', { commit: r.commit_sha! }) : lastAttempt(db, task.id, r.step, { question: r.question_id! });
+    if (latest?.id !== r.id || !waiting(r)) continue;
+    if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || (head && head !== r.commit_sha && isAncestor(task.repo, r.commit_sha!, head)))) continue;
+    if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
+    if (r.step === 'body' && (pr?.body_question === r.question_id || r.question_id !== approved)) continue;
+    return r;
+  }
+  return undefined;
 }
 
 /** callboard pr retry: the failed attempts Callboard tries again on its next pass; how many. */

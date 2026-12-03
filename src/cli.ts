@@ -14,7 +14,7 @@ import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
@@ -40,9 +40,9 @@ import {
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
-import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { approves, keepBody, restoreBody, retryPublish } from './publish.ts';
+import { keepBody, privateInBody, prTitle, restoreBody, retryPublish } from './publish.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
@@ -2813,8 +2813,11 @@ export function main(argv: string[], given: CliIo = {}): void {
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: a newer revision of ${qn.task_id} is under review, so its PR body is not before you yet. It comes back once that review converges.`);
-      if (qn.status === 'withdrawn') die(`Q${id} was withdrawn: a newer PR-body question on ${qn.task_id} replaced it. Answer that one instead (callboard attention).`);
+      if (qn.status === 'waiting') die(`Q${id} waits: the review of ${qn.task_id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges.`);
+      if (qn.status === 'withdrawn') {
+        const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
+        die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
+      }
       if (qn.status !== 'open') {
         // Say what already happened. Repeating it is harmless; a different answer is not recorded.
         const how = qn.answered_via === 'callboard' ? 'through Callboard' : qn.answered_via === 'terminal' ? 'in the terminal' : 'by you';
@@ -2823,6 +2826,29 @@ export function main(argv: string[], given: CliIo = {}): void {
         if (differs) die(`${was}. Your new ${cmd === 'answer' ? 'answer' : 'note'} was not recorded.`);
         say(was);
         return;
+      }
+      if (cmd === 'answer' && qn.kind === 'no-pr') {
+        // The decision stands for one converged round with no commits and no PR: anything since retires it, unanswered.
+        const t = q.task(db, qn.task_id)!;
+        let converged = null;
+        try {
+          converged = taskSnapshot(c, t).converged;
+        } catch { /* an unreadable thread: nothing converged */ }
+        const why = noPrStale(db, t, qn, converged);
+        if (why) {
+          tx(db, () => {
+            run(db, "UPDATE questions SET status = 'withdrawn' WHERE id = ? AND status = 'open'", id);
+            logEvent(db, 'question-withdrawn', `Q${id} withdrawn: ${why}`, { task: t.id });
+          });
+          die(`Q${id} no longer fits ${t.id}: ${why}. It is withdrawn, and nothing was closed or sent.`);
+        }
+      }
+      if (cmd === 'answer' && qn.kind === 'pr-body' && (doc?.approve || (!doc && approves(text)))) {
+        // What would be published: the title and the body approved, checked for private names before the approval is recorded.
+        const t = q.task(db, qn.task_id)!;
+        const mine = doc?.body ?? null;
+        const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body');
+        if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
       if (cmd === 'answer') {
         // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
@@ -2855,7 +2881,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           });
         }
         // A branch with no commits: 'close it' closes the task with no PR, now; anything else sends it back to its author.
-        if (qn.kind === 'no-pr' && /^close it\b/i.test(text)) {
+        if (qn.kind === 'no-pr' && closesWithNoPr(text)) {
           const t = q.task(db, qn.task_id)!;
           const reason = `no PR: ${t.branch} has no commits beyond ${t.base}`;
           freshenSessions(c);
