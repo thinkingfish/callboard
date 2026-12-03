@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [66]
 ---
 
 # Open a pane for the advisor, memory-maker, and writer rows of the agents view
