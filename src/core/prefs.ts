@@ -41,10 +41,13 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
   'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
+  'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a client: callboard pref set [--client <client>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
+/** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
+export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
 
@@ -269,6 +272,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     check: (v) => {
       const s = v.trim();
       if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'delivery.default',
+    help: "on: an initiative you add starts with automatic delivery; shadow: Callboard only predicts and you paste its prompts (callboard relay show). Read when the initiative is added; initiative add --delivery on|off overrides it, and callboard delivery on|off changes it later",
+    default: 'on',
+    check: (v) => {
+      const s = v.trim();
+      if (!(DELIVERY_DEFAULTS as readonly string[]).includes(s)) throw new Error(`delivery.default is on or shadow, not "${v}"`);
       return s;
     },
   },

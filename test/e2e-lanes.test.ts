@@ -65,8 +65,8 @@ function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string
   const custProfile = e.profile('customer');
   e.cb('client', 'set', 'iop', '--fake', iopProfile);
   e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo);
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo);
+  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust-secret', '--title', 'CUST-TITLE', '--brief', 'CUST-BRIEF');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');

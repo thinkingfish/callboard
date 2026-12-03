@@ -172,9 +172,41 @@ and it never contains keystrokes that could answer a dialog. Callboard
 never sends to sessions recorded with `callboard assign`; those exist for
 shadow mode only.
 
-Delivery is off for every initiative until you run
-`callboard delivery on <initiative>`. While off, Callboard only records
-predictions.
+An initiative's delivery is set when it is added, and changes only with
+`callboard delivery on|off <initiative>`. While off (shadow), Callboard
+only records predictions, and you paste its prompts (`relay show`).
+
+### Delivery for a new initiative (callboard.86, requested by Yao on 2026-12-03)
+
+Until 2026-12-03 every initiative started in shadow, and the developer
+turned delivery on for each. Two new initiatives sat in shadow that day
+until the developer noticed, and a docs task's writer and editor could not
+exchange rounds until delivery was turned on. New initiatives are now
+delivered by default.
+
+- **The preference.** `delivery.default` is `on` (the default) or
+  `shadow`, set globally or per client (`callboard pref set [--client C]
+  delivery.default shadow`). It is read once, when `initiative add` runs,
+  so it has no initiative or repository layer. No briefing carries it.
+- **The flag.** `initiative add --delivery on|off` decides for that
+  initiative over either layer. The console's new-task form passes none,
+  so an initiative added there follows the preference.
+- **What `initiative add` says.** It names the delivery it chose, why
+  (the default, `delivery.default` on which layer, or `--delivery`), and
+  the command that changes it: "delivery on (the default; callboard
+  delivery off <initiative> keeps prompts for you to paste)". The event
+  log records the same, as a `delivery` event beside later `delivery
+  on|off` changes.
+- **Nothing migrates.** Initiatives that existed before keep their
+  delivery, and changing `delivery.default` later never changes an
+  initiative already added.
+- **Callboard's own initiatives.** The advisor's (`advisor-<client>`) and
+  the writer's (`writer-<client>`) are created by Callboard with delivery
+  on, as they always were, whatever `delivery.default` says: their
+  sessions take Callboard's prompts and have no one to relay for them.
+- **Tests.** The end-to-end helper `basicInitiative`, and the two-client
+  setups of the lane tests, add their initiatives with `--delivery off`,
+  so tests that turn delivery on at a chosen step keep doing so.
 
 ### Who is talking to a session (callboard.41)
 
@@ -775,7 +807,9 @@ briefing carries the values in effect for its task.
   no briefing carries them. `repos.roots` (global or per client) names
   the directories the console's repository search looks under, and
   `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
-  (default 10); no briefing carries either.
+  (default 10); no briefing carries either. `delivery.default` (global or
+  per client) is the delivery a new initiative starts with (see [Delivery
+  for a new initiative](#delivery-for-a-new-initiative-callboard86-requested-by-yao-on-2026-12-03)).
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With

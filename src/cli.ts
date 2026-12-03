@@ -26,7 +26,7 @@ import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPas
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
-import { chainForTask, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -79,7 +79,9 @@ Setup
   client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
   client list
   initiative list [--client C]          the active initiatives: id, name, client, delivery, open tasks
-  initiative add <id> --client C --name N [--goal G] [--repo PATH]
+  initiative add <id> --client C --name N [--goal G] [--repo PATH] [--delivery on|off]
+                                        --delivery: whether Callboard types handoffs into its sessions;
+                                        left out, delivery.default (on unless you set it to shadow)
   initiative archive <id> [--close-tasks] [--force]
                                         archive; refused while it has open tasks, unless
                                         --close-tasks closes each one first (as callboard close)
@@ -87,7 +89,8 @@ Setup
   initiative progress <id> "<text>"
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
-  delivery on|off <initiative>          turn automatic delivery on (default: shadow)
+  delivery on|off <initiative>          turn automatic delivery on, or off (shadow: Callboard predicts
+                                        and you paste its prompts, callboard relay show)
   task add <initiative> [--repo PATH] [--branch B] [--base main] [--name N] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
            [--hold] [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
                                         a new task is queued, and [ready] at once: you, or a delegate with
@@ -2229,11 +2232,17 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (!id) die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
-        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true } });
+        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
         if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
         if (q.initiative(db, id)) die(`initiative ${id} exists already; pick another id, or see it with callboard initiative list`);
+        const flag = a.values.delivery;
+        if (flag !== undefined && flag !== 'on' && flag !== 'off') die(`--delivery is on or off, not "${flag}"; leave it out to use delivery.default (callboard pref show --client ${a.values.client})`);
+        // --delivery decides for this initiative; otherwise delivery.default, read now and never again.
+        const chosen = flag !== undefined ? { on: flag === 'on', from: 'flag' } : deliveryDefault(db, a.values.client!);
         tx(db, () => {
-          run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', now());
+          run(db, 'INSERT INTO initiatives (id, name, client, goal, delivery, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', chosen.on ? 1 : 0, now());
+          // The delivery it starts with, and why, in the event log beside each later delivery on|off.
+          logEvent(db, 'delivery', `delivery ${chosen.on ? 'on' : 'off'} for ${id} when it was added (${chosen.from === 'flag' ? '--delivery' : `delivery.default, ${chosen.from}`})`);
           for (const r of a.values.repo ?? []) {
             const root = repoRoot(resolve(r));
             run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, root);
@@ -2242,7 +2251,13 @@ export function main(argv: string[], given: CliIo = {}): void {
             if (remote) addScope(db, id, ownerOf(remote));
           }
         });
-        say(`initiative ${id} added (shadow mode: Callboard predicts but does not deliver)`);
+        const why = chosen.from === 'flag' ? `--delivery ${flag}`
+          : chosen.from === 'default' ? 'the default'
+          : chosen.from === 'global' ? 'delivery.default, set globally'
+          : `delivery.default for ${chosen.from}`;
+        say(chosen.on
+          ? `initiative ${id} added, delivery on (${why}; callboard delivery off ${id} keeps prompts for you to paste)`
+          : `initiative ${id} added, delivery off: Callboard predicts and you paste its prompts (${why}; callboard delivery on ${id} turns delivery on)`);
         const sc = scopeOf(db, id);
         say(`scope for derived tasks: ${sc.length ? sc.join(', ') : 'only the initiative repos'} (change with: callboard initiative scope ${id} add|rm ...)`);
         return;
