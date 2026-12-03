@@ -560,6 +560,9 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const [wt] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'custwork.1.author'");
   execFileSync('git', ['worktree', 'add', '-q', wt!.worktree, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
+  // A writable path the client's lane names inside its repository: the client's other sessions write there, the writer does not.
+  mkdirSync(join(custRepo, 'build'));
+  e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw`);
 
   await e.tickUntil('W1 tasked', () => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = 1')[0]?.status === 'tasked');
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
@@ -578,6 +581,7 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   assert.ok(bound(realpathSync(wt!.worktree)).length > 0 && bound(realpathSync(wt!.worktree)).every((o) => /^--ro-bind/.test(o)), 'the task\'s checkout is bound read-only');
   const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
   assert.deepEqual(writable.filter((x) => x === realpathSync(custRepo) || x.startsWith(realpathSync(custRepo) + '/')), []);
+  assert.ok(bound(realpathSync(join(custRepo, 'build'))).every((o) => /^--ro-bind/.test(o)), 'lanes.paths :rw inside the repository is read-only for the writer');
   openGate(custProfile, 'bound');
   await e.tickUntil('the idle writer ended', () => rows<{ status: string }>(e, "SELECT status FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id")[0]?.status === 'ended');
 });

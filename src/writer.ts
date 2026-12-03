@@ -16,7 +16,7 @@
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -302,26 +302,32 @@ function ownRepos(db: DB, client: string): string[] {
  */
 export function repoConflict(db: DB, client: string, repo: string): string | null {
   const real = realPath(repo);
-  const same = (x: string) => {
-    const r = realPath(resolve(expandHome(x)));
-    return within(real, r) || within(r, real);
-  };
-  if (ownRepos(db, client).some(same)) return null;
+  const canon = (x: string) => realPath(resolve(expandHome(x)));
+  // Only the very repository is the client's own: a directory holding one of its checkouts can hold another client's too.
+  if (ownRepos(db, client).some((x) => canon(x) === real)) return null;
   const lane = otherClientsRepo(db, client, repo);
   if (lane) return lane;
+  const overlaps = (x: string) => {
+    const r = canon(x);
+    return within(real, r) || within(r, real);
+  };
   for (const { name } of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
-    if (ownRepos(db, name).some(same)) return `${repo} is client ${name}'s repository`;
-    const t = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', name).find((x) => same(x.repo));
-    if (t) return `${repo} is tracked by client ${name}'s writer`;
+    const theirs = ownRepos(db, name).find(overlaps);
+    if (theirs) return canon(theirs) === real ? `${repo} is client ${name}'s repository` : `${repo} overlaps client ${name}'s repository ${theirs}`;
+    const t = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', name).find((x) => overlaps(x.repo));
+    if (t) return canon(t.repo) === real ? `${repo} is tracked by client ${name}'s writer` : `${repo} overlaps ${t.repo}, which client ${name}'s writer tracks`;
   }
   return null;
 }
 
+/** The repositories the client's writer tracks that no other client claims: the ones it reads, and its lane binds. */
+function liveTracked(db: DB, client: string): WriterRepoRow[] {
+  return trackedOf(db, client).filter((r) => !repoConflict(db, client, r.repo));
+}
+
 /** The repositories that are the client's: its initiatives', its tasks', and those its writer tracks that no other client claims. */
 export function clientRepos(db: DB, client: string): Set<string> {
-  const tracked = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', client)
-    .map((r) => r.repo).filter((r) => !repoConflict(db, client, r));
-  return new Set([...ownRepos(db, client), ...tracked]);
+  return new Set([...ownRepos(db, client), ...liveTracked(db, client).map((r) => r.repo)]);
 }
 
 function rootOf(path: string): string {
@@ -384,7 +390,8 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
   const keys = [...needles.keys()];
   const batches: string[][] = [];
   for (let k = 0; k < keys.length; k += GREP_BATCH) batches.push(keys.slice(k, k + GREP_BATCH));
-  const where = [{ repo, rev: tip }, ...trackedOf(db, client).filter((r) => r.repo !== repo).map((r) => ({ repo: r.repo, rev: defaultTip(r.repo)?.sha ?? null }))];
+  // Another client's repository is not read for this one, even as a place a doc could cite the change from.
+  const where = [{ repo, rev: tip }, ...liveTracked(db, client).filter((r) => r.repo !== repo).map((r) => ({ repo: r.repo, rev: defaultTip(r.repo)?.sha ?? null }))];
   const out: Cite[] = [];
   for (const w of where) {
     if (!w.rev) continue;
@@ -443,7 +450,9 @@ export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = fal
   const tip = defaultTip(r.repo);
   if (!tip) return done('cannot check: it has no default branch (main, master, or origin HEAD)');
   if (!r.checked_rev) return done(`checked from ${tip.branch} at ${tip.sha.slice(0, 10)}`, tip.sha);
-  if (tip.sha === r.checked_rev) return done(r.result && !r.result.startsWith('cannot') ? r.result : `checked to ${tip.sha.slice(0, 10)}: nothing new`);
+  // A result that said it could not check, or that another client claimed it, gives way once it is checked.
+  const stale = !r.result || r.result.startsWith('cannot') || r.result.startsWith(CONFLICT_PREFIX);
+  if (tip.sha === r.checked_rev) return done(stale ? `checked to ${tip.sha.slice(0, 10)}: nothing new` : r.result!);
   if (!gitOr(r.repo, ['rev-parse', '--verify', '--quiet', `${r.checked_rev}^{commit}`])) {
     return done(`checked from ${tip.sha.slice(0, 10)}: the commit last checked, ${r.checked_rev.slice(0, 10)}, is gone from the repository`, tip.sha);
   }
@@ -1184,7 +1193,7 @@ export function writerLaunchText(db: DB, p: ParticipantRow): string {
   mkdirSync(writerHome(client), { recursive: true });
   return writerBriefing({
     client, agentName: p.agent_name, worktree: p.worktree, ownTask: p.task_id, memory: writerNotes(db, client), input,
-    briefFile: briefFile(client, i?.id ?? 0), initiatives, tracked: trackedOf(db, client).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'the developer added it' })),
+    briefFile: briefFile(client, i?.id ?? 0), initiatives, tracked: liveTracked(db, client).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'the developer added it' })),
     started, asked, waiting, lane: laneOn(db, client),
   });
 }
@@ -1194,11 +1203,22 @@ const BRIEF_DOC_LIMIT = 64 * 1024;
 
 /** An idea's brief document, read here for the writer, whose lane may not bind it. */
 function readBriefDoc(path: string): { text: string; cut: boolean } | { problem: string } {
+  let fd: number | null = null;
   try {
-    const text = readFileSync(path, 'utf8');
-    return text.length > BRIEF_DOC_LIMIT ? { text: text.slice(0, BRIEF_DOC_LIMIT), cut: true } : { text, cut: false };
+    // At most the limit and one byte more, so a large document costs the watcher no more than that.
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(BRIEF_DOC_LIMIT + 1);
+    let n = 0;
+    for (let got = -1; got !== 0 && n < buf.length; n += got) got = readSync(fd, buf, n, buf.length - n, n);
+    if (n <= BRIEF_DOC_LIMIT) return { text: buf.subarray(0, n).toString('utf8'), cut: false };
+    // Cut before a character the limit splits: the byte after the cut must not continue one.
+    let end = BRIEF_DOC_LIMIT;
+    while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+    return { text: buf.subarray(0, end).toString('utf8'), cut: true };
   } catch (e) {
     return { problem: (e as Error).message.split('\n')[0]! };
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
@@ -1341,7 +1361,7 @@ export function retryInput(db: DB, ref: string): string {
 export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; action: string; brief?: string }[] {
   const db = c.db;
   const out: ReturnType<typeof writerItems> = [];
-  const clients = all<{ client: string }>(db, `SELECT DISTINCT client FROM writer_inputs UNION SELECT i.client FROM initiatives i WHERE i.lifecycle = 'writer'`)
+  const clients = all<{ client: string }>(db, `SELECT DISTINCT client FROM writer_inputs UNION SELECT client FROM writer_repos UNION SELECT i.client FROM initiatives i WHERE i.lifecycle = 'writer'`)
     .map((r) => r.client).filter((cl) => !client || cl === client);
   for (const cl of clients) {
     const ids = writerIds(cl);

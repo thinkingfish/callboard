@@ -3039,11 +3039,14 @@ turn it on: `callboard pref set --client C writer on`.
   `lanes.enabled` on, it starts in its client's lane. Unlike the client's
   other sessions, it writes only its directory: the client's repositories,
   the ones it tracks among them, the client's worktrees, and their git
-  metadata are all bound read-only. Its prompt says the views are not
+  metadata are all bound read-only, even where `lanes.paths` asks for a
+  writable path inside them. Its prompt says the views are not
   there, and carries the text of an idea's brief document, which the lane
   may not bind; its signals go through the lane's spool. A repository the
   writer tracks must not be another client's (one of its initiatives' or
-  tasks', or one its writer tracks): `writer track` refuses one, and since
+  tasks', or one its writer tracks, or a directory overlapping one, unless
+  it is the very repository the client has too): `writer track` refuses
+  one, and since
   a repository can be given to another client later, the rule is checked
   again at each use. A tracked repository another client claims is left
   out of the lane and of the drift check (`not checked: ...` in `writer

@@ -588,6 +588,16 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
   }
 
+  // A read-only session writes nothing in a repository or worktree of the client, whatever else asked for it there (lanes.paths :rw).
+  if (extra.readOnly) {
+    const roots = [...repos, ...mine.worktrees].flatMap((r) => [r, realPath(r)]);
+    const mine2 = [...ownDirs].flatMap((d) => [d, realPath(d)]);
+    const guarded = (p: string) => roots.some((r) => within(p, r)) && !mine2.some((d) => within(p, d));
+    for (let k = 0; k < binds.length; k++) {
+      const b = binds[k]!;
+      if (b.mode === 'rw' && (guarded(b.path) || (b.at !== undefined && guarded(b.at)))) binds[k] = { ...b, mode: 'ro' };
+    }
+  }
   const scratch = scratchDir(db, client, extra.session ?? '<session>');
   return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, clientEnv, skipped, warnings };
 }

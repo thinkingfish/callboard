@@ -616,3 +616,61 @@ test("an idea's brief document reaches the writer's prompt as text, since its la
   rmSync(doc);
   assert.match(writerLaunchText(db, p), /setup\.md, which Callboard could not read \(ENOENT[^)]*\)\. Do not decide without it: ask the developer for it with callboard ask\./);
 });
+
+test("another client's repository is read for none of the writer's checks: not as a place a doc cites a change from, nor in its prompt; a directory holding the client's repository is not thereby its own", (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  trackRepo(db, 'acme', app);
+  // site's docs cite app's src/other.ts, which app's own docs do not.
+  const site = repo(w.dir, 'site', { 'docs/howto.md': '# How to\n\nSee src/other.ts in the app.\n' });
+  trackRepo(db, 'acme', site);
+  const p = ensureWriter(db, 'acme');
+  requestDocs(db, 'acme', 'Check the how-to.');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), new RegExp(site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  commit(app, { 'src/other.ts': 'export const other = 2;\n' }, 'Change other');
+  const r = trackedOf(db, 'acme').find((x) => x.repo === app)!;
+  assert.match(checkDrift(db, 'acme', r, true), /: 1 file changed, and no doc names them$/);
+  assert.deepEqual(inputsOf(db, 'acme').filter((i) => i.kind === 'drift'), []);
+  assert.doesNotMatch(writerLaunchText(db, p), new RegExp(site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // A repository holding both clients' checkouts is not acme's because it holds acme's.
+  const outer = repo(w.dir, 'outer', { 'README.md': '# Outer\n' });
+  const mine = repo(outer, 'acme-co', { 'README.md': '# A\n' });
+  const theirs = repo(outer, 'zeta-co', { 'README.md': '# Z\n' });
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('demo', ?), ('zed', ?)", mine, theirs);
+  assert.throws(() => trackRepo(db, 'acme', outer), /outer is client zeta's repository|outer (holds|overlaps) client zeta's repository/);
+  assert.match(trackRepo(db, 'acme', mine), /is tracked for drift/);
+});
+
+test('a conflict settled while the tip stays where it was checked leaves the repository checked, and attention clear', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const site = repo(w.dir, 'site', { 'README.md': '# Site\n' });
+  trackRepo(db, 'acme', site);
+  const row = () => trackedOf(db, 'acme').find((x) => x.repo === site)!;
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  assert.match(checkDrift(db, 'acme', row(), true), /^not checked: /);
+  assert.equal(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo').length, 1);
+  run(db, "DELETE FROM repos WHERE initiative_id = 'zed' AND path = ?", site);
+  assert.match(checkDrift(db, 'acme', row()), /^checked to [0-9a-f]{10}: nothing new$/);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo'), []);
+});
+
+test("a brief document over the limit is read only up to it, and cut at a character's start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const doc = join(w.dir, 'brief.md');
+  // 2-byte characters past an odd limit-sized prefix: the byte limit falls inside one.
+  writeFileSync(doc, 'a' + 'é'.repeat(40000));
+  docsIdea(db, 'acme', 'Long brief', { title: 'Long brief', briefPath: doc });
+  collectIdeas(db, 'acme');
+  const p = ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  const text = writerLaunchText(db, p);
+  assert.match(text, /this is its beginning only:\n\na/);
+  assert.doesNotMatch(text, /\uFFFD/);
+  const run2 = /aé+/.exec(text)![0];
+  assert.ok(Buffer.byteLength(run2) <= 64 * 1024 && Buffer.byteLength(run2) > 64 * 1024 - 2, `${Buffer.byteLength(run2)} bytes`);
+});
