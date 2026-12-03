@@ -2064,7 +2064,7 @@ resume does, and that session's briefing carries the resume section.
 notes that came in, since when, what it waits on (its open PR, the
 developer's open questions, else the turn), and `callboard resume`. While
 the notes are being written the line says whose are missing and until
-when. The line stays quiet during note collection. During shutdown, the
+when. Callboard shows the line without pushing it during note collection. During shutdown, the
 line is eligible for a push if a session stays open because you typed into it.
 Once the sessions have ended, the parked line is eligible for a push if
 the sessions were lost, the task's open PR has unseen review activity, or

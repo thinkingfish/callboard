@@ -188,7 +188,7 @@ first." Run `callboard park show demo-a.1` for the full notes.
 
 | Where to look | What to look for |
 | --- | --- |
-| `callboard attention` → `demo-a.1` → `[parked]` | `PR #54: changes are requested` and the link to the PR on GitHub. A configured `notify-command` can alert you. |
+| `callboard attention` → `demo-a.1` → `[parked]` | `PR #54: changes are requested` and the link to the PR on GitHub. For push alerts, set `callboard config set notify-command '<command>'`. |
 | `callboard console` → open the URL it prints → **Repositories** (`:repos`) → **To review** | Other people's open PRs in that repository that request your signed-in GitHub account's review or that you already reviewed. An entry alone doesn't mean you owe another review. |
 
 If the advisor briefing you on the task still needs the author's answer,
@@ -203,27 +203,32 @@ reviewer asks for an example of two requests sharing one operation's
 retry budget. Leave the task parked if that work can wait. To continue:
 
 1. Run `callboard resume demo-a.1` to start fresh author and reviewer sessions.
-2. Once the author's briefing turn ends, open the task in the console's
-   Workstreams view and focus the author's session pane. Press `i`, type
-   "For PR #54, add the two-request example the PR reviewer asked for,"
-   and press Enter. Typing holds Callboard's prompts to that session.
-3. When the pane shows the hold, run `callboard release demo-a.1.author`
-   to allow delivery again. Run `callboard pr seen demo-a.1` to mark the
-   activity seen. Only your message gives the author the review instruction.
+2. In the console's Workstreams view (`:streams`), open the task and focus
+   the author's session pane. After the briefing, wait for the `state` row
+   to show `idle`. Press `i`, type "For PR #54, show how two requests in
+   one operation share the retry budget," and press Enter.
+3. When the pane says "You typed into this session" and shows a **release**
+   button, click it or run `callboard release demo-a.1.author`. Callboard
+   can now send the author prompts again. Run `callboard pr seen demo-a.1`
+   to mark the review activity seen.
 
 **On returning as the author**, read the resume briefing. It quotes your
 predecessor's note and gives the latest submission, review thread, and
-PR state and URL. Check the budget paragraph named in the note first.
-The briefing's last paragraph tells you what to do next:
+PR state and URL. In your first turn, check the budget paragraph in
+`docs/demo/retry-policy.md` as the note asks. Then follow the briefing's
+last paragraph:
 
-- If it says to stop and wait, end your turn. Callboard delivers the
-  waiting prompt when you are idle and the session is released. The
-  briefing names any handoff your predecessor received and left unfinished.
-  Callboard sends it again only if it still applies. Act on the actual prompt.
+- If it says to stop and wait, end your turn. Callboard sends each waiting
+  prompt when you are idle. If the developer types into your session,
+  delivery waits until the developer releases it. The briefing names any
+  handoff your predecessor received and left unfinished. Callboard sends
+  it again only if it still applies. Act on each prompt as it arrives.
 - If it says to go on where you left off, continue from the note.
 
-Act on the developer's message about #54 when you receive it. Neither
-the review alert nor its acknowledgment sends you the GitHub comments.
+The briefing's PR link lets you read the comments on GitHub. The
+developer's message tells you which request to address. Act on that
+message when it arrives. Neither the alert nor `pr seen` delivers the
+comments as instructions.
 
 For timing, recovery, and command variants, see
 [Parking and resuming a task](design-m1.md#parking-and-resuming-a-task-callboard68-requested-by-yao-on-2026-12-02).
