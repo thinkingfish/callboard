@@ -27,6 +27,12 @@ second task from starting it. Demo 5 explains which launches survive each
 wait, how to release the advisor after typing, and how to verify a new
 launch if the watcher shed the original standby.
 
+Later trials passed the main sequence but stalled when a recovery path
+changed which launch or note to follow. In Q124 the developer chose one
+diagnosis table. If a decline, restart or shed ends the original trace,
+the developer records the current sessions and starts again with a fresh
+correction.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the developer and advisor instructions.
