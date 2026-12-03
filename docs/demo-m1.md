@@ -164,6 +164,54 @@ callboard status      # "review converged at round N"; the initiative stays list
 callboard attention
 ```
 
+## Demo 6: park the retry-policy task during PR review
+
+Start with an open GitHub PR for `demo-a.1` that the author has recorded
+with Callboard and the watcher is polling. Demo 5 ends the internal review.
+Opening and recording the PR are separate steps. Use PR #54, the notes,
+and the feedback below as examples.
+
+If the pair has no work until someone reviews the PR, free its sessions:
+
+```sh
+callboard park demo-a.1 --reason "Awaiting review of the retry policy PR"
+```
+
+Callboard asks the pair for handoff notes. Once parked, the sessions have
+ended and the task and both worktrees remain. Run `callboard attention` to
+find the reason and whose notes arrived. Run `callboard status` to read
+each note’s first line. The author’s might say “Check the budget paragraph
+in `docs/demo/retry-policy.md` first.” Read both full notes with
+`callboard park show demo-a.1`.
+
+| Feedback on the retry-policy PR | PRs for you to review |
+| --- | --- |
+| In Attention, find `PR #54: changes are requested` on the task’s `[parked]` line. Follow the link on that line to GitHub. Suppose the reviewer wrote “Show how two requests in one operation share the retry budget.” | In the console, open **Repositories** (`:repos`) and find **To review** in the repository pane. It lists other people’s open PRs requesting your signed-in account’s review and those you have already reviewed. An entry can reflect an earlier review. |
+
+If the advisor still needs the author’s answer, you can answer for the
+author using the command on the parked line. For example, if A1 asks
+which budget you chose, run
+`callboard advisor answer --task demo-a.1 --question A1 "Per operation."`
+The running advisor receives your answer while the task stays parked.
+
+After reading the change request, leave the task parked if the work can
+wait. To have the author address it now, run `callboard resume demo-a.1`.
+Tell the fresh author in its session, “For PR #54, add the two-request
+example the reviewer asked for.” Run `callboard pr seen demo-a.1` to
+acknowledge the activity. Neither the alert nor its acknowledgment delivers
+the GitHub comments to the author.
+
+As the returning author, read your predecessor’s note in the resume
+briefing and check the budget paragraph in your worktree. If the briefing
+lists a pending or carried-over instruction, stop after that check and
+wait for Callboard to deliver the prompt when you are idle. Act on the
+prompt you receive. The briefing identifies any unfinished handoff, and
+Callboard sends it again only if it still applies. With no prompts waiting,
+continue from the note.
+
+For timing, recovery, and command variants, see
+[Parking and resuming a task](design-m1.md#parking-and-resuming-a-task-callboard68-requested-by-yao-on-2026-12-02).
+
 ## Clean up
 
 ```sh
@@ -197,6 +245,9 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |
 | `a submission during a re-review does not hide the author round that started it` | — | limits |
 | `a converged task shows [converged] until acked, and again after it reopens and converges` | 5 | — |
+| [Paired park and resume](../test/e2e-park.test.ts) | 6 | Notes, preserved worktrees, parked PR alert, fresh sessions, and a separate unfinished review request delivered to the replacement reviewer |
+| [Advisor questions before and after parking](../test/e2e-park.test.ts) | 6 | The developer answers while the task stays parked |
+| [The repositories view shows your pull requests and those you review](../test/e2e-console.test.ts) | 6 | To review combines both searches and excludes your own PRs |
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
 | `the notify timeout also stops processes the command left running after its shell exited` | — | — |
 | `template list shows pair and solo with their roles; template set takes one shape` | — | — |

@@ -2064,9 +2064,13 @@ resume does, and that session's briefing carries the resume section.
 notes that came in, since when, what it waits on (its open PR, the
 developer's open questions, else the turn), and `callboard resume`. While
 the notes are being written the line says whose are missing and until
-when; it is not pushed. A parked task's line is pushed only when its
-sessions were lost or a PR review arrived. Events while parked are handled
-by kind:
+when. The line stays quiet while Callboard collects notes. Once parking
+and session shutdown are complete, the line is eligible for a push if the
+sessions were lost, the task’s open PR has unseen review activity, or an
+advisor still needs the author’s answer to a question. The question can
+predate parking. Delivery depends on notification settings and whether
+Callboard has already notified you of that item. Events while parked are
+handled by kind:
 
 - *Deferred to resume.* Every handoff to its participants (review rounds,
   answers, PR-body asks, follow-ups) is created as usual and held with the
