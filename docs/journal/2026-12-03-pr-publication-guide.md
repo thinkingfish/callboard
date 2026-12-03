@@ -12,7 +12,7 @@ The HTML guide still asked the author or a delegate to open the PR. A
 developer following it could also close the journal before there was a PR
 number to record. The revised guide follows one approval from the proposed
 copy to the recorded PR, then through the journal catch-up. It places the
-two publication problems beside the steps they interrupt.
+three publication problems beside the steps they interrupt.
 
 ## Evidence
 
@@ -26,6 +26,9 @@ two publication problems beside the steps they interrupt.
   `callboard@4f4b9c0:src/publish.ts:394`,
   `callboard@4f4b9c0:src/followup.ts:55`, and
   `callboard@4f4b9c0:src/engine.ts:1447`.
+- The private-name check and dismissal appear in
+  `callboard@4f4b9c0:src/privacy.ts:142` and
+  `callboard@4f4b9c0:src/view.ts:544`.
 - The recovery commands and their effects appear in
   `callboard@4f4b9c0:src/cli.ts:361` and
   `callboard@4f4b9c0:src/view.ts:564`. The failure, rebase, and body-edit
@@ -35,7 +38,7 @@ two publication problems beside the steps they interrupt.
 
 ## Verification
 
-At a 640-pixel viewport width, Chromium rendered all four steps and both
+At a 640-pixel viewport width, Chromium rendered all four steps and all three
 recovery items within the reading column in light and dark modes. The
 approval link reached the existing dialog keyboard walkthrough.
 
@@ -51,4 +54,5 @@ separate figure or a change to the page styles.
 
 - `technical-prose` for the developer’s decisions and command descriptions.
 - `sharable-artifact` (beta) for page structure and rendering checks.
+- `review-exchange` for the editor’s findings and their dispositions.
 - `engineering-journal` for the evidence and verification record.

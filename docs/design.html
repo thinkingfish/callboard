@@ -48,10 +48,11 @@ body {
 .col { max-width: 68ch; }
 header.top { padding-block: 3.5rem 2rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
 .eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.75rem; }
-h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.15; }
+h1, h2, h3, h4 { font-family: var(--font-display); text-wrap: balance; line-height: 1.15; }
 h1 { font-size: clamp(2rem, 5vw, 2.9rem); font-weight: 600; margin: 0 0 1rem; letter-spacing: -0.01em; }
 h2 { font-size: 1.65rem; font-weight: 600; margin: 3.25rem 0 0.75rem; }
 h3 { font-size: 1.2rem; font-weight: 600; margin: 2rem 0 0.5rem; }
+h4 { font-size: 1rem; font-weight: 600; margin: 1.5rem 0 0.4rem; }
 .lede { font-size: 1.15rem; color: var(--fg); margin: 0; }
 p, ul, ol { margin: 0 0 1rem; }
 ul, ol { padding-left: 1.3rem; }
@@ -432,7 +433,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     </ul>
     <p>Codex reports a prompt only when the turn ends, the same moment the session turns idle. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
     <h3>Converged and finished tasks, and pushes</h3>
-    <p>With delivery on, an exchange can converge without you, and a solo task can finish. <code>callboard attention</code> lists that as news, after everything that needs a decision. Read and acknowledge the result. For a pair task, review the proposed PR copy in Attention. For a solo task, check the worker’s report. You can close the task when its work is complete.</p>
+    <p>With delivery on, an exchange can converge without you, and a solo task can finish. <code>callboard attention</code> lists that as news, after everything that needs a decision. Read and acknowledge the result. For a pair task with work to publish, the author proposes a title and body for the new PR. The approval question reaches you in Attention. After the PR merges, <code>[merged]</code> asks you to close the task. For a solo task, check the worker’s report and close the task when you have verified the chore.</p>
     <ul>
       <li>A <code>[converged]</code> item for each converged task you have not acknowledged. It names the reviewer, the round and commit, how many reviewer rounds the exchange took, and your input: questions, verdicts, and relays. (It was <code>[done]</code>; keys already pushed were carried over, so nothing is pushed twice.)</li>
       <li>A <code>[finished]</code> item for each solo task whose worker signalled <code>done</code>, or a <code>[no-go]</code> item when it could not do the chore, with the report's first line. <code>callboard report show &lt;task&gt;</code> prints the whole report.</li>
@@ -442,17 +443,19 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li>The command runs detached in its own process group. After <code>notify-timeout</code> seconds (default 30), that group is killed, including anything the command left running. A failure is logged as an event and never stops a pass. A <code>[decision]</code> summary leaves out the question's words.</li>
     </ul>
     <h3>After convergence, to an open PR</h3>
-    <p>If the converged branch has no commits beyond its base, Attention asks what you expected. Answer <code>close it</code> alone to close the task without a PR. Any other answer goes back to the author as feedback.</p>
+    <p>If the converged branch has no commits beyond its base, Callboard asks how to finish the task. Press <code>a</code> on the question in Attention and answer <code>close it</code> alone, or run <code>callboard answer Q&lt;id&gt; "close it"</code>, to close the task without a PR. To send the task back to the author, answer with what you expected.</p>
     <ol>
-      <li><b>The author proposes a title and body.</b> The author runs <code>callboard private-check</code> on the body, the diff, and the commit messages. If a private name blocks publication, the author removes it from the affected text and submits any rewritten commits for review.</li>
+      <li><b>The author proposes a title and body.</b> When the repository on origin is public or its visibility is unknown, Callboard checks the converged commits for names you marked private (<code>privacy.names</code>). A match holds the push. Once the branch clears that check, the author drafts the title and body, runs <code>callboard private-check</code> on the body, diff, and commit messages, and fixes any findings before asking for approval.</li>
       <li><b>You decide what to publish.</b> In Attention, press <code>a</code> on the PR-body question to <a href="#pr-body-dialog">review or edit the proposed copy</a>. Choose <b>Send comment</b> to request a revision. Choose <b>Approve</b> to authorize Callboard to push the converged commit, open the PR with the exact title and body you approved, and push later commits as their reviews converge. Merging is a separate decision.</li>
       <li><b>Callboard opens and records the PR.</b> It pushes the converged commit to the task branch and checks that the head of that branch on GitHub matches the commit. Once they match, Callboard opens the PR and records its URL and number on the task.</li>
       <li><b>The author closes the journal entry.</b> If the task has an open engineering journal entry, the author records the PR number in it and submits the close as one docs-only commit. The reviewer checks that commit as a catch-up. When the review converges, Callboard pushes it to the open PR.</li>
     </ol>
-    <p>For the detailed publishing rules, see <a href="design-m1.md#after-convergence-to-an-open-pr-and-watching-it-callboard27">“Callboard publishes” in the M1 design</a>.</p>
+    <p>For the detailed rules, open <a href="design-m1.md#after-convergence-to-an-open-pr-and-watching-it-callboard27"><code>docs/design-m1.md</code></a> and find “Callboard publishes” in the section “After convergence: to an open PR, and watching it”.</p>
     <h4>When publication needs you in Attention</h4>
     <ul>
-      <li><b><code>[publish]</code></b> shows the failed step and its error, with a command to run by hand when available. Fix the cause, then run <code>callboard pr retry &lt;task&gt;</code> to try again. If a rebase would require replacing the remote branch history, Callboard leaves that decision to you. It never force-pushes.</li>
+      <li><b><code>[private-name]</code></b> shows where Callboard found a private name. If it should be removed, the author rewrites the affected commits and submits them for review. If the name is fine to publish in this commit, run <code>callboard private-name dismiss &lt;task&gt;</code>.</li>
+      <li><b><code>[publish]</code></b> shows the error from pushing a commit, opening a PR, or setting its approved body. Fix the cause, then run <code>callboard pr retry &lt;task&gt;</code>. You can also complete the step by hand when the item gives a command. After a manual push reaches GitHub, or after you open the PR and record its URL with the command shown, the item clears without a retry.
+        <p>Callboard never force-pushes. If a rebase or another push leaves the remote branch with history the converged commit would replace, inspect those changes. Run the displayed <code>git push --force-with-lease</code> command only if you intend to replace that history.</p></li>
       <li><b><code>[pr-body-edited]</code></b> shows how the body on GitHub differs from the one you approved. Run <code>callboard pr restore &lt;task&gt;</code> to put your approved copy back on GitHub, or <code>callboard pr keep &lt;task&gt;</code> to accept GitHub’s edit as the new approved body.</li>
     </ul>
     <h4>Watching the open PR</h4>
