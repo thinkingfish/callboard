@@ -13,7 +13,8 @@ a returning reader a place to start without the original session.
 
 ## Evidence
 
-- The drift check searches docs for the changed path and eligible basenames
+- The drift check searches docs for the changed path and, for a file name
+  containing a dot and at least six characters, the file name alone
   (`callboard@bacb8c3:src/core/writer.ts:93`, `callboard@bacb8c3:src/writer.ts:393`).
 - The queue and recent decisions use the same input line in the console
   and CLI (`callboard@bacb8c3:src/console.html:1307`,
@@ -30,7 +31,14 @@ a returning reader a place to start without the original session.
   author's answer, and status shows the recorded PR URL
   (`callboard@bacb8c3:src/console.html:2731`, `callboard@bacb8c3:src/view.ts:211`).
 
+The ID diagram follows the writer question, closure, idea source, task,
+and PR-body question in this example (`callboard@bacb8c3:src/writer.ts:1391`,
+`callboard@bacb8c3:src/writer.ts:1055`, `callboard@bacb8c3:src/writer.ts:979`,
+`callboard@bacb8c3:src/view.ts:657`).
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the client owner's steps and the author and editor's reader check.
 - `engineering-journal` for this single-PR entry.
+- `dataflow-diagram` for the example request and its two endings.
+- `review-exchange` for the editorial findings and their dispositions.

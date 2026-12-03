@@ -16,8 +16,7 @@ There are two ways to run each demo:
 - **Automated, fake harness.** `npm test` runs each demo against a scripted
   stand-in TUI (`test/fake-agent.ts`) in real tmux sessions. It exercises
   launches, hook events, delivery, interruptions, and the thread exactly as
-  live sessions do, but no model answers. The table at the end maps tests
-  to demos.
+  live sessions do, but no model answers. The [Automated coverage](#automated-coverage) table maps tests to demos.
 - **Live.** The steps below use real Claude Code and Codex sessions under
   your company profiles. They need you at two points: you turn delivery on
   for the demo initiative yourself, and you answer the decision in demo 3.
@@ -208,69 +207,109 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 
 ## Follow a docs request
 
-Start with an existing client, an active initiative, and its repository.
-Keep `callboard watch` running. To follow along in the web console, run
-`callboard console --client C` and open the URL it prints. Replace `C` with
-your client and use the IDs Callboard gives you throughout.
+Use an existing client with an active initiative and repository. Replace
+`C` with your client and the example IDs with the ones you receive. The
+writer needs the client's profile for its harness (Codex by default, set
+by `writer.harness`). If the profile is missing, `callboard writer status
+--client C` says `cannot start` and why. Keep `callboard watch` running.
+For the console, open the URL printed by `callboard console --client C`.
 
 **File the request.** In this fictional example, a service changed its
-default port from 8080 to 3000. The *Local setup* guide describes the
-port without naming either `src/defaults.ts` or `defaults.ts`. A change
-to that file alone can escape the writer's drift check, which looks for
-file names in docs. Ask directly about the guide:
+default port in `src/defaults.ts` from 8080 to 3000. The *Local setup*
+guide gives the port but mentions neither the path nor the name
+`defaults.ts`. The writer's citation-based drift check can therefore miss
+the guide when that file changes. You can ask directly without tracking
+the repository for drift.
 
 ```sh
 callboard pref set --client C writer on
-callboard writer ask --client C "Local setup still says port 8080. New installers need the current default, 3000, to connect."
+callboard writer ask --client C "Local setup says 8080. New installers need the default port, 3000."
 ```
 
-Save the returned request number, say `W7`. In **Ideas**, below the ideas,
-find **writer · C**. Its queue and recent decisions show `W7 your request`
-and the beginning of your text. You can return to that record after the
-writer session ends with `callboard writer status --client C`.
+Save the returned request number, say `W7`. In **Ideas**, find **writer · C**
+below the ideas. Match `W7 your request` and the request text. This pane
+and `callboard writer status --client C` show the queue and recent decisions
+even after the writer session ends. Longer request text is shortened to
+70 characters, including the ellipsis.
+
+```text
+W7  Local setup request
+ ├─ If the writer asks → Q12 on writer-C → answer before it decides
+ ├─ Guide already current → W7 closed with reason
+ └─ Guide needs an edit → I9 docs idea → setup.4 docs task
+                                         └─ Q13 on setup.4 → PR
+```
+
+*Following the example IDs.* The writer can ask for clarification before
+closing W7 or filing I9. On the edit path, the docs task carries the change
+through editorial review and asks for approval to open the PR.
 
 **Answer if asked.** In **Attention** (or `callboard attention`), look for a
-decision on `writer-C`. Suppose `Q12` asks whether the port example serves
-local installers or container users. Answer the question by its Q number:
+question on `writer-C`, listed as a decision. Suppose `Q12` asks whether
+the guide serves local installers or container users. Select it, press
+`a`, type your reply and choose **Send answer**, or use the terminal:
 
 ```sh
 callboard answer Q12 "Local installers connecting to the service for the first time."
 ```
 
-**If the guide is current**, the writer can close the request. In
-`callboard writer status --client C`, look under `decided` for `W7` and
-its reason, for example, `closed: Local setup already tells local installers
-to connect on port 3000.` The request ends there.
+**If the guide is current**, look under `decided` in writer status for
+`W7` and the writer's reason, for example, `closed: Local setup already
+tells local installers to connect on port 3000.` The request ends there.
 
 **If the guide needs an edit**, the writer files an open idea labeled
-`docs` and creates the docs task from it in the same transaction. Find
-`W7` in writer status and read the task ID after `started`, say `setup.4`.
-In **Ideas**, match the idea's source to your request, for example,
-`filed by codex-writer (writer, from W7: your request)`. Use that idea's
-ID, here `I9`, to recover the need:
+`docs` and creates its docs task in the same transaction. Under `queue`,
+the `W7` line names the task after `started`, say `setup.4`. It stays
+there until the task closes or its PR merges. Then it moves to `decided`,
+which shows the last ten finished inputs. In **Ideas**, match the source
+`filed by codex-writer (writer, from W7: your request)` to the idea, here
+`I9` (your writer's name can differ).
+
+**If you're the docs author or editor starting with only the task ID**,
+read the task title and the `Readers` goals, then look up the idea by title:
 
 ```sh
-callboard idea show I9       # source, brief explaining the need, and linked task setup.4
-callboard docs show setup.4  # Readers lists who the edit must help and what they need to do
+callboard docs show setup.4
+callboard idea list --client C --label docs --all
+callboard idea show I9
 ```
 
-The docs author and editor can now check the edit against the task's
-reader goal: can a first-time local installer use the revised guide to
-connect on port 3000?
+Confirm that `I9` lists `setup.4` under `tasks`. Its source names `W7`
+and its brief gives the writer's account of the need. Check the edit
+against the task's reader goal: can a first-time local installer connect
+on port 3000 using the guide? In an isolated client lane, these views are unavailable.
+Read the readers and goals in your launch prompt and ask the developer
+to look up the idea if you need its source.
 
-**Follow the task to its PR.** On the `W7` line, the stage after
-`started setup.4` can say `waiting to start` if available memory is below
-the launch threshold. Once enough memory is free, the watcher starts
-waiting launches oldest first. The stage changes to `running` as the
-author and editor work on the task.
+**Follow the task to its PR.** The stage in parentheses after
+`started setup.4` tells you whether work has begun. For example,
+`waiting to start` can mean available memory is below the launch
+threshold. The watcher starts waiting launches oldest first once the
+limits allow it. Memory pressure or the client's session limit can also
+delay launch. If the task is held or queued, its stage gives the unhold
+or plan command. If it waits on another task, the stage names that task.
+Look for `running` while the author and editor work.
 
-After editorial review converges, look in **Attention** for the docs
-author's PR-body question on `setup.4`, say `Q13`. Select it and press
-`a` to read the proposed body. Press `d` to inspect the change. Choose
-**Send comment** to ask for a revision or **Approve** to authorize the
-author to open the PR with that body. Once the author records the PR,
-writer status shows its number on the `W7` line. Find the PR URL under
-`setup.4` in `callboard status` and open it to review and merge on GitHub.
+In **Attention**, answer questions on `setup.4` by their own Q numbers.
+If a docs check appears, follow its action. For `[behavior-change]` or
+`[skills]`, you can accept the exception or send it back at convergence.
+For `[docs-scope]`, the session must restore the tracked worktree. At
+`[converged]`, read the edit as each named reader. Record whether it
+helped, for example `callboard docs helped setup.4 yes` (also `partly`
+or `no`), then run `callboard ack setup.4`.
 
-See [The writer](design-m1.md#the-writer-callboard66) for the full list of
-states and commands.
+Open the docs author's PR-body question on `setup.4`, say `Q13`, in
+**Attention** with `a`. If the advisor briefs you, its briefing appears
+above the proposed body. Press `d` to inspect the change. To request a
+revision, type what to change and choose **Send comment**. Choose
+**Approve** to authorize the author to open the PR with that body. The
+terminal equivalents are `callboard answer Q13 --comment "Describe the local install"`
+and `callboard answer Q13 --approve`.
+
+Once the author records the PR, the `W7` line shows its number.
+Open the PR URL under `setup.4` in `callboard status` to review and
+merge on GitHub.
+
+[The writer](design-m1.md#the-writer-callboard66) explains what the writer
+tracks for drift, how it decides, and when to use its retry and restart
+commands.
