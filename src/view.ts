@@ -259,13 +259,14 @@ export function delegateLines(db: DB, taskId: string): string[] {
  */
 function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: HandoffRow, to: ParticipantRow): AttentionItem {
   const info = to.adapter_ref ? c.adapter.inspect(to.adapter_ref) : null;
-  const where = to.adapter_ref ? c.adapter.attachCommand(to.adapter_ref) : `${to.agent_name}'s session`;
+  const name = sessionName(c.db, to);
+  const where = to.adapter_ref ? c.adapter.attachCommand(to.adapter_ref) : `${name}'s session`;
   // A hint only: a busy screen can show a submitted prompt where a draft would be.
   const draft = info ? composerDraft(info.rawScreen) : null;
   const sitting = draft?.includes(handoffNonce(h.id).slice(0, 20)) ? ' Its text appears to be in the input box, not submitted.' : '';
   return {
     key: `handoff-unconfirmed:H${h.id}`, kind: 'handoff-unconfirmed', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id,
-    text: `Callboard typed H${h.id} (${h.kind}) into ${to.agent_name}'s session ${ago(h.sending_at)}, and after ${receiptTimeout(c.db)}s nothing shows it arrived: no prompt hook carried its marker, and ${to.agent_name} has not answered.${sitting} If it arrives, this clears by itself.`,
+    text: `Callboard typed H${h.id} (${h.kind}) into ${name}'s session ${ago(h.sending_at)}, and after ${receiptTimeout(c.db)}s nothing shows it arrived: no prompt hook carried its marker, and ${name} has not answered.${sitting} If it arrives, this clears by itself.`,
     action: `look in ${where}: if the prompt sits in the input box, press Enter there; if it was received, callboard handoff resolve H${h.id} --delivered; if it was lost, callboard handoff resolve H${h.id} --resend`,
   };
 }
@@ -596,7 +597,7 @@ export function holdWords(db: DB, held: { at: string; event: string }, part: Par
  * harness and the role by convention, with the role added only when another
  * session of its task has the same name.
  */
-function sessionName(db: DB, part: ParticipantRow): string {
+export function sessionName(db: DB, part: ParticipantRow): string {
   const shared = q.participantsOf(db, part.task_id).some((o) => o.id !== part.id && o.agent_name === part.agent_name);
   return shared ? `${part.agent_name} (${labelOf(db, q.task(db, part.task_id)!, part.role)})` : part.agent_name;
 }
@@ -673,7 +674,6 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     if (ended) items.push(ended);
     for (const part of park?.kind === 'parked' ? [] : q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
-      const role = labelOf(c.db, t, part.role);
       const who = sessionName(c.db, part);
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
@@ -697,7 +697,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
         items.push({
           key: `typed:${part.id}:${part.typed_hook}`, kind: 'typed', initiative: t.ini_name, task: t.id, at: held.at, participant: part.id,
-          text: `${role} ${part.agent_name} (${part.id}) was ${holdWords(c.db, held, part)}, so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
+          text: `${who} was ${holdWords(c.db, held, part)}, so Callboard will not type into it${waiting ? `; H${waiting.id} ${waiting.kind} waits` : ''}.`,
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
       }
@@ -715,10 +715,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (h.status === 'sent') {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
-        items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${to.agent_name}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
+        items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: .* is (working|idle)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${to.agent_name} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
     }
     try {
@@ -726,11 +726,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const p = snap.prediction;
       if (!park && isTurn(p) && p.target && relayDue(c, t, p, snap.rounds)) {
         const part = q.participant(c.db, p.target.participantId);
-        const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
-        const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
+        const name = p.target.shared ? `${p.target.agentName} (${labelOf(c.db, t, p.next)})` : p.target.agentName;
+        const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${name}'s session`;
+        const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${name} reads round ${p.round.n}.` : '';
         items.push({
           key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null, participant: p.target.participantId,
-          text: `${p.target.shared ? `${p.target.agentName} (${labelOf(c.db, t, p.next)})` : p.target.agentName}'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
+          text: `${name}'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
           action: `callboard relay show ${t.id}, paste it into ${where}, then: callboard relay done ${t.id} ${p.trigger}`,
         });
       }
@@ -775,8 +776,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({
       key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at, participant: part.id,
       text: exited
-        ? `${t.id} is closed; ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) has since exited, and its tmux session and worktree wait for close to finish.`
-        : `${t.id} is closed, but ${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, ${l.adapter_ref}) is still running (${why}).`,
+        ? `${t.id} is closed; ${sessionName(c.db, part)} has since exited, and its tmux session and worktree wait for close to finish.`
+        : `${t.id} is closed, but ${sessionName(c.db, part)} is still running (${why}).`,
       action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
     });
   }

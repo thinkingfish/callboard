@@ -247,6 +247,12 @@ test('task and attention text name a session by its agent name, and add the role
   run(w.db, "UPDATE participants SET agent_name = 'codex-author' WHERE id = 'demo.1.reviewer'");
   assert.match(stopped(w)[0]!.text, /^codex-author \(author\) stopped on its turn/);
   assert.match(next(), /^codex-author \(author\) is working: /);
+  // The developer types into it: the [typed] item names it the same way, and its release command names the participant.
+  turnEnds(['what are you working on?']);
+  tick(w.c);
+  const typed = attention(w.c).find((i) => i.kind === 'typed');
+  assert.match(typed!.text, /^codex-author \(author\) was typed into at /);
+  assert.match(typed!.action, /callboard release demo\.1\.author$/);
 });
 
 test('no stopped item when the developer typed last; one when a delegate said something last', (t) => {

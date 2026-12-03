@@ -25,8 +25,12 @@ Shortened to the agent name:
   `status`, the console, park, and `tick` output share.
 - Attention items in `src/view.ts`: `[stopped]`, `[profile]`,
   `[launch-failed]`, `[launch-unconfirmed]`, `[launch-ambiguous]`,
-  `[permission]`, `[relay]`, the idle and external-turn items, and the
-  asker of a `[decision]` question.
+  `[permission]`, `[typed]`, `[relay]` (its paste destination too), the
+  handoff items, `[close-left]`, the idle and external-turn items, and
+  the asker of a `[decision]` question; `[session-ended]` in
+  `src/park.ts`. Identifiers such as the participant ID and the tmux
+  session stay in the item's command (`callboard release <id>`, the
+  attach command).
 
 Unchanged, because harness or profile is what the reader checks there:
 `plan` and `start` output, the participant lines of `status`, the agents
@@ -47,14 +51,24 @@ give two sessions of one task the same name; then the text adds the role,
   key does not, so recorded predictions are unaffected.
 - `sessionName()` in `src/view.ts` does the same check for attention items,
   naming the role by the template's label.
+- Review round 1 found sentences the first revision missed: the relay's
+  paste destination and the handoff items kept the bare name when two
+  sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
+  kept the role prefix or the harness and tmux session. All now use the
+  same name.
+- Left as is: the console's attach note (`author fake-author's session`,
+  `attachOf` in `src/board.ts`) and the `park` command's output, which
+  name the role before the agent but no harness or profile.
 
 ## Evidence
 
 - `test/speakers.test.ts`: a new test checks the `[stopped]` item and the
-  `Next` text with one name, and again after the reviewer takes the
-  author's name.
+  `Next` text with one name, and again, with the `[typed]` item, after
+  the reviewer takes the author's name.
 - The end-to-end assertions on these strings (`e2e-say`, `e2e-restart`,
-  `e2e-launch`, `e2e-delegation`, `e2e-solo`) now expect the short form.
+  `e2e-launch`, `e2e-delegation`, `e2e-solo`, `e2e-park`, `e2e-close`,
+  `e2e-close-race`, `e2e-typed`) now expect the short form, and the
+  `[close-left]` ones check the tmux session in the item's action.
 
 ## Outcome
 

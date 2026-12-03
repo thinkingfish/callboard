@@ -19,7 +19,7 @@ import { launchParticipant, type LaunchOpts, type StartResult } from './launch.t
 import { waitOf } from './gate.ts';
 import { readSpool } from './spool.ts';
 import { awaitedQuestions } from './advisor.ts';
-import type { AttentionItem } from './view.ts';
+import { type AttentionItem, sessionName } from './view.ts';
 
 export const PARK_TIMEOUT_SETTING = 'park_timeout_s';
 export const LOST_GRACE_SETTING = 'lost_grace_s';
@@ -678,7 +678,7 @@ export function sessionEndedItem(c: Ctx, t: TaskRow & { ini_name: string }, cloc
   const last = lost.map(({ p }) => p.state_at ?? '').sort().at(-1)!;
   return {
     key: `session-ended:${t.id}:${last}`, kind: 'session-ended', initiative: t.ini_name, task: t.id, at: last,
-    text: `${t.id} "${t.title || t.branch}": ${lost.map(({ p }) => `${labelOf(c.db, t, p.role)} ${p.agent_name}'s session`).join(' and ')} ended unexpectedly (${lostWords(c.db, t, clock)})`
+    text: `${t.id} "${t.title || t.branch}": ${lost.map(({ p }) => `${sessionName(c.db, p)}'s session`).join(' and ')} ended unexpectedly (${lostWords(c.db, t, clock)})`
       + `${waiting ? `; ${waiting} prompt${waiting === 1 ? '' : 's'} for ${lost.length === 1 ? 'it waits' : 'them wait'} for a fresh session` : ''}.`,
     action: `callboard resume ${t.id}: a fresh session starts with what Callboard knows and any prompt it had not finished`,
   };

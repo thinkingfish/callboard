@@ -46,7 +46,7 @@ test('a typed prompt holds a pending handoff until the developer releases the se
 
   const att = e.cb('attention');
   assert.match(att, /\[typed\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-reviewer \(demo\.1\.reviewer\)/);
+  assert.match(att, /\n {3}fake-reviewer was typed into at /);
   assert.ok(att.includes(attachOf(e, ref)), att);
   assert.match(att, /callboard release demo\.1\.reviewer/);
   assert.doesNotMatch(att, /\[handoff-blocked\]/, 'the typed item already says why the handoff waits');
