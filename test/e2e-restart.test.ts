@@ -269,7 +269,7 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   advance(e, 31 * 60_000);
   const idle = e.cb('attention');
   assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 30 min/);
-  assert.match(idle, /codex-reviewer \(reviewer, fake, profile .*\)'s turn has been open since .* external session/);
+  assert.match(idle, /codex-reviewer's turn has been open since .* external session/);
   assert.match(idle, /check the session yourself/);
   // A new round ends the turn; a fresh turn is off the list.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
@@ -314,7 +314,7 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   e.cb('tick');
   const due = e.cb('attention');
-  assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[\s\S]*codex-reviewer \(reviewer, fake, profile .*\)'s turn: author submitted [0-9a-f]{10} \(HEAD\) for review\. Delivery is off/);
+  assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[^\n]*\n {3}codex-reviewer's turn: author submitted [0-9a-f]{10} \(HEAD\) for review\. Delivery is off/);
   assert.match(due, /callboard relay show demo\.1, paste it into codex-reviewer's session, then: callboard relay done demo\.1 submission:1/);
   const shown = e.cb('relay', 'show', task);
   assert.match(shown, /After pasting: callboard relay done demo\.1 submission:1/);
@@ -328,7 +328,7 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   // A findings round: the relay clears once the author reads it.
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
   e.cb('tick');
-  assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author .*'s turn: reviewer round 1 has findings[\s\S]*clears by itself once claude-author reads round 1/);
+  assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author's turn: reviewer round 1 has findings[\s\S]*clears by itself once claude-author reads round 1/);
   e.git('review-feedback', '--as', 'claude-author');
   assert.doesNotMatch(e.cb('attention'), /\[relay\]/);
   // Delivery on: Callboard's own handoffs replace the relay item.
@@ -356,7 +356,7 @@ test('a relay acknowledgement covers only the turn it names, even between watche
   assert.match(prompt, /^Paste into claude-author \(author/);
   assert.match(prompt, /After pasting: callboard relay done demo\.1 round:1/);
   // Before the tick, attention already shows the author's relay as due: it reads the live thread.
-  assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author .*'s turn: reviewer round 1 has findings/);
+  assert.match(e.cb('attention'), /\[relay\][\s\S]*claude-author's turn: reviewer round 1 has findings/);
   // Acknowledging the old turn's trigger is refused; the printed one is recorded.
   assert.match(e.cbRaw({}, 'relay', 'done', task, 'submission:1').out, /the turn has moved on: you named submission:1, but the live turn is round:1 \(claude-author, author\); nothing recorded/);
   assert.match(e.cb('relay', 'done', task, 'round:1'), /relay of round:1 to claude-author \(author\) recorded/);
@@ -365,7 +365,7 @@ test('a relay acknowledgement covers only the turn it names, even between watche
   // The author's next round is a new turn: the earlier acknowledgement does not cover it.
   e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
   e.cb('tick');
-  assert.match(e.cb('attention'), /\[relay\][\s\S]*codex-reviewer .*'s turn: author round 2 answers the review/);
+  assert.match(e.cb('attention'), /\[relay\][\s\S]*codex-reviewer's turn: author round 2 answers the review/);
 });
 
 test('a submission during a re-review does not hide the author round that started it', (t) => {

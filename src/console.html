@@ -299,11 +299,11 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you. When a client has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag).</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, and the repositories it tracks for drift.</td></tr>
       <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, client, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
@@ -1261,6 +1261,7 @@ function ideaDetailPane(x) {
       x.parent ? row('stage of', x.parent, 'dim') : '',
       x.children.length ? row('stages', x.children.map((c) => { const k = ideaById(c); return k ? `${c} ${k.shown}` : c; }).join(' · ')) : '',
       x.tasks.length ? [heading(`tasks (${x.tasks.length})`), ideaTaskRows(x)] : '',
+      x.writer ? row('writer', x.writer.line, writerTone(x.writer)) : '',
       ideaAnswers(x),
       consultRows(`idea:${x.id}`),
       row('keys', `${keys} · b ask the advisor`, 'dim'),
@@ -1290,7 +1291,38 @@ function ideaAnswers(x) {
 function ideasPanes() {
   if (!B || !B.ideas) return [];
   const x = pickedIdea();
-  return x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : []);
+  // The writer's queue comes after the ideas: the docs ideas it took in, and what it decided on each.
+  const writers = (B.writers || []).map((w) => writerPane(w, 'ideas'));
+  return [...(x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : [])), ...writers];
+}
+
+// ---------------------------------------------------------------- the writer
+// One pane per client's writer, in the agents view beside the sessions and in
+// the ideas view after the ideas: its session, its queue oldest first, what
+// it decided lately, and what it tracks for drift. Read only: the developer
+// asks for docs with callboard writer ask, and the writer decides.
+
+const writerTone = (i) => (i.status === 'failed' ? 'bad' : i.status === 'working' ? (i.reason ? 'hold' : 'go') : i.status === 'waiting' ? '' : 'dim');
+
+function writerPane(w, view) {
+  const working = w.queue.find((i) => i.status === 'working');
+  return {
+    key: `${view}:writer:${w.client}`, kind: 'item', title: `writer · ${w.client}`,
+    tag: `${w.agent} · ${w.on ? 'on' : 'off'} · ${plural(w.queue.filter((i) => i.status === 'waiting').length, 'input')} waiting`,
+    tone: w.queue.some((i) => i.status === 'failed') ? 'bad' : working && working.reason ? 'hold' : '',
+    body: () => [
+      w.on ? '' : row('off', `to turn it on: callboard pref set --client ${w.client} writer on`, 'hold'),
+      row('session', w.session, w.live ? '' : 'dim'),
+      heading(`queue (${w.queue.length})`),
+      w.queue.length ? w.queue.map((i) => h('div', { class: writerTone(i) }, i.line)) : h('div', { class: 'dim' }, `Empty. Ask for docs: callboard writer ask --client ${w.client} "<request>"`),
+      w.decided.length ? [heading(`decided (the last ${w.decided.length})`), w.decided.map((i) => h('div', { class: writerTone(i) }, i.line))] : '',
+      heading('tracks for drift'),
+      w.tracked.length ? w.tracked.map((r) => h('div', { class: r.untracked ? 'dim' : '' }, `${r.repo}: ${r.untracked ? 'untracked by you' : `${r.why}; ${r.result || 'not checked yet'}`}`))
+        : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this client merges is tracked from then on.'),
+      row('memory', `${plural(w.notes, 'note')}: callboard writer memory --client ${w.client} --log`, 'dim'),
+    ],
+    act: () => say(`callboard writer status --client ${w.client} shows it all; callboard writer ask --client ${w.client} "<request>" asks for docs`, 'fx'),
+  };
 }
 
 /** a on an idea: accept a proposed one, or answer one that needs you; otherwise say what the keys do. */
@@ -2026,7 +2058,7 @@ function agentsPanes() {
   if (!B.agents) return [];
   if (S.level === 1) return [usagePane()];
   const f = S.ag.f.profile;
-  return [agentsSessionsPane(), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane)];
+  return [agentsSessionsPane(), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane), ...(B.writers || []).map((w) => writerPane(w, 'agents'))];
 }
 
 /** :sort KEY. */

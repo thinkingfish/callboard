@@ -53,6 +53,9 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'delegated', sub: 'take', what: 'taking a delegated item back' },
   { cmd: 'briefing', what: "reading the advisor's briefing, or going on without it: the briefing is yours" },
   { cmd: 'advisor', sub: 'restart', what: 'restarting the advisor' },
+  { cmd: 'writer', sub: 'track', what: 'what the writer tracks for drift' },
+  { cmd: 'writer', sub: 'untrack', what: 'what the writer tracks for drift' },
+  { cmd: 'writer', sub: 'restart', what: 'restarting the writer' },
 ];
 
 export function neverDelegated(argv: string[]): string | null {

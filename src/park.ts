@@ -19,7 +19,7 @@ import { launchParticipant, type LaunchOpts, type StartResult } from './launch.t
 import { waitOf } from './gate.ts';
 import { readSpool } from './spool.ts';
 import { awaitedQuestions } from './advisor.ts';
-import type { AttentionItem } from './view.ts';
+import { type AttentionItem, sessionName } from './view.ts';
 
 export const PARK_TIMEOUT_SETTING = 'park_timeout_s';
 export const LOST_GRACE_SETTING = 'lost_grace_s';
@@ -459,7 +459,8 @@ const CARRIED = 'carried over by callboard resume';
  */
 export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: NoteRow | undefined; owed: HandoffRow[] } | null {
   const t = q.task(c.db, p.task_id);
-  if (!t || p.role === 'advisor') return null;
+  // The advisor and the writer are not resumed: their pool and queue start their own work in fresh sessions.
+  if (!t || p.role === 'advisor' || p.role === 'writer') return null;
   const since = parkState(t) ? now() : t.resumed_at;
   const prev = lastStarted(c.db, p);
   if (!since || !prev || prev.requested_at >= since) return null;
@@ -490,10 +491,12 @@ export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: 
  * For a relaunch that is not a resume (start, retry): the prompts its
  * previous session took in and never finished, which go to the new session
  * as pending handoffs once it is idle. Empty for a role that never had a
- * started session, and for the advisor, whose pool requeues its own work.
+ * started session, for the advisor, whose pool requeues its own work, and
+ * for the writer, whose next session is for another input: the one an
+ * answer belongs to reads it in its first prompt (src/writer.ts).
  */
 export function owedOnRelaunch(db: DB, p: ParticipantRow): HandoffRow[] {
-  if (p.role === 'advisor') return [];
+  if (p.role === 'advisor' || p.role === 'writer') return [];
   const prev = lastStarted(db, p);
   return prev ? owedHandoffs(db, p, prev.id) : [];
 }
@@ -585,7 +588,7 @@ export function parkLine(c: Ctx, t: TaskRow, clock: (iso: string) => string): st
   if (!s) return null;
   if (s.kind === 'parking') {
     const missing = missingNotes(c.db, t);
-    return `being parked since ${clock(s.since)}${s.reason ? ` (${s.reason})` : ''}; ${missing.length ? `waiting for handoff notes from ${missing.map((p) => p.agent_name).join(', ')} until ${clock(new Date(parkDeadline(c.db, t)).toISOString())}` : 'its sessions end on the next pass'}`;
+    return `being parked since ${clock(s.since)}${s.reason ? ` (${s.reason})` : ''}; ${missing.length ? `waiting for handoff notes from ${missing.map((p) => sessionName(c.db, p)).join(', ')} until ${clock(new Date(parkDeadline(c.db, t)).toISOString())}` : 'its sessions end on the next pass'}`;
   }
   const who = s.how === 'lost' ? 'its sessions ended unexpectedly' : `by ${s.by && s.by !== 'developer' ? s.by : 'you'}${s.reason ? `: ${s.reason}` : ''}`;
   return `parked since ${clock(s.since)}, ${who}; ${endingWords(c, t) ?? `waits on ${waitsOn(c, t)}. Resume: callboard resume ${t.id}`}`;
@@ -597,14 +600,14 @@ function endingWords(c: Ctx, t: TaskRow): string | null {
   if (!running.length) return null;
   const held = heldOpen(c.db, t);
   if (held.length) {
-    return `you typed into ${held.map((p) => p.agent_name).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
+    return `you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
   }
   const busy = running.filter((p) => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!));
   if (busy.length) {
-    return `${busy.map((p) => p.agent_name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
+    return `${busy.map((p) => sessionName(c.db, p)).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
       + `to end ${busy.length === 1 ? 'it' : 'them'} sooner, exit in ${busy.map((p) => c.adapter.attachCommand(p.adapter_ref!)).join(' and ')}`;
   }
-  return `ending ${running.map((p) => p.agent_name).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
+  return `ending ${running.map((p) => sessionName(c.db, p)).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
 }
 
 /**
@@ -626,9 +629,9 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     return {
       key: `parking:${t.id}:${s.since}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: true,
       text: held.length
-        ? `${title} is being parked, but you typed into ${held.map((p) => p.agent_name).join(', ')}, so its sessions are not ended until you hand ${held.length === 1 ? 'it' : 'them'} back.`
+        ? `${title} is being parked, but you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so its sessions are not ended until you hand ${held.length === 1 ? 'it' : 'them'} back.`
         : missing.length
-          ? `${title} is being parked: waiting for handoff notes from ${missing.map((p) => p.agent_name).join(', ')}; its sessions end once they are in, or at ${clock(new Date(parkDeadline(c.db, t)).toISOString())} without them.`
+          ? `${title} is being parked: waiting for handoff notes from ${missing.map((p) => sessionName(c.db, p)).join(', ')}; its sessions end once they are in, or at ${clock(new Date(parkDeadline(c.db, t)).toISOString())} without them.`
           : `${title} is being parked: every handoff note is in, and the watcher ends its sessions on its next pass.`,
       action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : `nothing; to end the sessions now: callboard park ${t.id} --now; to keep them: callboard resume ${t.id}`,
     };
@@ -645,7 +648,7 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
   const notes = parkNotes(c.db, t);
   const how = s.how === 'lost'
     ? `${title}: its sessions ended unexpectedly (${lostWords(c.db, t, clock)}), without handoff notes. Nothing reaches them until you resume it`
-    : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => n.p.agent_name).join(', ')}` : 'no handoff notes'}`;
+    : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => sessionName(c.db, n.p)).join(', ')}` : 'no handoff notes'}`;
   const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
   const news = review ? ` PR #${review.number}: ${review.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented'} (${review.url}); the author has not been told.` : '';
   // The advisor's questions to the parked author, sent before the park or held since: its advisor session waits on them, and the developer can answer for the author.
@@ -678,7 +681,7 @@ export function sessionEndedItem(c: Ctx, t: TaskRow & { ini_name: string }, cloc
   const last = lost.map(({ p }) => p.state_at ?? '').sort().at(-1)!;
   return {
     key: `session-ended:${t.id}:${last}`, kind: 'session-ended', initiative: t.ini_name, task: t.id, at: last,
-    text: `${t.id} "${t.title || t.branch}": ${lost.map(({ p }) => `${labelOf(c.db, t, p.role)} ${p.agent_name}'s session`).join(' and ')} ended unexpectedly (${lostWords(c.db, t, clock)})`
+    text: `${t.id} "${t.title || t.branch}": ${lost.map(({ p }) => `${sessionName(c.db, p)}'s session`).join(' and ')} ended unexpectedly (${lostWords(c.db, t, clock)})`
       + `${waiting ? `; ${waiting} prompt${waiting === 1 ? '' : 's'} for ${lost.length === 1 ? 'it waits' : 'them wait'} for a fresh session` : ''}.`,
     action: `callboard resume ${t.id}: a fresh session starts with what Callboard knows and any prompt it had not finished`,
   };
@@ -686,7 +689,7 @@ export function sessionEndedItem(c: Ctx, t: TaskRow & { ini_name: string }, cloc
 
 /** Whose sessions were lost, and when, in words. */
 function lostWords(db: DB, t: TaskRow, clock: (iso: string) => string): string {
-  return launched(db, t).filter(({ p }) => isLost(db, p)).map(({ p }) => `${p.agent_name} at ${p.state_at ? clock(p.state_at) : '?'}`).join(', ');
+  return launched(db, t).filter(({ p }) => isLost(db, p)).map(({ p }) => `${sessionName(db, p)} at ${p.state_at ? clock(p.state_at) : '?'}`).join(', ');
 }
 
 /** The notes of a task as callboard park show prints them. */

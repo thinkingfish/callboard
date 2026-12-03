@@ -29,6 +29,8 @@ import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
+import { inputForIdea, writerView } from './writer.ts';
+import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingKind, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
 import { bySectionOf, parseFindings } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
@@ -451,8 +453,10 @@ export interface Board {
   clients: ClientView[];
   /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
   agents: AgentsView;
-  /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it). */
-  ideas: IdeaView[];
+  /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
+  ideas: (IdeaView & { writer: ReturnType<typeof inputForIdea> })[];
+  /** Each client's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
+  writers: NonNullable<ReturnType<typeof writerView>>[];
   /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
   names: Record<string, string>;
   /**
@@ -1059,7 +1063,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
   // Not in attention: ideas are a list to choose from, not something waiting on the developer.
-  const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null }));
+  const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null, writer: inputForIdea(c.db, parseIdeaId(i.id) ?? 0) }));
   return {
     at: nowIso(),
     client: o.client ?? null,
@@ -1104,6 +1108,8 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       })),
     agents: agentsView(c, { client: o.client, all: true }, procs),
     ideas,
+    writers: all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !o.client || x.name === o.client)
+      .map((x) => writerView(c, x.name)).filter((w): w is NonNullable<typeof w> => !!w),
     names: Object.fromEntries(all<TaskRow & { client: string }>(c.db, 'SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id')
       .filter((t) => !o.client || t.client === o.client).map((t) => [t.id, taskName(t)])),
     advice: adviceView(c, o.client),

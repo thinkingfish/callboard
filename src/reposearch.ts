@@ -64,7 +64,7 @@ export function scanRoots(roots: string[], depth = 2): string[] {
 function knownRepos(db: DB): Map<string, RepoHit> {
   const rows = all<{ path: string; id: string; client: string; lifecycle: string }>(db,
     `SELECT r.path, i.id, i.client, i.lifecycle FROM repos r JOIN initiatives i ON i.id = r.initiative_id
-     UNION SELECT t.repo AS path, i.id, i.client, i.lifecycle FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle != 'advisor'`);
+     UNION SELECT t.repo AS path, i.id, i.client, i.lifecycle FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle NOT IN ('advisor', 'writer')`);
   const out = new Map<string, RepoHit>();
   for (const r of rows) {
     const key = real(r.path);

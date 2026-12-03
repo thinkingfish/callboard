@@ -37,6 +37,7 @@ import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from '.
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
 import { collectUsage } from './agents.ts';
+import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
@@ -89,6 +90,9 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-decline') ingestDecline(c, data, name);
       else if (kind === 'advisor-reply') ingestReply(c, data);
       else if (kind === 'advisor-checked') ingestChecked(c, data);
+      else if (kind === 'writer-task') ingestWriterTask(c, data);
+      else if (kind === 'writer-close') ingestWriterClose(c, data);
+      else if (kind === 'writer-memory') ingestWriterMemory(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -666,6 +670,7 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       logEvent(c.db, 'question-withdrawn', `Q${x.id} withdrawn: Q${r.lastId} replaces its PR body`, { task: task.id, participant: by?.id });
     }
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
+    if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
     if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: the latest revision's review has not converged; it is raised to you once it does`, { task: task.id, participant: by?.id });
     if (status === 'withdrawn') logEvent(c.db, 'question-withdrawn', `Q${r.lastId} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id, participant: by?.id });
@@ -1075,8 +1080,10 @@ export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: stri
 
 // ---------------------------------------------------------------- tasks
 
-function assigned(p: ParticipantRow | undefined): Assigned | null {
-  return p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null;
+function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assigned | null {
+  if (!p) return null;
+  const shared = parts.some((o) => o.id !== p.id && o.agent_name === p.agent_name);
+  return { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness, ...(shared ? { shared } : {}) };
 }
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
@@ -1169,7 +1176,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     // No review, so no bridge or thread is read.
     const report = q.currentReport(c.db, task.id);
     const prediction = predict({
-      solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
+      solo, worker: assigned(parts.find((p) => p.role === 'worker'), parts), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
       rounds: [], author: null, reviewer: null, submission: null,
       openQuestions: holdingQuestions(c.db, task.id), started,
     });
@@ -1192,8 +1199,8 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   const input = {
     rounds,
     docs,
-    author: assigned(parts.find((p) => p.role === 'author')),
-    reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
+    author: assigned(parts.find((p) => p.role === 'author'), parts),
+    reviewer: assigned(parts.find((p) => p.role === 'reviewer'), parts),
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
     submissions,
     openQuestions: holdingQuestions(c.db, task.id),
@@ -1221,7 +1228,8 @@ function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, 
 
 export function describePrediction(p: Prediction): string {
   if (isTurn(p)) {
-    const who = p.target ? `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})` : p.next;
+    // The agent name alone: it says the harness and role by convention. The role only tells apart two sessions of one name.
+    const who = !p.target ? p.next : p.target.shared ? `${p.target.agentName} (${p.next})` : p.target.agentName;
     return p.trigger ? `${who}'s turn: ${p.reason}` : `${who} is working: ${p.reason}`;
   }
   if (p.next === 'converged') return `nobody, the review has converged: ${p.reason}`;
@@ -1324,7 +1332,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
   });
 }
 
-function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
+export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
   const answered = all<{ id: number; raised_by: string | null; text: string; answer: string; kind: string | null; approved_doc: number | null }>(c.db,
     "SELECT id, raised_by, text, answer, kind, approved_doc FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
   for (const qn of answered) {
@@ -1695,8 +1703,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   }
   // A preference set since the session last heard from Callboard reaches it here, and only here.
   // deliverable() checked that the latest launch is the confirmed one we type into.
-  // The advisor works for the developer across the client's tasks: no task's preferences reach it.
-  const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
+  // The advisor and the writer work for the developer across the client's tasks: no task's preferences reach them.
+  const prefs = target.role === 'advisor' || target.role === 'writer' ? null : prefsDue(c.db, task, target);
   const into = q.latestLaunch(c.db, target.id)!;
   const sendingAt = now();
   // The claim: only a handoff still pending is sent. One cancelled since it was read (a park called off) stays cancelled.
@@ -1783,7 +1791,7 @@ export function tick(c: Ctx): void {
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

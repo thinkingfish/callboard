@@ -69,7 +69,7 @@ test('reviewer launch failure surfaces while the author works; retry fills only 
   assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 0, 'the author is still working');
   const att = e.cb('attention');
   assert.match(att, /\[launch-failed\] Initiative demo · demo\.1/);
-  assert.match(att, /reviewer fake-reviewer \(fake, profile .*profile-acme\)/);
+  assert.match(att, /\n {3}fake-reviewer launch L\d+ failed/);
   assert.match(att, /model "bogus" is not available/);
   assert.match(att, /callboard retry demo\.1\.reviewer/);
   openGate(prof, 'draft');

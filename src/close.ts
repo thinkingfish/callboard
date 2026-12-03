@@ -21,6 +21,7 @@ import { removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
+import { WRITER_LIFECYCLE } from './writer.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -68,6 +69,9 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const out: string[] = [];
   if (q.initiative(c.db, task.initiative_id)?.lifecycle === ADVISOR_LIFECYCLE) {
     return [`${task.id} holds a client's advisor, which is never closed; to end its session and start a fresh one: callboard advisor restart`];
+  }
+  if (q.initiative(c.db, task.initiative_id)?.lifecycle === WRITER_LIFECYCLE) {
+    return [`${task.id} holds a client's writer, which is never closed; to end its session: callboard writer restart, and to stop it: callboard pref set --client <client> writer off`];
   }
   if (!task.closed_at) {
     let p: Prediction | null = null;

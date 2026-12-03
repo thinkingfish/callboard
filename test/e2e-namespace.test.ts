@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
 import { readStatus } from '../src/agents.ts';
-import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
+import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -540,6 +540,60 @@ test('with lanes.enabled on and no bubblewrap, a launch is blocked and says how 
   // iop's lane is off: its sessions start as before, bwrap or not.
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
   assert.match(e.cbRaw(env, 'start', 'iopwork.1', '--role', 'author').out, /started/);
+});
+
+test('the writer decides from inside its client\'s lane: it reads the client\'s repositories, drafts in its directory, and starts a docs task through the lane\'s spool', { skip: noBwrap }, async (t) => {
+  const { e, custRepo, custProfile } = twoClients(t);
+  writeFileSync(join(custProfile, 'writer.script.json'), JSON.stringify([{ match: 'labeled docs \\(open', do: [
+    { write: { file: '{brief-file}', text: '# Explain the spec\n\nSay what spec.md asks for.\n' } },
+    { cb: ['writer', 'task', '{input}', '--brief-file', '{brief-file}', '--repo', custRepo, '--reader', 'an operator who reads the spec'] },
+    { cb: ['writer', 'remember', '--kind', 'readers', '--topic', 'operators', '--because', 'idea I1', 'Operators read the spec first.'] },
+    // Live until the test has read what its lane binds: an ended session's scratch is removed.
+    { gate: 'bound' },
+  ] }]));
+  e.cb('template', 'set', 'docs', '--author', 'fake', '--reviewer', 'fake');
+  e.cb('pref', 'set', '--client', 'customer', 'writer.harness', 'fake');
+  e.cb('pref', 'set', '--client', 'customer', 'writer', 'on');
+  e.cb('idea', 'add', 'Explain the spec', '--client', 'customer', '--initiative', 'custwork');
+  e.cb('idea', 'label', 'I1', 'docs');
+  // Another task's checkout, which the client's other sessions write: the writer's lane must not.
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  const [wt] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'custwork.1.author'");
+  execFileSync('git', ['worktree', 'add', '-q', wt!.worktree, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
+  // A docs task that reads a separate source repository (--track), outside the client's repositories and worktrees.
+  const source = gitRepo(e, 'customer-source');
+  mkdirSync(join(source, 'gen'));
+  e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'docs/source', '--title', 'Document the source', '--brief', 'Explain it.', '--track', source);
+  // Writable paths the client's lane names inside its repository and that source: the client's other sessions write there, the writer does not.
+  mkdirSync(join(custRepo, 'build'));
+  e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw\n${source}:rw\n${join(source, 'gen')}:rw`);
+
+  await e.tickUntil('W1 tasked', () => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = 1')[0]?.status === 'tasked');
+  assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
+  assert.deepEqual(rows<{ brief: string }>(e, "SELECT t.brief FROM tasks t JOIN writer_inputs w ON w.task_id = t.id WHERE w.id = 1").map((r) => r.brief), ['# Explain the spec\n\nSay what spec.md asks for.']);
+  await e.tickUntil('the note kept', () => rows(e, 'SELECT 1 FROM writer_notes').length === 1);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'writer-customer.writer'")[0]!.detail, /in client customer's lane/);
+  const [l] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id");
+  const options = readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').split('\0');
+  const bound = (path: string) => options.flatMap((o, i) => (o.startsWith('--') && options[i + 1] === path ? [o] : []));
+  // Its directory is its own to write; the client's repository is read-only; the other client's is not there.
+  const [home] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'writer-customer.writer'");
+  assert.ok(bound(realpathSync(home!.worktree)).some((o) => /^--bind/.test(o)), 'the writer\'s directory is bound read-write');
+  assert.ok(bound(realpathSync(custRepo)).some((o) => /^--ro-bind/.test(o)), 'the client\'s repository is bound read-only');
+  assert.deepEqual(bound(realpathSync(e.repo)), [], 'the other client\'s repository is not bound');
+  // Nothing under the client's repository is writable: not its git metadata, not another task's checkout or its git directory.
+  assert.ok(bound(realpathSync(wt!.worktree)).length > 0 && bound(realpathSync(wt!.worktree)).every((o) => /^--ro-bind/.test(o)), 'the task\'s checkout is bound read-only');
+  const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
+  assert.deepEqual(writable.filter((x) => x === realpathSync(custRepo) || x.startsWith(realpathSync(custRepo) + '/')), []);
+  assert.ok(bound(realpathSync(join(custRepo, 'build'))).every((o) => /^--ro-bind/.test(o)), 'lanes.paths :rw inside the repository is read-only for the writer');
+  // The tracked source repository, and a configured path inside it, are read-only too, and bound.
+  for (const x of [source, join(source, 'gen')]) {
+    const flags = bound(realpathSync(x));
+    assert.ok(flags.length > 0 && flags.every((o) => /^--ro-bind/.test(o)), `${x}: ${flags.join(' ')}`);
+  }
+  assert.deepEqual(writable.filter((x) => x === realpathSync(source) || x.startsWith(realpathSync(source) + '/')), []);
+  openGate(custProfile, 'bound');
+  await e.tickUntil('the idle writer ended', () => rows<{ status: string }>(e, "SELECT status FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id")[0]?.status === 'ended');
 });
 
 test('park and resume inside a lane: each note comes through the lane\'s spool, and the fresh sessions start in the lane from them', { skip: noBwrap }, async (t) => {

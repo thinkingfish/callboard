@@ -103,10 +103,11 @@ test('close --all that leaves a session running raises [close-left] once it fini
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-author \(fake, cb\w+-demo-1-author-L1\) is still running \(L1 author: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*"\)/);
+  assert.match(att, /is closed, but fake-author is still running \(L1 author: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*"\)/);
+  assert.match(att, /→ exit it in tmux .*cb\w+-demo-1-author-L1/, 'the action names the tmux session');
   assert.equal(closeLeftPushes(e), 1, 'the leftover session is pushed');
   await waitFor('the [close-left] push', () => existsSync(log) && /close-left/.test(readFileSync(log, 'utf8')), { env: e });
-  assert.match(readFileSync(log, 'utf8'), /^close-left\t\[close-left\] demo\.1 [^:\n]+: demo\.1 is closed, but author fake-author/m);
+  assert.match(readFileSync(log, 'utf8'), /^close-left\t\[close-left\] demo\.1 [^:\n]+: demo\.1 is closed, but fake-author/m);
 
   // A close whose process died: a start with no finish counts as in progress
   // only while its last progress is within close-grace plus the margin.
