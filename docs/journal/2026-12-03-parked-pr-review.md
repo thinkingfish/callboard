@@ -24,12 +24,12 @@ lifecycle.
   `callboard@bacb8c3:src/park.ts:696`.
 - The watcher records review activity. Acknowledgment advances the time
   the developer last saw it. See `callboard@bacb8c3:src/prwatch.ts:168`
-  and `callboard@bacb8c3:src/cli.ts:3331`.
+  and `callboard@bacb8c3:src/cli.ts:3337`.
 - The console combines requested and previous reviews in one repository
   section. See `callboard@bacb8c3:src/board.ts:956`,
   `callboard@bacb8c3:src/console.html:1026`, and
   `callboard@bacb8c3:test/e2e-console.test.ts:731`.
-- The resume briefing gives the note’s first check priority, then tells the
+- The resume briefing gives the note's first check priority, then tells the
   recipient whether to wait for a prompt. The paired test redelivers an
   internal review request to the replacement reviewer. See
   `callboard@bacb8c3:src/core/prompts.ts:629` and
@@ -37,10 +37,11 @@ lifecycle.
 
 ## Outcome
 
-The walkthrough and the design note’s notification correction await editor
+The walkthrough and the design note's notification correction await editor
 review on `parked-pr-review`.
 
 ## Appendix: Skills Invoked
 
 - `technical-prose` — developer instructions and returning-author first steps.
 - `engineering-journal` — single-PR record and source references.
+- `review-exchange` — checked the editor's findings against the source.

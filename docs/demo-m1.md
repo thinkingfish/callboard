@@ -166,10 +166,11 @@ callboard attention
 
 ## Demo 6: park the retry-policy task during PR review
 
-Start with an open GitHub PR for `demo-a.1` that the author has recorded
-with Callboard and the watcher is polling. Demo 5 ends the internal review.
-Opening and recording the PR are separate steps. Use PR #54, the notes,
-and the feedback below as examples.
+Demo 5 ends the internal review. Start this exercise once the author has
+opened the retry-policy PR, recorded its URL with
+`callboard pr --task demo-a.1 --url <URL>`, and the watcher is polling it.
+Keep `callboard watch` running. PR #54, the notes, and the feedback below
+are examples.
 
 If the pair has no work until someone reviews the PR, free its sessions:
 
@@ -177,37 +178,52 @@ If the pair has no work until someone reviews the PR, free its sessions:
 callboard park demo-a.1 --reason "Awaiting review of the retry policy PR"
 ```
 
-Callboard asks the pair for handoff notes. Once parked, the sessions have
-ended and the task and both worktrees remain. Run `callboard attention` to
-find the reason and whose notes arrived. Run `callboard status` to read
-each note’s first line. The author’s might say “Check the budget paragraph
-in `docs/demo/retry-policy.md` first.” Read both full notes with
-`callboard park show demo-a.1`.
+Callboard asks each session where it stopped and what to check first.
+While it collects notes, `callboard attention` shows whose note is missing.
+The sessions end when the notes arrive or the park deadline passes. The
+task, branch, and both worktrees remain. The `[parked]` line shows your reason and whose notes
+arrived. Run `callboard status` for each note's first line. The author's
+might say "Check the budget paragraph in `docs/demo/retry-policy.md`
+first." Run `callboard park show demo-a.1` for the full notes.
 
-| Feedback on the retry-policy PR | PRs for you to review |
+| Where to look | What to look for |
 | --- | --- |
-| In Attention, find `PR #54: changes are requested` on the task’s `[parked]` line. Follow the link on that line to GitHub. Suppose the reviewer wrote “Show how two requests in one operation share the retry budget.” | In the console, open **Repositories** (`:repos`) and find **To review** in the repository pane. It lists other people’s open PRs requesting your signed-in account’s review and those you have already reviewed. An entry can reflect an earlier review. |
+| `callboard attention` → `demo-a.1` → `[parked]` | `PR #54: changes are requested` and the link to the PR on GitHub. A configured `notify-command` can alert you. |
+| `callboard console` → open the URL it prints → **Repositories** (`:repos`) → **To review** | Other people's open PRs in that repository that request your signed-in GitHub account's review or that you already reviewed. An entry alone doesn't mean you owe another review. |
 
-If the advisor still needs the author’s answer, you can answer for the
-author using the command on the parked line. For example, if A1 asks
-which budget you chose, run
+If the advisor briefing you on the task still needs the author's answer,
+the parked line gives the question ID and a command. For example, if A1
+asks which budget you chose, run
 `callboard advisor answer --task demo-a.1 --question A1 "Per operation."`
 The running advisor receives your answer while the task stays parked.
+Callboard cancels any pending copy of A1 for the author.
 
-After reading the change request, leave the task parked if the work can
-wait. To have the author address it now, run `callboard resume demo-a.1`.
-Tell the fresh author in its session, “For PR #54, add the two-request
-example the reviewer asked for.” Run `callboard pr seen demo-a.1` to
-acknowledge the activity. Neither the alert nor its acknowledgment delivers
-the GitHub comments to the author.
+Follow the link for #54 and read the feedback on GitHub. Suppose the PR
+reviewer asks for an example of two requests sharing one operation's
+retry budget. Leave the task parked if that work can wait. To continue:
 
-As the returning author, read your predecessor’s note in the resume
-briefing and check the budget paragraph in your worktree. If the briefing
-lists a pending or carried-over instruction, stop after that check and
-wait for Callboard to deliver the prompt when you are idle. Act on the
-prompt you receive. The briefing identifies any unfinished handoff, and
-Callboard sends it again only if it still applies. With no prompts waiting,
-continue from the note.
+1. Run `callboard resume demo-a.1` to start fresh author and reviewer sessions.
+2. Once the author's briefing turn ends, open the task in the console's
+   Workstreams view and focus the author's session pane. Press `i`, type
+   "For PR #54, add the two-request example the PR reviewer asked for,"
+   and press Enter. Typing holds Callboard's prompts to that session.
+3. When the pane shows the hold, run `callboard release demo-a.1.author`
+   to allow delivery again. Run `callboard pr seen demo-a.1` to mark the
+   activity seen. Only your message gives the author the review instruction.
+
+**On returning as the author**, read the resume briefing. It quotes your
+predecessor's note and gives the latest submission, review thread, and
+PR state and URL. Check the budget paragraph named in the note first.
+The briefing's last paragraph tells you what to do next:
+
+- If it says to stop and wait, end your turn. Callboard delivers the
+  waiting prompt when you are idle and the session is released. The
+  briefing names any handoff your predecessor received and left unfinished.
+  Callboard sends it again only if it still applies. Act on the actual prompt.
+- If it says to go on where you left off, continue from the note.
+
+Act on the developer's message about #54 when you receive it. Neither
+the review alert nor its acknowledgment sends you the GitHub comments.
 
 For timing, recovery, and command variants, see
 [Parking and resuming a task](design-m1.md#parking-and-resuming-a-task-callboard68-requested-by-yao-on-2026-12-02).
@@ -245,9 +261,10 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |
 | `a submission during a re-review does not hide the author round that started it` | — | limits |
 | `a converged task shows [converged] until acked, and again after it reopens and converges` | 5 | — |
-| [Paired park and resume](../test/e2e-park.test.ts) | 6 | Notes, preserved worktrees, parked PR alert, fresh sessions, and a separate unfinished review request delivered to the replacement reviewer |
-| [Advisor questions before and after parking](../test/e2e-park.test.ts) | 6 | The developer answers while the task stays parked |
-| [The repositories view shows your pull requests and those you review](../test/e2e-console.test.ts) | 6 | To review combines both searches and excludes your own PRs |
+| `park asks each session for a handoff note, ends the sessions, and keeps the worktrees; attention shows one line; resume starts from the notes and the unfinished prompt` | 6 | — |
+| `the advisor's question to a parked author, delivered before the park: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked` | 6 | — |
+| `the advisor's question to a parked author, asked after it, which waits for the resume: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked` | 6 | — |
+| `the repositories view shows your pull requests and those you review, in two sections, and asks GitHub for no others` | 6 | — |
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
 | `the notify timeout also stops processes the command left running after its shell exited` | — | — |
 | `template list shows pair and solo with their roles; template set takes one shape` | — | — |
