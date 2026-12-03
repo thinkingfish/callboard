@@ -367,7 +367,8 @@ test("a newly approved body is checked for private names against the PR's reposi
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
-  // Origin is a private repository now; PR #7 stays on acme/demo, which is public.
+  // Origin is a private repository now; PR #7 stays on acme/demo, which is public (GitHub's acme/demo stays where it was).
+  gh.githubAt(gh.remote);
   gh.visibility('PRIVATE', 'acme/secret');
   e.git('remote', 'set-url', 'origin', 'https://github.com/acme/secret.git');
   const wt = authorWorktree(e, task);
@@ -433,7 +434,7 @@ test("a push to a path on this machine counts only when GitHub has the commit; u
   assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
 });
 
-test('with the PR open, a commit pushed by hand to a path on this machine counts only once GitHub has it', async (t) => {
+test('with the PR open, a commit pushed by hand to a path on this machine counts only once the PR has it, even after origin pushes to GitHub again', async (t) => {
   const e = setup(t);
   const { task, gh } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
@@ -452,6 +453,17 @@ test('with the PR open, a commit pushed by hand to a path on this machine counts
   assert.match(e.cb('attention'), new RegExp(`but feat/demo on acme/demo is at ${first!.slice(0, 10)}, so GitHub does not have the converged commit`));
   assert.equal(onOrigin(gh, 'feat/demo'), first, "GitHub's branch, and so PR #7, is unchanged");
   assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/demo'), next, 'Callboard does not rewrite origin/feat/demo');
+
+  // The developer removes the mirror, so origin pushes to GitHub again: origin/feat/demo is the commit, but PR #7 is not, so the item stays.
+  e.git('config', '--unset', 'remote.origin.pushurl');
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.ok(e.cb('attention').includes(`could not push ${next.slice(0, 10)}`), 'still shown: the PR does not have the commit');
+  assert.equal(onOrigin(gh, 'feat/demo'), first);
+  // The retry pushes it, and PR #7 advances.
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('PR #7 at the commit', () => rows<{ head_oid: string }>(e, 'SELECT head_oid FROM prs')[0]?.head_oid === next);
+  assert.equal(onOrigin(gh, 'feat/demo'), next);
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
 });
 
 test("a PR recorded by hand whose head is a fork's branch, or another branch, gets no push: the developer is told why", async (t) => {

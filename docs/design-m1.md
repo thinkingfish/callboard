@@ -1830,8 +1830,14 @@ with delivery on or off and whether or not its sessions run:
   repos/<owner/name>/git/ref/heads/<branch>`); until then the push is a
   failure. git moves `origin/<branch>` on such a push, by Callboard or by
   hand, so with a path among the push URLs Callboard does not take it as
-  GitHub's branch, and it never rewrites it. A commit pushed by hand also
-  counts once the watcher reads it as the open PR's head.
+  GitHub's branch. Callboard never writes `origin/<branch>`: after its own
+  push it asks the watcher to poll the PR at once instead.
+- **What counts as pushed.** With a PR recorded, only the PR says so: its
+  head as the watcher last read it from GitHub, or a push Callboard made
+  to the PR's head branch since the PR was recorded. `origin/<branch>`
+  does not, since it may be where an earlier push URL went. Without a PR,
+  Callboard's own push counts, and so does `origin/<branch>` (a push by
+  hand) when every push URL is on GitHub.
   Otherwise the step is a failure that says what to change in origin's
   configuration. A URL's user and password are never shown or stored,
   there or in git's errors.
@@ -1890,7 +1896,7 @@ with delivery on or off and whether or not its sessions run:
 <url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body`,
 read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
-push, which shows as a move of the local `origin/<branch>`. A poll that
+push: a move of the local `origin/<branch>`, or a push Callboard made. A poll that
 returns the same thing as the last only reschedules. A `gh` that fails is
 logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer

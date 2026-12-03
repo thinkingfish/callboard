@@ -218,6 +218,20 @@ Three more, all fixed:
 - After a failed check, Callboard reset `origin/<branch>`, which could
   undo a fetch made meanwhile elsewhere. It no longer rewrites the ref.
 
+### Review round 11 (2026-12-03)
+
+Two more, both fixed:
+
+- After a failed push to a local mirror, removing the mirror made
+  `origin/<branch>`, which git had moved to the commit, count as pushed
+  again, so the failure vanished and a retry did nothing while the PR
+  stayed behind. With a PR recorded, only the PR's own evidence counts
+  now: its head as the watcher read it, or a push Callboard made to its
+  head branch since it was recorded.
+- After a successful push Callboard still set `origin/<branch>`, which
+  could undo a fetch made elsewhere meanwhile. It never writes the ref
+  now; it asks the watcher to poll the PR at once instead.
+
 ## Outcome
 
 Open: implementation under review.

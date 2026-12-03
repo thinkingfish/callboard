@@ -114,16 +114,29 @@ function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { co
 const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && !r.retry_at;
 
 /**
- * Whether the converged commit is on origin already: Callboard pushed it, or
- * the developer did and GitHub or this machine shows it. The open PR's head
- * as the watcher last read it is GitHub's word. origin/<branch> counts only
- * when every push URL is on GitHub: git moves it on a push to a path on this
+ * Whether the converged commit is published already: Callboard pushed it, or
+ * the developer did. With a PR recorded, only the PR counts: its head as the
+ * watcher last read it from GitHub, or a push Callboard made since the PR was
+ * recorded, which destination() checked was to the PR's head branch. Nothing
+ * else says the PR has the commit: origin/<branch> may be where an earlier
+ * push URL went, and an older push may be to a branch the PR does not follow.
+ * Without a PR, Callboard's push counts, and so does origin/<branch> when
+ * every push URL is on GitHub: git moves it on a push to a path on this
  * machine too, which GitHub may never see.
  */
 function pushed(db: DB, task: TaskRow, commit: string): boolean {
-  if (lastAttempt(db, task.id, 'push', { commit })?.status === 'done') return true;
-  if (q.pr(db, task.id)?.head_oid === commit) return true;
+  const last = lastAttempt(db, task.id, 'push', { commit });
+  const done = last?.status === 'done' ? last : undefined;
+  const pr = q.pr(db, task.id);
+  if (pr) return pr.head_oid === commit || (!!done && (done.at >= pr.recorded_at || pr.recorded_by === 'callboard') && followsBranch(task, pr));
+  if (done) return true;
   return remoteHead(task.repo, task.branch) === commit && !pushUrls(task.repo).some(localPath);
+}
+
+/** Whether the PR's head, as the watcher read it, is the task's branch in origin's repository. */
+function followsBranch(task: TaskRow, pr: PrRow): boolean {
+  const slug = githubSlug(remoteOf(task.repo));
+  return !!slug && !!pr.head_repo && pr.head_repo.toLowerCase() === slug.toLowerCase() && pr.head_ref === task.branch && prRemote(pr) === `github.com/${slug}`;
 }
 
 /** origin's push URLs: git pushes to each. */
@@ -239,8 +252,8 @@ function push(c: Out, task: TaskRow, commit: string): boolean {
       return false;
     }
   }
-  // git moves origin/<branch> itself when the remote's fetch refspec covers it; this makes sure, so the watcher polls at once.
-  if (remoteHead(task.repo, task.branch) !== commit) git(task.repo, ['update-ref', `refs/remotes/origin/${task.branch}`, commit]);
+  // origin/<branch> is git's to move (a fetch elsewhere may move it at any time); the watcher polls the PR at once instead.
+  run(c.db, 'UPDATE prs SET due_at = NULL WHERE task_id = ?', task.id);
   record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'done', error: null, command: null });
   logEvent(c.db, 'publish', `Callboard pushed ${commit.slice(0, 10)} to ${task.branch} on origin`, { task: task.id });
   c.out(`${task.id}: pushed ${commit.slice(0, 10)} to origin/${task.branch}`);
