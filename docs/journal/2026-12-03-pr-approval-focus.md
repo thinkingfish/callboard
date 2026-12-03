@@ -31,6 +31,16 @@ when the briefing arrives.
   at `callboard@bacb8c3:src/console.html:4573` calls the refresh handler at
   line 2739. It redraws the advisor content in place. Focus is set when the
   dialog opens at line 2749.
+- The production status text comes from `callboard@bacb8c3:src/advisor.ts:1966`.
+  The skipped example in the test uses different wording.
+- Esc moves focus from the body to the dialog at
+  `callboard@bacb8c3:src/console.html:2898`. The briefing is a tab stop at
+  line 2696, and the editor retains its cursor when refocused at line 670.
+- In headless Chromium, the author opened the pinned console with a test board,
+  typed in the PR body, and applied a board update carrying a long briefing.
+  The text, cursor position, and focused text box survived the update. Esc
+  then Tab reached the briefing. The up and down arrows and both Page keys
+  scrolled it. Pressing `i` returned to the same text and cursor position.
 
 ## Outcome
 
@@ -50,3 +60,4 @@ the evidence for the editing claim.
 - `technical-prose` for the keyboard instructions.
 - `sharable-artifact` (beta) for the existing HTML entry.
 - `engineering-journal` for this record.
+- `review-exchange` for the editorial findings and their dispositions.
