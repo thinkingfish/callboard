@@ -47,7 +47,7 @@ Keep `callboard watch` running in a spare terminal from demo 2 on, or run
 For Demo 5, configure the demo's `iop` client from the developer's shell.
 A client lane isolates each launch and keeps zero standby sessions. This
 walkthrough needs a standby, so the first command turns lanes off. Leave
-room for the pool and for the memory-maker, which runs alongside it and
+enough free memory for the pool’s sessions and for the memory-maker, which runs alongside it and
 does not count toward `advisor.max-sessions`.
 
 ```sh
@@ -188,7 +188,8 @@ If no evidence settles delivery, the handoff shows as uncertain in
 
 When the reviewer signs `--verdict converged`, the review exchange ends.
 For an advisor-enabled pair such as `demo-a.1`, the watcher assigns a
-briefing before the author drafts the PR body. Keep the task open.
+briefing before the author drafts the PR body. Keep demo-a.1 open through Demo 5 so you can
+still ask about its briefing. Closing the task removes that briefing.
 
 Each client has an advisor *pool*. A *standby* is an advisor that started
 with the client's notes and has no assignment yet. Its *case* prompt gives
@@ -209,8 +210,9 @@ callboard advisor status --client iop
 ### Give one advisor the correction
 
 Wait for `callboard advisor status --client iop` to show a serving advisor
-and a confirmed standby. If no standby appears, see **If standby is empty**
-below. Copy the participant names and launch numbers. All IDs below are
+and a confirmed standby. If no standby appears yet, read the pool line under
+**If standby is empty** below and wait here until one starts. On each live
+line, record the participant name in parentheses and the launch number. All IDs below are
 examples. Ellipses omit fields such as the tmux session name and the
 `attach:` command at the end of each line.
 
@@ -225,12 +227,14 @@ into that advisor's session, leaving L22 available for the next question.
 > I know how backoff works. Explain what counts against the retry budget.
 
 **Receiving advisor (L21)** — propose the correction as soon as you receive
-it, then answer the developer in your session. B1 is already written. Use
-the `--task` from your prompt's propose command. Omit it when the prompt
-has none, as on standby or when serving an idea. Put the distilled note
-last. For `--developer`, quote the developer exactly. If the message exceeds
-600 characters, select the part that expresses the correction and fits the
-limit. In the shell, single-quote the text and write each embedded
+it, then answer the developer in your session. B1 is already written. Leave it as it is and use the
+correction in your answer and proposal. Follow the propose command from the
+latest Callboard prompt that gives instructions for your current assignment.
+A case prompt supersedes your standby instructions. Use its `--task` when
+shown and omit it when the command has none, as on standby or for an idea.
+Put the distilled note last. For `--developer`, copy one contiguous passage
+exactly. If the message exceeds 600 characters, select a passage within
+the limit that expresses the correction. In the shell, single-quote the text and write each embedded
 apostrophe as `'\''`.
 
 ```sh
@@ -250,8 +254,8 @@ note grounded in the developer's words requires another proposal grounded
 in their words. (`callboard@bacb8c3:src/core/advisor.ts:312`,
 `callboard@bacb8c3:test/advisor-memory.test.ts:114`)
 
-**Developer's shell** — once L21 has proposed the correction, hand its
-session back. Typing into it holds delivery, including questions about
+**Developer's shell** — after you see L21 run `callboard advisor propose` in
+its session, hand the session back. Typing into it holds delivery, including questions about
 demo-a.1 and checks of an edited PR body. Its status line can show
 `you typed into it at …; release it to hand it back`.
 
@@ -324,13 +328,19 @@ callboard advisor consult briefing:demo-a.1 "What does the retry budget cover?"
 ```
 
 No session currently serves demo-a.1, so the standby takes the question.
-Once it has answered, wait for advisor status to show another standby
+Once `callboard advisor consults briefing:demo-a.1` in the developer's shell
+shows its answer, wait for advisor status to show another standby
 beside it. Record that standby's participant and launch. Type a new
 correction into the advisor now serving demo-a.1, for example:
 
 > I also know how jitter works. Explain which errors are retried.
 
-Once it proposes, release the serving participant from the developer's
+**Receiving advisor** — use the L21 steps above, quoting this correction
+and giving its occasion in `--because` (for example, “The developer clarified
+which retry errors to explain”). This adds a preference alongside the one
+about the budget. Propose a new note.
+
+**Developer** — once it proposes, release the serving participant from the developer's
 shell. Follow the new P number in the memory log and record the N number
 of the applied correction.
 
@@ -342,8 +352,9 @@ of the applied correction.
 
 Leave the watcher running. If it shed L22, advisor status shows
 `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))`.
-Standby can refill once resources recover and ten minutes have passed
-since the last shed. Shedding ends only standby sessions, so L21 still
+Once resources recover, the pool line can show
+`standby was ended to free memory …` for the rest of the ten-minute pause
+after the last shed. The watcher can then refill standby. Shedding ends only standby sessions, so L21 still
 serves demo-a.1. Record the replacement standby's participant and launch
 before typing a new correction into L21, such as the one about jitter
 above. Once L21 proposes, release it again. Follow the new P number to
@@ -372,14 +383,18 @@ the waiting work.
 
 ### Ask the advisor that was already waiting
 
-The uninterrupted example uses L22. If you took either recovery path,
+The uninterrupted example uses L22. If you restarted the advisor or the watcher shed standby,
 substitute the participant and launch you recorded for `advisor-iop-2.advisor`
 and L22. Use its task ID (drop `.advisor`) wherever you see `advisor-iop-2`.
 In this section and the next, use the new proposal, note number and subject
 in place of P7, N4 and the original correction. Match the later refilled
-standby by its own launch in place of L24.
+standby by its own launch in place of L24. After a restart, the advisor
+now serving demo-a.1 takes L21’s place in the figure below. If you waited
+for another proposal and the maker applied P7, keep using P7 and its N number.
 
-Use a fresh idea so no advisor already serves it. **Developer's shell** — use the idea
+L21 still serves demo-a.1 after release. A question goes to the advisor
+serving its item, then to a standby if the item has no advisor. Create a
+fresh idea so L22 takes the question. **Developer's shell** — use the idea
 ID printed by the first command in the remaining commands.
 
 ```sh
@@ -436,10 +451,13 @@ codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; serving the briefin
 ```
 
 **Assigned advisor (L24)** — follow “Work for you, from standby” in your
-session. Read the case and check the change. The handoff gives the required
+session. Check the change in the case files named by the handoff, including
+`diff.patch`. The handoff gives the required
 briefing headings, its draft path, and the configured default depth (here,
 `normal`). Choose `short`, `normal` or `deep` using your notes and `case.md`,
-whose path the handoff gives. Pass your choice with `--depth`.
+whose path the handoff gives. The handoff describes each depth. Go shorter
+for familiar ground and deeper for material the developer has yet to see.
+Pass your choice with `--depth`.
 N4 says the developer knows backoff, so a short briefing can focus on
 what consumes the budget.
 
@@ -448,7 +466,8 @@ documentation, write the brief for a future docs task to the path the
 handoff names for the docs note. Start with `# <title>` and use the sections
 it lists. The commands below use the example demo home and task. Use the
 paths from your own handoff and the task kind it gives for `--kind`
-(`code` or `docs`).
+(`code` or `docs`). The ordinary pair template used for demo-a.2 gives it
+kind `code` even though its change adds a Markdown file.
 
 ```sh
 callboard briefing submit --task demo-a.2 \
@@ -462,7 +481,7 @@ giving your own reason.
 ```sh
 callboard briefing submit --task demo-a.2 \
   --file "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/briefing.md" \
-  --depth short --no-docs "The retry policy already explains the budget." --kind code
+  --depth short --no-docs "docs/demo/example.md, which this change adds, covers it." --kind code
 ```
 
 Propose a lasting lesson about the developer separately with
