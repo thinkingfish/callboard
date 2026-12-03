@@ -91,24 +91,41 @@ callboard handoff show H1        # the exact prompt text sent
 callboard log demo-a.1           # sent, read, and acted-on events per handoff
 ```
 
-After the author submits, look under `demo-a.1` in status. When `Next`
-says `codex-reviewer's turn`, match that name to the `reviewer` row below. That session owes the review. Each participant row shows the agent name,
-harness, model (when set), and session state. For the client profile, see
-Demo 1's launch preview.
+After the author submits, find `demo-a.1` in status. Here is an excerpt
+from a simulated run just after Callboard sent the first review request:
 
-A name appears on its own in `Next` and Attention when it's unique on the
-task. Two tasks can each have a `helper`. If the author and reviewer on
-*one* task are both named `helper`, `Next` says `helper (reviewer)'s turn`.
-The role in parentheses is the underlying role in `Next` and the template's
-role label in Attention.
+```text
+Next    codex-reviewer's turn: author submitted 29318181c0 (HEAD) for review
+...
+author   claude-author · claude · running/idle, ...
+         waiting for the reviewer
+reviewer codex-reviewer · codex · running/working, ...
+         working on H1 (first-review)
+```
 
-> For example, suppose that pair is being parked with the standard role
-> labels. The `Parked` line in status and the single `[parked]` item in
-> `callboard attention` both include
-> `waiting for handoff notes from helper (author), helper (reviewer)`.
-> Once Callboard records the author's note, that phrase shortens to
-> `waiting for handoff notes from helper (reviewer)` in both places.
-> Only the reviewer still owes a note, but both sessions still share the name.
+Match `codex-reviewer` in `Next` to the row labeled `reviewer`. That
+session owes the review. The line underneath names the handoff (`H1`
+here), which you can inspect with `callboard handoff show`. A row shows
+the agent name, harness, model (when set), and session state. For the
+client profile, see Demo 1's launch preview. If the reviewer returns
+findings, look for `claude-author's turn` and follow the author row.
+
+Even with a custom template, `plan` names each session after its harness
+and role. You can choose an external session's name with `callboard assign`.
+Two tasks can each have a `helper` and show that name alone. Names need a
+role in parentheses only when two participants on the same task share one.
+
+> Suppose you assign an external author named `codex-reviewer` to a task
+> with a planned Codex reviewer. Both rows show `codex-reviewer`. After
+> submission, `codex-reviewer (reviewer)'s turn` points to the reviewer
+> row. If you park that task after the reviewer starts, the `Parked` line
+> and the single `[parked]` item in Attention both include
+> `waiting for handoff notes from codex-reviewer (reviewer)`. Only the
+> launched reviewer owes a note. The external author still shares its name.
+
+For a shared name, `Next` uses the role (`author` or `reviewer`).
+Attention and the row headings use the template's label. On a docs task,
+for example, `(reviewer)` in `Next` points to the row labeled `editor`.
 
 `brief-a.md` states an assumption, ASSUME-PRIVATE-42, that only the author
 sees. To check that it stays private, run

@@ -243,7 +243,7 @@ test('task and attention text name a session by its agent name, and add the role
   const next = (): string => describePrediction(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction);
   assert.match(stopped(w)[0]!.text, /^codex-author stopped on its turn/);
   assert.match(next(), /^codex-author is working: /);
-  // A custom template can give two sessions one name: the role tells them apart.
+  // An external session recorded by callboard assign can share another participant's name.
   run(w.db, "UPDATE participants SET agent_name = 'codex-author' WHERE id = 'demo.1.reviewer'");
   assert.match(stopped(w)[0]!.text, /^codex-author \(author\) stopped on its turn/);
   assert.match(next(), /^codex-author \(author\) is working: /);
