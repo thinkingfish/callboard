@@ -211,7 +211,9 @@ Use an existing client with an active initiative and repository. Replace
 `C` with your client and the example IDs with the ones you receive. The
 writer needs the client's profile for its harness (Codex by default, set
 by `writer.harness`). If the profile is missing, `callboard writer status
---client C` says `cannot start` and why. Keep `callboard watch` running.
+--client C` says `cannot start` and why. To bind a missing profile, use
+`callboard client set C --codex DIR` with the client's profile directory
+(or `--claude DIR` for a Claude writer). Keep `callboard watch` running.
 For the console, open the URL printed by `callboard console --client C`.
 
 **File the request.** In this fictional example, a service changed its
@@ -219,7 +221,8 @@ default port in `src/defaults.ts` from 8080 to 3000. The *Local setup*
 guide gives the port but mentions neither the path nor the name
 `defaults.ts`. The writer's citation-based drift check can therefore miss
 the guide when that file changes. You can ask directly without tracking
-the repository for drift.
+the repository for drift. The writer locates the guide in the client's
+repositories and selects its repository for the edit.
 
 ```sh
 callboard pref set --client C writer on
@@ -227,7 +230,8 @@ callboard writer ask --client C "Local setup says 8080. New installers need the 
 ```
 
 Save the returned request number, say `W7`. In **Ideas**, find **writer · C**
-below the ideas. Match `W7 your request` and the request text. This pane
+below the ideas. Match `W7 your request` and the request text. While queued,
+it says `waiting`. When the writer takes it, it says `the writer is on it`. This pane
 and `callboard writer status --client C` show the queue and recent decisions
 even after the writer session ends. Longer request text is shortened to
 70 characters, including the ellipsis.
@@ -276,11 +280,13 @@ delay launch. If the task is held or queued, its stage gives the unhold
 or plan command. If it waits on another task, the stage names that task.
 Look for `running` while the author and editor work.
 
-In **Attention**, answer questions on `setup.4` by their own Q numbers.
+When the author or editor asks for your judgment, **Attention** lists the
+question on `setup.4`. Answer by its Q number.
 Read each docs check in **Attention** to see what needs a decision or a fix.
 
-- **[behavior-change]** Inspect the named commit and the changes flagged as
-  code or configuration. To keep them, run `callboard verdict setup.4 behavior-change accept`.
+- **[behavior-change]** The item names the commit and the changes flagged as
+  code or configuration. Run `git show <commit>` in the task repository to
+  inspect the patch. To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
   Once the editor converges, `callboard verdict setup.4 behavior-change reject`
   asks the author to revert them.
 - **[skills]** The item names the session and the required skill missing
@@ -288,14 +294,16 @@ Read each docs check in **Attention** to see what needs a decision or a fix.
   to allow the omission, or `callboard verdict setup.4 skills return` at
   convergence to have the session use the skill and answer again.
 - **[docs-scope]** The item names the role and path of a changed worktree
-  that the task only reads. Open `setup.4` in the console with Enter, focus
-  that role's running session, and press `i` to type to it. Tell it to move
+  that the task only reads. In **Workstreams**, press Enter on the
+  workstream, then Enter on `setup.4`. Move to that role's running session
+  with `h` or `l` and press `i` to type to it. Tell it to move
   the docs change to the task branch and restore the tracked worktree.
   The next submission clears the item if all tracked worktrees are clean
   and at their pinned revisions.
 
-The `[converged]` item names the readers. Review the edit on the task
-branch or in the PR-body dialog below. Could a first-time local installer
+The `[converged]` item names the readers. Find the repository and branch
+beside `setup.4` in `callboard status`. Review the edit on that branch
+or in the PR-body dialog below. Could a first-time local installer
 use the revised guide to connect on port 3000? Record your assessment
 with `callboard docs helped setup.4 yes` (or `partly` or `no`).
 Run `callboard ack setup.4` to clear the item. You can review the PR
@@ -304,7 +312,8 @@ body independently of both steps.
 Open the docs author's PR-body question on `setup.4`, say `Q13`, in
 **Attention** with `a`. If the advisor briefs you, its briefing appears
 above the proposed body. Press `d` to inspect the change. To request a
-revision, type what to change and choose **Send comment**. Choose
+revision, type what to change and choose **Send comment**. The author
+revises the body and asks again. Choose
 **Approve** to authorize the author to open the PR with that body. The
 terminal equivalents are `callboard answer Q13 --comment "Describe the local install"`
 and `callboard answer Q13 --approve`.
@@ -319,27 +328,36 @@ commands.
 
 ### For the docs task's author or editor
 
-Starting with only `setup.4`, find the line containing `started setup.4`
-in writer status. It gives you the request number (`W7`) and up to 70
-characters of the developer's words. In an isolated client lane, use the
-readers and goals in your launch prompt and ask the developer to look up
-the request. Outside a lane, you can read these records yourself:
+If your launch prompt includes **Your lane**, use the readers and goals in
+that prompt. The views below are unavailable inside the lane. Ask the
+developer for the originating request with
+`callboard ask --task setup.4 "What request led to this edit?"`.
+
+Outside a lane, start with your task ID. Callboard scopes these reads to
+your task's client automatically:
 
 ```sh
-callboard writer status --client C
-callboard docs show setup.4
-callboard idea list --client C --label docs --all
+callboard docs show setup.4             # task title, Readers and their goals
+callboard writer status                 # look for "started setup.4"
+callboard idea list --label docs --all  # each idea's source follows "from"
 ```
 
-In the idea list, find the writer-filed source naming `W7`. For a direct
-request, the writer gives the idea and task the same title. Run
-`callboard idea show I9` with the matching idea ID. Confirm that `tasks`
-includes `setup.4` and read the brief for the writer's account of the need.
-If the request has aged out of writer status, use the task title to find
-the idea and recover the W number from its source.
+The line with `started setup.4` identifies the input. For this example,
+`W7 your request` shows the developer's words, up to 70 characters. Find
+the idea whose source names `W7`, then run `callboard idea show I9` with
+its ID. Confirm that `tasks` includes `setup.4` and read the brief for
+the writer's account of the need. An `idea I<n>` input gives you the idea
+ID directly. For `drift in <repo>`, match the W number to the filed idea's
+source as you would for a request.
 
-Check the edit against the goals under `Readers` in `callboard docs show
-setup.4`. Here the reader needs to connect on port 3000 on a first local
-install. The answer to `Q12` went to the writer's session. If the brief
-leaves the audience unclear, ask the developer directly:
-`callboard ask --task setup.4 "Should the guide cover container installs too?"`.
+A task can be absent from writer status if it has aged out of recent
+decisions or was created independently. Look for its title among the
+docs ideas and verify the linked task ID. If there's no matching idea,
+use the task brief and ask the developer for any missing context.
+
+Check the edit against each goal under `Readers`. Here the reader needs to
+connect on port 3000 on a first local install. The writer received the
+answer to `Q12` in its own session. If the task brief leaves the audience
+unclear, use `callboard ask --task setup.4 "Should the guide cover container installs too?"`.
+The developer handles the `answer`, `verdict`, `docs helped`, and `ack`
+commands described above.
