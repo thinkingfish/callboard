@@ -210,8 +210,9 @@ callboard advisor status --client iop
 ### Give one advisor the correction
 
 Wait for `callboard advisor status --client iop` to show a serving advisor
-and a confirmed standby. If no standby appears yet, read the pool line under
-**If standby is empty** below and wait here until one starts. On each live
+and a confirmed standby. If no standby appears yet, read the reason on the pool
+line and wait here until one starts. **If standby is empty** below shows
+a sample pool line. Its recovery steps apply only after the correction. On each live
 line, record the participant name in parentheses and the launch number. All IDs below are
 examples. Ellipses omit fields such as the tmux session name and the
 `attach:` command at the end of each line.
@@ -232,9 +233,10 @@ correction in your answer and proposal. Follow the propose command from the
 latest Callboard prompt that gives instructions for your current assignment.
 A case prompt supersedes your standby instructions. Use its `--task` when
 shown and omit it when the command has none, as on standby or for an idea.
-Put the distilled note last. For `--developer`, copy one contiguous passage
-exactly. If the message exceeds 600 characters, select a passage within
-the limit that expresses the correction. In the shell, single-quote the text and write each embedded
+Put the distilled note last. For this direct correction, copy the developer’s message
+exactly into `--developer`. If it exceeds 600 characters, copy one
+contiguous passage within the limit that expresses the correction. In
+the shell, single-quote the `--developer` text and write each embedded
 apostrophe as `'\''`.
 
 ```sh
@@ -310,8 +312,16 @@ combination means the maker ended its turn with P7 outstanding.
     P7, from the developer's own words, …
 ```
 
-The maker gets P7 again when an iop advisor submits another proposal, for
-example after another developer correction. To retry now, run the displayed
+**Keep the current sessions.** The maker gets P7 again with the next
+proposal from any iop advisor. To give it one, type a second correction
+into L21: “I also know how jitter works. Explain which errors are retried.”
+When L21 proposes that correction, release it again from the developer’s
+shell and follow both P numbers in `callboard advisor memory --client iop --log`.
+Once P7 is applied, continue at **Ask the advisor that was already waiting**
+with L22 and P7’s note number. If only the second proposal was applied,
+follow its note and subject instead.
+
+**Restart the sessions.** To retry without a second correction, run the displayed
 restart from the **developer's shell**. It ends the client's advisor sessions,
 including the maker, and restarts only briefings still being written.
 You have already read the briefing on `demo-a.1`. In this example the restart reports
@@ -319,9 +329,11 @@ You have already read the briefing on `demo-a.1`. In this example the restart re
 fresh maker. Run `callboard advisor memory --client iop --log` again until
 you see P7 cited under `Changes` or listed under `Declined proposals`.
 
-L21 and L22 both ended. To get a serving advisor beside a standby that
-predates your next correction, wait for the new standby, then ask about
-the open briefing from the **developer's shell**.
+Once P7 has an outcome, set up a new delivery to observe. The restart
+ended L21 and L22. If P7 was applied, a standby launched after the change
+already has its note. To watch a case deliver a later correction, first
+give the new standby a case. Wait for it to appear in advisor status, then
+ask about the open briefing from the **developer's shell**.
 
 ```sh
 callboard advisor consult briefing:demo-a.1 "What does the retry budget cover?"
@@ -335,10 +347,10 @@ correction into the advisor now serving demo-a.1, for example:
 
 > I also know how jitter works. Explain which errors are retried.
 
-**Receiving advisor** — use the L21 steps above, quoting this correction
-and giving its occasion in `--because` (for example, “The developer clarified
-which retry errors to explain”). This adds a preference alongside the one
-about the budget. Propose a new note.
+**Receiving advisor** — for this consult, follow the proposal and reply
+instructions above. Quote the new correction and give its occasion in
+`--because` (for example, “The developer clarified
+which retry errors to explain”). Propose this additional preference as a new note.
 
 **Developer** — once it proposes, release the serving participant from the developer's
 shell. Follow the new P number in the memory log and record the N number
@@ -355,11 +367,13 @@ Leave the watcher running. If it shed L22, advisor status shows
 Once resources recover, the pool line can show
 `standby was ended to free memory …` for the rest of the ten-minute pause
 after the last shed. The watcher can then refill standby. Shedding ends only standby sessions, so L21 still
-serves demo-a.1. Record the replacement standby's participant and launch
-before typing a new correction into L21, such as the one about jitter
-above. Once L21 proposes, release it again. Follow the new P number to
-its N number in the memory log. Zero standby says nothing about P7's
-disposition.
+serves demo-a.1. Check P7 in the memory log. If P7 still waits, use the
+choices under **If P7 still waits** above. If P7 was already applied before the replacement
+started, its initial notes already include N4. To keep the sessions, record the replacement’s participant and launch before
+typing the jitter correction into L21. That correction can now reach the
+standby with its next case. Once L21 proposes,
+release it again and follow the new P number to its N number. Zero standby
+alone tells you nothing about P7’s disposition.
 (`callboard@bacb8c3:src/advisor.ts:781`,
 `callboard@bacb8c3:test/e2e-advisor-standby.test.ts:125`)
 
@@ -386,13 +400,14 @@ the waiting work.
 The uninterrupted example uses L22. If you restarted the advisor or the watcher shed standby,
 substitute the participant and launch you recorded for `advisor-iop-2.advisor`
 and L22. Use its task ID (drop `.advisor`) wherever you see `advisor-iop-2`.
-In this section and the next, use the new proposal, note number and subject
+In this section and the developer’s steps of the next, use the new proposal, note number and subject
 in place of P7, N4 and the original correction. Match the later refilled
 standby by its own launch in place of L24. After a restart, the advisor
 now serving demo-a.1 takes L21’s place in the figure below. If you waited
 for another proposal and the maker applied P7, keep using P7 and its N number.
 
-L21 still serves demo-a.1 after release. A question goes to the advisor
+The advisor serving demo-a.1 keeps serving it after release, whether that is
+L21 or its replacement after a restart. A question goes to the advisor
 serving its item, then to a standby if the item has no advisor. Create a
 fresh idea so L22 takes the question. **Developer's shell** — use the idea
 ID printed by the first command in the remaining commands.
@@ -417,7 +432,7 @@ L21 proposes the developer's correction → P7 waits → the maker applies P7 �
                                                                            │
     ┌──────────────────────────────────────────────────────────────────────┘
     ├─ L22 started before N4. Its case prompt for idea:I8 includes N4.
-    ├─ L24 starts after N4. Its standby prompt includes N4.
+    ├─ L24, the next standby, starts after N4. Its standby prompt includes N4.
     └─ L21 already serves demo-a.1. Applying P7 sends it no prompt.
 ```
 
@@ -458,8 +473,9 @@ briefing headings, its draft path, and the configured default depth (here,
 whose path the handoff gives. The handoff describes each depth. Go shorter
 for familiar ground and deeper for material the developer has yet to see.
 Pass your choice with `--depth`.
-N4 says the developer knows backoff, so a short briefing can focus on
-what consumes the budget.
+Decide from your own notes. In the uninterrupted example, N4 says the
+developer knows backoff, so a short briefing can focus on what consumes
+the budget. The commands below show that choice.
 
 Submit with exactly one docs option. If readers would benefit from more
 documentation, write the brief for a future docs task to the path the
