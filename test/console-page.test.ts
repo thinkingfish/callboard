@@ -61,11 +61,15 @@ class El extends Node {
   querySelectorAll(sel: string): El[] {
     if (!sel.startsWith('.')) return [];
     const out: El[] = [];
-    const walk = (e: El): void => { for (const k of e.children) { if (k.className.split(' ').includes(sel.slice(1))) out.push(k); walk(k); } };
+    const want = sel.slice(1).split('.');
+    const walk = (e: El): void => { for (const k of e.children) { const has = k.className.split(' '); if (want.every((c) => has.includes(c))) out.push(k); walk(k); } };
     walk(this);
     return out;
   }
   closest(): null { return null; }
+  /** What scrollIntoView brought into view, in order, while a test records it: a pane's key, else the class. */
+  static scrolled: string[] | null = null;
+  scrollIntoView(): void { El.scrolled?.push(this.dataset['key'] ?? this.className); }
   /** The element focused last, as document.activeElement. */
   static focused: El | null = null;
   focus(): void { El.focused = this; }
@@ -1668,7 +1672,7 @@ const agentRow = (id: string, o: Record<string, unknown> = {}) => ({
   id, task: id.split('.').slice(0, 2).join('.'), role: id.split('.')[2], label: id.split('.')[2], agent: `agent-${id}`, client: 'acme',
   harness: 'claude', model: 'claude-opus-5-5', effort: 'high', profile: '~/.claude', state: 'working', stateText: 'running/working',
   since: '2026-11-30T10:00:00Z', sinceAgo: '5m ago', background: null, context: { used: 42005, window: 200000, assumed: true, pct: 21 }, used: 74157,
-  launchedAt: '2026-11-30T09:00:00Z', launchedAgo: '1h ago', lastAt: null, lastAgo: '', rss: 512 * 1024 ** 2, done: false, attach: null, ...o,
+  launchedAt: '2026-11-30T09:00:00Z', launchedAgo: '1h ago', lastAt: null, lastAgo: '', rss: 512 * 1024 ** 2, done: false, attach: null, standing: null, ...o,
 });
 const AGENTS = {
   sessions: [
@@ -1718,6 +1722,144 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(String(p.run('S.msg')), /^E475: :sort takes task\|state\|profile\|context\|age/);
   assert.equal(p.run('focusedTask()'), null, 'no command acts on a task from here unless it names one');
   assert.equal(p.sent.length, 0);
+});
+
+/** The standing sessions, as the agents view gets them: two advisors, the memory-maker, the writer, an advisor with no session, and a closed task's. */
+const STANDING = {
+  ...AGENTS,
+  sessions: [
+    agentRow('demo.1.author'),
+    agentRow('advisor-acme-1.advisor', { task: 'advisor-acme-1', role: 'advisor', label: 'advisor · demo.1', agent: 'claude-advisor', state: 'idle', stateText: 'running/idle', attach: 'tmux attach -t =cb-adv-1',
+      standing: { kind: 'advisor', client: 'acme', task: 'demo.1', item: 'briefing:demo.1', doing: 'it is writing the briefing on demo.1', since: '2026-11-30T10:00:00Z', sinceAgo: '4m ago' } }),
+    agentRow('advisor-acme-2.advisor', { task: 'advisor-acme-2', role: 'advisor', label: 'advisor · standby', agent: 'claude-advisor-2', state: 'idle', stateText: 'running/idle', attach: 'tmux attach -t =cb-adv-2',
+      standing: { kind: 'standby', client: 'acme', since: '2026-11-30T09:00:00Z', sinceAgo: '1h ago', held: null } }),
+    agentRow('advisor-acme-mm.advisor', { task: 'advisor-acme-mm', role: 'advisor', label: 'memory-maker', agent: 'claude-memory', attach: 'tmux attach -t =cb-mm',
+      standing: { kind: 'memory-maker', client: 'acme', waiting: ['P4, from claude-advisor\'s own inference: add project [tests] the e2e tests use a fake harness. Because: the briefing on demo.1'],
+        changes: ['2h ago: N2 added: Yao reads diffs first. Because: P3'], notes: 2, changeCount: 3 } }),
+    agentRow('writer-acme.writer', { task: 'writer-acme', role: 'writer', label: 'writer', agent: 'claude-writer', attach: 'tmux attach -t =cb-writer', standing: { kind: 'writer', client: 'acme' } }),
+    agentRow('advisor-acme-3.advisor', { task: 'advisor-acme-3', role: 'advisor', label: 'advisor', agent: 'claude-advisor-3', state: 'exited', stateText: 'exited', done: true }),
+    agentRow('demo.9.author', { state: 'exited', stateText: 'exited', done: true }),
+  ],
+};
+const WRITER = {
+  client: 'acme', on: true, agent: 'claude-writer', session: 'claude-writer (writer-acme.writer): L9 started, idle, with no input; attach: tmux attach -t =cb-writer', live: true,
+  queue: [{ id: 'W2', kind: 'request', status: 'tasked', line: 'W2 your request "the lanes guide", 2026-11-30 09:00: started demo.2 (agent review)', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' }],
+  decided: [{ id: 'W1', kind: 'idea', status: 'tasked', line: 'W1 idea I3 "the setup page", 2026-11-29 09:00: started demo.0', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' }],
+  started: [
+    { id: 'W1', kind: 'idea', status: 'tasked', line: '', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' },
+    { id: 'W2', kind: 'request', status: 'tasked', line: '', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' },
+  ],
+  tracked: [], notes: 1,
+};
+const agentTrs = (p: Page) => p.panes()[0]!.all().filter((e) => e.tagName === 'TR' && e.className.split(' ').includes('agent'));
+const ev = () => ({ stopPropagation: () => {}, preventDefault: () => {} });
+
+test('the agents view: a row of an advisor, the memory-maker, or the writer opens its pane; an ordinary task\'s row opens the task', () => {
+  const p = withBoard();
+  p.run(`B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(WRITER)}];`);
+  p.run("runCommand(':agents all'); render();");
+  const titles = agentTrs(p).map((e) => e.attrs['title']);
+  // Sorted by task: the advisors' tasks, then demo.1 and demo.9, then the writer's.
+  assert.deepEqual(titles, [
+    'A click, or Enter, opens this advisor\'s pane: the task it serves, what it does there, since when, and how to attach; in a terminal: tmux attach -t =cb-adv-1',
+    'A click, or Enter, opens this advisor\'s pane: on standby since when, and how to attach; in a terminal: tmux attach -t =cb-adv-2',
+    'This advisor has no session now: a click says how to see the pool',
+    'A click, or Enter, opens the memory-maker\'s pane: the proposals waiting for it, the last changes it made, and the memory; in a terminal: tmux attach -t =cb-mm',
+    'A click, or Enter, opens demo.1',
+    'demo.9 is closed: there is nothing to open',
+    'A click, or Enter, moves to the writer\'s pane: its queue, the docs tasks it started, and how to attach; in a terminal: tmux attach -t =cb-writer',
+  ]);
+  const rowOf = (taskId: string) => agentTrs(p).find((e) => e.text.startsWith(`${taskId} `))!;
+
+  // An advisor serving a task: the task (a link), what it does, since when, and how to attach.
+  rowOf('advisor-acme-1').fire('click', ev());
+  let keys = p.panes().map((e) => e.dataset['key']);
+  assert.deepEqual(keys.slice(0, 3), ['agents:sessions', 'agents:session:advisor-acme-1.advisor', 'agents:usage']);
+  assert.equal(p.run('S.focus'), 1, 'the pane opened is focused');
+  let pane = p.panes()[1]!.text;
+  assert.match(pane, /claude-advisor · advisor · acme/);
+  assert.match(pane, /servesdemo\.1/);
+  assert.match(pane, /doingit is writing the briefing on demo\.1/);
+  assert.match(pane, /since4m ago/);
+  assert.match(pane, /attachtmux attach -t =cb-adv-1/);
+  // b reads the task it serves with the advisor beside it; a opens the task.
+  assert.equal(p.run('focusedPane().asks'), 'demo.1');
+  p.run("key('a');");
+  assert.deepEqual([p.run('S.mode'), p.run('S.task'), p.run('S.level')], ['streams', 'demo.1', 2]);
+
+  // :usage, with the advisor's pane open, focuses the usage pane, and Enter zooms into it; leaving the zoom focuses it again.
+  p.run("runCommand(':agents'); render(); runCommand(':usage'); render();");
+  assert.equal(p.panes()[Number(p.run('S.focus'))]!.dataset['key'], 'agents:usage');
+  p.run("key('Enter');");
+  assert.equal(p.run('S.level'), 1, 'zoomed into the usage pane');
+  p.run("S.use.steps = []; key('Escape');");
+  assert.deepEqual([p.run('S.level'), p.panes()[Number(p.run('S.focus'))]!.dataset['key']], [0, 'agents:usage']);
+
+  // From the sessions pane, by keys alone: j picks the next row (the advisor on standby), and Enter opens its pane.
+  p.run("runCommand(':agents'); render();");
+  assert.equal(p.run('focusedPane().key'), 'agents:sessions');
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-1 /, 'the row clicked last is picked');
+  p.run("key('j');");
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-2 /);
+  p.run("key('Enter');");
+  pane = p.panes()[1]!.text;
+  assert.equal(p.panes()[1]!.dataset['key'], 'agents:session:advisor-acme-2.advisor');
+  assert.match(pane, /standbyits notes loaded, no case/);
+  assert.match(pane, /since1h ago/);
+  assert.match(pane, /attachtmux attach -t =cb-adv-2/);
+  // Esc closes it, and the view is as it was.
+  p.run("key('Escape');");
+  keys = p.panes().map((e) => e.dataset['key']);
+  assert.deepEqual(keys.slice(0, 2), ['agents:sessions', 'agents:usage']);
+  assert.equal(p.run('S.focus'), 0);
+
+  // The memory-maker: the proposals waiting, the last changes, a link to the memory.
+  rowOf('advisor-acme-mm').fire('click', ev());
+  pane = p.panes()[1]!.text;
+  assert.match(pane, /claude-memory · memory-maker · acme/);
+  assert.match(pane, /proposals waiting \(1\)P4, from claude-advisor's own inference/);
+  assert.match(pane, /last changes \(1 of 3\)2h ago: N2 added/);
+  assert.match(pane, /memory2 notes, each change with the proposals behind it/);
+  assert.match(pane, /attachtmux attach -t =cb-mm/);
+  assert.ok(p.panes()[1]!.all().some((e) => e.tagName === 'BUTTON' && e.text === '2 notes, each change with the proposals behind it'), 'the memory is a link');
+
+  // The writer: its pane, already in the view, with the docs tasks it started.
+  rowOf('writer-acme').fire('click', ev());
+  const at = Number(p.run('S.focus'));
+  assert.equal(p.panes()[at]!.dataset['key'], 'agents:writer:acme');
+  assert.equal(p.run('S.ag.open'), null, 'the advisor pane before it closed');
+  pane = p.panes()[at]!.text;
+  assert.match(pane, /sessionclaude-writer \(writer-acme\.writer\).*attach: tmux attach -t =cb-writer/);
+  assert.match(pane, /docs tasks it started \(2\)demo\.0 \(closed\) · merged · for W1demo\.2 · agent review · for W2/);
+
+  // An advisor with no session, and a closed task's row, say so.
+  rowOf('advisor-acme-3').fire('click', ev());
+  assert.match(String(p.run('S.msg')), /^claude-advisor-3 has no session now: callboard advisor status --client acme shows the pool/);
+  rowOf('demo.9').fire('click', ev());
+  assert.equal(p.run('S.msg'), 'demo.9 is closed');
+  // An ordinary task's row opens its task, as before.
+  rowOf('demo.1').fire('click', ev());
+  assert.deepEqual([p.run('S.mode'), p.run('S.task')], ['streams', 'demo.1']);
+  assert.equal(p.sent.length, 0);
+});
+
+test('the agents view scrolls to the row j and k pick, and leaves the view to the pane Enter opens', (t) => {
+  const p = withBoard();
+  // 65 characters by 24 lines: the sessions and the writer's pane cannot both fit, so the panes scroll.
+  p.run(`viewport = () => ({ width: 65, height: 24 }); B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(WRITER)}];`);
+  p.run("runCommand(':agents all'); render();");
+  assert.notEqual(p.run('L.scroll'), 'none', 'the panes scroll');
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  // j moves the pick down to the writer's row, the last, and each move brings the row into view.
+  for (let i = 0; i < 6; i++) p.run("key('j')");
+  assert.ok(agentTrs(p).at(-1)!.className.split(' ').includes('pick'), 'the writer\'s row is picked');
+  assert.ok(El.scrolled.length >= 6 && El.scrolled.every((s) => s === 'agent pick'), `j reveals the picked row: ${El.scrolled.join(', ')}`);
+  // Enter moves to the writer's pane, which keeps the view: the sessions' row is not scrolled back.
+  El.scrolled = [];
+  p.run("key('Enter')");
+  assert.equal(p.run('focusedPane().key'), 'agents:writer:acme');
+  assert.deepEqual(El.scrolled, ['agents:writer:acme'], 'only the writer\'s pane is brought into view');
 });
 
 /** A usage group as /api/usage gives it. */
