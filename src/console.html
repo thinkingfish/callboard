@@ -210,6 +210,10 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .report:focus-visible { outline: 1px solid var(--focus); }
 .dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
 .dialog.wide { max-width: 1500px; }
+/* The PR-body dialog's briefing, above the body: capped, so the body stays in reach, and it scrolls on its own. */
+.briefing-top { margin-bottom: 12px; }
+.dialog .briefing-top .report { max-height: 35vh; }
+.no-briefing { margin: 6px 0; }
 .beside { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
 .beside > .col { min-width: 0; }
 .ask-panel { margin-top: 6px; }
@@ -274,7 +278,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
-      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing beside the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
+      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
@@ -958,7 +962,7 @@ function attentionPane(i) {
     sep(),
     (() => { const k = B && B.advice && B.advice.checks[`Q${qn.id}`]; return k && !k.decision && k.status !== 'replaced' ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
     advisorHoldRow(t, 'beside the body'),
-    row('act', 'a → read and edit the body beside your briefing, then approve it or send a comment', 'fx'),
+    row('act', 'a → read your briefing, then the body below it; edit the body if you want, then approve it or send a comment', 'fx'),
     row('cli', i.action, 'dim'),
     tail(),
   ];
@@ -2645,18 +2649,31 @@ function openDialog(item) {
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
-  // A PR body: the briefing beside it, the advisor to ask, and its check of a body you edit and approve.
+  // A PR body: the briefing above it, the advisor to ask beside it, and its check of a body you edit and approve.
   const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
   // Any other question: the advisor beside it only when one has taken in the task.
   const held = !doc && t && t.advisor ? t.advisor : null;
   const askKey = doc ? `pr-body:Q${qn.id}` : held ? held.item : null;
   const panel = askKey ? askPanel(askKey) : null;
   const hold = askKey ? advisorHoldBlock(item.task, askKey) : null;
+  // The briefing goes first, full width, in a box that scrolls on its own; without one, a line beside the body says why.
   const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
+  const briefingTop = h('div', { class: 'briefing-top' }, heading('your briefing'), briefingEl);
+  const noBriefing = h('div', { class: 'dim no-briefing' });
   const drawBriefing = () => {
-    const b = t ? t.briefing : null;
-    if (b && b.text) briefingEl.replaceChildren(h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}${b.questions ? ` · it asked the author ${plural(b.questions, 'question')}` : ''}`), MD.render(b.text));
-    else briefingEl.replaceChildren(h('div', { class: 'dim' }, b ? `No briefing to read beside it: ${b.line}` : `No briefing on ${item.task}: the advisor briefs a pair task once its review converges.`));
+    // The task as the board has it now: a briefing written while the dialog is open shows when the board refreshes.
+    const now = task(item.task);
+    const b = now ? now.briefing : null;
+    const has = !!(b && b.text);
+    briefingTop.hidden = !has;
+    noBriefing.hidden = has;
+    if (has) {
+      briefingEl.replaceChildren(h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}${b.questions ? ` · it asked the author ${plural(b.questions, 'question')}` : ''}`), MD.render(b.text));
+      noBriefing.replaceChildren();
+    } else {
+      briefingEl.replaceChildren();
+      noBriefing.replaceChildren(document.createTextNode(b ? `No briefing to read: ${b.line}` : `No briefing on ${item.task}: the advisor briefs a pair task once its review converges.`));
+    }
   };
   if (doc) drawBriefing();
   const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); if (approve) approve.disabled = busy; if (check) check.anyway.disabled = busy; };
@@ -2670,7 +2687,7 @@ function openDialog(item) {
     h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
     attach,
     h('div', { class: 'v' }, qn.text),
-    doc ? beside(main, [hold.el, heading('your briefing'), briefingEl, panel.el]) : panel ? beside(main, [hold.el, panel.el]) : main,
+    doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
     err,
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
@@ -2692,7 +2709,9 @@ function openDialog(item) {
     return false;
   } });
   sync();
-  if (body) body.focusView(); else comment.focus();
+  // A briefing opens at its start, with the focus on it so the keyboard scrolls it at once: the dialog's keys still work there (i edits the body).
+  if (doc && !briefingTop.hidden) { briefingEl.focus({ preventScroll: true }); $('dialog').scrollTop = 0; }
+  else if (body) body.focusView(); else comment.focus();
 }
 
 /**
