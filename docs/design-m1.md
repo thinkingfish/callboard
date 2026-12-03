@@ -2505,6 +2505,47 @@ for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
 
+**Follow a named advisor.** Suppose you know the session name
+`claude-advisor`. Open Agents with `:6` or `:agents`. Press `1` to focus
+**sessions**. Use `j` or Down to move down the rows and `k` or Up to move
+up. When you reach `claude-advisor`, press Enter to open its row. Clicking
+a row also picks and opens it. Hover over a row to see its destination.
+Moving past the first or last row resumes navigation between panes.
+
+The advisor's detail opens beside **sessions** and takes focus. Read
+**serves** to identify the case (for example, task `demo.1`), **doing**
+to see what the advisor is doing for it, and **since** to see how long it
+has had the case. **State** describes the session now. An idle advisor
+can still be keeping that case for your follow-up questions. To join the
+session, copy the command shown under **attach**, when available, and run
+it in a terminal.
+
+With the advisor detail focused, the following keys are available.
+
+- If **serves** links to an open task, press `a` or click the task link
+  to open it in Workstreams.
+- To read that open task and ask about it, press `b` from the same advisor
+  detail. The task's reading dialog opens with the advisor beside it.
+- To return to **sessions**, press Esc from the detail.
+
+Some cases are items such as `idea:I2` with no open task to follow.
+**Standby** means the advisor has loaded its notes and has no assigned
+case. If you typed into a standby session, **typed** shows when and gives
+the release command to return it to standby. If the advisor session has
+ended, use `:agents all` to include ended rows. Opening that slot's row
+points you to `callboard advisor status --client <client>` for its pool.
+
+**Other session rows.** Open the memory-maker's row to see its client's
+waiting proposals and up to five latest memory changes, with the total
+change count. In that detail, click the **memory** link or press `a` to
+open the client's advisor memory. The **attach** field gives the terminal
+command when available. Esc from the detail closes it and focuses
+**sessions**. The writer's row focuses the existing [writer pane for its
+client](#the-writer-callboard66). An ordinary task's session row opens its
+task directly in Workstreams if open, or reports that the task is closed.
+See the [navigation evidence](journal/2026-12-03-agents-session-navigation.md#evidence)
+for the keys and destinations.
+
 The model and effort are the ones in effect: what the session's own log
 last reported (Claude Code writes the effort on each assistant message, and
 Codex's `turn_context` carries model and effort), then the launch's
@@ -3319,11 +3360,17 @@ turn it on: `callboard pref set --client C writer on`.
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a
   fresh one. The writer's questions are decisions in attention.
-- **In the console.** The agents view lists the writer's session like any
-  other, and after the profiles a pane per client shows its session, its
-  queue, what it decided, and what it tracks. The ideas view shows the
-  same pane after the ideas, and a docs idea the writer took in shows its
-  input.
+- **In the console.** In Agents, click the writer's row or pick it and press
+  Enter. Focus moves to `writer · <client>`, after the profile panes.
+  Read **session** for the
+  writer's status and its terminal attach command when available. **Queue**
+  lists its inputs. **Decided** shows up to ten recent decisions. To find an
+  older task, look under **docs tasks it started**, which lists every input
+  that produced a docs task. Click an open task's link to follow it in
+  Workstreams. A closed task remains in the list as text marked “(closed)”.
+  **Tracks for drift** lists the repositories the writer watches. The ideas
+  view shows the same pane after the ideas, and a docs idea the writer took
+  in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
   a doc names, once merged into a tracked repository, reads as drift: the
   check sees a code path change and does not read the change itself. The
