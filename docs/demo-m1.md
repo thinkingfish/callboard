@@ -187,7 +187,7 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 | `one role alone: an external author is never launched; the reviewer starts by itself` | 1 | — |
 | `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
-| `fifth reviewer round without convergence stops and asks` | — | limits |
+| [`a task without its own cap stops after review.max-rounds reviewer rounds, 10 by default; callboard cap overrides it`](../test/e2e-restart.test.ts) — By default, nine reviewer rounds without convergence are below the cap. On the tenth, Attention shows `[hold-round-cap]`. Only reviewer rounds count. | — | limits |
 | `shadow mode predicts without delivering, and the review commands are gone` | shadow | rollout test |
 | `a question names its own task: an asker from another task is rejected` | — | limits |
 | `a submission after an author round reaches the reviewer with the submitted commit` | — | — |
