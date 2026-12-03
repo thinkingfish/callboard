@@ -1211,27 +1211,46 @@ carries what they would read instead:
   complete for neither kind; one written for the wrong kind then still
   reaches ingest, which refuses it for the developer.
 
-**Standby and task questions in a lane.** Suppose your client has two live
-standby sessions and you have typed into one. When you enable the lane, the
-next pool pass treats `advisor.standby` as zero and retires the untouched
-session before assigning work. The header in `callboard advisor status`
-describes that standby target. The pool line can still show `1 on standby`.
-Look for `you typed into it` and use the attach command on that line to
-continue your conversation. Releasing it makes it eligible for retirement
-while the target is zero. With a slot available, the first briefing for a
-task starts a fresh session with the task checkout mounted read-write.
-Keeping your conversation open cannot add that mount. A lane's mounts are
-fixed at launch, when the client's repositories are mounted read-only.
-A repository added later can be missing from that lane entirely.
-If you then ask about the same task, look for the advisor listed as
-`serving the briefing on <task>`. While that session serves the task,
-Callboard queues the question for handoff to that conversation without
-another launch. If no live advisor serves the task, the question needs a
-fresh session when a slot is available. A new briefing round waits for
-the serving slot to be free and starts a fresh session in that slot.
-[Standby retirement](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L849-L860)
-· [Status output](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L2066-L2093)
+**Reading the advisor pool after enabling a lane.** Suppose your client has
+two standby sessions, you have typed into one, and there is room for a
+briefing. Here is what to look for in `callboard advisor status --client <client>`.
+
+1. **Find your conversation.** After you enable the lane, the next
+   `callboard tick` sets the effective standby target to zero and retires the
+   untouched session before assigning work. The pool can still show
+   `0 serving, 1 on standby`. The session marked `you typed into it` started
+   outside the lane and stays yours. Use the attach command on its line to
+   continue talking. You can detach and return. The hints about taking the
+   next question and returning to standby do not apply here. If you run
+   the displayed `callboard release <participant>`, the next pass ends that
+   conversation while the target is zero.
+2. **Expect a launch for the first briefing.** The new session starts with
+   the task checkout mounted read-write. A lane's mounts are fixed at
+   launch. A standby started inside a lane would see a later checkout only
+   through a read-only repository mount, or miss it entirely if the client
+   acquired the repository later. Callboard uses an empty slot below
+   `advisor.max-sessions`. At the limit it replaces the idle session
+   that took its work longest ago. If all slots are busy,
+   including any you hold, the briefing waits. Look under `briefings on
+   open tasks` for the reason.
+3. **Follow your task question.** The header's `none kept on standby in its
+   lane` describes the target. Its claim that each question starts a session
+   has an exception. If an advisor is still `serving the briefing on <task>`,
+   Callboard assigns a question about that task to the same advisor for
+   handoff when free. While the question is pending, match the name after
+   `with` in `your question C<n> on <item>: with <agent>` to the advisor's
+   session line. If the session has exited, been freed or been replaced
+   and no live advisor serves the task, the question needs a fresh session
+   once a slot is available.
+4. **Expect another launch for a new briefing round.** If the advisor still
+   serves the task, the briefing waits for that advisor to finish any
+   pending question and for its slot to be free. Callboard then starts a
+   fresh session in that same slot.
+
+[Lane at launch](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/launch.ts#L561)
+· [Standby retirement](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L849-L860)
 · [Task routing](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L961-L974)
+· [Status output](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L2066-L2103)
 
 The memory needs nothing more. Advisors propose changes with `advisor
 propose`, a signal, and the client's memory-maker, which runs in the
