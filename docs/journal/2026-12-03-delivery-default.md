@@ -59,8 +59,11 @@ single-PR.
   before. The first full run without this found the two lane tests that
   assume shadow (one checks that a refused `delivery on` left delivery
   off; one expects a derive held because its initiative is in shadow).
-- Docs: the design note's delivery section and preferences list, the help
-  text for `initiative add` and `delivery`, the README, and demo 1
+- Docs: the design note's delivery section and preferences list, the
+  design page (`docs/design.html`: its delivery fact and its "Shadow mode
+  and delivery" section, which review round 1 found still said every
+  initiative starts in shadow), the help text for `initiative add` and
+  `delivery`, the README, and demo 1
   (`docs/demo-m1.md`), which now adds `demo-a` with `--delivery off` so
   demo 2 still turns delivery on.
 
