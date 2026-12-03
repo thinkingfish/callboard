@@ -232,6 +232,8 @@ and `callboard writer status --client C` show the queue and recent decisions
 even after the writer session ends. Longer request text is shortened to
 70 characters, including the ellipsis.
 
+*Diagram of the possible paths for request W7.*
+
 ```text
 W7 your request (callboard writer ask)
  ├─ If the writer asks → Q12 on writer-C → answer before it decides
@@ -240,7 +242,7 @@ W7 your request (callboard writer ask)
                                          └─ Q13 on setup.4 → PR
 ```
 
-*Following the example IDs.* The writer can ask for clarification before
+The writer can ask for clarification before
 closing W7 or filing I9. On the edit path, the docs task carries the change
 through editorial review and asks for approval to open the PR.
 
@@ -265,34 +267,6 @@ which shows the last ten finished inputs. In **Ideas**, match the source
 `filed by codex-writer (writer, from W7: your request)` to the idea, here
 `I9` (your writer's name can differ).
 
-**If you're the docs author or editor starting with only the task ID**,
-read the task title and the `Readers` goals. For a direct request, the
-writer gives the new idea and task the same title. Find that title in
-the idea list, then inspect the idea:
-
-```sh
-callboard docs show setup.4
-callboard idea list --client C --label docs --all
-callboard idea show I9
-```
-
-Confirm that `I9` lists `setup.4` under `tasks`. An idea that existed
-before the task can have a different title. In that case, inspect the
-candidate docs ideas for your task ID under `tasks`.
-
-For this request, the source names `W7` and the brief gives the writer's
-account of the need. Read the developer's words on the `W7` line in
-`callboard writer status --client C` (up to 70 characters). The answer
-to `Q12` goes to the writer's session. If the task brief leaves the
-audience unclear, ask the developer directly, for example
-`callboard ask --task setup.4 "Should the guide cover container installs too?"`.
-
-Check the edit
-against the task's reader goal: can a first-time local installer connect
-on port 3000 using the guide? In an isolated client lane, these views are unavailable.
-Read the readers and goals in your launch prompt and ask the developer
-to look up the idea if you need its source.
-
 **Follow the task to its PR.** The stage in parentheses after
 `started setup.4` tells you whether work has begun. For example,
 `waiting to start` can mean available memory is below the launch
@@ -303,21 +277,27 @@ or plan command. If it waits on another task, the stage names that task.
 Look for `running` while the author and editor work.
 
 In **Attention**, answer questions on `setup.4` by their own Q numbers.
-If a docs check appears, use its action:
+Read each docs check in **Attention** to see what needs a decision or a fix.
 
-- **[behavior-change]** Run `callboard verdict setup.4 behavior-change accept`
-  to allow the change. Once the editor converges, you can instead run
-  `callboard verdict setup.4 behavior-change reject` to request a revert.
-- **[skills]** Run `callboard verdict setup.4 skills accept` to accept a
-  missed skill, or `callboard verdict setup.4 skills return` at convergence
-  to have the session use it.
-- **[docs-scope]** Tell the session in its terminal to move the docs change
-  to the task branch and restore the tracked worktree. The item clears
-  when the next submission finds all tracked worktrees clean and at their pins.
+- **[behavior-change]** Inspect the named commit and the changes flagged as
+  code or configuration. To keep them, run `callboard verdict setup.4 behavior-change accept`.
+  Once the editor converges, `callboard verdict setup.4 behavior-change reject`
+  asks the author to revert them.
+- **[skills]** The item names the session and the required skill missing
+  from its submission or round. Run `callboard verdict setup.4 skills accept`
+  to allow the omission, or `callboard verdict setup.4 skills return` at
+  convergence to have the session use the skill and answer again.
+- **[docs-scope]** The item names the role and path of a changed worktree
+  that the task only reads. Open `setup.4` in the console with Enter, focus
+  that role's running session, and press `i` to type to it. Tell it to move
+  the docs change to the task branch and restore the tracked worktree.
+  The next submission clears the item if all tracked worktrees are clean
+  and at their pinned revisions.
 
 The `[converged]` item names the readers. Review the edit on the task
-branch or in the PR-body dialog below. Record how well it helped those
-readers with `callboard docs helped setup.4 yes` (or `partly` or `no`).
+branch or in the PR-body dialog below. Could a first-time local installer
+use the revised guide to connect on port 3000? Record your assessment
+with `callboard docs helped setup.4 yes` (or `partly` or `no`).
 Run `callboard ack setup.4` to clear the item. You can review the PR
 body independently of both steps.
 
@@ -336,3 +316,30 @@ merge on GitHub.
 [The writer](design-m1.md#the-writer-callboard66) explains what the writer
 tracks for drift, how it decides, and when to use its retry and restart
 commands.
+
+### For the docs task's author or editor
+
+Starting with only `setup.4`, find the line containing `started setup.4`
+in writer status. It gives you the request number (`W7`) and up to 70
+characters of the developer's words. In an isolated client lane, use the
+readers and goals in your launch prompt and ask the developer to look up
+the request. Outside a lane, you can read these records yourself:
+
+```sh
+callboard writer status --client C
+callboard docs show setup.4
+callboard idea list --client C --label docs --all
+```
+
+In the idea list, find the writer-filed source naming `W7`. For a direct
+request, the writer gives the idea and task the same title. Run
+`callboard idea show I9` with the matching idea ID. Confirm that `tasks`
+includes `setup.4` and read the brief for the writer's account of the need.
+If the request has aged out of writer status, use the task title to find
+the idea and recover the W number from its source.
+
+Check the edit against the goals under `Readers` in `callboard docs show
+setup.4`. Here the reader needs to connect on port 3000 on a first local
+install. The answer to `Q12` went to the writer's session. If the brief
+leaves the audience unclear, ask the developer directly:
+`callboard ask --task setup.4 "Should the guide cover container installs too?"`.
