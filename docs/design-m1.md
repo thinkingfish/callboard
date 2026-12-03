@@ -3259,25 +3259,35 @@ turn it on: `callboard pref set --client C writer on`.
   Use the idea ID printed by `idea add` in place of `I12`. In the console,
   enter the path in the idea dialog's **Brief document** field. The file
   must exist when you attach it. Callboard reads it each time it prepares
-  a writer session for this idea. Edits reach the next session.
+  a writer session for this idea. Edits reach the next session. To find
+  the writer's question and its ID, run `callboard attention`.
 
   - **Readable file.** The prompt names the path and includes up to the
     first 64 KiB (65,536 bytes), ending before any UTF-8 character the
     limit would split. For a longer file it says "this is its beginning
-    only". With the goal and criterion above, the excerpt can be enough.
-    If the criterion was at the end and the writer needs it, it can ask
+    only". When the reader goal and criteria fit in that excerpt, the
+    writer can use them. If a criterion falls beyond the excerpt and the
+    writer needs it, it can ask
     `callboard ask --task writer-acme "What counts as successful setup?"`.
-    Use the question ID from attention in your answer, for example
+    Answer with the question ID, for example
     `callboard answer Q7 "Setup succeeds when the user sees 'Ready'."`.
-  - **Missing file.** The prompt names the path, says Callboard could
-    not read it, and gives the error, for example `ENOENT: no such file
-    or directory, open '/home/you/design/setup.md'`. It tells the writer,
-    "Do not decide without it: ask the developer for it with callboard ask."
-    Reply with the brief text, for example `callboard answer Q8 "Walk a
-    first-time user through setup. End with a check that they see 'Ready'."`
-    If a long brief moved, update the path with `callboard idea edit I12
-    --brief-path ~/design/new-setup.md`. Run `callboard writer restart
-    --client acme` so a fresh session reads the file.[^writer-brief]
+  - **Unreadable file.** The prompt names the path, says Callboard could
+    not read it, and gives the error. For a missing file this can be
+    `ENOENT: no such file or directory, open '/home/you/design/setup.md'`.
+    If permissions prevent the read, the error can be `EACCES: permission
+    denied, open '/home/you/design/setup.md'`. In either case the prompt
+    tells the writer, "Do not decide without it: ask the developer for it
+    with callboard ask." Reply with the brief text, for example
+    `callboard answer Q8 "Walk a first-time user through setup. End with a
+    check that they see 'Ready'."`
+
+    For a brief too long to send this way, make the file readable again.
+    Restore the file or its read permissions. If it moved, update the path
+    with `callboard idea edit I12 --brief-path ~/design/new-setup.md`.
+    Run `callboard writer restart --client acme` so a fresh session reads
+    the file. The question stays open after restart. Answer it with the
+    same ID, for example `callboard answer Q8 "I restored access to the
+    setup brief. Please use the excerpt in your new prompt."`[^writer-brief]
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
   checked from that merge's first parent (or the default branch's tip when
@@ -3370,7 +3380,9 @@ turn it on: `callboard pref set --client C writer on`.
     reads the selected path at `callboard@bacb8c3:src/writer.ts:1200`, and
     limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt
     messages are at `callboard@bacb8c3:src/core/writer.ts:229`. Restart
-    queues the input again at `callboard@bacb8c3:src/writer.ts:1355`.
+    queues the input again at `callboard@bacb8c3:src/writer.ts:1355`. The
+    fresh prompt lists the open question at `callboard@bacb8c3:src/core/writer.ts:286`.
+    Callboard captures read errors at `callboard@bacb8c3:src/writer.ts:1235`.
 
 ## Stored data
 
