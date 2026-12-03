@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [73]
 ---
 
 # Deliver new initiatives by default, through a preference
@@ -69,7 +70,7 @@ single-PR.
 
 ## Outcome
 
-Shipped on branch `delivery-default`, which merges it. A new initiative
+Shipped on branch `delivery-default`, which merges it, in PR #73. A new initiative
 is delivered unless `delivery.default` says `shadow` for its client or
 globally, or `initiative add --delivery off` says so for that one; existing
 initiatives and Callboard's own are unchanged.
