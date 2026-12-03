@@ -690,9 +690,11 @@ type BodySnap = { parts: ParticipantRow[]; converged: Round | null };
  */
 function bodyState(task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
   if (snap.converged) return hasCommits(task.repo, task.base, snap.converged.commit) ? 'open' : 'empty';
-  const reviewed = snap.parts.some((p) => p.role === 'author') && snap.parts.some((p) => p.role === 'reviewer');
-  return reviewed ? 'waiting' : 'open';
+  return reviewed(snap.parts) ? 'waiting' : 'open';
 }
+
+/** A task with a review: an author and a reviewer. */
+const reviewed = (parts: ParticipantRow[]) => parts.some((p) => p.role === 'author') && parts.some((p) => p.role === 'reviewer');
 
 const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${task.base}, so there is no PR to open; you decide its close instead`;
 
@@ -700,14 +702,15 @@ const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${ta
  * The commit a PR-body question is asked for: the converged commit when the
  * latest submission's review has converged, else the task's latest converged
  * commit, else none; and where the question stands (bodyState). A thread that
- * cannot be read records none, and the question is raised as asked.
+ * cannot be read records none; a pair task's question then waits, for the
+ * pass that reads the thread to raise it, and another's is open.
  */
 function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty' } {
   try {
     const snap = taskSnapshot(c, task);
     return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(task, snap) };
   } catch {
-    return { commit: null, state: 'open' };
+    return { commit: null, state: reviewed(q.participantsOf(c.db, task.id)) ? 'waiting' : 'open' };
   }
 }
 

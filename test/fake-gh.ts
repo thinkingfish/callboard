@@ -19,6 +19,8 @@
 //                    It writes pr-<n>.json: open, its head origin/<--head> in
 //                    FAKE_GH_REPO, and its title and body from the call
 // gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
+// gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head where
+// FAKE_GH_REPO's origin pushes (its push URL): the repository standing in for GitHub.
 // Every call is appended to calls.log.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -38,6 +40,16 @@ if (a === 'repo' && b === 'view') {
   process.stdout.write(`${JSON.stringify({ visibility: v })}\n`);
 } else if (a === 'api' && b === 'user') {
   process.stdout.write('{"login":"dev"}\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
+  const branch = b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, '');
+  const repo = process.env['FAKE_GH_REPO'];
+  try {
+    const remote = execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: repo, encoding: 'utf8' }).trim();
+    process.stdout.write(`${execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()}\n`);
+  } catch {
+    process.stderr.write('gh: Not Found (HTTP 404)\n');
+    process.exit(1);
+  }
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);

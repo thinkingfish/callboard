@@ -1784,15 +1784,18 @@ before a review converged. A convergence with no commits beyond the base
 withdraws it (`withdrawn`): that branch gets the no-PR decision instead. A
 task with no review (no author and reviewer) has nothing to wait for, so
 its question is open; nothing is ever published for it. A newer PR-body
-question from the task withdraws an unanswered one. `callboard answer` on
-a waiting or withdrawn question says so, with the reason, and records
-nothing (idea I54).
+question from the task withdraws an unanswered one. When the task's review
+thread cannot be read, a pair task's question waits rather than opening.
+`callboard answer` on a waiting or withdrawn question says so, with the
+reason, and records nothing (idea I54).
 
 **The answer.** A PR-body question is one asked with `--kind pr-body`
 (see the decision dialog below). The developer approves it with the
 console's Approve, `callboard answer Q<n> --approve`, or the answer `open
-it` alone (a full stop allowed). Since Callboard acts on an approval at
+it` alone (a full stop or `!` allowed). Since Callboard acts on an approval at
 once, it must be unconditional: "open it once CI is green" is a comment.
+Only typed text is read this way; the console's Approve and `--approve`
+are recorded from the flag, never from the answer text they write.
 Before the approval is recorded, the title and the body approved are
 checked for names marked private (when the repository may be public); a
 hit refuses the approval and names the places, never the names. The
@@ -1809,6 +1812,13 @@ session: an author in a lane has no credential, and a parked or ended one
 cannot push. Each pass, for each open pair task with an approved PR body,
 with delivery on or off and whether or not its sessions run:
 
+- **Where origin pushes.** Callboard checks the private names against
+  origin's fetch URL and opens the PR in that repository, so before the
+  first push it requires origin's push URL (`git remote get-url --push
+  origin`, which expands `pushurl` and `pushInsteadOf`) to be the fetch
+  URL, name the same repository, or be a local path, which publishes
+  nothing. Otherwise, an ssh host alias included, the push is a failure,
+  with the `git remote set-url --push` that fixes it.
 - **Push.** With the latest submission's review converged, Callboard runs
   `git push origin <commit>:refs/heads/<branch>` in the task's repository,
   with the developer's own git credentials, no terminal (a credential
@@ -1820,7 +1830,9 @@ with delivery on or off and whether or not its sessions run:
   by Callboard or by hand.
 - **Open.** With no PR recorded and the commit on origin, Callboard pushes
   the converged commit again (a no-op while origin has it; git refuses when
-  someone moved the branch since, which is raised instead), then runs `gh
+  someone moved the branch since, which is raised instead), asks GitHub
+  for the branch's head (`gh api repos/<owner/name>/git/ref/heads/<branch>`)
+  and refuses unless it is the converged commit, then runs `gh
   pr create --repo <owner/name> --base <base> --head <branch> --title
   <approved title> --body-file <approved copy>`, recorded as `callboard pr`
   records one (`recorded_by` callboard). A PR so never opens on commits
@@ -1833,16 +1845,20 @@ with delivery on or off and whether or not its sessions run:
   otherwise.
 - **Private names.** Before opening the PR or setting a body, the approved
   title and body are checked again, for names marked private since the
-  approval: a hit is a failure, shown with the places only. The branch's
-  commits are checked as before, and a hit holds the push.
+  approval: a hit is a failure, shown with the places only. `pr restore`
+  checks the body it would put back the same way, against the PR's
+  repository, and refuses on a hit. The branch's commits are checked as
+  before, and a hit holds the push.
 - **No commits.** A converged commit with no commits beyond the base is
   never pushed and gets no PR, whatever was approved.
 - **Failures.** Every attempt is a `publishes` row. A failed one raises
   `[publish]` with git's or gh's error and the command to run by hand, and
   is not tried again until `callboard pr retry <task>`. It clears when the
   work is done by hand: `origin/<branch>` at the commit, or a PR recorded
-  with `callboard pr --task T --url <url>`, or when a newer approval or
-  pushed commit replaces it. Each operation (a push of one commit, opening
+  with `callboard pr --task T --url <url>`, or when a newer approval
+  replaces it, or a later push of Callboard's succeeded. Origin moving
+  ahead of a failed push does not clear it: that is someone else's
+  commit, not the converged one. Each operation (a push of one commit, opening
   the PR or setting a body for one question) is judged by its own latest
   attempt, so a later success at another (a newer commit pushed) never
   hides a failure still outstanding.

@@ -8,10 +8,10 @@
 // and the command to run by hand) until they retry it or do it by hand.
 import { execFileSync } from 'node:child_process';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { remoteOf } from './derive.ts';
+import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';
 import { blocks, checkCommit, gh, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
-import { placesOf, scanText } from './core/privacy.ts';
+import { placesOf, redact, scanText } from './core/privacy.ts';
 import { parsePrUrl } from './prwatch.ts';
 import { storeVersion } from './documents.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -46,9 +46,9 @@ export function bodyOnPr(db: DB, pr: PrRow): { qn: QuestionRow; doc: DocumentRow
  * private, as places (never the names): empty when no names are marked, or
  * the repository is known to be private.
  */
-export function privateInBody(db: DB, task: TaskRow, title: string, text: string, label: string): string[] {
+export function privateInBody(db: DB, task: TaskRow, title: string, text: string, label: string, remote = remoteOf(task.repo)): string[] {
   const names = privateNamesFor(db, task);
-  if (!names.length || !mayBePublic(visibilityOf(remoteOf(task.repo), db).visibility)) return [];
+  if (!names.length || !mayBePublic(visibilityOf(remote, db).visibility)) return [];
   return placesOf([...scanText('the PR title', title, names), ...scanText(label, text, names)]);
 }
 
@@ -116,10 +116,41 @@ function pushed(db: DB, task: TaskRow, commit: string): boolean {
   return lastAttempt(db, task.id, 'push', { commit })?.status === 'done';
 }
 
+/**
+ * Why a push to origin would not land in the repository Callboard checks and
+ * opens the PR in (origin's fetch URL, remoteOf), or null. Git pushes to
+ * origin's push URL, which pushurl or url.<base>.pushInsteadOf can point
+ * elsewhere: a public fork of a private repository, say. The same repository
+ * by another protocol is fine, and so is a path on this machine, which
+ * publishes nothing (and the PR then opens only if GitHub has the commit).
+ */
+export function destinationProblem(db: DB, task: TaskRow): string | null {
+  const url = (args: string[]) => git(task.repo, ['remote', 'get-url', ...args, 'origin']);
+  const fetchUrl = url([]);
+  const pushUrl = url(['--push']);
+  if (!fetchUrl || !pushUrl) return `${task.repo} has no origin to push to`;
+  if (pushUrl === fetchUrl) return null;
+  const to = normalizeRemote(pushUrl);
+  if (to === null ? localPath(pushUrl) : to === remoteOf(task.repo)) return null;
+  const what = to === null ? 'which Callboard cannot tell is the same repository' : 'a different repository';
+  return redact(`origin fetches from ${fetchUrl} but pushes to ${pushUrl}, ${what}. Callboard pushes only to the repository it checks for private names and opens the PR in; ` +
+    `make origin's push URL that repository (git remote set-url --push origin ${fetchUrl}), or push and open the PR by hand`, privateNamesFor(db, task));
+}
+
+/** A remote that is a path on this machine: pushing there publishes nothing. */
+const localPath = (url: string) => /^(\/|\.\.?\/|~\/|file:\/\/)/.test(url.trim());
+
 /** Pushes the converged commit, never forced; true when it is on origin. */
 function push(c: Out, task: TaskRow, commit: string): boolean {
   if (pushed(c.db, task, commit)) return true;
   if (waiting(lastAttempt(c.db, task.id, 'push', { commit }))) return false;
+  const elsewhere = destinationProblem(c.db, task);
+  if (elsewhere) {
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: elsewhere, command: null });
+    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin pushes to a different repository`, { task: task.id });
+    c.out(`${task.id}: not pushed: origin pushes to a different repository`);
+    return false;
+  }
   const head = remoteHead(task.repo, task.branch);
   if (head && !isAncestor(task.repo, head, commit)) {
     // A rebased branch: only a force push would take it, and Callboard never makes one.
@@ -155,12 +186,24 @@ function privateFailure(c: Out, task: TaskRow, step: 'open' | 'body', a: { qn: Q
   c.out(`${task.id}: Q${a.qn.id} holds a private name; not published`);
 }
 
+/** The commit GitHub has at the head of a branch, or null when it has no such branch. Throws when gh fails otherwise. */
+function githubHead(slug: string, branch: string, cwd: string): string | null {
+  try {
+    return gh(['api', `repos/${slug}/git/ref/heads/${branch}`, '--jq', '.object.sha'], cwd).trim() || null;
+  } catch (e) {
+    if (/\b404\b|Not Found/i.test((e as Error).message)) return null;
+    throw e;
+  }
+}
+
 /**
  * Opens the PR on the converged commit with the approved title and body,
  * and records it as callboard pr would. The commit is pushed again first,
  * never forced: it is a no-op when origin's branch is that commit, and git
- * refuses when someone moved it since, so a PR never opens on commits whose
- * review did not converge.
+ * refuses when someone moved it since. Then GitHub itself is asked for the
+ * branch's head, which the PR will take: it must be the converged commit,
+ * so a PR never opens on commits whose review did not converge, whatever
+ * git's configuration sent the push to.
  */
 function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string): void {
   if (waiting(lastAttempt(c.db, task.id, 'open', { question: a.qn.id }))) return;
@@ -186,6 +229,22 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
     });
     logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin's branch is no longer ${commit.slice(0, 10)}`, { task: task.id });
     c.out(`${task.id}: PR not opened: ${task.branch} on origin moved`);
+    return;
+  }
+  let onGithub: string | null;
+  try {
+    onGithub = githubHead(slug, task.branch, task.repo);
+  } catch (e) {
+    return fail(`gh could not read ${task.branch} on ${slug}: ${(e as Error).message}`);
+  }
+  if (onGithub !== commit) {
+    record(c, task, {
+      step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', command: null,
+      error: `${onGithub ? `${task.branch} on ${slug} is at ${onGithub.slice(0, 10)}` : `${slug} has no branch ${task.branch}`}, not the converged commit ${commit.slice(0, 10)}, ` +
+        `so a PR would not show the reviewed commits. Check where origin pushes (git remote get-url --push origin) and who moved the branch`,
+    });
+    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: GitHub's branch is not ${commit.slice(0, 10)}`, { task: task.id });
+    c.out(`${task.id}: PR not opened: GitHub's ${task.branch} is not the converged commit`);
     return;
   }
   let url: string | undefined;
@@ -269,12 +328,12 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null): vo
 export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
   const pr = q.pr(db, task.id);
   const approved = approvedBody(db, task.id)?.qn.id;
-  const head = remoteHead(task.repo, task.branch);
   const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
   for (const r of failed) {
     const latest = r.step === 'push' ? lastAttempt(db, task.id, 'push', { commit: r.commit_sha! }) : lastAttempt(db, task.id, r.step, { question: r.question_id! });
     if (latest?.id !== r.id || !waiting(r)) continue;
-    if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || (head && head !== r.commit_sha && isAncestor(task.repo, r.commit_sha!, head)))) continue;
+    // A push stays outstanding until its commit is on origin, or Callboard pushed a later converged commit since.
+    if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND id > ?", task.id, r.id))) continue;
     if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
     if (r.step === 'body' && (pr?.body_question === r.question_id || r.question_id !== approved)) continue;
     return r;
@@ -304,6 +363,12 @@ export function restoreBody(db: DB, task: TaskRow): string {
   const drift = bodyDrift(db, pr);
   if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to restore`);
   const on = bodyOnPr(db, pr)!;
+  // The names marked private now, in the PR's own repository: a name marked since the approval is not published again.
+  const places = privateInBody(db, task, prTitle(task, on.qn), on.doc.text, on.doc.path, `github.com/${pr.repo}`.toLowerCase());
+  if (places.length) {
+    throw new Error(`the body you approved in Q${on.qn.id} holds a name marked private (not shown here), at ${places.join(', ')}, so Callboard does not put it back. ` +
+      `Edit the PR's body on GitHub, or keep GitHub's: callboard pr keep ${task.id}`);
+  }
   gh(['pr', 'edit', pr.url, '--body-file', on.doc.path], task.repo);
   run(db, 'UPDATE prs SET body = ?, fingerprint = NULL WHERE task_id = ?', on.doc.text, task.id);
   logEvent(db, 'publish', `the body you approved in Q${on.qn.id} is back on PR #${pr.number}`, { task: task.id });

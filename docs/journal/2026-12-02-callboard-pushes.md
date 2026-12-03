@@ -145,15 +145,39 @@ The reviewer found six holes, all fixed in the same branch:
 - A later push hid an earlier failure to open the PR from attention. The
   item is now chosen per operation.
 
+### Review round 3 (2026-12-03)
+
+The reviewer found five more, all fixed:
+
+- The approval rule still matched the text the console writes, so a typed
+  answer copying it ("open it. Use the body at … exactly") approved a body
+  the developer never chose. Typed text now approves only as "open it"
+  alone; the console and `--approve` are recorded by their flag. The
+  backfill of old answers names the developer's saved versions by path
+  (`approvedBefore`) instead of parsing free text.
+- `pr restore` put the approved body back without the private-name check.
+  It now checks the body against the PR's repository and refuses on a hit.
+- Callboard checked private names against origin's fetch URL but pushed
+  wherever the push URL went, and trusted its own push for what GitHub
+  holds. It now refuses a push URL naming another repository before the
+  first push, and before `gh pr create` asks GitHub for the branch's head
+  and refuses unless it is the converged commit.
+- A failed push was cleared when origin moved past it, though someone
+  else's commit had moved it. Only Callboard's own later successful push,
+  or origin at the commit, clears it now.
+- When the review thread could not be read, a pair task's PR-body question
+  opened instead of waiting. It waits.
+
 ## Outcome
 
 Open: implementation under review.
 
 ## Deferred or Reopen Items
 
-- Callboard does not scan the approved body for private names before opening
-  the PR; the author's `private-check --file` before asking, and the
-  developer's reading, still cover it.
+- A push URL that differs from the fetch URL and that `normalizeRemote`
+  cannot read (an ssh host alias) is refused, even when it reaches the same
+  repository; set the push URL to the fetch URL, or push by hand. Reopen if
+  a real remote layout trips it.
 
 ## Appendix: Skills Invoked
 

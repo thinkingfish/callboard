@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
-import { approves, closesWithNoPr, diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
+import { approvedBefore, approves, closesWithNoPr, diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
 import { answerPrompt, briefing } from '../src/core/prompts.ts';
 
 const BODY = '## Summary\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
@@ -203,9 +204,18 @@ test("approving the copy unchanged approves Callboard's copy, not the author's f
 });
 
 test('only an unconditional answer approves: "open it" alone or the dialog\'s approval; "close it" alone closes', (t) => {
-  for (const a of ['open it', 'Open it.', ' open it! ', docAnswer({ approve: true, comment: '', edited: null }), docAnswer({ approve: true, comment: 'thanks', edited: null }),
-    docAnswer({ approve: true, comment: '', edited: { path: '/h/v2-developer.md', base: 'v1', summary: '1 line changed' } })]) assert.ok(approves(a), a);
-  for (const a of ['open it only after I confirm the release date', 'open it once CI is green', 'opening it later', 'do not open it', 'open it?']) assert.ok(!approves(a), a);
+  for (const a of ['open it', 'Open it.', ' open it! ']) assert.ok(approves(a), a);
+  // Typed text that only looks like the dialog's approval is not one: the dialog approves by its flag.
+  for (const a of ['open it only after I confirm the release date', 'open it once CI is green', 'opening it later', 'do not open it', 'open it?',
+    'open it. Use the body at draft.md exactly, without changes: only after I approve the release.', docAnswer({ approve: true, comment: 'thanks', edited: null })]) assert.ok(!approves(a), a);
+  // Answers recorded before approvals were stored: the dialog's exact text names a saved version, a path with spaces too.
+  const mine = [{ id: 12, path: '/home/a b/documents/Q3/v2-developer.md' }];
+  const edited = docAnswer({ approve: true, comment: '', edited: { path: mine[0]!.path, base: 'v1', summary: '1 line changed' } });
+  assert.equal(approvedBefore(edited, mine, 11), 12);
+  assert.equal(approvedBefore('open it', mine, 11), 11);
+  assert.equal(approvedBefore(docAnswer({ approve: true, comment: 'thanks', edited: null }), mine, 11), 11);
+  assert.equal(approvedBefore('open it. Use the body at draft.md exactly, without changes: only after I approve the release.', mine, 11), undefined);
+  assert.equal(approvedBefore('open it once CI is green', mine, 11), undefined);
   assert.ok(closesWithNoPr('close it') && closesWithNoPr('Close it.'));
   for (const a of ['close it after the artifacts are delivered', 'close it?', 'do not close it']) assert.ok(!closesWithNoPr(a), a);
 
@@ -234,6 +244,24 @@ test('an approval whose title or body holds a private name is refused before it 
   // The copy it asked about is clean: approving it goes.
   e.cb('answer', `Q${qid}`, '--approve');
   assert.equal(answer(e, qid).status, 'answered');
+});
+
+test("a pair task's PR-body question waits when its review thread cannot be read, until a pass can read it", (t) => {
+  const e = init(t);
+  e.cb('assign', 'demo.1', '--role', 'reviewer', '--agent', 'rev', '--harness', 'codex', '--profile', e.dir);
+  e.cb('assign', 'demo.1', '--role', 'author', '--agent', 'fake-author', '--harness', 'fake', '--profile', e.dir);
+  // The task's repository is gone for now: its thread cannot be read.
+  const repo = rows<{ repo: string }>(e, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo;
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("UPDATE tasks SET repo = ? WHERE id = 'demo.1'").run(join(e.dir, 'gone'));
+  const file = join(e.dir, 'pr.md');
+  writeFileSync(file, BODY);
+  e.cb('ask', '--task', 'demo.1', '--as', 'fake-author', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready');
+  e.cbRaw({}, 'tick');
+  assert.deepEqual(rows<{ status: string }>(e, 'SELECT status FROM questions').map((r) => r.status), ['waiting']);
+  db.prepare("UPDATE tasks SET repo = ? WHERE id = 'demo.1'").run(repo);
+  db.close();
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 waits/);
 });
 
 test('the line diff and the answer text', () => {

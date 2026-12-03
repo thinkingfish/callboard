@@ -2,7 +2,7 @@
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
 import { nowIso } from './clock.ts';
-import { approves } from './core/document.ts';
+import { approvedBefore } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -1048,18 +1048,23 @@ export function openDb(path: string): DB {
 }
 
 /**
- * PR-body questions answered before approvals were recorded: an answer that
- * approves (approves: "open it" alone, or the dialog's approval) approved the
- * developer's version it names, else the asker's copy. A recorded PR carries
- * the latest approved body.
+ * PR-body questions answered before approvals were recorded: the answers
+ * that approved (approvedBefore: "open it" alone, or the exact text the
+ * dialog wrote, which names the developer's saved version when it approved
+ * one) record the version approved. A recorded PR carries the latest
+ * approved body.
  */
 function backfillApprovals(db: DB): void {
   const answered = db.prepare("SELECT id, answer FROM questions WHERE kind = 'pr-body' AND status = 'answered' AND answer IS NOT NULL").all() as { id: number; answer: string }[];
-  const set = db.prepare(`UPDATE questions SET approved_doc = COALESCE(
-      (SELECT d.id FROM documents d WHERE d.question_id = questions.id AND d.by = 'developer' AND instr(questions.answer, d.path) > 0 ORDER BY d.version DESC LIMIT 1),
-      (SELECT d.id FROM documents d WHERE d.question_id = questions.id AND d.version = 1))
-    WHERE id = ?`);
-  for (const r of answered) if (approves(r.answer)) set.run(r.id);
+  const versions = db.prepare('SELECT id, version, by, path FROM documents WHERE question_id = ? ORDER BY version');
+  const set = db.prepare('UPDATE questions SET approved_doc = ? WHERE id = ?');
+  for (const r of answered) {
+    const docs = versions.all(r.id) as { id: number; version: number; by: string; path: string }[];
+    const asked = docs.find((d) => d.version === 1);
+    if (!asked) continue;
+    const id = approvedBefore(r.answer, docs.filter((d) => d.by === 'developer'), asked.id);
+    if (id !== undefined) set.run(id, r.id);
+  }
   db.exec(`UPDATE prs SET body_question = (SELECT MAX(id) FROM questions x WHERE x.task_id = prs.task_id AND x.approved_doc IS NOT NULL) WHERE body_question IS NULL`);
 }
 

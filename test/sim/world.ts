@@ -156,6 +156,7 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PR
  *   gh pr create ...                        opens PR #<next> (1 unless told) from pr-template.json,
  *                                           and says so in created, which the simulator's GitHub adopts
  *   gh pr edit ...                          succeeds; the simulator keeps no body
+ *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
  */
 const GH = `#!/bin/sh
 d="$SIM_GH_DIR"
@@ -173,6 +174,9 @@ case "$1 $2" in
     echo "$n" > "$d/created"
     echo "https://github.com/acme/demo/pull/$n" ;;
   "pr edit") echo "$3" ;;
+  "api repos/"*)
+    b=$(printf '%s' "$2" | sed -n 's|^repos/[^/]*/[^/]*/git/ref/heads/||p')
+    git -C "$d/../origin.git" rev-parse --verify --quiet "refs/heads/$b" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   *) echo "sim gh: unsupported: $*" >&2; exit 1 ;;
 esac
 `;

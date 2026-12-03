@@ -95,17 +95,27 @@ export interface DocAnswer {
  * words, followed by their version when they also edited the document.
  */
 /**
- * Whether an answer to a PR-body question approves it: "open it" alone (a
- * full stop or "!" allowed), or the approval the decision dialog writes
- * (docAnswer). "open it once the date is set" is a comment, not an
- * approval: Callboard acts on an approval at once, so it must be
- * unconditional.
+ * Whether a typed answer to a PR-body question approves it: "open it" alone
+ * (a full stop or "!" allowed). "open it once the date is set" is a
+ * comment, not an approval: Callboard acts on an approval at once, so it
+ * must be unconditional. The dialog and --approve approve by their flag,
+ * never by this text.
  */
 export function approves(answer: string): boolean {
-  const a = answer.trim();
-  return /^open it[.!]?$/i.test(a)
-    || a.startsWith('open it\n\nA note from the developer: ')
-    || /^open it\. Use the body at \S+ exactly, without changes: /.test(a);
+  return /^open it[.!]?$/i.test(answer.trim());
+}
+
+/**
+ * Whether an answer recorded before approvals were stored approved the body,
+ * and which saved version: "open it" alone (the asker's copy), the text
+ * docAnswer wrote for an approval with a note (the asker's copy), or for an
+ * approval of the developer's own version, naming one of the question's
+ * saved versions by its path (that version). Undefined when it approved
+ * nothing. For the migration only: live answers go by approves and the flag.
+ */
+export function approvedBefore(answer: string, mine: readonly { id: number; path: string }[], asked: number): number | undefined {
+  if (approves(answer) || answer.startsWith('open it\n\nA note from the developer: ')) return asked;
+  return mine.find((d) => answer.startsWith(`open it. Use the body at ${d.path} exactly, without changes: it is the developer's version of the body you asked about `))?.id;
 }
 
 /** Whether an answer to the no-PR decision closes the task: "close it" alone. Anything else sends it back. */

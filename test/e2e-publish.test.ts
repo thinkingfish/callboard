@@ -155,6 +155,14 @@ test('a body edited on GitHub is shown against the approved one, then restored o
   let att = e.cb('attention');
   assert.match(att, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) has a body that differs from the one you approved in Q1: someone edited it on GitHub\. 2 lines added \(- yours, \+ GitHub's\):\n {5}\+ \n {5}\+ Edited on GitHub\./);
   assert.match(att, /→ put yours back: callboard pr restore demo\.1; or keep GitHub's as the approved body: callboard pr keep demo\.1/);
+  // A name marked private since the approval is not put back: the body says "## Summary".
+  e.cb('pref', 'set', 'privacy.names', 'Summary');
+  const refused = e.cbRaw({}, 'pr', 'restore', task);
+  assert.equal(refused.status, 2, refused.out);
+  assert.match(refused.out, /the body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:1, so Callboard does not put it back/);
+  assert.doesNotMatch(refused.out, /Summary/);
+  assert.match(gh.view(7).body ?? '', /Edited on GitHub/, 'GitHub keeps the edited body');
+  e.cb('pref', 'unset', 'privacy.names');
   assert.match(e.cb('pr', 'restore', task), /PR #7 carries the body you approved in Q1 again/);
   assert.equal(gh.view(7).body, approved);
   await e.tickUntil('the item gone', () => !/\[pr-body-edited\]/.test(e.cb('attention')));
@@ -259,6 +267,41 @@ test('a failed gh pr create stays before the developer after a later push; on re
   assert.match(att, /→ fix the cause, then: callboard pr retry demo\.1/);
   assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
   assert.equal(onOrigin(gh, 'feat/demo'), other, 'nothing was forced');
+  assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
+});
+
+test('origin pushing to another repository than the one Callboard checks is refused before any push; a failed push stays shown though origin is ahead of it', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  // A push URL pointing at a fork: Callboard would check acme/demo and publish to someone/fork.
+  e.git('config', 'remote.origin.pushurl', 'https://github.com/someone/fork.git');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: origin fetches from https://github\\.com/acme/demo\\.git but pushes to https://github\\.com/someone/fork\\.git, a different repository\\.`));
+  assert.match(att, /→ fix the cause, then: callboard pr retry demo\.1/);
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
+
+  // An ssh host alias names no repository Callboard can read, so it is refused too.
+  e.git('config', 'remote.origin.pushurl', 'fork:someone/fork.git');
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the alias refused', () => /cannot tell is the same repository/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), /but pushes to fork:someone\/fork\.git, which Callboard cannot tell is the same repository\./);
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
+
+  // Fixed, but meanwhile someone pushed on top, and this machine fetched it: the push is refused, and stays shown.
+  e.git('config', '--unset', 'remote.origin.pushurl');
+  const other = e.git('commit-tree', '-p', commit, '-m', 'Someone else', `${commit}^{tree}`);
+  execFileSync('git', ['push', '-q', gh.remote, `${other}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
+  e.git('update-ref', 'refs/remotes/origin/feat/demo', other);
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the refusal shown', () => /does not descend from/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: the converged commit ${commit.slice(0, 10)} does not descend from ${other.slice(0, 10)}`));
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.match(e.cb('attention'), /\[publish\]/, 'still shown: origin being ahead does not make it pushed');
   assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
 });
 
