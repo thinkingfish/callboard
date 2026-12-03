@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-02
 updated: 2026-12-02
+prs: [61]
 ---
 
 # The briefing above the PR body in the approval dialog
