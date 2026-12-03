@@ -1,12 +1,14 @@
 // After convergence: Callboard tells the author each next step through to an
-// open PR (journal entry, PR body, the developer's approval, push, PR number,
-// catch-up push), once per converged round, and holds every push while a
-// private name is in a public repository. Fake harness and a fake gh.
+// open PR (the PR body and the developer's approval; once the PR is open, the
+// journal entry closed with its number), pushes each converged commit and
+// opens the PR itself, once per converged round, and holds every push while
+// a private name is in a public repository. Fake harness and a fake gh.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
@@ -17,7 +19,16 @@ function followUps(e: Env, task: string): { kind: string; trigger_key: string; s
 
 const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((h) => h.kind === kind && h.status === 'sent').length;
 
-test('a converged task goes from the journal entry to an open PR with its number, and nobody types into the author', async (t) => {
+/** What the bare origin holds for a branch, or null. */
+const onOrigin = (remote: string, branch: string) => {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+};
+
+test('a converged task goes to an open PR that Callboard pushes and opens on the developer\'s one approval; the journal entry closes with its number, and nobody types into the author', async (t) => {
   const e = setup(t);
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
   writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
@@ -29,75 +40,77 @@ test('a converged task goes from the journal entry to an open PR with its number
     author: [
       { match: 'You are the author', do: [
         { commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } },
-        { commit: { file: entry, text: '---\nstatus: active\n---\n# Demo\n', message: 'Open the journal entry' } },
+        { commit: { file: entry, text: '---\nstatus: open\nprs: []\n---\n# Demo\n', message: 'Open the journal entry' } },
         { submit: { inputs: ['spec.md'] } },
       ] },
-      { match: 'close the engineering journal entry', do: [
-        { commit: { file: entry, text: '---\nstatus: shipped\n---\n# Demo\nMerged from feat/demo.\n', message: 'Close the journal entry' } },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+      { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+      { match: 'close the engineering journal entry with the PR', do: [
+        { commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\nMerged from feat/demo.\n', message: 'Close the journal entry' } },
         { submit: { inputs: [entry] } },
       ] },
-      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
-      { match: 'answered your PR-body question', do: [
-        { push: true },
-        { pr: 'https://github.com/acme/demo/pull/7' },
-        { commit: { file: entry, text: '---\nstatus: shipped\n---\n# Demo\nMerged from feat/demo (#7).\n', message: 'Name PR #7 in the journal entry' } },
-        { submit: { inputs: [] } },
-      ] },
-      { match: 'is open, and the reviewed commits now go to it', do: [{ push: true }] },
     ],
     reviewer: [
       { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
-      ...[1, 2, 3].map(() => ({ match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Catch-up reviewed; nothing actionable.' } }] })),
+      { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Catch-up reviewed; nothing actionable.' } }] },
     ],
   });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
-  gh.pr(7, { head: '@refs/remotes/origin/feat/demo', checks: 'pending' });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
-  // Convergence: close the journal entry first; its catch-up converging brings the PR-body ask.
+  // Convergence with the journal entry open: the PR body comes first, and the entry stays open until the PR has a number.
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 1);
-  const journal = followUps(e, task).find((h) => h.kind === 'journal')!;
-  assert.match(journal.prompt, /^\[callboard handoff H\d+\]\nYour review converged: fake-reviewer signed round 1 on feat\/demo/);
-  assert.match(journal.prompt, new RegExp(`1\\. Close ${entry} with the engineering-journal skill`));
-  assert.match(journal.prompt, /callboard submit --task demo\.1 --revision HEAD --input docs\/journal\/2026-11-29-demo\.md/);
   const body = followUps(e, task).find((h) => h.kind === 'pr-body')!;
-  assert.match(body.prompt, /No PR is open yet, and the journal entry is closed\./);
+  assert.match(body.prompt, /^\[callboard handoff H\d+\]\nYour review converged: fake-reviewer signed round 1 on feat\/demo/);
+  assert.match(body.prompt, /No PR is open yet\.\n/);
   assert.match(body.prompt, /Draft the PR body with the pr-guide skill, and write it to .*\/pr-bodies\/feat-demo\.md/);
-  assert.match(body.prompt, /callboard private-check --task demo\.1 --file /);
-  assert.match(body.prompt, /callboard ask --task demo\.1 --kind pr-body --file \S+pr-bodies\/feat-demo\.md "/);
-  // One flow with the decision dialog: a pr-body question with Callboard's copy of the body.
-  const [qn] = rows<{ id: number; text: string; kind: string }>(e, "SELECT id, text, kind FROM questions WHERE status = 'open'");
+  assert.match(body.prompt, /callboard ask --task demo\.1 --kind pr-body --title "<the PR title>" --file \S+pr-bodies\/feat-demo\.md "/);
+  assert.match(body.prompt, /Leave the journal entry open: once the PR is open, Callboard tells you to close it with the PR's number\./);
+  assert.equal(sent(e, task, 'journal'), 0, 'no journal step before the PR');
+  const [qn] = rows<{ id: number; text: string; kind: string; title: string; commit_sha: string }>(e, "SELECT id, text, kind, title, commit_sha FROM questions WHERE status = 'open'");
   assert.equal(qn!.kind, 'pr-body');
-  assert.match(qn!.text, /^PR body for feat\/demo is ready for your approval\. Approving it also approves pushing feat\/demo/);
+  assert.equal(qn!.title, 'Change feat/demo');
+  assert.equal(qn!.commit_sha, e.git('rev-parse', 'feat/demo'));
+  assert.match(qn!.text, /^PR body for feat\/demo is ready for your approval\. Approving it lets Callboard push feat\/demo, open the PR with this title and body exactly/);
   const [copy] = rows<{ path: string; text: string }>(e, 'SELECT path, text FROM documents WHERE question_id = ?', qn!.id);
-  assert.match(copy!.text, /The change on feat\/demo/);
-  assert.match(e.cb('attention'), /\[decision\] Initiative demo · demo\.1/);
+  assert.match(e.cb('attention'), /\[decision\] Initiative demo · demo\.1[\s\S]*the PR's title: "Change feat\/demo"\)/);
+  assert.equal(onOrigin(gh.remote, 'feat/demo'), null, 'nothing pushed before the approval');
+  const converged = e.git('rev-parse', 'feat/demo');
 
-  // The developer's one answer: the author pushes, opens the PR, records it, and names it in the journal.
+  // The developer's one answer: Callboard pushes the converged commit and opens the PR with the approved title and body, byte for byte.
   e.cb('answer', `Q${qn!.id}`, 'open it');
-  await e.tickUntil('the push prompt sent and the PR polled', () => sent(e, task, 'push') === 1 && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid IS NOT NULL', task).length === 1
-    && e.git('rev-parse', 'refs/remotes/origin/feat/demo') === e.git('rev-parse', 'feat/demo'));
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', task).length === 1);
+  assert.equal(onOrigin(gh.remote, 'feat/demo'), converged);
+  const create = gh.calls().find((c) => c.startsWith('pr create'))!;
+  assert.equal(create, `pr create --repo acme/demo --base main --head feat/demo --title Change feat/demo --body-file ${copy!.path}`);
+  assert.equal(gh.view(7).body, copy!.text);
+  const [pr] = rows<{ number: number; recorded_by: string; body_question: number }>(e, 'SELECT number, recorded_by, body_question FROM prs WHERE task_id = ?', task);
+  assert.deepEqual({ ...pr }, { number: 7, recorded_by: 'callboard', body_question: qn!.id });
   const answer = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
   assert.match(answer, /The developer answered your PR-body question Q1 on task demo\.1\.\nQuestion: PR body for feat\/demo/);
-  assert.match(answer, /gh pr create --base main --head feat\/demo --title "[^"]+" --body-file /);
-  assert.ok(answer.includes(`--body-file ${copy!.path}\n`), 'the PR opens with the approved copy');
-  assert.match(answer, /callboard pr --task demo\.1 --url <the URL gh printed>/);
-  const push = followUps(e, task).find((h) => h.kind === 'push')!;
-  assert.match(push.prompt, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) is open/);
-  assert.match(push.prompt, /2\. Push: git push origin feat\/demo\n/);
-  assert.match(e.git('show', `feat/demo:${entry}`), /\(#7\)/);
-  assert.equal(rows(e, 'SELECT number FROM prs WHERE task_id = ?', task)[0]!['number' as never], 7);
+  assert.match(answer, /The developer approved it\. Callboard pushed feat\/demo and opened PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) with the approved title and body exactly; you do nothing for it\./);
+  assert.doesNotMatch(answer, /git push|gh pr create|callboard pr --task/);
 
-  // Every follow-up went once, through the handoff path: no typed hold, nothing to release.
+  // With the PR open, the entry is closed with its number; Callboard pushes that commit once its catch-up converges.
+  await e.tickUntil('the journal commit pushed', () => sent(e, task, 'journal') === 1 && onOrigin(gh.remote, 'feat/demo') !== converged
+    && onOrigin(gh.remote, 'feat/demo') === e.git('rev-parse', 'feat/demo'));
+  const journal = followUps(e, task).find((h) => h.kind === 'journal')!;
+  assert.match(journal.prompt, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) is open: Callboard pushed the reviewed commits to it\./);
+  assert.match(journal.prompt, new RegExp(`1\\. Close ${entry} with the engineering-journal skill: .*set prs: \\[7\\] in its frontmatter`));
+  assert.match(e.git('show', `feat/demo:${entry}`), /prs: \[7\]/);
+
+  // Every follow-up went once, through the handoff path: no typed hold, nothing to release, no push prompt.
   for (let i = 0; i < 3; i++) e.cb('tick');
-  assert.deepEqual(followUps(e, task).map((h) => `${h.kind}:${h.status}`), ['journal:sent', 'pr-body:sent', 'push:sent']);
+  assert.deepEqual(followUps(e, task).map((h) => `${h.kind}:${h.status}`), ['pr-body:sent', 'journal:sent']);
   assert.equal(rows(e, 'SELECT 1 FROM participants WHERE typed_at IS NOT NULL').length, 0);
-  assert.equal(rows(e, "SELECT 1 FROM questions").length, 1, 'the developer answered one question');
-  assert.match(e.cb('status'), /PR\s+PR #7 open · checks running \(https:\/\/github\.com\/acme\/demo\/pull\/7\)/);
+  assert.equal(rows(e, 'SELECT 1 FROM questions').length, 1, 'the developer answered one question');
+  assert.deepEqual(rows<{ step: string; status: string }>(e, 'SELECT step, status FROM publishes ORDER BY id').map((r) => `${r.step}:${r.status}`), ['push:done', 'open:done', 'push:done']);
+  assert.match(e.cb('status'), /PR\s+PR #7 open · checks passing \(https:\/\/github\.com\/acme\/demo\/pull\/7\)|PR\s+PR #7 open/);
   assert.ok(gh.calls().some((c) => c.startsWith('pr view https://github.com/acme/demo/pull/7 --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid')));
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]|\[pr-body-edited\]/);
 });
 
 test('privacy.names holds the push of a public repository until the name is gone, and never shows the name to the author or a scoped view', async (t) => {

@@ -152,7 +152,11 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PR
  * simulator writes in SIM_GH_DIR, in sh so a call costs a few milliseconds.
  *   gh repo view <slug> --json visibility   visibility (PRIVATE unless told)
  *   gh api user                             {"login":"dev"}
- *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json
+ *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from origin/feat/demo
+ *   gh pr create ...                        opens PR #<next> (1 unless told) from pr-template.json,
+ *                                           and says so in created, which the simulator's GitHub adopts
+ *   gh pr edit ...                          succeeds; the simulator keeps no body
+ *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
  */
 const GH = `#!/bin/sh
 d="$SIM_GH_DIR"
@@ -162,7 +166,17 @@ case "$1 $2" in
   "api user") echo '{"login":"dev"}' ;;
   "pr view")
     n=$(printf '%s' "$3" | sed -n 's|.*/pull/\\([0-9]*\\).*|\\1|p')
-    if [ -n "$n" ] && [ -f "$d/pr-$n.json" ]; then cat "$d/pr-$n.json"; else echo "no pull requests found for $3" >&2; exit 1; fi ;;
+    head=$(git -C "$d/../repo" rev-parse refs/remotes/origin/feat/demo 2>/dev/null)
+    if [ -n "$n" ] && [ -f "$d/pr-$n.json" ]; then sed "s|@ORIGIN@|$head|" "$d/pr-$n.json"; else echo "no pull requests found for $3" >&2; exit 1; fi ;;
+  "pr create")
+    n=$(cat "$d/next" 2>/dev/null || echo 1)
+    cp "$d/pr-template.json" "$d/pr-$n.json"
+    echo "$n" > "$d/created"
+    echo "https://github.com/acme/demo/pull/$n" ;;
+  "pr edit") echo "$3" ;;
+  "api repos/"*)
+    b=$(printf '%s' "$2" | sed -n 's|^repos/[^/]*/[^/]*/git/ref/heads/||p')
+    git -C "$d/../origin.git" rev-parse --verify --quiet "refs/heads/$b" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   *) echo "sim gh: unsupported: $*" >&2; exit 1 ;;
 esac
 `;
@@ -200,6 +214,9 @@ export function makePaths(): Paths {
   git(p.repo, ['commit', '-qm', 'init'], env);
   execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: p.repo, stdio: 'pipe' });
   git(p.repo, ['remote', 'add', 'origin', 'https://github.com/acme/demo.git']);
+  // Callboard's pushes go to a bare repository; origin still reads as GitHub's.
+  git(dir, ['init', '-q', '--bare', join(dir, 'origin.git')]);
+  git(p.repo, ['config', `url.${join(dir, 'origin.git')}.pushInsteadOf`, 'https://github.com/acme/demo.git']);
   return p;
 }
 

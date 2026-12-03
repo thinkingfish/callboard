@@ -17,7 +17,7 @@ Each entry's frontmatter is the only source of its status:
 status: open        # open | shipped | no-go
 opened: YYYY-MM-DD
 updated: YYYY-MM-DD
-prs: [123]          # once the PR is open
+prs: [123]          # filled when the entry is closed, after the PR opens
 ---
 ```
 

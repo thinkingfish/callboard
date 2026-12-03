@@ -14,7 +14,7 @@ import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
@@ -26,6 +26,7 @@ import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPas
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
+import { branchEntries, commonDir } from './followup.ts';
 import { chainForTask, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
@@ -39,8 +40,9 @@ import {
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
-import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
+import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
@@ -174,14 +176,17 @@ Signals (run by agents)
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
-  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh
+  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
+                                        A pair task's PR is opened by Callboard once you approve its body
   private-check --task T [--file PATH]...
                                         look for names the developer marked private in your branch's diff,
                                         commit messages, and name, and in each file; prints places, never names
   ask --task T "<question>" [--as NAME]
-  ask --task T --kind pr-body --file F "<question>" [--as NAME]
-                                        ask the developer to approve a PR body; Callboard keeps a copy
-                                        of F as it is now, which the developer reads and edits
+  ask --task T --kind pr-body --title TITLE --file F "<question>" [--as NAME]
+                                        ask the developer to approve a PR's title and body; Callboard keeps a copy
+                                        of F as it is now, which the developer reads and edits. Asked before the
+                                        latest revision's review converges, it waits until it does. On approval
+                                        Callboard pushes the branch and opens the PR with them, or sets them on the open PR
   done --task T [--outcome done|no-go] --note-file F [--as NAME]
                                         a solo task's worker is finished; F is its report (at most 64 KiB).
                                         no-go: it could not do the chore. The default is done
@@ -353,6 +358,9 @@ Decisions
                                         --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
+  pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
+  pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
@@ -527,7 +535,7 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
   const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
-  if (!qn.kind && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
+  if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
   const comment = (a.values.comment ?? '').trim();
   if (!a.values.approve && !comment) die('answer needs --approve, or --comment with your comment');
   if (Buffer.byteLength(comment) > DOC_LIMIT) die(`the comment is larger than ${DOC_LIMIT} bytes`);
@@ -981,8 +989,8 @@ export const LANES: Record<string, LaneEntry> = {
   typing: DEV,
   tick: DEV,
   watch: DEV,
-  // pr --task T --url U records the author's own task's PR, like submit; pr seen is the developer's acknowledgement.
-  pr: { subs: { seen: DEV }, other: SIGNAL },
+  // pr --task T --url U records the author's own task's PR, like submit; seen, retry, restore, and keep are the developer's.
+  pr: { subs: { seen: DEV, retry: DEV, restore: DEV, keep: DEV }, other: SIGNAL },
   // Changes nothing and opens the database read-only, so a sandboxed author can run it; laneGate's
   // scoped reads open the database to write, so it checks itself that --task is the session's own.
   'private-check': { lane: 'read', scope: 'none' },
@@ -1015,6 +1023,41 @@ const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
 const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
+
+/**
+ * The PR Callboard recorded for each journal entry a task's branch changes,
+ * by the entry's file name, for the repository's tasks. Read-only, and empty
+ * when there is no database to read.
+ */
+function recordedPrs(repo: string): Map<string, number> {
+  const found = new Map<string, number>();
+  const mine = commonDir(repo);
+  if (!mine || !existsSync(dbPath())) return found;
+  let rdb: DB;
+  try {
+    rdb = openDbReadOnly(dbPath());
+  } catch {
+    return found;
+  }
+  try {
+    const rows = all<{ repo: string; base: string; branch: string; number: number; head_oid: string | null }>(rdb,
+      'SELECT t.repo, t.base, t.branch, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
+    for (const x of rows) {
+      if (commonDir(x.repo) !== mine) continue;
+      // The branch as it is; once it is gone (merged and deleted), the PR's head as last polled.
+      const entries = branchEntries(x.repo, x.base, x.branch);
+      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, x.base, x.head_oid)) found.set(f, x.number);
+    }
+  } catch {
+    /* an older database without these tables: nothing recorded */
+  } finally {
+    rdb.close();
+  }
+  return found;
+}
+
+/** pr's developer subcommands; anything else is the agent signal pr --task T --url U. */
+const PR_SUBS = ['seen', 'retry', 'restore', 'keep'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -2038,13 +2081,17 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' } });
     const text = a.positionals.join(' ').trim();
     if (!a.values.task || !text) die('ask needs --task and the question text');
     const kind = a.values.kind;
     if (kind !== undefined && !isQuestionKind(kind)) die(`--kind is ${QUESTION_KINDS.join(' or ')}, not "${kind}"; leave it out for a plain question`);
     if (kind && !a.values.file) die(`--kind ${kind} needs --file <path>: the file the developer reviews`);
     if (a.values.file && !kind) die('--file goes with --kind pr-body');
+    const title = a.values.title?.replace(/\s+/g, ' ').trim();
+    if (a.values.title !== undefined && !kind) die('--title goes with --kind pr-body: the title of the PR the body is for');
+    if (kind === 'pr-body' && !title) die('--kind pr-body needs --title "<the PR title>": the developer approves the title with the body, and Callboard opens the PR with both');
+    if (title && title.length > 256) die(`the title is ${title.length} characters; GitHub takes at most 256`);
     let doc: { path: string; text: string } | null = null;
     if (a.values.file) {
       // Read now: the developer reviews the file as it is when the question is raised.
@@ -2059,7 +2106,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (Buffer.byteLength(body) > DOC_LIMIT) die(`${a.values.file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
       doc = { path, text: body };
     }
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc } : {}) });
+    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
@@ -2122,10 +2169,11 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
-  // Reads only the repository's journal, so it needs no Callboard home or database.
+  // Reads the repository's journal; in the developer's own shell, also the PR numbers Callboard recorded, when its database is there.
   if (cmd === 'journal') {
     const a = args(rest, { status: { type: 'string' }, repo: { type: 'string' } });
-    const r = journalCommand(resolve(expandHome(a.values.repo ?? '.')), a.values.status);
+    const repo = resolve(expandHome(a.values.repo ?? '.'));
+    const r = journalCommand(repo, a.values.status, resolveCaller().kind === 'developer' ? recordedPrs(repo) : undefined);
     if (r.out) process.stdout.write(`${r.out}\n`);
     if (r.err) process.stderr.write(`${r.err}\n`);
     process.exitCode = r.code;
@@ -2151,7 +2199,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
-  if (cmd === 'pr' && rest[0] !== 'seen') {
+  if (cmd === 'pr' && !PR_SUBS.includes(rest[0] ?? '')) {
     const a = args(rest, { task: { type: 'string' }, url: { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.url) die('pr needs --task and --url <the pull request URL>');
     const name = writeSpool('pr', { task: a.values.task, url: a.values.url, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
@@ -2952,10 +3000,15 @@ export function main(argv: string[], given: CliIo = {}): void {
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
       const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
-      const doc = flags && qn.kind ? flags : null;
+      const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
+      if (qn.status === 'waiting') die(`Q${id} waits: the review of ${qn.task_id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges.`);
+      if (qn.status === 'withdrawn') {
+        const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
+        die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
+      }
       if (qn.status !== 'open') {
         // Say what already happened. Repeating it is harmless; a different answer is not recorded.
         const how = qn.answered_via === 'callboard' ? 'through Callboard' : qn.answered_via === 'terminal' ? 'in the terminal' : 'by you';
@@ -2964,6 +3017,31 @@ export function main(argv: string[], given: CliIo = {}): void {
         if (differs) die(`${was}. Your new ${cmd === 'answer' ? 'answer' : 'note'} was not recorded.`);
         say(was);
         return;
+      }
+      if (cmd === 'answer' && qn.kind === 'no-pr') {
+        // The decision stands for one converged round with no commits and no PR: anything since retires it, unanswered.
+        const t = q.task(db, qn.task_id)!;
+        let converged = null;
+        try {
+          converged = taskSnapshot(c, t).converged;
+        } catch { /* an unreadable thread: nothing converged */ }
+        const why = noPrStale(db, t, qn, converged);
+        if (why) {
+          tx(db, () => {
+            run(db, "UPDATE questions SET status = 'withdrawn' WHERE id = ? AND status = 'open'", id);
+            logEvent(db, 'question-withdrawn', `Q${id} withdrawn: ${why}`, { task: t.id });
+          });
+          die(`Q${id} no longer fits ${t.id}: ${why}. It is withdrawn, and nothing was closed or sent.`);
+        }
+      }
+      if (cmd === 'answer' && qn.kind === 'pr-body' && (doc?.approve || (!doc && approves(text)))) {
+        // What would be published: the title and the body approved, checked for private names before the approval is recorded.
+        const t = q.task(db, qn.task_id)!;
+        const mine = doc?.body ?? null;
+        // A PR already open gets the body where it is; otherwise the PR opens in origin's repository.
+        const open = q.pr(db, t.id);
+        const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
+        if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
       if (cmd === 'answer') {
         // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
@@ -2988,10 +3066,25 @@ export function main(argv: string[], given: CliIo = {}): void {
           const reply = answerWithDocument(db, qn, doc);
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
         } else {
+          // 'open it' typed as the answer to a PR body approves the copy the developer read.
+          const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
           tx(db, () => {
-            run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
-            logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
+            run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
+            logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
           });
+        }
+        // A branch with no commits: 'close it' closes the task with no PR, now; anything else sends it back to its author.
+        if (qn.kind === 'no-pr' && closesWithNoPr(text)) {
+          const t = q.task(db, qn.task_id)!;
+          const reason = `no PR: ${t.branch} has no commits beyond ${t.base}`;
+          freshenSessions(c);
+          const refused = closeRefusals(c, t, {});
+          if (refused.length) {
+            say(`Q${id} answered. ${t.id} is not closed yet: ${refused.join('; ')}. Close it when it can be: callboard close ${t.id}`);
+            return;
+          }
+          for (const l of closeTask(c, t, { reason }).lines) say(l);
+          return;
         }
         say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
@@ -3328,10 +3421,29 @@ export function main(argv: string[], given: CliIo = {}): void {
       die('usage: handoff show|list|resolve');
     }
     case 'pr': {
-      // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
+      // pr seen|retry|restore|keep <task>, developer actions (LANES); the agent signal pr --task is handled above.
       const t = q.task(db, rest[1] ?? '');
-      if (rest[0] !== 'seen' || !rest[1]) die('usage: pr seen <task>');
+      if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
+      if (rest[0] === 'retry') {
+        const n = retryPublish(db, t.id);
+        if (!n) {
+          say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);
+          return;
+        }
+        logEvent(db, 'publish-retry', `${byWhom(acting)} asked Callboard to try again what it could not publish`, { task: t.id });
+        if (acting) logDelegated(db, acting, `pr retry of ${t.id}`, t.id);
+        say(`${t.id}: Callboard tries again on its next pass`);
+        return;
+      }
+      if (rest[0] === 'restore' || rest[0] === 'keep') {
+        try {
+          say(rest[0] === 'restore' ? restoreBody(db, t) : keepBody(db, t));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
