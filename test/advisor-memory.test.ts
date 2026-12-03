@@ -211,7 +211,7 @@ test("a seat whose ID is another client's is never this client's: client gamma's
   assert.equal(advisorOf(db, 'beta-memory'), undefined);
   // A proposal waits for gamma: its memory-maker cannot be set up, and gamma-memory's session is left alone, given nothing.
   run(db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, proposed_at, status) VALUES ('gamma', 'add', 'asks', 'x', 'y', 'z', 'advisor', 'advisor-gamma.advisor', ?, 'waiting')", T0);
-  const quiet: Ctx = { db, adapter: { inspect: () => { throw new Error('touched a session'); }, kill: () => { throw new Error('killed a session'); } } as unknown as Ctx['adapter'], out: () => {} };
+  const quiet: Ctx = { db, adapter: { inspect: () => { throw new Error('touched a session'); }, status: () => { throw new Error('touched a session'); }, kill: () => { throw new Error('killed a session'); } } as unknown as Ctx['adapter'], out: () => {} };
   driveAdvisor(quiet, 'gamma');
   assert.equal(q.latestLaunch(db, 'advisor-gamma-memory.advisor')!.status, 'confirmed');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE task_id = 'advisor-gamma-memory'").get()!['n'], 0);
@@ -233,7 +233,7 @@ test('a case written where cases were kept before they moved under the advisor h
   assert.deepEqual(advisorDirs(db, q.participant(db, A2)!), [home]);
   // Closing demo.1 removes the case wherever it was written.
   mkdirSync(caseDirOf('acme', 'demo.1'), { recursive: true });
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {} } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {} } as unknown as Ctx['adapter'], out: () => {} };
   briefingsOnClose(c, q.task(db, 'demo.1')!);
   assert.equal(existsSync(old), false);
   assert.equal(existsSync(caseDirOf('acme', 'demo.1')), false);
@@ -246,7 +246,7 @@ test('lowering advisor.max-sessions below a mixed pool ends the standby session 
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 1 on standby, of 3\n/);
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '2');
   // A question arrives in the same pass: it waits for a free session, not the standby one.
@@ -266,7 +266,7 @@ test('lowered below its pool, with the work in a later slot, a client starts no 
   run(db, "DELETE FROM briefings WHERE advisor = 'advisor-acme.advisor'");
   run(db, "UPDATE advisor_sessions SET task_id = NULL, item = 'standby' WHERE participant = 'advisor-acme.advisor'");
   run(db, "INSERT INTO advisor_consults (client, task_id, item, question, asked_at, status, advisor, launch_id) VALUES ('acme', NULL, 'idea:I2', 'Why?', ?, 'waiting', 'advisor-acme-2.advisor', 2)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 1 serving, 1 on standby, of 3[;\n]/);
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '1');
   // A question on another item arrives in the same pass: the one session the pool allows is busy, so it waits.
@@ -287,7 +287,7 @@ test("a client in its lane keeps no standby: a standby session's lane is fixed a
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.standby', '2');
   setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
   driveAdvisor(c, 'acme');

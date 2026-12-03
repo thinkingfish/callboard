@@ -286,7 +286,7 @@ export function attachOf(c: Ctx, participantId: string | null, who: string): Att
   const nothing = `so there is nothing to attach to`;
   if (t?.closed_at && !(p.adapter_ref && LIVE.includes(p.status))) return { command: null, note: `${name}'s session has ended (${p.status}), ${nothing}; ${t.id} is closed (${t.outcome})` };
   if (p.adapter_ref && LIVE.includes(p.status)) {
-    const info = c.adapter.inspect(p.adapter_ref);
+    const info = c.adapter.status(p.adapter_ref);
     const launch = q.latestLaunch(c.db, p.id);
     // Gone or exited since the watcher's last pass: the watcher records it as failed on its next one, and retry starts it again then.
     const after = t?.closed_at ? `${t.id} is closed (${t.outcome})` : `once Callboard records that on its next pass: callboard retry ${p.id}`;
@@ -883,11 +883,13 @@ function worktreeViews(c: Ctx, root: string, parts: RepoPart[], client: string |
   if (!existsSync(dir)) return [];
   const prefix = `${real(dir)}/`;
   const out: WorktreeView[] = [];
+  // Each participant's worktree resolved once, not once for every worktree listed.
+  const partPaths = parts.map((p) => real(p.worktree));
   for (const w of worktreeEntries(root)) {
     const path = real(w.path);
     if (!path.startsWith(prefix) && !w.path.startsWith(`${dir}/`)) continue;
     // An open task's session first, then the most recent one.
-    const owners = parts.filter((p) => real(p.worktree) === path);
+    const owners = parts.filter((_, i) => partPaths[i] === path);
     const p = owners.find((x) => !x.closed_at && x.status !== 'ended') ?? owners.at(-1) ?? null;
     if (client && p && p.client !== client) continue;
     const created = !p ? null : p.worktree_created === 1 ? 'callboard' : p.worktree_created === 0 ? 'before' : 'unknown';

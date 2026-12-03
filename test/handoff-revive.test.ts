@@ -58,6 +58,7 @@ function world(tc: Cleanup): { c: Ctx; note: (...a: string[]) => void } {
   }
   const adapter = {
     inspect: () => null,
+    status: () => null,
     deliver: () => assert.fail('nothing is typed into a session started elsewhere'),
     attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
     sessions: () => new Map(),

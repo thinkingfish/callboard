@@ -13,7 +13,7 @@ import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
 } from './store.ts';
-import { bridgeVersion, readPosition, readThread, threadSlug, type Round } from './core/thread.ts';
+import { bridgeVersion, readPosition, readThread, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
@@ -1058,7 +1058,60 @@ export function hasStarted(db: DB, parts: ParticipantRow[]): boolean {
 }
 
 /** cap: the reviewer-round cap in effect, and where it came from; null for a solo task, which has no review. */
-export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null } {
+export interface TaskSnapshot { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null }
+
+/** Each connection's last snapshot of each task, with the key it was taken at. */
+const snapshots = new WeakMap<DB, Map<string, { key: string; value: TaskSnapshot }>>();
+
+/**
+ * Everything a task's snapshot depends on, as one string, or null when it
+ * cannot be known cheaply. The database: data_version moves when another
+ * connection commits, total_changes when this one writes. The task's row as
+ * the caller passed it. The thread: where its store is, the bridge format,
+ * and each round file's stamp. The snapshot reads nothing else; prediction
+ * does not read the clock.
+ */
+function snapshotKey(db: DB, task: TaskRow): string | null {
+  const thread = threadSignature(task.repo, task.branch);
+  if (thread === null) return null;
+  const dv = one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version;
+  const tc = one<{ n: number }>(db, 'SELECT total_changes() AS n')!.n;
+  return `${dv} ${tc}\n${JSON.stringify(task)}\n${thread}`;
+}
+
+/** A copy a caller may change without changing what another caller gets. */
+function copySnapshot(s: TaskSnapshot): TaskSnapshot {
+  return {
+    ...s,
+    rounds: s.rounds.map((r) => ({ ...r })),
+    prediction: structuredClone(s.prediction),
+    parts: s.parts.map((p) => ({ ...p })),
+    submissions: s.submissions.map((x) => ({ ...x })),
+    cap: s.cap && { ...s.cap },
+  };
+}
+
+/**
+ * The task's rounds, participants, submissions, and predicted turn. A board
+ * build or a watcher pass asks for one task's snapshot from several places;
+ * while nothing it depends on has changed (snapshotKey), the last one is
+ * returned again, so a build reads each thread at most once, and not at all
+ * when no round file changed since the last.
+ */
+export function taskSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
+  let memo = snapshots.get(c.db);
+  if (!memo) snapshots.set(c.db, (memo = new Map()));
+  const key = snapshotKey(c.db, task);
+  const kept = memo.get(task.id);
+  if (key !== null && kept?.key === key) return copySnapshot(kept.value);
+  const value = takeSnapshot(c, task);
+  // Taking it can write (a docs check stores its result): keep it only if nothing moved meanwhile, so the next ask takes it again.
+  if (key !== null && snapshotKey(c.db, task) === key) memo.set(task.id, { key, value: copySnapshot(value) });
+  else memo.delete(task.id);
+  return value;
+}
+
+function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const parts = q.participantsOf(c.db, task.id);
   const started = hasStarted(c.db, parts);
   const solo = parts.some((p) => p.role === 'worker');

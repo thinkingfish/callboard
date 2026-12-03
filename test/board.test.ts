@@ -29,7 +29,8 @@ const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
 // Sessions are not real here: no tmux session exists for a ref unless a test puts it in `live`.
 const live = new Map<string, { launchId: number | null; alive: boolean }>();
-const adapter = { name: 'tmux', inspect: (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null), attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+const inspect = (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null);
+const adapter = { name: 'tmux', inspect, status: inspect, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 
