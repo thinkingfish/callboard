@@ -3240,7 +3240,31 @@ turn it on: `callboard pref set --client C writer on`.
   the writer is on it is done at once when its session has ended its turn
   or never started (its launch is called off), and otherwise when the turn
   ends. A decision the writer sent before you changed the idea, read after,
-  counts for nothing: your reason and the way back stand. Drift (below). Your request: `callboard writer ask
+  counts for nothing: your reason and the way back stand.
+
+  **Example.** Suppose your client is `acme`. For a `docs` idea about a
+  first-time setup guide, you select `/design/setup.md`, a design file outside
+  the repository, as the brief. Put the reader goal and acceptance criteria
+  at the top. Start with “Walk a first-time user through setup. By the last
+  step, they can confirm setup succeeded by seeing ‘Ready’.”
+
+  Callboard reads the selected file for the writer’s launch. The prompt names
+  the path and includes at most the first 64 KiB (65,536 bytes), ending before
+  any UTF-8 character the limit would split. For a longer file it says
+  “this is its beginning only”. If the excerpt gives the writer enough to
+  decide, the writer can proceed. If the success criterion was at the end
+  and the writer needs it, the writer asks `callboard ask --task writer-acme
+  "What counts as successful setup?"`. Answer the question in attention with
+  “Setup succeeds when the user sees ‘Ready’.”
+
+  **If the file is missing**, the prompt names `/design/setup.md`, says
+  Callboard could not read it, and includes the read error (for example,
+  `ENOENT`). It directs the writer to ask you for the brief with
+  `callboard ask` before deciding. Answer with the brief text. For example,
+  “Write a guide that walks a first-time user through setup. End with a
+  check that they see ‘Ready’.”[^writer-brief]
+
+  Drift (below). Your request: `callboard writer ask
   [--client C] "<request>"` (or `--file`), at most 4000 characters.
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
@@ -3328,6 +3352,8 @@ turn it on: `callboard pref set --client C writer on`.
   a doc names, once merged into a tracked repository, reads as drift: the
   check sees a code path change and does not read the change itself. The
   writer reads it and closes it when nothing needs to change.
+
+[^writer-brief]: The launch reads the selected path at `callboard@bacb8c3:src/writer.ts:1200` and limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt messages are at `callboard@bacb8c3:src/core/writer.ts:229`.
 
 ## Stored data
 
