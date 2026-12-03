@@ -15,12 +15,16 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'briefing.depth', 'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
+    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
   ]);
   assert.equal(prefKey('briefing.depth').default, 'normal');
   assert.equal(prefKey('briefing.depth').check(' deep '), 'deep');
   assert.throws(() => prefKey('briefing.depth').check('brief'), /briefing\.depth is short, normal, deep, not "brief"/);
   assert.equal(prefKey('advisor.max-sessions').default, '3');
+  // The writer is off until the developer turns it on for a client, and runs on Codex unless told otherwise.
+  assert.equal(prefKey('writer').default, 'off');
+  assert.equal(prefKey('writer.harness').default, 'codex');
+  assert.throws(() => prefKey('writer').check('maybe'));
   assert.equal(prefKey('advisor.max-sessions').check(' 02 '), '2');
   for (const bad of ['0', '11', 'two', '1.5']) assert.throws(() => prefKey('advisor.max-sessions').check(bad), /advisor\.max-sessions is a number from 1 to 10/);
   assert.equal(prefKey('advisor').default, 'on');

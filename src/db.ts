@@ -847,6 +847,92 @@ CREATE TABLE IF NOT EXISTS advisor_memory_log (
   briefing_id INTEGER                -- the briefing that session wrote, if it was one
 );
 
+-- The writer (src/writer.ts): one standing docs session per client, in a
+-- task and initiative of its own whose lifecycle is 'writer'. It takes its
+-- inputs one at a time, oldest first, and for each either starts a docs task
+-- or closes it with the reason.
+--
+-- One input: a docs idea of the client, drift in a tracked repository, or
+-- the developer's request (callboard writer ask).
+CREATE TABLE IF NOT EXISTS writer_inputs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  kind        TEXT NOT NULL,         -- idea | drift | request
+  idea_id     INTEGER,               -- idea: the idea; a drift or request the writer tasked: the idea it filed
+  repo        TEXT,                  -- drift: the tracked repository
+  from_rev    TEXT,                  -- drift: its default branch was checked at this commit
+  to_rev      TEXT,                  -- drift: and has moved to this one
+  text        TEXT NOT NULL,         -- request: the developer's words; drift: what changed, and the docs that cite it; idea: its title
+  status      TEXT NOT NULL,         -- waiting | working | tasked | closed | failed
+  reason      TEXT,                  -- closed: why nothing needs to change; failed: why; waiting or working: what it waits on
+  task_id     TEXT,                  -- tasked: the docs task it started
+  launch_id   INTEGER,               -- the writer's session that took it
+  created_at  TEXT NOT NULL,
+  started_at  TEXT,
+  decided_at  TEXT,
+  done_at     TEXT,                  -- its session's turn ended after the decision: its memory updates are in
+  reopens     INTEGER NOT NULL DEFAULT 0, -- closed by Callboard because its idea stopped qualifying (label off, a blocker): the idea enters again once it qualifies
+  cancelled   INTEGER NOT NULL DEFAULT 0  -- closed by Callboard, not decided by the writer: its session's turn end, whenever it was, completes it
+);
+
+-- Each session of the writer and the input it was given: a signal or a note
+-- from it is read against that input, even after a restart gave the input to
+-- a fresh session.
+CREATE TABLE IF NOT EXISTS writer_sessions (
+  launch_id   INTEGER PRIMARY KEY REFERENCES launches(id),
+  input_id    INTEGER NOT NULL REFERENCES writer_inputs(id)
+);
+
+-- Each question the writer asked the developer, and the input it was on:
+-- a fresh session for that input reads its questions and answers, and no other's.
+CREATE TABLE IF NOT EXISTS writer_questions (
+  question_id INTEGER PRIMARY KEY REFERENCES questions(id),
+  input_id    INTEGER NOT NULL REFERENCES writer_inputs(id)
+);
+
+-- The repositories a writer checks for drift: each one a task of the client
+-- changed (its PR merged there), from that merge on, and each the developer
+-- added (callboard writer track); untracked_at when the developer stopped it.
+CREATE TABLE IF NOT EXISTS writer_repos (
+  client      TEXT NOT NULL,
+  repo        TEXT NOT NULL,         -- the repository's root, as tasks name it
+  why         TEXT NOT NULL,         -- merged | added
+  task_id     TEXT,                  -- merged: the first task whose PR merged there
+  since       TEXT NOT NULL,
+  checked_rev TEXT,                  -- the default branch's commit drift was last checked against
+  checked_at  TEXT,
+  result      TEXT,                  -- the last check, in words
+  untracked_at TEXT,
+  PRIMARY KEY (client, repo)
+);
+
+-- The writer's memory, per client: the docs' structure, voice, readers, and
+-- the developer's decisions about them. Only the writer changes it; each
+-- change is in writer_memory_log with what prompted it.
+CREATE TABLE IF NOT EXISTS writer_notes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  kind        TEXT NOT NULL,         -- structure | voice | readers | decision
+  topic       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  removed_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS writer_memory_log (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  note_id     INTEGER NOT NULL REFERENCES writer_notes(id),
+  action      TEXT NOT NULL,         -- add | change | remove
+  before      TEXT,
+  after       TEXT,
+  prompted_by TEXT NOT NULL,         -- what prompted it, in the writer's words
+  input_id    INTEGER,               -- the input its session served
+  launch_id   INTEGER,
+  at          TEXT NOT NULL
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,

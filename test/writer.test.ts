@@ -1,0 +1,704 @@
+// The client's writer against a database and real git repositories, no
+// tmux: its queue (docs ideas oldest first, then the developer's requests,
+// and what leaves it when the developer took an idea elsewhere), the drift
+// check over the repositories it tracks, a docs task started from an idea,
+// and the lane it is held to.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb, type DB } from '../src/db.ts';
+import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
+import { setPref } from '../src/prefs.ts';
+import { all, q, run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import {
+  checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
+  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, type TaskAsk,
+} from '../src/writer.ts';
+import { citeNeedles, isDocPath } from '../src/core/writer.ts';
+import { branchFor } from '../src/tasks.ts';
+import { tempDir } from './helpers.ts';
+import { owedOnRelaunch } from '../src/park.ts';
+
+const AT = '2026-12-01T09:00:00.000Z';
+const rows = (db: DB, sql: string, ...a: (string | number)[]) => all<Record<string, unknown>>(db, sql, ...a).map((r) => ({ ...r }));
+
+interface World { db: DB; c: Ctx; dir: string; app: string; said: string[] }
+
+function repo(dir: string, name: string, files: Record<string, string>): string {
+  const path = join(dir, name);
+  mkdirSync(path);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 'T');
+  commit(path, files, 'init');
+  return path;
+}
+
+/** Commits files to a repository's main and returns the new commit. */
+function commit(path: string, files: Record<string, string>, message: string): string {
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(join(path, f, '..'), { recursive: true });
+    writeFileSync(join(path, f), text);
+  }
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('add', '.');
+  git('commit', '-qm', message);
+  return git('rev-parse', 'HEAD');
+}
+
+function world(t: { after: (fn: () => void) => void }): World {
+  const dir = tempDir(t);
+  const saved = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = join(dir, 'home');
+  const db = openDb(join(dir, 'callboard.db'));
+  t.after(() => {
+    db.close();
+    if (saved === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = saved;
+  });
+  const prof = join(dir, 'profile');
+  mkdirSync(prof);
+  run(db, "INSERT INTO clients (name, codex_profile) VALUES ('acme', ?), ('zeta', ?)", prof, prof);
+  const app = repo(dir, 'app', {
+    'src/server.ts': 'export const port = 8080;\n',
+    'src/config.ts': 'export const config = {};\n',
+    'src/other.ts': 'export const other = 1;\n',
+    'README.md': '# App\n\nThe server starts in src/server.ts.\n',
+    'docs/guide.md': '# Guide\n\nSettings live in config.ts.\n',
+  });
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?), ('zed', 'Zed', 'zeta', ?)", AT, AT);
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('demo', ?)", app);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/x', 'main', 'First', ?)", app, AT);
+  const said: string[] = [];
+  // No tmux here: a launch the writer's start asks for stops at the adapter's first check, refused.
+  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
+  return { db, c: { db, adapter, out: (s: string) => void said.push(s) }, dir, app, said };
+}
+
+const docsIdea = (db: DB, client: string, title: string, f: Parameters<typeof addIdea>[2] = { title }): number => {
+  const n = addIdea(db, client, { ...f, title });
+  labelIdea(db, n, ['docs']);
+  return n;
+};
+
+const statusOf = (db: DB, n: number) => {
+  const i = inputOf(db, n)!;
+  return { status: i.status, reason: i.reason };
+};
+
+test('the queue takes docs ideas oldest first and the developer\'s requests after; an idea that needs the developer or has a task stays out', (t) => {
+  const { db } = world(t);
+  const first = docsIdea(db, 'acme', 'Explain the setup');
+  docsIdea(db, 'acme', 'Explain retries', { title: '', blockerKind: 'decision', blocker: 'which retry policy to document' });
+  addIdea(db, 'acme', { title: 'Speed up startup' }); // not labeled docs
+  const queued = docsIdea(db, 'acme', 'Document the config');
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, idea, created_at) VALUES ('demo.2', 'demo', '/r', 'docs/c', 'main', 'Config', ?, ?)", queued, AT);
+  docsIdea(db, 'zeta', 'Another client\'s guide');
+  const later = docsIdea(db, 'acme', 'Explain the console');
+
+  assert.deepEqual(collectIdeas(db, 'acme'), [1, 2], 'one input for each docs idea the writer may take, in the order they were added');
+  assert.deepEqual(inputsOf(db, 'acme').map((i) => [i.kind, i.idea_id, i.status]), [['idea', first, 'waiting'], ['idea', later, 'waiting']]);
+  assert.deepEqual(collectIdeas(db, 'acme'), [], 'an idea enters the queue once');
+
+  assert.match(requestDocs(db, 'acme', 'Say how to restart the watcher.'),
+    /^W3 queued for the writer of acme, after 2 inputs ahead of it\. callboard writer status shows what it decides\. The writer is off for acme, so it waits until you turn it on: callboard pref set --client acme writer on$/);
+  assert.throws(() => requestDocs(db, 'acme', '  '), /say what you want documented/);
+  assert.throws(() => requestDocs(db, 'acme', 'x'.repeat(4001)), /keep it to 4000, or make it an idea labeled docs/);
+  assert.throws(() => requestDocs(db, 'nobody', 'docs'), /no client nobody/);
+  assert.deepEqual(inputsOf(db, 'zeta'), [], "another client's queue is its own");
+
+  // The developer drops the first idea: its input closes, saying so; the other stays.
+  dropIdea(db, first, 'not needed');
+  driveWriter({ db, adapter: {} as Ctx['adapter'], out: () => {} }, 'acme');
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: `you dropped I${first}` });
+  assert.deepEqual(statusOf(db, 2), { status: 'waiting', reason: null });
+
+  const status = writerStatusLines({ db, adapter: {} as Ctx['adapter'], out: () => {} }, 'acme').join('\n');
+  assert.match(status, /^Writer for client acme: codex-writer on codex, one session at most; off \(to turn it on: callboard pref set --client acme writer on\)/);
+  assert.match(status, /queue \(2 inputs waiting, oldest first;/);
+  assert.match(status, /decided \(the last 1 of 1\):\n {4}W1 /);
+});
+
+test('what counts as a doc, and the names a doc cites a file by', () => {
+  assert.deepEqual(['README.md', 'docs/a/b.mdx', 'notes.txt', 'docs/index.html', 'src/a.ts', 'web/index.html'].map(isDocPath), [true, true, true, true, false, false]);
+  assert.deepEqual(citeNeedles('src/server.ts'), ['src/server.ts', 'server.ts']);
+  assert.deepEqual(citeNeedles('src/a.ts'), ['src/a.ts'], 'a short file name is too common to count as a citation');
+  assert.deepEqual(citeNeedles('Makefile'), ['Makefile']);
+});
+
+test('drift: a change to a file the docs cite becomes one input per repository, which grows; docs-only and uncited changes pass', (t) => {
+  const { db, dir, app } = world(t);
+  const site = repo(dir, 'site', { 'docs/index.md': '# Site\n\nSee config.ts in the app.\n' });
+  assert.match(trackRepo(db, 'acme', app), /is tracked for drift from main at [0-9a-f]{10}: a change merged there that docs cite goes to the writer$/);
+  trackRepo(db, 'acme', site);
+  assert.match(trackRepo(db, 'acme', join(app, 'src')), /is tracked already \(you added it\)$/, 'a path inside the repository names the repository');
+  const check = () => checkDrift(db, 'acme', trackedOf(db, 'acme').find((r) => r.repo === app)!, true);
+
+  commit(app, { 'src/other.ts': 'export const other = 2;\n' }, 'Change other');
+  assert.match(check(), /: 1 file changed, and no doc names them$/);
+  commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts, on port 8080.\n' }, 'Say the port');
+  assert.match(check(), /: only docs changed$/);
+  assert.deepEqual(inputsOf(db, 'acme'), []);
+
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim();
+  const tip = commit(app, { 'src/server.ts': 'export const port = 9090;\n' }, 'Move the port');
+  assert.match(check(), /: drift, 1 doc cite what changed \(W1\)$/);
+  const w1 = inputOf(db, 1)!;
+  assert.equal(w1.kind, 'drift');
+  assert.equal(w1.from_rev, base);
+  assert.equal(w1.to_rev, tip);
+  assert.match(w1.text, /its default branch \(main\) moved from [0-9a-f]{10} to [0-9a-f]{10}\./);
+  assert.match(w1.text, /Commits \(1\):\n- [0-9a-f]+ Move the port\n/);
+  assert.match(w1.text, /Docs that cite them \(1\):\n- README\.md: src\/server\.ts$/);
+
+  // A second change while W1 waits grows it, citations from the other tracked repository included.
+  commit(app, { 'src/config.ts': 'export const config = { port: 9090 };\n' }, 'Config holds the port');
+  assert.match(check(), /: drift, added to W1$/);
+  const grown = inputOf(db, 1)!;
+  assert.equal(grown.from_rev, base, 'it still covers the change from where W1 started');
+  assert.match(grown.text, /Commits \(2\):/);
+  assert.match(grown.text, new RegExp(`- docs/guide\\.md: src/config\\.ts\\n- ${site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/docs/index\\.md: src/config\\.ts`));
+  assert.equal(inputsOf(db, 'acme').length, 1);
+
+  // Within five minutes of the last check, the watcher's pass reads the last result and checks nothing.
+  commit(app, { 'src/server.ts': 'export const port = 7070;\n' }, 'Move it again');
+  const r = trackedOf(db, 'acme').find((x) => x.repo === app)!;
+  assert.match(checkDrift(db, 'acme', r), /added to W1$/);
+  assert.equal(inputOf(db, 1)!.to_rev, grown.to_rev);
+
+  // Untracked by the developer: the drift waiting for it closes, and the repository is not the client's for the writer any more.
+  assert.match(untrackRepo(db, 'acme', site), /no longer tracked for drift; a later merge there does not track it again/);
+  assert.match(untrackRepo(db, 'acme', app), /\. Its drift waiting for the writer is closed$/);
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you stopped tracking its repository' });
+  assert.deepEqual(trackedOf(db, 'acme'), []);
+  assert.ok(!clientRepos(db, 'acme').has(site));
+  assert.ok(clientRepos(db, 'acme').has(app), "the initiative's repository stays the client's");
+  assert.throws(() => untrackRepo(db, 'acme', site), /does not track/);
+});
+
+test('a merge tracks its repository from the commit before it; a repository the developer untracked stays untracked', (t) => {
+  const { db, app } = world(t);
+  const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim();
+  const merged = commit(app, { 'src/other.ts': 'export const other = 3;\n' }, 'Merge demo.1');
+  run(db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, state, merged_at, merge_commit) VALUES ('demo.1', 'https://example.invalid/pr/1', 'acme/app', 1, ?, 'MERGED', ?, ?)", AT, AT, merged);
+  assert.deepEqual(trackMerged(db, 'acme'), [app]);
+  const r = trackedOf(db, 'acme')[0]!;
+  assert.equal(r.why, 'merged');
+  assert.equal(r.task_id, 'demo.1');
+  assert.equal(r.checked_rev, before, "the merge's own change is checked for drift");
+  assert.deepEqual(trackMerged(db, 'acme'), [], 'tracked once');
+  assert.deepEqual(trackMerged(db, 'zeta'), [], "another client's merges are its own");
+  untrackRepo(db, 'acme', app);
+  assert.deepEqual(trackMerged(db, 'acme'), []);
+  assert.deepEqual(trackedOf(db, 'acme'), []);
+  assert.match(writerStatusLines({ db, adapter: {} as Ctx['adapter'], out: () => {} }, 'acme').join('\n'), /untracked by you .* \(callboard writer track .* to track it again\)/);
+});
+
+/** The writer of acme, set up, with input n given to its session L1. */
+function serving(w: World, n: number): void {
+  const p = ensureWriter(w.db, 'acme');
+  assert.equal(p.id, 'writer-acme.writer');
+  assert.equal(q.initiative(w.db, 'writer-acme')!.lifecycle, 'writer');
+  run(w.db, "INSERT OR IGNORE INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, ?, 'confirmed', 'r1', ?, ?)", p.id, AT, AT);
+  run(w.db, "UPDATE writer_inputs SET status = 'working', started_at = ?, launch_id = 1 WHERE id = ?", AT, n);
+  run(w.db, 'INSERT OR IGNORE INTO writer_sessions (launch_id, input_id) VALUES (1, ?)', n);
+}
+
+const ask = (w: World, o: Partial<TaskAsk>): TaskAsk => ({
+  input: 'W1', brief: '# Explain the setup\n\nSay how to install it.', repo: w.app, tracks: [], readers: ['a new user who wants to install it'],
+  initiative: null, title: null, name: null, branch: null, ...o,
+});
+
+test('the writer starts a docs task from an idea: the idea is accepted, the task is the docs template\'s, with its readers and brief', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const n = addIdea(db, 'acme', { title: 'Explain the setup', initiative: 'demo' }, 'claude-author');
+  labelIdea(db, n, ['docs']);
+  collectIdeas(db, 'acme');
+  serving(w, 1);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}), at: '2026-12-01T09:05:00.000Z' });
+
+  const idea = db.prepare('SELECT status FROM ideas WHERE id = ?').get(n) as { status: string };
+  assert.equal(idea.status, 'open', 'the writer accepted the proposed idea');
+  const task = q.task(db, 'demo.2')!;
+  assert.deepEqual([task.template, task.idea, task.title, task.brief, task.repo, task.base], ['docs', n, 'Explain the setup', '# Explain the setup\n\nSay how to install it.', w.app, 'main']);
+  assert.deepEqual((db.prepare('SELECT text FROM readers WHERE task_id = ?').all('demo.2') as { text: string }[]).map((r) => r.text), ['a new user who wants to install it']);
+  const i = inputOf(db, 1)!;
+  assert.deepEqual([i.status, i.task_id, i.decided_at], ['tasked', 'demo.2', '2026-12-01T09:05:00.000Z']);
+  // Planned from the docs template and started as a delegate would: here, the launch reaches the adapter.
+  assert.deepEqual((db.prepare("SELECT role, harness FROM participants WHERE task_id = 'demo.2' ORDER BY role").all() as { role: string; harness: string }[]).map((r) => `${r.role} ${r.harness}`), ['author codex', 'reviewer claude']);
+  assert.match(w.said.join('\n'), /^the writer of acme started docs task demo\.2 "Explain the setup" from I1 for W1: .*blocked: no tmux in this test/m);
+});
+
+test('a request the writer turns into a docs task becomes an idea labeled docs, filed by the writer', (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'Say how to restart the watcher.');
+  serving(w, 1);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, { brief: 'Explain restarting the watcher.', title: 'Restarting the watcher' }) });
+  const idea = { ...(db.prepare('SELECT id, status, title, initiative, proposed_by, source FROM ideas').get() as Record<string, unknown>) };
+  assert.deepEqual(idea, { id: 1, status: 'open', title: 'Restarting the watcher', initiative: 'demo', proposed_by: 'codex-writer', source: 'filed by codex-writer (writer, from W1: your request)' });
+  assert.deepEqual((db.prepare('SELECT label FROM idea_labels WHERE idea_id = 1').all() as { label: string }[]).map((r) => r.label), ['docs']);
+  assert.equal(inputOf(db, 1)!.idea_id, 1);
+  assert.equal(q.task(db, 'demo.2')!.idea, 1);
+});
+
+test('the writer is held to its own input, its own client\'s repositories, and a docs task with readers', (t) => {
+  const w = world(t);
+  const { db, dir } = w;
+  const other = repo(dir, 'other', { 'README.md': '# Other\n' });
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", other);
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  requestDocs(db, 'zeta', 'theirs');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { repo: other })),
+    new RegExp(`--repo ${other} is not one of client acme's repositories\\. Ask the developer to add it: callboard ask --task writer-acme "may I track ${other}\\?" \\(they run callboard writer track ${other}\\)`));
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { tracks: [`${other}:README.md`] })), /--track .* is not one of client acme's repositories/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { readers: [' '] })), /name each reader and what they want to do with --reader/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { input: 'W2' })), /W2 is waiting; it takes no decision now/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { input: 'W3' })), /the writer of acme has no input W3/, "another client's input is not its to decide");
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { initiative: 'zed' })), /--initiative zed is not an active initiative of client acme; one of demo/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { brief: 'No heading here.' })), /give the task a title with --title/);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'running')");
+  assert.throws(() => checkTaskAsk(db, q.participant(db, 'demo.1.author'), ask(w, {})), /writer task comes only from a client's writer; demo\.1\.author is not one/);
+  assert.equal(checkTaskAsk(db, p, ask(w, {})).title, 'Explain the setup', 'the brief\'s heading is the title');
+  assert.equal(inputOf(db, 1)!.status, 'working', 'a refused ask changes nothing');
+  assert.equal(q.task(db, 'demo.2'), undefined);
+
+  // A session of the writer other than the one given the input cannot decide it.
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'writer-acme.writer', 'confirmed', 'r2', ?)", AT);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, {})), /W1 belongs to an earlier session of the writer/);
+});
+
+test('the writer closes an input with a reason the developer reads, and keeps its memory with what prompted each change', (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  requestDocs(db, 'acme', 'Explain a removed flag.');
+  serving(w, 1);
+  assert.throws(() => ingestWriterClose(c, { participant: 'writer-acme.writer', input: 'W1', because: ' ' }), /--because says why nothing needs to change/);
+  ingestWriterClose(c, { participant: 'writer-acme.writer', input: 'W1', because: 'The flag was never documented.' });
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'The flag was never documented.' });
+  assert.throws(() => ingestWriterClose(c, { participant: 'writer-acme.writer', input: 'W1', because: 'again' }), /W1 is closed: The flag was never documented\.; it takes no decision now/);
+
+  const mem = (d: Record<string, unknown>) => ingestWriterMemory(c, { participant: 'writer-acme.writer', at: '2026-12-01T09:10:00.000Z', ...d });
+  mem({ action: 'remember', note_kind: 'voice', topic: 'person', text: 'Second person, present tense.', because: 'the guide reads that way' });
+  mem({ action: 'remember', note_kind: 'readers', topic: 'operators', text: 'Operators read the runbook first.', because: 'the developer said so in Q1' });
+  mem({ action: 'remember', note_kind: 'voice', topic: 'person', text: 'Second person, present tense, active voice.', replaces: 'N1', because: 'the editor asked for active voice' });
+  mem({ action: 'forget', replaces: 'N2', because: 'the runbook is gone' });
+  assert.throws(() => mem({ action: 'remember', note_kind: 'mood', topic: 'x', text: 'y', because: 'z' }), /--kind is one of structure, voice, readers, decision/);
+  assert.throws(() => mem({ action: 'remember', note_kind: 'voice', topic: 'x', text: 'y', because: ' ' }), /--because says what prompted the change/);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'running')");
+  assert.throws(() => ingestWriterMemory(c, { participant: 'demo.1.author', action: 'remember', note_kind: 'voice', topic: 'x', text: 'y', because: 'z' }), /come only from a client's writer/);
+
+  const text = writerMemoryText(db, 'acme', true);
+  assert.match(text, /N1 .*\[person\] Second person, present tense, active voice\./);
+  assert.doesNotMatch(text.split('Changes')[0]!, /Operators read the runbook/, 'a removed note is not read');
+  assert.match(text, /N1 add \(W1\): voice \[person\] Second person, present tense\.\n {4}because: the guide reads that way/);
+  assert.match(text, /N1 change \(W1\): voice \[person\] Second person, present tense, active voice\.\n {4}was: voice \[person\] Second person, present tense\.\n {4}because: the editor asked for active voice/);
+  assert.match(text, /N2 remove \(W1\): readers \[operators\] Operators read the runbook first\.\n {4}because: the runbook is gone/);
+});
+
+test('the writer is off by default, on per client', (t) => {
+  const { db } = world(t);
+  const c = { db, adapter: {} as Ctx['adapter'], out: () => {} };
+  docsIdea(db, 'acme', 'Explain the setup');
+  driveWriter(c, 'acme');
+  assert.deepEqual(inputsOf(db, 'acme'), [], 'off: the writer takes in nothing');
+  setPref(db, { layer: 'client', scope: 'zeta' }, 'writer', 'on');
+  driveWriter(c, 'acme');
+  assert.deepEqual(inputsOf(db, 'acme'), [], "another client's switch is not acme's");
+  assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'writer', 'on'), /writer is set only on a global or client layer/);
+});
+
+test('a docs task gets a branch of its own: the default branch, or one another task or git has, is refused', (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  requestDocs(db, 'acme', 'Document the config.');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'main' })), /--branch main exists already \(here\); a docs task needs a new branch: leave out --branch/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'feat/x' })), /--branch feat\/x exists already \(as demo\.1's branch\)/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'bad..name' })), /--branch bad\.\.name is not a branch name/);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, { branch: 'docs/config' }) });
+  assert.equal(q.task(db, 'demo.2')!.branch, 'docs/config');
+  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: app, encoding: 'utf8' }).trim(), 'main');
+});
+
+test("an idea the developer took elsewhere while the writer read it starts no task; one that stopped qualifying comes back when it qualifies", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  dropIdea(db, n, 'not needed');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, {})), /writer task: you dropped I1, so W1 starts no docs task; Callboard closes it/);
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}) });
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you dropped I1' });
+  assert.equal(q.task(db, 'demo.2'), undefined, 'no task');
+  assert.match(w.said.join('\n'), /asked for a docs task for W1, and Callboard closed it instead: you dropped I1/);
+
+  // The label comes off while the writer is on it: the input closes on the next pass, and the idea comes back once labeled again.
+  const m = docsIdea(db, 'acme', 'Explain the console');
+  collectIdeas(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  labelIdea(db, m, ['docs'], true);
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(statusOf(db, 2), { status: 'closed', reason: `you took the docs label off I${m}; it comes back if you label it again` });
+  assert.deepEqual(collectIdeas(db, 'acme'), []);
+  labelIdea(db, m, ['docs']);
+  assert.deepEqual(collectIdeas(db, 'acme'), [3]);
+  // It needs the developer first: closed again, and back once it no longer does.
+  editIdea(db, m, { blockerKind: 'decision', blocker: 'which console' });
+  driveWriter(w.c, 'acme');
+  assert.match(inputOf(db, 3)!.reason!, /^I\d+ needs you: which console; it comes back when it no longer does$/);
+  assert.deepEqual(collectIdeas(db, 'acme'), []);
+  editIdea(db, m, { blockerKind: 'none', blocker: null });
+  assert.deepEqual(collectIdeas(db, 'acme'), [4]);
+});
+
+test("a decision from a session that has ended decides nothing, though a restart gave its input to the same writer", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  requestDocs(db, 'acme', 'Explain a removed flag.');
+  serving(w, 1);
+  // The developer restarts the writer: L1 ends, and W1 goes to a fresh session, L2.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 1");
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'writer-acme.writer', 'confirmed', 'r2', ?)", AT);
+  run(db, 'UPDATE writer_inputs SET launch_id = 2 WHERE id = 1');
+  run(db, 'INSERT INTO writer_sessions (launch_id, input_id) VALUES (2, 1)');
+  assert.throws(() => ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '1', input: 'W1', because: 'old' }), /came from the writer's session L1, which has ended; W1 is another session's now/);
+  assert.equal(inputOf(db, 1)!.status, 'working');
+  assert.throws(() => ingestWriterTask(c, { participant: 'writer-acme.writer', launch: '1', ...ask(w, {}) }), /came from the writer's session L1, which has ended/);
+  assert.equal(q.task(db, 'demo.2'), undefined, 'the old session starts no task');
+  // A note from the old session still counts, for the input it was on.
+  ingestWriterMemory(c, { participant: 'writer-acme.writer', launch: '1', action: 'remember', note_kind: 'voice', topic: 'x', text: 'Short sentences.', because: 'the guide' });
+  assert.match(writerMemoryText(db, 'acme', true), /N1 add \(W1\)/);
+  ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '2', input: 'W1', because: 'The flag was never documented.' });
+  assert.equal(inputOf(db, 1)!.status, 'closed');
+});
+
+test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
+  const { db, app } = world(t);
+  commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts; see original.ts.\n', 'src/original.ts': 'export const o = 1;\n' }, 'Add original');
+  trackRepo(db, 'acme', app);
+  const check = () => checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  execFileSync('git', ['mv', 'src/original.ts', 'src/renamed.ts'], { cwd: app });
+  execFileSync('git', ['commit', '-qm', 'Rename original'], { cwd: app });
+  assert.match(check(), /: drift, 1 doc cite what changed \(W1\)$/);
+  assert.match(inputOf(db, 1)!.text, /- README\.md: src\/original\.ts/);
+
+  const files: Record<string, string> = {};
+  for (let k = 1; k <= 201; k++) files[`lib/mod${String(k).padStart(3, '0')}.ts`] = `export const m = ${k};\n`;
+  commit(app, files, 'Add modules');
+  untrackRepo(db, 'acme', app);
+  trackRepo(db, 'acme', app);
+  commit(app, { 'docs/guide.md': '# Guide\n\nSettings live in config.ts; see lib/mod201.ts.\n' }, 'Name the last module');
+  check();
+  const edits: Record<string, string> = {};
+  for (let k = 1; k <= 201; k++) edits[`lib/mod${String(k).padStart(3, '0')}.ts`] = `export const m = ${k + 1};\n`;
+  commit(app, edits, 'Change every module');
+  assert.match(check(), /: drift, 1 doc cite what changed \(W\d+\)$/);
+});
+
+test("a fresh session for an input reads its own questions and answers, and none of another input's", (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, answer, created_at) VALUES (7, 'writer-acme', ?, 'Should W1 cover the flag?', 'answered', 'No.', ?)", p.id, AT);
+  noteWriterQuestion(db, p, 7, 1);
+  assert.match(writerLaunchText(db, p), /Q7: Should W1 cover the flag\?\n {2}Answer: No\./);
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  const text = writerLaunchText(db, p);
+  assert.match(text, /This session is for input W2/);
+  assert.doesNotMatch(text, /Should W1 cover the flag/);
+});
+
+test('turned off, an input whose session has not started waits again', (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(statusOf(db, 1), { status: 'waiting', reason: 'the writer is off for acme; it waits until you turn it on' });
+});
+
+test("the writer's settings reach the next session though the last one was live until then", (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer.model', 'gpt-next');
+  driveWriter(w.c, 'acme');
+  assert.equal(q.participant(db, 'writer-acme.writer')!.model, 'gpt-next');
+  assert.equal((db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
+});
+
+test("a docs task's branch must not share another task's checkout, by its / made -, or a directory already there", (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.2', 'demo', ?, 'docs-config', 'main', 'Other', ?)", app, AT);
+  mkdirSync(join(app, '.callboard-worktrees', 'docs-guide-author'), { recursive: true });
+  requestDocs(db, 'acme', 'Document the config.');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer');
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'docs/config' })), /--branch docs\/config would share a checkout: demo\.2's branch docs-config has the same worktree directories/);
+  assert.throws(() => checkTaskAsk(db, p, ask(w, { branch: 'docs/guide' })), /--branch docs\/guide would share a checkout: .*docs-guide-author exists already/);
+  // A picked branch skips one whose checkout is taken.
+  const picked = branchFor({ name: '', title: 'Explain the setup' }, 'demo.3');
+  mkdirSync(join(app, '.callboard-worktrees', `${picked.replaceAll('/', '-')}-reviewer`), { recursive: true });
+  ingestWriterTask(w.c, { participant: 'writer-acme.writer', ...ask(w, {}) });
+  assert.equal(q.task(db, 'demo.3')!.branch, `${picked}-2`);
+});
+
+test("an idea dropped after the writer's session ended its turn lets the queue go on; one dropped before its session started calls the launch off", (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', '2026-12-01T09:01:00.000Z', 1, 'writer-acme.writer', 'codex', 'agent-turn-complete', NULL, '{}')");
+  dropIdea(db, n, 'not needed');
+  driveWriter(w.c, 'acme');
+  const w1 = inputOf(db, 1)!;
+  assert.deepEqual([w1.status, w1.reason, !!w1.done_at], ['closed', 'you dropped I1', true]);
+  assert.notEqual(inputOf(db, 2)!.status, 'waiting', 'W2 is taken next');
+  assert.equal((db.prepare('SELECT status FROM launches WHERE id = 1').get() as { status: string }).status, 'ended');
+
+  // Off, with W3's launch waiting for memory: dropping its idea calls the launch off.
+  const w2 = world(t);
+  const m = docsIdea(w2.db, 'acme', 'Explain the console');
+  collectIdeas(w2.db, 'acme');
+  ensureWriter(w2.db, 'acme');
+  run(w2.db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  run(w2.db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('writer-acme.writer', ?, 'start', 'memory', ?)", AT, AT);
+  dropIdea(w2.db, m, 'not needed');
+  driveWriter(w2.c, 'acme');
+  assert.equal(inputOf(w2.db, 1)!.status, 'closed');
+  assert.ok(inputOf(w2.db, 1)!.done_at);
+  assert.equal(w2.db.prepare('SELECT 1 FROM launch_waits').get(), undefined, 'no launch is left to start a writer with no input');
+});
+
+test("an answer goes only to the session on its question's input; a launch is its input's from the start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', ?, 'Cover the flag?', 'open', ?)", p.id, AT);
+  noteWriterQuestion(db, p, 7, 1);
+  // W1's session fails; W2 gets the next launch, which is W2's as soon as it is created.
+  run(db, "UPDATE launches SET status = 'failed' WHERE id = 1");
+  run(db, "UPDATE writer_inputs SET status = 'failed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 2", AT);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'writer-acme.writer', 'confirmed', 'r2', ?)", AT);
+  noteWriterLaunch(db, p, 2);
+  assert.deepEqual([inputOf(db, 2)!.launch_id], [2]);
+  run(db, "UPDATE questions SET status = 'answered', answer = 'No.', answered_via = 'callboard', answered_at = ? WHERE id = 7", AT);
+  driveWriter(w.c, 'acme');
+  const h = db.prepare("SELECT status, hold_reason FROM handoffs WHERE trigger_key = 'answer:Q7'").get() as { status: string; hold_reason: string };
+  assert.equal(h.status, 'cancelled');
+  assert.match(h.hold_reason, /Q7 was asked for W1, which this session is not on; a session for W1 reads the answer in its first prompt/);
+  // Retried, W1's fresh session reads it.
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 2", AT, AT);
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), /Q7: Cover the flag\?\n {2}Answer: No\./);
+});
+
+test("a decision ingested after the developer took its idea elsewhere is the developer's cancellation, and the queue goes on once the turn ended", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  // W1's session sent its task and ended its turn; the developer dropped the idea before the watcher read either.
+  dropIdea(db, n, 'not needed');
+  ingestWriterTask(c, { participant: 'writer-acme.writer', launch: '1', ...ask(w, {}) });
+  assert.deepEqual(statusOf(db, 1), { status: 'closed', reason: 'you dropped I1' });
+  assert.equal(inputOf(db, 1)!.done_at, null, 'the turn end is not read yet');
+  // The turn end, ingested after the cancellation, carries the earlier time it happened.
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', '2026-12-01T09:00:30.000Z', 1, 'writer-acme.writer', 'codex', 'agent-turn-complete', NULL, '{}')");
+  driveWriter(c, 'acme');
+  assert.ok(inputOf(db, 1)!.done_at);
+  assert.notEqual(inputOf(db, 2)!.status, 'waiting', 'W2 is taken next');
+});
+
+test("a close ingested after the docs label came off keeps the idea's way back", (t) => {
+  const w = world(t);
+  const { db, c } = w;
+  const n = docsIdea(db, 'acme', 'Explain the setup');
+  collectIdeas(db, 'acme');
+  serving(w, 1);
+  labelIdea(db, n, ['docs'], true);
+  ingestWriterClose(c, { participant: 'writer-acme.writer', launch: '1', input: 'W1', because: 'Nothing to change.' });
+  const i = inputOf(db, 1)!;
+  assert.deepEqual([i.status, i.reason, i.reopens, i.cancelled], ['closed', `you took the docs label off I${n}; it comes back if you label it again`, 1, 1]);
+  labelIdea(db, n, ['docs']);
+  assert.deepEqual(collectIdeas(db, 'acme'), [2]);
+});
+
+test('in its client\'s lane the writer is told what the lane holds, and it tracks only its own client\'s repositories', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const p = ensureWriter(db, 'acme');
+  assert.doesNotMatch(writerLaunchText(db, p), /Your lane:/);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
+  const text = writerLaunchText(db, p);
+  assert.match(text, /Your lane:\n- This session runs in client acme's lane, .* this client's repositories \(read-only\), your directory /);
+  assert.match(text, /writer status, and the other views do not: this prompt carries what you need\./);
+
+  // Another client's repository is not the writer's to read, and its lane would bind whatever it tracks.
+  const zrepo = repo(w.dir, 'zrepo', { 'README.md': '# Z\n' });
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", zrepo);
+  assert.throws(() => trackRepo(db, 'acme', zrepo), /zrepo is client zeta's repository: client acme's writer tracks only its own client's repositories/);
+  assert.deepEqual(trackedOf(db, 'acme'), []);
+  assert.match(trackRepo(db, 'zeta', zrepo), /is tracked for drift from main/);
+});
+
+test('a tracked repository another client claims is neither checked nor read, then or later, and the developer is told', (t) => {
+  const w = world(t);
+  const { db } = w;
+  // Tracked by another client's writer: not this one's to track.
+  const shared = repo(w.dir, 'shared', { 'README.md': '# Shared\n\nSee src/a.ts.\n', 'src/a.ts': 'export const a = 1;\n' });
+  trackRepo(db, 'zeta', shared);
+  assert.throws(() => trackRepo(db, 'acme', shared), /shared is tracked by client zeta's writer: client acme's writer tracks only its own client's repositories/);
+
+  // Tracked by acme first, then given to zeta's work: from then on nothing reads it for acme's writer.
+  const site = repo(w.dir, 'site', { 'README.md': '# Site\n\nSee src/b.ts.\n', 'src/b.ts': 'export const b = 1;\n' });
+  trackRepo(db, 'acme', site);
+  assert.ok(clientRepos(db, 'acme').has(site));
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  assert.ok(!clientRepos(db, 'acme').has(site), 'its lane and its --add-dir leave it out');
+  const p = ensureWriter(db, 'acme');
+  assert.ok(!writerReadDirs(db, p).includes(site));
+  commit(site, { 'src/b.ts': 'export const b = 2;\n' }, 'Change b');
+  const r = trackedOf(db, 'acme').find((x) => x.repo === site)!;
+  assert.equal(checkDrift(db, 'acme', r, true), `not checked: ${site} is client zeta's repository`);
+  assert.deepEqual(inputsOf(db, 'acme').filter((i) => i.kind === 'drift'), [], 'no drift read from it');
+  const item = writerItems(w.c, 'acme').find((x) => x.kind === 'writer-repo')!;
+  assert.match(item.text, /tracks .*site, but .*site is client zeta's repository: Callboard checks nothing there for it/);
+  assert.match(item.action, /^callboard writer untrack .*site --client acme/);
+  // Untracked, the item goes.
+  untrackRepo(db, 'acme', site);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo'), []);
+});
+
+test("an idea's brief document reaches the writer's prompt as text, since its lane may not bind the document; one it cannot read is named, with what to do", (t) => {
+  const w = world(t);
+  const { db } = w;
+  mkdirSync(join(w.dir, 'design'));
+  const doc = join(w.dir, 'design', 'setup.md');
+  writeFileSync(doc, '# Setup\n\nNew users install with one command.\n');
+  docsIdea(db, 'acme', 'Explain the setup', { title: 'Explain the setup', briefPath: doc });
+  collectIdeas(db, 'acme');
+  const p = ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), new RegExp(`Its brief is the document ${doc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}; Callboard read it for you:\n\n# Setup\n\nNew users install with one command\.\n`));
+  writeFileSync(doc, 'x'.repeat(70 * 1024));
+  assert.match(writerLaunchText(db, p), /Callboard read it for you, and this is its beginning only:/);
+  rmSync(doc);
+  assert.match(writerLaunchText(db, p), /setup\.md, which Callboard could not read \(ENOENT[^)]*\)\. Do not decide without it: ask the developer for it with callboard ask\./);
+});
+
+test("another client's repository is read for none of the writer's checks: not as a place a doc cites a change from, nor in its prompt; a directory holding the client's repository is not thereby its own", (t) => {
+  const w = world(t);
+  const { db, app } = w;
+  trackRepo(db, 'acme', app);
+  // site's docs cite app's src/other.ts, which app's own docs do not.
+  const site = repo(w.dir, 'site', { 'docs/howto.md': '# How to\n\nSee src/other.ts in the app.\n' });
+  trackRepo(db, 'acme', site);
+  const p = ensureWriter(db, 'acme');
+  requestDocs(db, 'acme', 'Check the how-to.');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), new RegExp(site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  commit(app, { 'src/other.ts': 'export const other = 2;\n' }, 'Change other');
+  const r = trackedOf(db, 'acme').find((x) => x.repo === app)!;
+  assert.match(checkDrift(db, 'acme', r, true), /: 1 file changed, and no doc names them$/);
+  assert.deepEqual(inputsOf(db, 'acme').filter((i) => i.kind === 'drift'), []);
+  assert.doesNotMatch(writerLaunchText(db, p), new RegExp(site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // A repository holding both clients' checkouts is not acme's because it holds acme's.
+  const outer = repo(w.dir, 'outer', { 'README.md': '# Outer\n' });
+  const mine = repo(outer, 'acme-co', { 'README.md': '# A\n' });
+  const theirs = repo(outer, 'zeta-co', { 'README.md': '# Z\n' });
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('demo', ?), ('zed', ?)", mine, theirs);
+  assert.throws(() => trackRepo(db, 'acme', outer), /outer is client zeta's repository|outer (holds|overlaps) client zeta's repository/);
+  assert.match(trackRepo(db, 'acme', mine), /is tracked for drift/);
+});
+
+test('a conflict settled while the tip stays where it was checked leaves the repository checked, and attention clear', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const site = repo(w.dir, 'site', { 'README.md': '# Site\n' });
+  trackRepo(db, 'acme', site);
+  const row = () => trackedOf(db, 'acme').find((x) => x.repo === site)!;
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  assert.match(checkDrift(db, 'acme', row(), true), /^not checked: /);
+  assert.equal(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo').length, 1);
+  run(db, "DELETE FROM repos WHERE initiative_id = 'zed' AND path = ?", site);
+  assert.match(checkDrift(db, 'acme', row()), /^checked to [0-9a-f]{10}: nothing new$/);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo'), []);
+});
+
+test("a brief document over the limit is read only up to it, and cut at a character's start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const doc = join(w.dir, 'brief.md');
+  // 2-byte characters past an odd limit-sized prefix: the byte limit falls inside one.
+  writeFileSync(doc, 'a' + 'é'.repeat(40000));
+  docsIdea(db, 'acme', 'Long brief', { title: 'Long brief', briefPath: doc });
+  collectIdeas(db, 'acme');
+  const p = ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  const text = writerLaunchText(db, p);
+  assert.match(text, /this is its beginning only:\n\na/);
+  assert.doesNotMatch(text, /\uFFFD/);
+  const run2 = /aé+/.exec(text)![0];
+  assert.ok(Buffer.byteLength(run2) <= 64 * 1024 && Buffer.byteLength(run2) > 64 * 1024 - 2, `${Buffer.byteLength(run2)} bytes`);
+});
+
+test('a writer session that exited by itself frees its place: a hold typed into it holds nothing, and the next session takes no prompt of its', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  // The developer typed into it, and it sent an answer to W1's question; then it exited by itself.
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('typed-1', ?, 1, ?, 'codex', 'UserPromptSubmit', '{}')", AT, p.id);
+  run(db, "UPDATE participants SET typed_at = ?, typed_hook = 'typed-1', status = 'offline' WHERE id = ?", AT, p.id);
+  run(db, "INSERT INTO handoffs (task_id, to_participant, kind, trigger_key, branch, base_round, prompt, status, launch_id, created_at, sending_at) VALUES ('writer-acme', ?, 'answer', 'answer:Q7', 'writer', 0, 'Q7: No.', 'sent', 1, ?, ?)", p.id, AT, AT);
+  assert.deepEqual(owedOnRelaunch(db, q.participant(db, p.id)!), [], "the next session is for another input; W1's answer is in the prompt of W1's");
+  // A changed setting reaches the next session: the exited one is not live.
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer.model', 'gpt-next');
+  // This adapter starts what it is given.
+  const adapter = { ...w.c.adapter, commandProblem: () => null, launch: () => 'tag-2' } as unknown as Ctx['adapter'];
+  driveWriter({ ...w.c, adapter }, 'acme');
+  assert.equal(q.participant(db, p.id)!.model, 'gpt-next');
+  // W2 went to a fresh launch, not held by the typed-into session; the exited one is superseded.
+  const launches = rows(db, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', p.id);
+  assert.deepEqual(launches, [{ id: 1, status: 'superseded' }, { id: 2, status: 'started' }]);
+  assert.deepEqual({ status: inputOf(db, 2)!.status, launch: inputOf(db, 2)!.launch_id, reason: inputOf(db, 2)!.reason }, { status: 'working', launch: 2, reason: null });
+});

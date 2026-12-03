@@ -3022,10 +3022,9 @@ repository": it can describe several repositories, live outside them, and be
 wanted with no code change behind it, such as a tutorial. A docs task is a
 pair task with a `docs` template, Codex writing and Claude editing, that
 reads repositories it does not change and writes to an ordinary task branch.
-This is stage 1, requested docs tasks. Stage 2, docs tracks that start a
-task when a tracked repository changes, is a later task; nothing here
-assumes it away (the pins, the recorded revisions, and the `docs` command
-namespace are what it builds on).
+This is stage 1, requested docs tasks. Stage 2, starting docs tasks when a
+tracked repository changes, is the writer (below), which builds on the
+pins, the recorded revisions, and the `docs` template.
 
 Good docs are **correct**, **accessible**, and **helpful** (Yao,
 2026-11-29). Callboard checks much of correctness mechanically. The other
@@ -3182,6 +3181,154 @@ read is the final judgment.
   `status` and `docs show` show it, so later docs work can learn from it.
   The change brief will ask this directly when it exists.
 
+## The writer (callboard.66)
+
+A docs task starts when you ask for one. The writer is the standing part:
+one session per client that turns what it learns into docs tasks and sees
+them through to their PRs. It never edits docs itself. It is off until you
+turn it on: `callboard pref set --client C writer on`.
+
+- **One per client, never a pool.** The writer lives in an initiative and
+  task of its own, `writer-<client>`, with lifecycle `writer`, so the views
+  of active work leave it out, as they leave out the advisor's (`status
+  --all`, the repository search, `initiative`). `writer.harness` (`codex`,
+  `claude`, or `fake`; default `codex`) and `writer.model` choose what it
+  runs on, under the client's profile for that harness; its agent name is
+  `<harness>-writer`. It runs beside the advisor pool, as the memory-maker
+  does: it takes no `advisor.max-sessions` or standby slot, counts apart
+  from `resources.max-sessions`, since a client has one, and waits at the
+  memory gate like every launch. Its directory is
+  `<home>/writers/<client>/`, where it drafts each brief. With
+  `lanes.enabled` on, it starts in its client's lane. Unlike the client's
+  other sessions, it writes only its directory: the client's repositories,
+  the ones it tracks among them, the source repositories its docs tasks
+  track, the client's worktrees, and their git
+  metadata are all bound read-only, even where `lanes.paths` asks for a
+  writable path inside them. Its prompt says the views are not
+  there, and carries the text of an idea's brief document, which the lane
+  may not bind; its signals go through the lane's spool. A repository the
+  writer tracks must not be another client's (one of its initiatives' or
+  tasks', or one its writer tracks, or a directory overlapping one, unless
+  it is the very repository the client has too): `writer track` refuses
+  one, and since
+  a repository can be given to another client later, the rule is checked
+  again at each use. A tracked repository another client claims is left
+  out of the lane and of the drift check (`not checked: ...` in `writer
+  status`), with a `writer-repo` attention item until the developer
+  untracks it or settles whose it is. Its memory is its own to write,
+  not the memory-maker's: that one session gives the advisor pool one
+  writer of its memory, and the writer already is the one session that
+  writes its own. Park and resume (#63) treat it as they treat the
+  advisor: its task, in an initiative of its own, is never parked; parking
+  a docs task holds none of the writer's prompts; and a relaunch carries no
+  prompt over from the previous session, which served another input. A
+  session that exits by itself frees its place: a hold typed into it holds
+  nothing, and the next input's session replaces it.
+- **A fresh session per input.** Inputs (`W<n>`) queue oldest first. With
+  none in progress, the oldest waiting one starts a fresh session whose
+  first prompt carries the writer's notes and that input alone; a session
+  still open ends first. A decided input keeps the session until its turn
+  ends, because ending the turn tells Callboard the notes are in. With
+  nothing waiting, an idle session ends, unless you typed into it, it has
+  an open question, or an answer is on its way to it.
+- **Three inputs.** An idea of its client labeled `docs`, proposed or open,
+  needing nothing from you, with no task queued from it, is taken in once.
+  While it waits or the writer is on it, it closes, saying why, when you
+  queue a task from the idea, drop it, or mark it done; and when you take
+  the label off or it comes to need something first, after which the idea
+  enters the queue again once it qualifies. An input closed this way while
+  the writer is on it is done at once when its session has ended its turn
+  or never started (its launch is called off), and otherwise when the turn
+  ends. A decision the writer sent before you changed the idea, read after,
+  counts for nothing: your reason and the way back stand. Drift (below). Your request: `callboard writer ask
+  [--client C] "<request>"` (or `--file`), at most 4000 characters.
+- **Drift, with no list to keep.** The writer tracks each repository of
+  its client where a task's PR merged, from the first such merge on,
+  checked from that merge's first parent (or the default branch's tip when
+  the merge is not in the repository). `writer track <repo>` adds one no
+  task changed; `writer untrack <repo>` stops checking it, closes its
+  waiting drift, and keeps a later merge from tracking it again. At most
+  every 5 minutes per repository, the watcher reads the default branch's
+  tip from local refs, the local branch or `origin/<branch>`, whichever is
+  ahead; Callboard never fetches. When the tip moved, a change to docs
+  only passes, and so does a change to files no doc names. A rename counts
+  as both its old and its new path, and every changed path is looked for. Otherwise the
+  writer gets an input with the range, the commits, the changed files, and
+  the docs that cite them. A doc cites a file by its path, or by a file
+  name distinctive enough to count (with an extension, at least six
+  characters), found with `git grep` over the docs (`*.md`, `*.mdx`,
+  `*.markdown`, `*.rst`, `*.adoc`, `*.txt`, and HTML under `docs/` or
+  `doc/`) of every repository the writer tracks. One waiting drift input
+  per repository grows to each new tip. The citation check filters what
+  reaches the writer; it is not the judgment, and the writer's prompt says
+  that a doc can be wrong without naming a file.
+- **Its decisions.** For each input the writer does one of three things.
+  It starts a docs task: `callboard writer task W<n> --brief-file F --repo
+  R --reader "<reader and goal>"... [--track <repo>[@rev][:paths]]...
+  [--initiative I] [--title T] [--name N] [--branch B]`. It closes the
+  input because nothing needs to change: `writer close W<n> --because
+  "<why>"`, which you read in `writer status`. Or it asks you, `callboard
+  ask --task writer-<client> "<question>"`, and ends its turn; your answer
+  is typed into its session like any answer.
+- **The docs task.** Callboard checks the ask: the input is this session's
+  and in progress; the target and every tracked repository are the
+  client's (an initiative's, a task's, or one the writer tracks); at least
+  one reader; an active initiative of the client, named, or the idea's, or
+  the client's only one; and a branch no checkout, origin, or task has,
+  whose worktrees (named by the branch with each `/` made `-`) no other
+  task maps to and no directory occupies, named or picked. Then, in one transaction, where the input and its idea
+  are checked again (an idea you took elsewhere starts nothing, and closes
+  the input): an idea input's idea
+  is accepted if proposed; a drift or a request gets a new open idea
+  labeled `docs`, proposed by the writer, with the source "filed by
+  <agent> (writer, from W<n>: ...)"; and the task is added from the idea
+  with the `docs` template, the brief, the readers, and the tracked
+  repositories. It is planned from the docs template and started under the
+  ready delegation's rules: only when it is not held and waits for no task,
+  and through the memory gate, recorded as requested by a delegate with the
+  writer's name. A plan that fails leaves the task queued, and says what
+  failed.
+- **Following it.** `writer status` shows each input's task and where it
+  stands (waiting to start, running, its PR, closed) until the task closes
+  or its PR merges. The PR body, the behavior-change verdict, `docs
+  helped`, and merging stay yours.
+- **Memory.** One store per client, with notes of four kinds: structure,
+  voice, readers, and your decisions. Each change is logged with what
+  prompted it and the input the writer was on. `writer remember` and
+  `forget` are the writer's; you read the notes with `writer memory
+  [--log]`, and correct them by telling the writer.
+- **Lanes.** The writer reads only its client's repositories (Claude Code
+  gets Read rules for them; Codex reads without asking) and takes in only
+  its client's ideas. Its signals are `writer task`, `close`, `remember`,
+  `forget`, and `ask` on its own task. Every other task signal (`submit`,
+  `pr`, `done`, `derive`, `idea propose`) is refused. It holds no
+  delegation: every developer action is refused from its session, even
+  when a delegation names its agent. `writer track`, `untrack`, and
+  `restart` are never delegated. Each signal carries the session it came
+  from: a decision from a session that has since ended decides nothing,
+  even for an input a restart gave to the same writer, and a question or a
+  note belongs to the input its session was given, from the moment its
+  launch is created. An answer goes only to the session on its question's
+  input; a later session for that input reads it in its first prompt.
+- **Turned off,** the writer starts nothing new; an input whose session has
+  not started yet waits again, and one whose session started finishes.
+- **When it goes wrong.** A session that fails or exits before deciding
+  fails its input (`[writer-failed]` in attention), and `writer retry W<n>`
+  queues it again. A turn that ended with no decision and no question
+  leaves the input in progress with that reason, shown as
+  `[writer-waiting]`, as is an input worked on for over 30 minutes;
+  `writer restart` ends the session, and the input starts again in a
+  fresh one. The writer's questions are decisions in attention.
+- **In the console.** The agents view lists the writer's session like any
+  other, and after the profiles a pane per client shows its session, its
+  queue, what it decided, and what it tracks. The ideas view shows the
+  same pane after the ideas, and a docs idea the writer took in shows its
+  input.
+- **Known limit.** A docs task that changes only comments in a source file
+  a doc names, once merged into a tracked repository, reads as drift: the
+  check sees a code path change and does not read the change itself. The
+  writer reads it and closes it when nothing needs to change.
+
 ## Stored data
 
 SQLite holds:
@@ -3212,6 +3359,10 @@ SQLite holds:
   tracked worktree, readers, skill invocations (observed or declared, with
   the launch and time), cached check results with your decisions, what
   each convergence was checked against, and your read of it
+- for each client's writer: its inputs (`writer_inputs`), the
+  repositories it tracks with why and the last check of each
+  (`writer_repos`), and its notes and their log (`writer_notes`,
+  `writer_memory_log`)
 - each task's PR as last polled (`prs`), and each private-name check by
   commit (`private_checks`), whose names only the unscoped views show
 - the developer's delegations, each delegate's status lines

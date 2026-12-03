@@ -26,7 +26,7 @@ export interface TaskCtx {
 const docsPart = (t: TaskCtx, p: PartCtx) => (t.docs ? `\n${docsSection(t.docs, p.role)}\n` : '');
 
 export interface PartCtx {
-  role: 'author' | 'reviewer' | 'worker' | 'advisor';
+  role: 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
   agentName: string;
   worktree: string;
   context: string[];
@@ -72,6 +72,7 @@ const SIGNALS_OF: Record<PartCtx['role'], string> = {
   reviewer: 'your review round (git review-note), or callboard ask',
   worker: 'callboard done, or callboard ask',
   advisor: 'callboard briefing submit, or callboard advisor ask',
+  writer: 'callboard writer task, writer close, or callboard ask',
 };
 
 /**

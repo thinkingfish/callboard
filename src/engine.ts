@@ -36,6 +36,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { collectUsage } from './agents.ts';
+import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
@@ -88,6 +89,9 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-decline') ingestDecline(c, data, name);
       else if (kind === 'advisor-reply') ingestReply(c, data);
       else if (kind === 'advisor-checked') ingestChecked(c, data);
+      else if (kind === 'writer-task') ingestWriterTask(c, data);
+      else if (kind === 'writer-close') ingestWriterClose(c, data);
+      else if (kind === 'writer-memory') ingestWriterMemory(c, data);
       else reject(c, name, `unknown signal kind "${kind}"`, data);
     } catch (e) {
       reject(c, name, (e as Error).message, data);
@@ -647,6 +651,7 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       task.id, by?.id ?? (d['as'] as string) ?? null, text, String(d['at'] ?? now()), kind, commit,
     );
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
+    if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
     return r;
   });
@@ -1214,7 +1219,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
   });
 }
 
-function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
+export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): void {
   const answered = all<{ id: number; raised_by: string | null; text: string; answer: string; kind: string | null }>(c.db,
     "SELECT id, raised_by, text, answer, kind FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
   for (const qn of answered) {
@@ -1545,8 +1550,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   }
   // A preference set since the session last heard from Callboard reaches it here, and only here.
   // deliverable() checked that the latest launch is the confirmed one we type into.
-  // The advisor works for the developer across the client's tasks: no task's preferences reach it.
-  const prefs = target.role === 'advisor' ? null : prefsDue(c.db, task, target);
+  // The advisor and the writer work for the developer across the client's tasks: no task's preferences reach them.
+  const prefs = target.role === 'advisor' || target.role === 'writer' ? null : prefsDue(c.db, task, target);
   const into = q.latestLaunch(c.db, target.id)!;
   const sendingAt = now();
   // The claim: only a handoff still pending is sent. One cancelled since it was read (a park called off) stays cancelled.
@@ -1628,7 +1633,7 @@ export function tick(c: Ctx): void {
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
     try {
       step();
     } catch (e) {

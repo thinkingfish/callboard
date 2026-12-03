@@ -459,7 +459,8 @@ const CARRIED = 'carried over by callboard resume';
  */
 export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: NoteRow | undefined; owed: HandoffRow[] } | null {
   const t = q.task(c.db, p.task_id);
-  if (!t || p.role === 'advisor') return null;
+  // The advisor and the writer are not resumed: their pool and queue start their own work in fresh sessions.
+  if (!t || p.role === 'advisor' || p.role === 'writer') return null;
   const since = parkState(t) ? now() : t.resumed_at;
   const prev = lastStarted(c.db, p);
   if (!since || !prev || prev.requested_at >= since) return null;
@@ -490,10 +491,12 @@ export function resumeFor(c: Ctx, p: ParticipantRow): { ctx: P.ResumeCtx; note: 
  * For a relaunch that is not a resume (start, retry): the prompts its
  * previous session took in and never finished, which go to the new session
  * as pending handoffs once it is idle. Empty for a role that never had a
- * started session, and for the advisor, whose pool requeues its own work.
+ * started session, for the advisor, whose pool requeues its own work, and
+ * for the writer, whose next session is for another input: the one an
+ * answer belongs to reads it in its first prompt (src/writer.ts).
  */
 export function owedOnRelaunch(db: DB, p: ParticipantRow): HandoffRow[] {
-  if (p.role === 'advisor') return [];
+  if (p.role === 'advisor' || p.role === 'writer') return [];
   const prev = lastStarted(db, p);
   return prev ? owedHandoffs(db, p, prev.id) : [];
 }

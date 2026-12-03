@@ -24,6 +24,7 @@ import { bwrapStatus, inLane, type LaneCommand, laneFor, laneOn, makeScratch, re
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
+import { noteWriterLaunch, writerLaunchText, writerReadDirs } from './writer.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -33,8 +34,8 @@ export interface RoleSpec {
 
 /** The roles a template plans. */
 export type TemplateRole = 'author' | 'reviewer' | 'worker';
-/** Every participant's role: a template's, or the client's standing advisor (src/advisor.ts), which no template plans. */
-export type Role = TemplateRole | 'advisor';
+/** Every participant's role: a template's, or the client's standing advisor (src/advisor.ts) or writer (src/writer.ts), which no template plans. */
+export type Role = TemplateRole | 'advisor' | 'writer';
 
 /**
  * A template declares its roles. A pair template has an author and a
@@ -241,8 +242,8 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
     ? { author: { ...t.reviewer! }, reviewer: { ...t.author! } }
     : Object.fromEntries(shapeRoles.map((r) => [r, { ...t[r]! }]));
   // Participants of the other shape: replaced while none has a session (or a report), refused after.
-  // The advisor's participant is never a template's: it lives in a task of its own.
-  const others = q.participantsOf(db, task.id).filter((p) => p.role !== 'advisor' && !shapeRoles.includes(p.role));
+  // The advisor's and the writer's participants are never a template's: each lives in a task of its own.
+  const others = q.participantsOf(db, task.id).filter((p) => p.role !== 'advisor' && p.role !== 'writer' && !shapeRoles.includes(p.role));
   const started = others.filter((p) => p.status === 'external' || q.latestLaunch(db, p.id) || one(db, 'SELECT 1 FROM reports WHERE by_participant = ?', p.id));
   if (started.length) {
     throw new Error(`${task.id} already has ${started.map((p) => `${p.id} (${p.status})`).join(', ')}, which a ${shape} template has no role for; ` +
@@ -489,6 +490,10 @@ export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: 
       out.push({ participant: p.id, launch: null, outcome: 'the advisor starts when a briefing is due; to start it now: callboard advisor restart' });
       continue;
     }
+    if (p.role === 'writer') {
+      out.push({ participant: p.id, launch: null, outcome: 'the writer starts when an input waits for it; to start it over: callboard writer restart' });
+      continue;
+    }
     if (p.status === 'external') out.push({ participant: p.id, launch: null, outcome: roles ? EXTERNAL : 'kept existing external participant' });
     else if (p.status !== 'planned' && !waitOf(db, p.id)) out.push({ participant: p.id, launch: null, outcome: `kept existing ${p.status} participant` });
     else out.push(launchParticipant(db, adapter, p, { via: 'start', ...o }));
@@ -569,10 +574,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
     }
   }
-  // The advisor's directory is its own, or a checkout its briefing already made (src/advisor.ts).
+  // The advisor's directory is its own, or a checkout its briefing already made (src/advisor.ts); the writer's is its own (src/writer.ts).
   const advisor = p.role === 'advisor';
+  const writer = p.role === 'writer';
   try {
-    if (advisor) mkdirSync(p.worktree, { recursive: true });
+    if (advisor || writer) mkdirSync(p.worktree, { recursive: true });
     else prepareWorktree(db, task, p);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
@@ -585,8 +591,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
-  const text = advisor ? advisorLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
-  const root = advisor ? advisorRoot(p) : repoRoot(task.repo);
+  const text = advisor ? advisorLaunchText(db, p) : writer ? writerLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
+  const root = advisor || writer ? advisorRoot(p) : repoRoot(task.repo);
   // A briefing too long for the command line goes in a file the first prompt names.
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
   // Record intent before asking the adapter, so a restart can reconcile. A
@@ -600,9 +606,12 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       const writableDirs = advisor ? advisorDirs(db, p) : [];
+      const readableDirs = writer ? writerReadDirs(db, p) : [];
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
         ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root], session: ref }
+        // The writer writes only its directory: the client's repositories and worktrees, and their git metadata, are read-only.
+        : writer ? { worktrees: [p.worktree], repos: readableDirs, readOnly: true, session: ref }
         : { repos: [root], session: ref };
       // A laned session's /tmp and home: a directory of its own on disk, removed when the session ends.
       const scratch = laned ? scratchDir(db, client, ref) : null;
@@ -610,7 +619,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         const c = buildLaunch({
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
           worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
-          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp, lane: laned, writableDirs,
+          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
         });
         return laned ? inLane(laneFor(db, client, { briefingFile: f, ...extra }), c, bwrap) : c;
       };
@@ -626,6 +635,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       if (problem) throw new Refused(problem);
       run(db, 'UPDATE launches SET adapter_ref = ?, temp_dir = COALESCE(?, temp_dir) WHERE id = ?', ref, scratch, r.lastId);
       run(db, "UPDATE participants SET status = 'launching', verified = 0, adapter_ref = ?, harness_session = NULL, state = 'unknown' WHERE id = ?", ref, p.id);
+      // The writer's session is its input's from the launch on, whether it starts now or after waiting for memory.
+      if (writer) noteWriterLaunch(db, p, r.lastId);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       const where = laned ? ` in client ${client}'s lane` : '';
       logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });

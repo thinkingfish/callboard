@@ -469,6 +469,12 @@ export interface LaneExtra {
   worktrees?: string[];
   /** Other directories the session writes: the advisor's case. */
   writable?: string[];
+  /**
+   * The session writes only its own directories (worktrees): every
+   * repository and the client's worktrees are bound read-only, with no git
+   * metadata it could write. The writer reads; it never commits.
+   */
+  readOnly?: boolean;
   /** The session, by its tmux session's name, whose scratch the lane's /tmp and home are. */
   session?: string;
 }
@@ -494,9 +500,12 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   for (const r of repos) {
     add(r, 'ro', 'repository');
     const d = gitDirs(r);
-    if (d) binds.push(...gitCommonBinds(d.common));
+    if (d && !extra.readOnly) binds.push(...gitCommonBinds(d.common));
   }
-  for (const w of new Set([...mine.worktrees, ...(extra.worktrees ?? []).map((w) => resolve(w))])) {
+  const ownDirs = new Set((extra.worktrees ?? []).map((w) => resolve(w)));
+  // A read-only session sees the client's worktrees, and writes none of them or their git metadata.
+  if (extra.readOnly) for (const w of mine.worktrees) if (!ownDirs.has(w)) add(w, 'ro', 'worktree');
+  for (const w of new Set([...(extra.readOnly ? [] : mine.worktrees), ...ownDirs])) {
     add(w, 'rw', 'worktree');
     binds.push(...worktreeGitBinds(w, warnings));
     // An author writes its PR body beside its worktree, in pr-bodies/ (followup.ts's prBodyPath).
@@ -579,6 +588,16 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
   }
 
+  // A read-only session writes nothing in a repository, tracked source repository, or worktree of the client, whatever else asked for it there (lanes.paths :rw).
+  if (extra.readOnly) {
+    const roots = [...repos, ...mine.tracked, ...mine.worktrees].flatMap((r) => [r, realPath(r)]);
+    const mine2 = [...ownDirs].flatMap((d) => [d, realPath(d)]);
+    const guarded = (p: string) => roots.some((r) => within(p, r)) && !mine2.some((d) => within(p, d));
+    for (let k = 0; k < binds.length; k++) {
+      const b = binds[k]!;
+      if (b.mode === 'rw' && (guarded(b.path) || (b.at !== undefined && guarded(b.at)))) binds[k] = { ...b, mode: 'ro' };
+    }
+  }
   const scratch = scratchDir(db, client, extra.session ?? '<session>');
   return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, clientEnv, skipped, warnings };
 }

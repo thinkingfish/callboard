@@ -25,7 +25,7 @@
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
 //                       (<role> is author, reviewer, a solo task's worker,
-//                       a client's advisor, or its memory-maker)
+//                       a client's advisor, its memory-maker, or its writer)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
@@ -78,7 +78,7 @@ if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
 }
-const role = /You are the (author|reviewer|worker|advisor|memory-maker)/.exec(briefing)?.[1] ?? 'unknown';
+const role = /You are the (author|reviewer|worker|advisor|memory-maker|writer)/.exec(briefing)?.[1] ?? 'unknown';
 const roleFile = (ext: string) => join(profile, `${role}.${ext}`);
 if (existsSync(roleFile('fail'))) {
   process.stderr.write(`fake-agent: ${readFileSync(roleFile('fail'), 'utf8').trim()}\n`);
@@ -216,6 +216,9 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
+    // The writer's input, and where it drafts the docs task's brief.
+    .replaceAll('{input}', /This session is for input (W\d+)/.exec(briefing)?.[1] ?? '')
+    .replaceAll('{brief-file}', /--brief-file (\S+) --repo/.exec(briefing)?.[1] ?? '')
     // In a lane, the item a question or check is about, from the file Callboard wrote it to, on one line.
     .replaceAll('{item-words}', () => itemWords(prompt));
 }
