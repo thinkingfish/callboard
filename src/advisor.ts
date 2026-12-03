@@ -2058,10 +2058,17 @@ export function advisorLabel(db: DB, p: ParticipantRow): string {
   if (isMemoryMaker(db, p)) return 'memory-maker';
   const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   const latest = q.latestLaunch(db, p.id);
-  const live = !!latest && LIVE.includes(latest.status) && (s?.launch_id === null || s?.launch_id === latest.id);
+  const live = !!latest && LIVE.includes(latest.status) && (s?.launch_id === null || s?.launch_id === latest.id) && !sessionGone(p);
   if (!live || !s) return 'advisor';
   return s.item === 'standby' ? 'advisor · standby' : `advisor · ${s.task_id ?? s.item}`;
 }
+
+/**
+ * Whether a session exited although its launch keeps its last status until
+ * the next one replaces it: its participant is offline, ended, or failed, or
+ * its pane exited. Such a slot serves nothing, as advisor status reads it.
+ */
+const sessionGone = (p: ParticipantRow) => ['offline', 'ended', 'failed'].includes(p.status) || p.state === 'exited';
 
 /** What the agents view opens for an advisor session, as advisor status and advisor memory --log tell it. */
 export type AdvisorStanding =
@@ -2091,7 +2098,7 @@ export function advisorStanding(c: Ctx, p: ParticipantRow): AdvisorStanding | nu
   }
   const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   const latest = q.latestLaunch(db, p.id);
-  if (!s || !latest || !LIVE.includes(latest.status) || (s.launch_id !== null && s.launch_id !== latest.id)) return null;
+  if (!s || !latest || !LIVE.includes(latest.status) || (s.launch_id !== null && s.launch_id !== latest.id) || sessionGone(p)) return null;
   if (s.item === 'standby') {
     const held = typedHold(db, p);
     return { kind: 'standby', client, since: s.assigned_at, sinceAgo: ago(s.assigned_at), held: held ? `you typed into it at ${held.at}; release it to put it back on standby: callboard release ${p.id}` : null };

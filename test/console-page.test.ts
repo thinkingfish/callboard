@@ -1741,10 +1741,14 @@ const WRITER = {
   client: 'acme', on: true, agent: 'claude-writer', session: 'claude-writer (writer-acme.writer): L9 started, idle, with no input; attach: tmux attach -t =cb-writer', live: true,
   queue: [{ id: 'W2', kind: 'request', status: 'tasked', line: 'W2 your request "the lanes guide", 2026-11-30 09:00: started demo.2 (agent review)', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' }],
   decided: [{ id: 'W1', kind: 'idea', status: 'tasked', line: 'W1 idea I3 "the setup page", 2026-11-29 09:00: started demo.0', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' }],
+  started: [
+    { id: 'W1', kind: 'idea', status: 'tasked', line: '', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' },
+    { id: 'W2', kind: 'request', status: 'tasked', line: '', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' },
+  ],
   tracked: [], notes: 1,
 };
-const agentTrs = (p: Page) => p.panes()[0]!.all().filter((e) => e.tagName === 'TR' && e.className === 'agent');
-const ev = () => ({ key: 'Enter', stopPropagation: () => {}, preventDefault: () => {} });
+const agentTrs = (p: Page) => p.panes()[0]!.all().filter((e) => e.tagName === 'TR' && e.className.split(' ').includes('agent'));
+const ev = () => ({ stopPropagation: () => {}, preventDefault: () => {} });
 
 test('the agents view: a row of an advisor, the memory-maker, or the writer opens its pane; an ordinary task\'s row opens the task', () => {
   const p = withBoard();
@@ -1779,9 +1783,21 @@ test('the agents view: a row of an advisor, the memory-maker, or the writer open
   p.run("key('a');");
   assert.deepEqual([p.run('S.mode'), p.run('S.task'), p.run('S.level')], ['streams', 'demo.1', 2]);
 
-  // On standby: since when, and how to attach. Enter on the row opens it too.
+  // :usage, with the advisor's pane open, focuses the usage pane, and Enter zooms into it; leaving the zoom focuses it again.
+  p.run("runCommand(':agents'); render(); runCommand(':usage'); render();");
+  assert.equal(p.panes()[Number(p.run('S.focus'))]!.dataset['key'], 'agents:usage');
+  p.run("key('Enter');");
+  assert.equal(p.run('S.level'), 1, 'zoomed into the usage pane');
+  p.run("S.use.steps = []; key('Escape');");
+  assert.deepEqual([p.run('S.level'), p.panes()[Number(p.run('S.focus'))]!.dataset['key']], [0, 'agents:usage']);
+
+  // From the sessions pane, by keys alone: j picks the next row (the advisor on standby), and Enter opens its pane.
   p.run("runCommand(':agents'); render();");
-  rowOf('advisor-acme-2').fire('keydown', ev());
+  assert.equal(p.run('focusedPane().key'), 'agents:sessions');
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-1 /, 'the row clicked last is picked');
+  p.run("key('j');");
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-2 /);
+  p.run("key('Enter');");
   pane = p.panes()[1]!.text;
   assert.equal(p.panes()[1]!.dataset['key'], 'agents:session:advisor-acme-2.advisor');
   assert.match(pane, /standbyits notes loaded, no case/);
@@ -1810,7 +1826,7 @@ test('the agents view: a row of an advisor, the memory-maker, or the writer open
   assert.equal(p.run('S.ag.open'), null, 'the advisor pane before it closed');
   pane = p.panes()[at]!.text;
   assert.match(pane, /sessionclaude-writer \(writer-acme\.writer\).*attach: tmux attach -t =cb-writer/);
-  assert.match(pane, /docs tasks it started \(2\)demo\.2 · agent review · for W2demo\.0 \(closed\) · merged · for W1/);
+  assert.match(pane, /docs tasks it started \(2\)demo\.0 \(closed\) · merged · for W1demo\.2 · agent review · for W2/);
 
   // An advisor with no session, and a closed task's row, say so.
   rowOf('advisor-acme-3').fire('click', ev());

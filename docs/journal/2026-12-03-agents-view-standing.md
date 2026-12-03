@@ -55,20 +55,34 @@ branch even while the session ran.
   writer's pane gains a "docs tasks it started" list that links to each.
   A row with no session left, from an advisor slot, says how to see the
   pool rather than that its task is closed.
-- Rows take focus (`tabindex`), so Enter on a focused row works; the
-  console has no row cursor in this view.
+- Keys: while the sessions pane is focused, j and k move a picked row
+  (past the first or last row they move between panes again) and Enter
+  opens it; a click picks the row too. Round 1 found that the first
+  revision's focusable rows (`tabindex`) were unreachable, because the
+  console takes Tab to switch views.
+- Round 1 also found: an advisor whose session exited kept its launch's
+  status, so its row still opened a serving pane; `advisorStanding` and
+  `advisorLabel` now check the participant, as `advisor status` does. The
+  standing pane moved the usage pane, which `:usage` and leaving its zoom
+  found by position; they now find it by its key. The writer's started
+  tasks came from its last ten decisions; `writerView` now lists every
+  input it started a docs task for.
 
 ## Evidence
 
 - `test/console-page.test.ts`: a new test checks each kind of row's
   tooltip, the pane a click or Enter opens for an advisor serving a task,
   one on standby, the memory-maker, and the writer, Esc closing the pane,
-  `a` opening the served task, and the messages for an advisor with no
-  session and a closed task's row.
+  `a` opening the served task, j and Enter from the sessions pane,
+  `:usage` and its zoom with a pane open, and the messages for an advisor
+  with no session and a closed task's row.
 - `test/advisor-memory.test.ts`: a new test checks `advisorStanding` for a
   session serving a task, one serving an idea with nothing left to do,
-  one on standby, one whose launch ended, and the memory-maker of each
+  one on standby, one whose launch ended, one whose participant went
+  offline while its launch stayed confirmed, and the memory-maker of each
   of two clients.
+- `test/writer.test.ts`: a new test checks that `writerView` lists a docs
+  task started before ten later decisions.
 
 ## Outcome
 

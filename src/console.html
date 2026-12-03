@@ -142,8 +142,8 @@ table.agents th { color: var(--dim); font-weight: normal; text-align: left; font
 table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
 table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
 table.agents tr.agent { cursor: pointer; }
-table.agents tr.agent:hover td, table.agents tr.agent:focus-visible td { background: var(--sel); }
-table.agents tr.agent:focus-visible { outline: 1px solid var(--focus); }
+table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
+table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
 /* The ideas view: one row per idea; the picked row is the one the pane beside it shows. */
 table.ideas { border-collapse: collapse; width: 100%; }
 table.ideas th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
@@ -304,7 +304,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row, or Enter on it, opens its task. An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
       <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, client, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
@@ -364,7 +364,7 @@ const S = {
   /** A line under the open command line, such as which argument it still needs; gone once the line closes. */
   cmdHint: null,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
-  ag: { sort: 'task', all: false, f: {}, open: null },
+  ag: { sort: 'task', all: false, f: {}, open: null, pick: null },
   /** The agents view's usage pane (:usage): rows, the column, the measure, how far back, top, the drills (filter steps), and the cursor. */
   use: null,
   /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
@@ -1318,7 +1318,7 @@ function writerPane(w, view) {
       w.queue.length ? w.queue.map((i) => h('div', { class: writerTone(i) }, i.line)) : h('div', { class: 'dim' }, `Empty. Ask for docs: callboard writer ask --client ${w.client} "<request>"`),
       w.decided.length ? [heading(`decided (the last ${w.decided.length})`), w.decided.map((i) => h('div', { class: writerTone(i) }, i.line))] : '',
       (() => {
-        const started = [...w.queue, ...w.decided].filter((i) => i.task);
+        const started = w.started || [];
         return [heading(`docs tasks it started (${started.length})`),
           started.length ? started.map((i) => h('div', null, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
             : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.')];
@@ -1733,14 +1733,13 @@ function agentRowsShown() {
 
 const agFilterText = () => Object.entries(S.ag.f).map(([k, v]) => `${k}=${v}`).join(' ');
 
-function agentTr(r) {
+function agentTr(r, picked) {
   const c = r.context;
   const ctx = c.used === null ? h('span', { class: 'dim' }, 'no reading yet')
     : [meter(c.pct, c.window ? `${c.used} of ${c.window} tokens${c.assumed ? ': the window is assumed, as the harness has not reported it' : ''}` : `${c.used} tokens`),
       `${fmtTokens(c.used)}${c.window ? ` / ${fmtTokens(c.window)}${c.assumed ? '?' : ''} · ${c.pct}%` : ''}`];
-  return h('tr', { class: 'agent', tabindex: '0', title: `${agentRowOpens(r)}${r.attach ? `; in a terminal: ${r.attach}` : ''}`,
-    onclick: (e) => { e.stopPropagation(); if (selecting()) return; openAgentRow(r); render(); },
-    onkeydown: (e) => { if (e.key !== 'Enter') return; e.preventDefault(); e.stopPropagation(); openAgentRow(r); render(); } },
+  return h('tr', { class: `agent${picked ? ' pick' : ''}`, title: `${agentRowOpens(r)}${r.attach ? `; in a terminal: ${r.attach}` : ''}`,
+    onclick: (e) => { e.stopPropagation(); if (selecting()) return; S.ag.pick = r.id; openAgentRow(r); render(); } },
   h('td', null, h('div', null, `${r.task} ${r.label}`), h('div', { class: 'dim' }, nameOf(r.task) ? `${nameOf(r.task)} · ${r.agent}` : r.agent)),
   h('td', null, h('div', null, `${r.harness} · ${r.model}`), h('div', { class: 'dim' }, `effort ${r.effort}`)),
   h('td', { class: 'dim' }, r.profile),
@@ -1778,11 +1777,46 @@ function openAgentRow(r) {
     if (i >= 0) { S.focus = i; S.only = false; return say(`the writer's pane for ${s.client}`, 'dim'); }
     return say(`callboard writer status --client ${s.client} shows the writer`, 'dim');
   }
-  if (s) { S.ag.open = r.id; S.focus = 1; S.only = false; return say('Esc closes this pane', 'dim'); }
+  if (s) {
+    S.ag.open = r.id;
+    S.focus = Math.max(0, panesNow().findIndex((p) => p.key === `agents:session:${r.id}`));
+    S.only = false;
+    return say('Esc closes this pane', 'dim');
+  }
   if (r.role === 'advisor') return say(`${r.agent} has no session now: callboard advisor status --client ${r.client} shows the pool`, 'dim');
   if (task(r.task)) return openTask(r.task, 'streams');
   say(`${r.task} is closed`, 'dim');
 }
+
+/** The sessions pane's picked row: the one j and k moved to, or a click picked, else the first. */
+function pickedAgentRow() {
+  const rows = agentRowsShown();
+  return rows.find((r) => r.id === S.ag.pick) || rows[0] || null;
+}
+
+/** A key in the agents view while its sessions pane is focused; false for one it leaves to the other panes. */
+function agentsKey(k) {
+  const p = focusedPane();
+  if (!p || p.key !== 'agents:sessions') return false;
+  const rows = agentRowsShown();
+  const at = rows.indexOf(pickedAgentRow());
+  if (k === 'j' || k === 'ArrowDown' || k === 'k' || k === 'ArrowUp') {
+    const next = rows[at + (k === 'j' || k === 'ArrowDown' ? 1 : -1)];
+    // Past the first or last row, j and k move between panes again.
+    if (!next) return false;
+    S.ag.pick = next.id;
+    return true;
+  }
+  if (k === 'Enter') {
+    const r = pickedAgentRow();
+    if (r) openAgentRow(r); else say('no session to open', 'dim');
+    return true;
+  }
+  return false;
+}
+
+/** Where the usage pane is among the panes in view: after the sessions, and the pane of a standing session when one is open. */
+const usageFocus = () => Math.max(0, panesNow().findIndex((p) => p.key === 'agents:usage'));
 
 /** A task's ID and name as a link that opens it, or as text once it is closed. */
 function taskOpener(id) {
@@ -1848,6 +1882,7 @@ function standingPane(r) {
 function agentsSessionsPane() {
   const A = B.agents;
   const rows = agentRowsShown();
+  const picked = pickedAgentRow();
   const ended = A.sessions.filter((r) => r.done).length;
   const filt = agFilterText();
   const none = filt ? `No session matches ${filt}. :filter alone shows every session again.`
@@ -1858,11 +1893,11 @@ function agentsSessionsPane() {
     body: () => [
       rows.length ? h('table', { class: 'agents' },
         h('tr', null, ...['session', 'type', 'profile', 'state', 'context', 'used', 'launched', 'memory'].map((x) => h('th', null, x))),
-        ...rows.map(agentTr)) : h('div', { class: 'dim' }, none),
+        ...rows.map((r) => agentTr(r, r === picked))) : h('div', { class: 'dim' }, none),
       sep(),
       h('div', { class: 'dim' }, A.readAt ? `Token counts read ${A.readAgo} by the watcher, at most every 30 s; states are live.` : 'The watcher has not read any session\'s token counts yet: they show once callboard watch runs.'),
       ended && !S.ag.all ? h('div', { class: 'dim' }, `${plural(ended, 'ended session')} not shown: :agents all lists them.`) : '',
-      h('div', { class: 'dim' }, ':sort task|state|profile|context|age · :filter task=T state=S profile=P (:filter alone clears) · a click on a row, or Enter on it, opens its task, or the pane of an advisor, the memory-maker, or the writer'),
+      h('div', { class: 'dim' }, ':sort task|state|profile|context|age · :filter task=T state=S profile=P (:filter alone clears) · j and k pick a row; Enter, or a click, opens its task, or the pane of an advisor, the memory-maker, or the writer'),
     ],
     act: () => say(':sort task|state|profile|context|age orders the sessions; :filter task=T state=S profile=P narrows them; :agents all adds those that ended', 'fx'),
   };
@@ -2133,7 +2168,7 @@ function usageChoose(args) {
   if (step.length) next.steps.push(step);
   next.cur = { r: 0, c: 0 };
   S.use = next;
-  if (S.mode !== 'agents' || S.level !== 1) { S.mode = 'agents'; S.level = 0; S.only = false; S.focus = 1; }
+  if (S.mode !== 'agents' || S.level !== 1) { S.mode = 'agents'; S.level = 0; S.only = false; S.focus = usageFocus(); }
   loadUsage(false);
   const w = useWhere();
   return say(`usage ${useChoiceText()}${Object.keys(w).length ? ` · where ${useWhereText(w)}` : ''}`, 'dim');
@@ -4404,7 +4439,7 @@ function zoomOut(quiet) {
   // A standing session's pane closes before anything else at the top level.
   if (S.mode === 'agents' && S.level === 0 && S.ag.open) { S.ag.open = null; S.focus = 0; S.only = false; say(''); return true; }
   if (S.level === 0) return false;
-  S.level -= 1; S.focus = S.mode === 'agents' ? 1 : 0; S.only = false; say('');
+  S.level -= 1; S.focus = S.mode === 'agents' ? usageFocus() : 0; S.only = false; say('');
   return true;
 }
 
@@ -4427,6 +4462,11 @@ function key(k) {
     return;
   }
   if (S.mode === 'agents' && S.level === 1 && $('help').hidden && usageKey(k)) {
+    render();
+    revealPick();
+    return;
+  }
+  if (S.mode === 'agents' && S.level === 0 && $('help').hidden && agentsKey(k)) {
     render();
     revealPick();
     return;

@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
+  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
@@ -330,4 +330,9 @@ test("the agents view's pane for each advisor session: one serving a task or ite
   // Another client's memory-maker shows its own.
   const beta = advisorStanding(c, p('advisor-beta-memory.advisor'));
   assert.deepEqual(beta?.kind === 'memory-maker' ? [beta.client, beta.waiting.length, beta.changeCount] : null, ['beta', 0, 0]);
+  // A session that exited while its launch keeps its last status serves nothing: no pane, and no label that says it serves.
+  assert.equal(advisorLabel(db, p(A1)), 'advisor · demo.1');
+  run(db, "UPDATE participants SET status = 'offline', state = 'exited' WHERE id = ?", A1);
+  assert.equal(advisorStanding(c, p(A1)), null);
+  assert.equal(advisorLabel(db, p(A1)), 'advisor');
 });
