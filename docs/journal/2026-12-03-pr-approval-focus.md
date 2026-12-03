@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 beta_skills: [sharable-artifact]
@@ -44,8 +44,11 @@ when the briefing arrives.
 
 ## Outcome
 
-The design entry describes both opening states and the refresh during editing.
-Editorial review is pending.
+The `pr-approval-focus` branch merges the revised design entry. It explains
+where keyboard review starts with or without a briefing and how to read a
+briefing that arrives mid-edit, then resume typing at the same cursor.
+Editorial review converged in round 5 at `78fee74`. On that revision,
+`npm run check` passed all 694 tests.
 
 ## Skill feedback
 
