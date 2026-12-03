@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-03
 prs: [64]
 beta_skills: [pr-guide]
 ---
@@ -48,17 +48,45 @@ participant, `callboard assign` records the name supplied with `--agent`
 (`callboard@4482f98:src/cli.ts:2975`). To reproduce the collision, follow
 [Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
 Before starting the pair, assign the external author the planned reviewer’s
-name, `codex-reviewer`, on the same task. After submission, `Next` shows
-`codex-reviewer (reviewer)'s turn`. The suffix is the underlying role.
-Attention uses the template’s role label, so on a docs task the same
-reviewer appears as `codex-reviewer (editor)`.
+name, `codex-reviewer`, on the same task. Start the reviewer. As the
+external author, commit the draft on `demo/a` and submit from that checkout:
 
-The regression test first checks that `Next` and the `[stopped]` item show
-the author’s name alone. Its comment points to `callboard assign` as a way
-to create a collision. The test itself sets the reviewer’s name to the
-author’s name directly in SQLite, then checks that `Next`, `[stopped]`,
-and `[typed]` show `codex-author (author)`
-(`callboard@4482f98:test/speakers.test.ts:238`).
+```sh
+callboard submit --task demo-a.1 --revision HEAD --input docs/demo/spec.md
+```
+
+After Callboard processes the submission, `callboard status` shows
+`codex-reviewer (reviewer)'s turn` in `Next`. The suffix is the underlying
+role. To see where the template’s label matters, repeat the example on a
+task planned with the built-in `docs` template. Give the external author
+the planned Claude reviewer’s name, `claude-reviewer`
+(`callboard@4482f98:src/launch.ts:78`). On the reviewer’s turn, `Next`
+shows `claude-reviewer (reviewer)`. Then run `callboard park <task>`.
+While the reviewer owes a handoff note, the `Parked` line and the
+`[parked]` item in Attention show `claude-reviewer (editor)`.
+
+Both regression tests create the collision directly in SQLite:
+
+- In `test/speakers.test.ts`, “task and attention text name a session by
+  its agent name” starts with a Codex author. It checks that `Next` and
+  `[stopped]` show `codex-author` alone. Its comment describes the
+  `callboard assign` route. The test sets the reviewer’s name to
+  `codex-author` and checks that `Next`, `[stopped]`, and `[typed]` show
+  `codex-author (author)` (`callboard@4482f98:test/speakers.test.ts:238`).
+- In `test/park-shutdown.test.ts`, “two sessions of one name are told
+  apart by role in the park lines” names both participants `helper`. It
+  checks that the `Parked` line and `[parked]` item list `helper (author),
+  helper (reviewer)`. After the author’s note arrives, it checks that the
+  `Parked` line names only `helper (reviewer)` as owing a note
+  (`callboard@4482f98:test/park-shutdown.test.ts:169`).
+
+The shared-name tests cover `Next` on the author’s turn. The reviewer’s
+turn and the `docs` template’s `(editor)` suffix have no shared-name
+assertions. Run both files with the repository’s test runner:
+
+```sh
+npm test -- test/speakers.test.ts test/park-shutdown.test.ts
+```
 
 - `Assigned` (`src/core/predict.ts`) gains an optional `shared` flag, set
   by `assigned()` in `src/engine.ts` when another participant of the task
