@@ -211,7 +211,8 @@ Use an existing client with an active initiative and repository. Replace
 `C` with your client and the example IDs with the ones you receive. The
 writer needs the client's profile for its harness (Codex by default, set
 by `writer.harness`). If the profile is missing, `callboard writer status
---client C` says `cannot start` and why. To bind a missing profile, use
+--client C` says `cannot start` and why, whether the writer is on or off.
+To bind a missing profile, use
 `callboard client set C --codex DIR` with the client's profile directory
 (or `--claude DIR` for a Claude writer). Keep `callboard watch` running.
 For the console, open the URL printed by `callboard console --client C`.
@@ -285,14 +286,15 @@ question on `setup.4`. Answer by its Q number.
 Read each docs check in **Attention** to see what needs a decision or a fix.
 
 - **[behavior-change]** The item names the commit and the changes flagged as
-  code or configuration. Run `git show <commit>` in the task repository to
-  inspect the patch. To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
+  code or configuration. Find the repository name beside `setup.4` in
+  `callboard status`, then run `git show <commit>` in that repository. To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
   Once the editor converges, `callboard verdict setup.4 behavior-change reject`
   asks the author to revert them.
 - **[skills]** The item names the session and the required skill missing
   from its submission or round. Run `callboard verdict setup.4 skills accept`
-  to allow the omission, or `callboard verdict setup.4 skills return` at
-  convergence to have the session use the skill and answer again.
+  to allow the omission. Only after the editor converges can you run
+  `callboard verdict setup.4 skills return` to have the session use the
+  skill and answer again.
 - **[docs-scope]** The item names the role and path of a changed worktree
   that the task only reads. In **Workstreams**, press Enter on the
   workstream, then Enter on `setup.4`. Move to that role's running session
@@ -343,21 +345,23 @@ callboard idea list --label docs --all  # each idea's source follows "from"
 ```
 
 The line with `started setup.4` identifies the input. For this example,
-`W7 your request` shows the developer's words, up to 70 characters. Find
-the idea whose source names `W7`, then run `callboard idea show I9` with
+`W7 your request` shows the developer's words, up to 70 characters. If the
+quoted text ends in `…`, ask the developer for the rest. Find the idea whose source names `W7`, then run `callboard idea show I9` with
 its ID. Confirm that `tasks` includes `setup.4` and read the brief for
 the writer's account of the need. An `idea I<n>` input gives you the idea
 ID directly. For `drift in <repo>`, match the W number to the filed idea's
 source as you would for a request.
 
 A task can be absent from writer status if it has aged out of recent
-decisions or was created independently. Look for its title among the
-docs ideas and verify the linked task ID. If there's no matching idea,
+decisions or was created independently. An idea the writer filed has the task's
+title. An idea that existed first keeps its own title. Check each candidate
+with `callboard idea show` for `setup.4` under `tasks`. If there's no matching idea,
 use the task brief and ask the developer for any missing context.
 
 Check the edit against each goal under `Readers`. Here the reader needs to
-connect on port 3000 on a first local install. The writer received the
-answer to `Q12` in its own session. If the task brief leaves the audience
+connect on port 3000 on a first local install. If the writer asked a question
+like `Q12` before deciding, only the writer receives the answer. You cannot
+read that answer from the docs task. If the task brief leaves the audience
 unclear, use `callboard ask --task setup.4 "Should the guide cover container installs too?"`.
 The developer handles the `answer`, `verdict`, `docs helped`, and `ack`
 commands described above.
