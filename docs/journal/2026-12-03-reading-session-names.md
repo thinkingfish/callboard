@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 ---
@@ -42,6 +42,13 @@ lifecycle for Callboard task `callboard.80`.
   `waiting for handoff notes from codex-reviewer (reviewer)`.
   See `callboard@bacb8c3:src/park.ts:586`, `callboard@bacb8c3:src/park.ts:619`,
   and the two-session example at `callboard@bacb8c3:test/park-shutdown.test.ts:169`.
+
+## Outcome
+
+The `reading-session-names` branch carries the Demo 2 guide and its
+corrected test comment for merge. The editor signed off on `e774bed` in
+round 7. The CLI simulator reproduced the review turn and parking excerpts,
+and `npm run check` passed.
 
 ## Appendix: Skills Invoked
 
