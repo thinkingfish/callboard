@@ -160,7 +160,7 @@ export function ensureWriter(db: DB, client: string): ParticipantRow {
         ids.task, ids.initiative, home, `Writer for client ${client}`, now());
     }
     const p = q.participant(db, ids.participant);
-    const live = p && LIVE.includes(q.latestLaunch(db, p.id)?.status ?? '');
+    const live = !!liveLaunch(db, p);
     if (!p) {
       run(db, `INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, context_json, status)
                VALUES (?, ?, 'writer', ?, ?, '', ?, ?, ?, '[]', 'planned')`,
@@ -173,9 +173,16 @@ export function ensureWriter(db: DB, client: string): ParticipantRow {
   return q.participant(db, ids.participant)!;
 }
 
+/**
+ * The writer's session, while it runs. One that exited by itself (its launch
+ * confirmed, the participant found offline) is not: it frees its place, so
+ * a hold typed into it holds nothing and the next input's session replaces
+ * it, as an exited advisor session does.
+ */
 function liveLaunch(db: DB, p: ParticipantRow | undefined): LaunchRow | undefined {
   const l = p ? q.latestLaunch(db, p.id) : undefined;
-  return l && LIVE.includes(l.status) ? l : undefined;
+  if (!l || !LIVE.includes(l.status)) return undefined;
+  return l.status === 'confirmed' && q.participant(db, p!.id)?.status === 'offline' ? undefined : l;
 }
 
 // ---------------------------------------------------------------- inputs

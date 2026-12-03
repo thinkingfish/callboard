@@ -66,7 +66,33 @@ CREATE TABLE IF NOT EXISTS tasks (
   template      TEXT,               -- the template the task was last planned from
   idea          INTEGER REFERENCES ideas(id), -- the idea it was queued from; an idea has any number of tasks
   held_at       TEXT,               -- held back by the developer (task add --hold, task hold): not [ready] until released
+  -- callboard park: the task's sessions end while its work waits, each after
+  -- writing a handoff note, and callboard resume starts fresh ones from the
+  -- notes. A park asked for (park_requested_at) collects notes until
+  -- parked_at, when the sessions have ended. A task whose sessions all ended
+  -- without park is parked by the watcher, as lost. A resume after either
+  -- ends it; the fields stay, for the resumed sessions' briefings.
+  park_requested_at TEXT,
+  parked_at     TEXT,
+  parked_how    TEXT,               -- park | lost
+  park_reason   TEXT,
+  park_by       TEXT,               -- developer, or the delegate's agent name
+  resumed_at    TEXT,
   UNIQUE (repo, branch)
+);
+
+-- A session's handoff note (callboard handoff-note): where it is, what is
+-- committed and what is not, what it was about to do, what it waits on, and
+-- what to check first. The fresh session callboard resume starts for the
+-- participant gets the note its last session wrote.
+CREATE TABLE IF NOT EXISTS handoff_notes (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id        TEXT NOT NULL REFERENCES tasks(id),
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  launch_id      INTEGER,            -- the session that wrote it
+  text           TEXT NOT NULL,
+  at             TEXT NOT NULL,
+  given_launch   INTEGER             -- the session its resume briefing went to
 );
 
 -- The developer's ideas: work discussed but not yet scheduled, to choose the
@@ -252,6 +278,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   trigger_key    TEXT NOT NULL,
   kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer, or a follow-up to the author:
                                     -- journal | pr-body | push | private | rebase | checks | pr-merged
+                                    -- park-note: the request for a handoff note before callboard park ends the session
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
@@ -565,7 +592,7 @@ CREATE TABLE IF NOT EXISTS docs_reads (
 CREATE TABLE IF NOT EXISTS delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park
   layer  TEXT NOT NULL,              -- client | initiative | repo
   scope  TEXT NOT NULL,              -- the client, initiative id, or repository root
   client TEXT NOT NULL,              -- the client whose work it covers
@@ -1019,6 +1046,7 @@ export function openDb(path: string): DB {
   backfillTemplates(db);
   addColumn(db, 'tasks', 'idea', 'INTEGER REFERENCES ideas(id)');
   addColumn(db, 'tasks', 'held_at', 'TEXT');
+  for (const col of ['park_requested_at', 'parked_at', 'parked_how', 'park_reason', 'park_by', 'resumed_at']) addColumn(db, 'tasks', col, 'TEXT');
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');

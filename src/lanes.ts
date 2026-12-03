@@ -706,7 +706,7 @@ export function lanesShowText(db: DB, client?: string): string {
       + `${lane.clientEnv.length ? `; from lanes.env: ${lane.clientEnv.join(', ')}` : ''}. Nothing else from your shell.`);
     if (!lane.binds.some((b) => b.source === 'client')) out.push(`  Cannot: ${credentialsNote(c)}.`);
     else out.push('  Credentials: only those in its lanes.paths, above. Without ~/.ssh, ~/.config/gh, or a credential helper among them, its sessions cannot push or open PRs.');
-    out.push('  Inside: callboard submit, ask, done, derive, pr, idea propose, and the harness hooks work; status and the other views do not, nor private-check, nor a delegated action.');
+    out.push('  Inside: callboard submit, ask, done, derive, pr, handoff-note, idea propose, and the harness hooks work; status and the other views do not, nor private-check, nor a delegated action.');
     for (const s of lane.skipped) out.push(`  Skipped ${s.path}: ${s.why}`);
     for (const w of lane.warnings) out.push(`  Warning: ${w}`);
   }

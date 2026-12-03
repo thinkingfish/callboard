@@ -125,8 +125,8 @@ type Action =
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
   /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
   | { background: string }
-  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, {for-docs}, ...); a failure is an error marker. */
-  | { cb: string[] }
+  /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, {for-docs}, ...), and input, filled too, on its standard input; a failure is an error marker. */
+  | { cb: string[]; input?: string }
   /**
    * The memory-maker's move: each proposal the prompt lists, in order, written
    * as proposed (a remember or forget citing it), or declined when its note is
@@ -198,8 +198,8 @@ const log: string[] = [];
 let busy = false;
 let waitingPermission: (() => void) | null = null;
 
-function sh(cmd: string, args: string[]): string {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+function sh(cmd: string, args: string[], input?: string): string {
+  return execFileSync(cmd, args, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] }).trim();
 }
 
 function sub(s: string, round: number | null, prompt = ''): string {
@@ -337,7 +337,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`$ ${x.background} (in the background)`);
     } else if ('cb' in x) {
       const args = x.cb.map((v) => sub(v, replyRound, prompt));
-      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
+      const input = x.input === undefined ? undefined : sub(x.input, replyRound, prompt);
+      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args, input).split('\n')[0]}`);
       mark('cb', args.slice(0, 2).join(' '));
     } else if ('settle' in x) {
       for (const p of proposalsIn(prompt)) {

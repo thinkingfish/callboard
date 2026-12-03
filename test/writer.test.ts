@@ -20,6 +20,7 @@ import {
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
+import { owedOnRelaunch } from '../src/park.ts';
 
 const AT = '2026-12-01T09:00:00.000Z';
 
@@ -673,4 +674,27 @@ test("a brief document over the limit is read only up to it, and cut at a charac
   assert.doesNotMatch(text, /\uFFFD/);
   const run2 = /aé+/.exec(text)![0];
   assert.ok(Buffer.byteLength(run2) <= 64 * 1024 && Buffer.byteLength(run2) > 64 * 1024 - 2, `${Buffer.byteLength(run2)} bytes`);
+});
+
+test('a writer session that exited by itself frees its place: a hold typed into it holds nothing, and the next session takes no prompt of its', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const p = q.participant(db, 'writer-acme.writer')!;
+  run(db, "UPDATE writer_inputs SET status = 'closed', decided_at = ?, done_at = ? WHERE id = 1", AT, AT);
+  // The developer typed into it, and it sent an answer to W1's question; then it exited by itself.
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('typed-1', ?, 1, ?, 'codex', 'UserPromptSubmit', '{}')", AT, p.id);
+  run(db, "UPDATE participants SET typed_at = ?, typed_hook = 'typed-1', status = 'offline' WHERE id = ?", AT, p.id);
+  run(db, "INSERT INTO handoffs (task_id, to_participant, kind, trigger_key, branch, base_round, prompt, status, launch_id, created_at, sending_at) VALUES ('writer-acme', ?, 'answer', 'answer:Q7', 'writer', 0, 'Q7: No.', 'sent', 1, ?, ?)", p.id, AT, AT);
+  assert.deepEqual(owedOnRelaunch(db, q.participant(db, p.id)!), [], "the next session is for another input; W1's answer is in the prompt of W1's");
+  // A changed setting reaches the next session: the exited one is not live.
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer.model', 'gpt-next');
+  driveWriter(w.c, 'acme');
+  assert.equal(q.participant(db, p.id)!.model, 'gpt-next');
+  // W2 went to a fresh launch (the stub adapter refuses it), not held by the typed-into session.
+  assert.doesNotMatch(inputOf(db, 2)!.reason ?? '', /is yours since/);
+  assert.match(inputOf(db, 2)!.reason ?? '', /the writer's launch was/);
 });

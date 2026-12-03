@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
 import { readStatus } from '../src/agents.ts';
-import { advance, AUTHOR_STD, cbAsync, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
+import { advance, agentDid, AUTHOR_STD, cbAsync, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -594,4 +594,44 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   assert.deepEqual(writable.filter((x) => x === realpathSync(source) || x.startsWith(realpathSync(source) + '/')), []);
   openGate(custProfile, 'bound');
   await e.tickUntil('the idle writer ended', () => rows<{ status: string }>(e, "SELECT status FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id")[0]?.status === 'ended');
+});
+
+test('park and resume inside a lane: each note comes through the lane\'s spool, and the fresh sessions start in the lane from them', { skip: noBwrap }, async (t) => {
+  const e = setup(t);
+  const custRepo = gitRepo(e, 'customer-repo');
+  const note = (who: string) => ({
+    match: 'The developer is parking task[\\s\\S]*callboard handoff-note --task \\S+ --file - <<',
+    do: [{ cb: ['handoff-note', '--task', '{task}', '--file', '-'], input: `NOTE-${who}: in the lane\n` }],
+  });
+  const prof = e.profile('customer', {
+    author: [{ match: 'This session resumes your part in task[\\s\\S]*NOTE-author: in the lane', do: [] }, note('author')],
+    reviewer: [{ match: 'This session resumes your part in task[\\s\\S]*NOTE-reviewer: in the lane', do: [] }, note('reviewer')],
+  });
+  e.cb('client', 'set', 'customer', '--fake', prof);
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo);
+  e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
+  e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
+  e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');
+  e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  e.cb('delivery', 'on', 'custwork');
+  e.cb('start', 'custwork.1');
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = 'custwork.1' AND status = 'running' AND state = 'idle'").length === 2);
+
+  e.cb('park', 'custwork.1');
+  await e.tickUntil('the task parked', () => rows(e, "SELECT 1 FROM tasks WHERE id = 'custwork.1' AND parked_at IS NOT NULL").length);
+  // Both notes, each recorded against the launch that sent it from the lane; nothing refused.
+  const notes = rows<{ participant_id: string; launch_id: number }>(e, 'SELECT participant_id, launch_id FROM handoff_notes ORDER BY participant_id');
+  assert.deepEqual(notes.map((n) => n.participant_id), ['custwork.1.author', 'custwork.1.reviewer']);
+  for (const n of notes) assert.equal(n.launch_id, rows<{ id: number }>(e, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id LIMIT 1', n.participant_id)[0]!.id);
+  assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /handoff notes from fake-author, fake-reviewer/);
+  assert.equal(e.sessions().length, 0);
+
+  e.cb('resume', 'custwork.1');
+  for (const role of ['author', 'reviewer']) {
+    await e.tickUntil(`the ${role} resumed from its note`, () => agentDid(prof, 'turn-end', { role, detail: /^This session resumes/ }));
+    const [l] = rows<{ id: number }>(e, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id DESC', `custwork.1.${role}`);
+    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND detail LIKE ?", `L${l!.id} %`)[0]!.detail, /in client customer's lane/);
+  }
 });

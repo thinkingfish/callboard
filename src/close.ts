@@ -52,11 +52,11 @@ function launchedParticipants(db: DB, task: TaskRow): Launched[] {
 }
 
 /** What the session named by a launch is now: gone, someone else's, exited, or live. */
-function sessionState(c: Ctx, l: Launched): 'gone' | 'foreign' | 'dead' | 'live' {
-  if (!l.launch.adapter_ref) return 'gone';
-  const info = c.adapter.inspect(l.launch.adapter_ref);
+function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 'live' {
+  if (!launch.adapter_ref) return 'gone';
+  const info = c.adapter.inspect(launch.adapter_ref);
   if (!info) return 'gone';
-  if (info.launchId !== l.launch.id) return 'foreign';
+  if (info.launchId !== launch.id) return 'foreign';
   return info.alive ? 'live' : 'dead';
 }
 
@@ -91,7 +91,7 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   }
   if (o.force) return out;
   for (const l of launchedParticipants(c.db, task)) {
-    if (sessionState(c, l) !== 'live') continue;
+    if (sessionState(c, l.launch) !== 'live') continue;
     const d = deliverable(c, l.p);
     if (!d.ok) {
       out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${d.why}. Callboard types /exit only into a session it would deliver to. ` +
@@ -139,12 +139,13 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   const { p, launch } = l;
   const ref = launch.adapter_ref;
   const who = `${p.id} (${p.agent_name}, ${p.harness}, ${ref})`;
-  const state = sessionState(c, l);
+  const state = sessionState(c, l.launch);
   const ended = (how: string): SessionOutcome => {
     tx(c.db, () => {
       // A launch that already failed or was superseded keeps its own record.
       run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ? AND status NOT IN ('failed', 'superseded')", how, now(), launch.id);
-      run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+      // The participant only while this launch is still its latest: a shutdown that finishes late never ends the session that replaced it.
+      run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM launches WHERE participant_id = ? AND id > ?)", now(), p.id, p.id, launch.id);
       logEvent(c.db, 'session-ended', `L${launch.id} ${p.role} ${p.harness} ${ref}: ${how}`, { task: p.task_id, participant: p.id });
     });
     return { participant: p.id, ended: true, line: `${who}: ${how}` };
@@ -239,6 +240,27 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   c.adapter.kill(ref);
   parts.push('tmux session killed');
   return ended(parts.join('; '));
+}
+
+/**
+ * Kills the tmux session a launch left behind once its harness exited: a
+ * dead pane holds nothing, and a fresh launch, or a parked task, does not
+ * need it. A session that is live, gone, or another launch's is left alone.
+ */
+export function clearDeadPane(c: Ctx, launch: LaunchRow): void {
+  if (!launch.adapter_ref || sessionState(c, launch) !== 'dead') return;
+  c.adapter.kill(launch.adapter_ref);
+  logEvent(c.db, 'session-cleared', `killed ${launch.adapter_ref}: L${launch.id}'s harness had exited, leaving an empty session`, { participant: launch.participant_id });
+}
+
+/**
+ * Ends one launched session for callboard park, as close would with
+ * --force: /exit when the session would take it, killed when it does not
+ * exit within close-grace or would not take it. Park checks for a typed
+ * hold first, and asks the session for its note before this.
+ */
+export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow): string {
+  return endSession(c, { p, launch }, { force: true }, closeGrace(c.db)).line;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -495,7 +517,7 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   for (const l of launchedParticipants(c.db, task)) {
     const who = `${l.p.id} (${l.p.agent_name}, ${l.p.harness}, ${l.launch.adapter_ref})`;
     if (l.p.status === 'ended') continue;
-    const state = sessionState(c, l);
+    const state = sessionState(c, l.launch);
     // Whether the session would end, and so whether its worktree can go.
     let ends = state !== 'foreign';
     let how: string;
@@ -584,7 +606,7 @@ export function leftoverSessions(c: Ctx): { task: TaskRow; p: ParticipantRow; la
     if (closeInProgress(c.db, task)) continue;
     for (const l of launchedParticipants(c.db, task)) {
       if (l.p.status === 'ended') continue;
-      const s = sessionState(c, l);
+      const s = sessionState(c, l.launch);
       if (s === 'live' || s === 'dead') out.push({ task, ...l, exited: s === 'dead' });
     }
   }

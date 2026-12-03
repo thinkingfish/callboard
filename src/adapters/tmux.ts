@@ -210,6 +210,9 @@ export class TmuxAdapter implements RuntimeAdapter {
       return null;
     }
     const [created, launch, dead, status, width] = line.split('\t');
+    // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
+    // a session has a creation time, so without one there is no session.
+    if (!created) return null;
     let raw = '';
     try {
       // -e keeps colours, which tell a dim placeholder from typed text.
@@ -236,7 +239,8 @@ export class TmuxAdapter implements RuntimeAdapter {
     for (const re of DIALOG) if (re.test(info.screen)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
-    if (draft) return { idle: false, why: `input box holds unsent text ("${draft.slice(0, 40)}")` };
+    // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
+    if (draft) return { idle: false, why: 'input box holds unsent text' };
     return { idle: true, why: 'empty input prompt with no dialog' };
   }
 

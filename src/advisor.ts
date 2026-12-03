@@ -583,8 +583,31 @@ function checkInProgress(c: Ctx, b: BriefingRow): void {
     return setBriefing(db, b, 'failed', `the advisor's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'}${launch.cause ? `: ${launch.cause}` : ''}`);
   }
   if (launch.status === 'confirmed' && q.latestLaunch(db, p.id)?.id === launch.id && p.status === 'offline') {
-    setBriefing(db, b, 'failed', `the advisor's session L${launch.id} exited before it wrote the briefing`);
+    // It goes to a fresh session, as advisor restart would send it, unless sessions keep exiting on it.
+    const tries = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM events WHERE kind = 'briefing-requeued' AND task_id = ? AND detail LIKE ?", b.task_id, `briefing B${b.id}: its advisor session exited%`)!.n;
+    if (tries >= EXITED_RETRIES) return setBriefing(db, b, 'failed', `the advisor's session L${launch.id} exited before it wrote the briefing, as ${tries} sessions before it did`);
+    requeue(db, b, `its advisor session L${launch.id} exited before writing it; it starts again in a fresh session`);
+    logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session exited (L${launch.id}); it starts again in a fresh session`, { task: b.task_id });
   }
+}
+
+/** How many sessions in a row may exit on one briefing before it fails instead of starting again. */
+const EXITED_RETRIES = 2;
+
+/** A briefing in progress back to wait for a session, which starts it afresh. */
+function requeue(db: DB, b: BriefingRow, why: string): void {
+  run(db, "UPDATE briefings SET status = 'queued', reason = ?, advisor = NULL, launch_id = NULL, started_at = NULL, case_dir = NULL, checkout = NULL WHERE id = ?", why, b.id);
+  // The case it was handed goes with it: the next session gets one of its own.
+  cancelOwn(db, `case:B${b.id}`, why);
+}
+
+/**
+ * Whether a slot's session has exited by itself (crashed, killed, or ended by
+ * hand): its launch was confirmed and the watcher found it gone. Such a
+ * session is free, and what it held goes to a fresh one.
+ */
+function exitedSession(p: ParticipantRow, latest: LaunchRow | undefined): boolean {
+  return !!latest && latest.status === 'confirmed' && p.status === 'offline';
 }
 
 /**
@@ -613,7 +636,7 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
   const db = c.db;
   const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   const latest = q.latestLaunch(db, p.id);
-  const launch = latest && LIVE.includes(latest.status) ? latest : undefined;
+  const launch = latest && LIVE.includes(latest.status) && !exitedSession(p, latest) ? latest : undefined;
   // A launch that waited for memory is made later, by the watcher: the first one since the row was written is its session.
   if (s && s.launch_id === null && latest && latest.requested_at >= s.assigned_at) {
     run(db, 'UPDATE advisor_sessions SET launch_id = ? WHERE participant = ?', latest.id, p.id);
@@ -1108,6 +1131,15 @@ function settleConversations(c: Ctx, client: string): void {
   for (const u of units) {
     const p = q.participant(db, u.row.advisor!);
     const st = p ? slotState(c, p) : undefined;
+    // A session that exited by itself hands its question or check on to a fresh session, as advisor restart does.
+    if (p && exitedSession(p, q.latestLaunch(db, p.id))) {
+      const key = u.kind === 'consult' ? `consult:C${u.row.id}` : `check:K${u.row.id}`;
+      cancelOwn(db, key, 'its advisor session exited');
+      run(db, `UPDATE ${u.kind === 'consult' ? 'advisor_consults' : 'advisor_checks'} SET advisor = NULL, launch_id = NULL, reason = ? WHERE id = ?`,
+        'its advisor session exited; it goes to a fresh session', u.row.id);
+      logEvent(db, `advisor-${u.kind}-requeued`, `${key.split(':')[1]}: its advisor session ${p.agent_name} exited; it goes to a fresh session`, { task: u.row.task_id, participant: p.id });
+      continue;
+    }
     const gone = !p || !st!.ours || !st!.live || (u.row.launch_id !== null && st!.launch !== undefined && st!.launch.id !== u.row.launch_id);
     if (gone) {
       const why = `the advisor's session ended before it ${u.kind === 'consult' ? 'answered; ask again' : 'finished the check; approve again, or approve anyway'}`;
@@ -1376,6 +1408,11 @@ export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, rounds: number): vo
     run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", 'superseded: the advisor no longer waits for it', h.id);
     logEvent(db, 'handoff-cancelled', `H${h.id} cancelled; the advisor no longer waits for it`, { task: task.id });
   }
+}
+
+/** The advisor's questions about the task that are unanswered and still waited for, oldest first, whether or not they reached the author. */
+export function awaitedQuestions(db: DB, taskId: string): number[] {
+  return all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? AND a.answered_at IS NULL ORDER BY a.id`, taskId).filter(stillWanted).map((x) => x.id);
 }
 
 function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, compose: (id: number) => string): void {
@@ -2178,9 +2215,7 @@ export function freeAdvisor(c: Ctx, ref: string): string {
   const skip = new Set<string>();
   tx(db, () => {
     for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing'", p.id)) {
-      run(db, "UPDATE briefings SET status = 'queued', reason = ?, advisor = NULL, launch_id = NULL, started_at = NULL, case_dir = NULL, checkout = NULL WHERE id = ?",
-        'you freed its advisor session for other work; it starts again in the next free one', b.id);
-      cancelOwn(db, `case:B${b.id}`, 'the developer freed its advisor session');
+      requeue(db, b, 'you freed its advisor session for other work; it starts again in the next free one');
       logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session was freed by the developer`, { task: b.task_id });
       skip.add(`B${b.id}`);
       was.push(`writing your briefing on ${b.task_id}, which starts again in the next free session`);
