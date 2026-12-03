@@ -1238,8 +1238,8 @@ Follow the sessions in `callboard advisor status --client <client>`.
    the lane, so it runs outside the lane, as you, until it ends. Ignore the
    two standby hints on this line, `the next briefing or question takes it`
    and `release it to put it back on standby`. If you run the
-   `callboard release` command that the line prints, the next pass ends the
-   session and your conversation with it.
+   `callboard release` command that the line prints, the next `callboard tick`
+   ends the session and your conversation with it.
 2. **Expect a launch for the first briefing.** When a task's review
    converges, its briefing starts a fresh session with the task's checkout
    mounted read-write. A lane's mounts are fixed at launch, so a standby
@@ -1254,9 +1254,12 @@ Follow the sessions in `callboard advisor status --client <client>`.
    `briefings on open tasks` says what it waits for.
 3. **Follow your task question.** The header reads `none kept on standby
    in its lane, so each briefing or question starts a session`. The
-   question half has an exception. If an advisor's line reads `serving the
-   briefing on <task>`, a question about that task goes to that advisor
-   and is typed into it when it is free. No additional session starts. While the
+   question half has an exception. An advisor started for the task's briefing
+   shows `serving the briefing on <task>`. An advisor started for a question
+   about one of the task's items also serves the task. Its line can read
+   `serving <item>`. A later question about the same task goes to the
+   serving advisor and is typed into its session when it is free.
+   No additional session starts. While the
    question is pending, the name after `with` in `your question C<n> on
    <item>: with <agent>` matches the start of that advisor's line. If that
    session has exited, been freed with `callboard advisor free`, or been
