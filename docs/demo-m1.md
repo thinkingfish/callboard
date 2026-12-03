@@ -233,7 +233,7 @@ even after the writer session ends. Longer request text is shortened to
 70 characters, including the ellipsis.
 
 ```text
-W7  Local setup request
+W7 your request (callboard writer ask)
  ├─ If the writer asks → Q12 on writer-C → answer before it decides
  ├─ Guide already current → W7 closed with reason
  └─ Guide needs an edit → I9 docs idea → setup.4 docs task
@@ -266,7 +266,9 @@ which shows the last ten finished inputs. In **Ideas**, match the source
 `I9` (your writer's name can differ).
 
 **If you're the docs author or editor starting with only the task ID**,
-read the task title and the `Readers` goals, then look up the idea by title:
+read the task title and the `Readers` goals. For a direct request, the
+writer gives the new idea and task the same title. Find that title in
+the idea list, then inspect the idea:
 
 ```sh
 callboard docs show setup.4
@@ -274,8 +276,18 @@ callboard idea list --client C --label docs --all
 callboard idea show I9
 ```
 
-Confirm that `I9` lists `setup.4` under `tasks`. Its source names `W7`
-and its brief gives the writer's account of the need. Check the edit
+Confirm that `I9` lists `setup.4` under `tasks`. An idea that existed
+before the task can have a different title. In that case, inspect the
+candidate docs ideas for your task ID under `tasks`.
+
+For this request, the source names `W7` and the brief gives the writer's
+account of the need. Read the developer's words on the `W7` line in
+`callboard writer status --client C` (up to 70 characters). The answer
+to `Q12` goes to the writer's session. If the task brief leaves the
+audience unclear, ask the developer directly, for example
+`callboard ask --task setup.4 "Should the guide cover container installs too?"`.
+
+Check the edit
 against the task's reader goal: can a first-time local installer connect
 on port 3000 using the guide? In an isolated client lane, these views are unavailable.
 Read the readers and goals in your launch prompt and ask the developer
@@ -291,12 +303,23 @@ or plan command. If it waits on another task, the stage names that task.
 Look for `running` while the author and editor work.
 
 In **Attention**, answer questions on `setup.4` by their own Q numbers.
-If a docs check appears, follow its action. For `[behavior-change]` or
-`[skills]`, you can accept the exception or send it back at convergence.
-For `[docs-scope]`, the session must restore the tracked worktree. At
-`[converged]`, read the edit as each named reader. Record whether it
-helped, for example `callboard docs helped setup.4 yes` (also `partly`
-or `no`), then run `callboard ack setup.4`.
+If a docs check appears, use its action:
+
+- **[behavior-change]** Run `callboard verdict setup.4 behavior-change accept`
+  to allow the change. Once the editor converges, you can instead run
+  `callboard verdict setup.4 behavior-change reject` to request a revert.
+- **[skills]** Run `callboard verdict setup.4 skills accept` to accept a
+  missed skill, or `callboard verdict setup.4 skills return` at convergence
+  to have the session use it.
+- **[docs-scope]** Tell the session in its terminal to move the docs change
+  to the task branch and restore the tracked worktree. The item clears
+  when the next submission finds all tracked worktrees clean and at their pins.
+
+The `[converged]` item names the readers. Review the edit on the task
+branch or in the PR-body dialog below. Record how well it helped those
+readers with `callboard docs helped setup.4 yes` (or `partly` or `no`).
+Run `callboard ack setup.4` to clear the item. You can review the PR
+body independently of both steps.
 
 Open the docs author's PR-body question on `setup.4`, say `Q13`, in
 **Attention** with `a`. If the advisor briefs you, its briefing appears
