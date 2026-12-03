@@ -603,8 +603,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
         ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root], session: ref }
-        // The writer's directory is its own, and it reads the client's repositories, as its --add-dir names them.
-        : writer ? { worktrees: [p.worktree], repos: readableDirs, session: ref }
+        // The writer writes only its directory: the client's repositories and worktrees, and their git metadata, are read-only.
+        : writer ? { worktrees: [p.worktree], repos: readableDirs, readOnly: true, session: ref }
         : { repos: [root], session: ref };
       // A laned session's /tmp and home: a directory of its own on disk, removed when the session ends.
       const scratch = laned ? scratchDir(db, client, ref) : null;

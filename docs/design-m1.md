@@ -3036,11 +3036,19 @@ turn it on: `callboard pref set --client C writer on`.
   from `resources.max-sessions`, since a client has one, and waits at the
   memory gate like every launch. Its directory is
   `<home>/writers/<client>/`, where it drafts each brief. With
-  `lanes.enabled` on, it starts in its client's lane, which binds its
-  directory read-write and the client's repositories, the ones it tracks
-  among them, read-only; its prompt says the views are not there, and its
-  signals go through the lane's spool. `writer track` therefore refuses a
-  repository that is another client's. Its memory is its own to write,
+  `lanes.enabled` on, it starts in its client's lane. Unlike the client's
+  other sessions, it writes only its directory: the client's repositories,
+  the ones it tracks among them, the client's worktrees, and their git
+  metadata are all bound read-only. Its prompt says the views are not
+  there, and carries the text of an idea's brief document, which the lane
+  may not bind; its signals go through the lane's spool. A repository the
+  writer tracks must not be another client's (one of its initiatives' or
+  tasks', or one its writer tracks): `writer track` refuses one, and since
+  a repository can be given to another client later, the rule is checked
+  again at each use. A tracked repository another client claims is left
+  out of the lane and of the drift check (`not checked: ...` in `writer
+  status`), with a `writer-repo` attention item until the developer
+  untracks it or settles whose it is. Its memory is its own to write,
   not the memory-maker's: that one session gives the advisor pool one
   writer of its memory, and the writer already is the one session that
   writes its own.

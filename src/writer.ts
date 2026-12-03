@@ -16,7 +16,7 @@
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -27,7 +27,8 @@ import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, waitOf } from './gate.ts';
-import { laneOn, otherClientsRepo } from './lanes.ts';
+import { laneOn, otherClientsRepo, realPath } from './lanes.ts';
+import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
 import { parseTrack } from './core/docs.ts';
@@ -282,12 +283,45 @@ export function trackMerged(db: DB, client: string): string[] {
   return added;
 }
 
-/** The repositories that are the client's: its initiatives', its tasks', and those its writer tracks. */
-export function clientRepos(db: DB, client: string): Set<string> {
-  return new Set(all<{ path: string }>(db,
+/** How a tracked repository's result starts while another client claims it. */
+const CONFLICT_PREFIX = 'not checked: ';
+
+/** The repositories that are the client's own: its initiatives' and its tasks'. */
+function ownRepos(db: DB, client: string): string[] {
+  return all<{ path: string }>(db,
     `SELECT r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')
-     UNION SELECT t.repo FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')
-     UNION SELECT repo FROM writer_repos WHERE client = ?1 AND untracked_at IS NULL`, client).map((r) => r.path));
+     UNION SELECT t.repo FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')`, client).map((r) => r.path);
+}
+
+/**
+ * Why the writer of `client` may not read `repo`, a repository it tracks or
+ * would: it is another client's (one of its initiatives' or tasks', or one
+ * that client's writer tracks) and not one of this client's own. Null when
+ * it may. Checked when tracking, and again at each use, since a repository
+ * can be given to another client later.
+ */
+export function repoConflict(db: DB, client: string, repo: string): string | null {
+  const real = realPath(repo);
+  const same = (x: string) => {
+    const r = realPath(resolve(expandHome(x)));
+    return within(real, r) || within(r, real);
+  };
+  if (ownRepos(db, client).some(same)) return null;
+  const lane = otherClientsRepo(db, client, repo);
+  if (lane) return lane;
+  for (const { name } of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
+    if (ownRepos(db, name).some(same)) return `${repo} is client ${name}'s repository`;
+    const t = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', name).find((x) => same(x.repo));
+    if (t) return `${repo} is tracked by client ${name}'s writer`;
+  }
+  return null;
+}
+
+/** The repositories that are the client's: its initiatives', its tasks', and those its writer tracks that no other client claims. */
+export function clientRepos(db: DB, client: string): Set<string> {
+  const tracked = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', client)
+    .map((r) => r.repo).filter((r) => !repoConflict(db, client, r));
+  return new Set([...ownRepos(db, client), ...tracked]);
 }
 
 function rootOf(path: string): string {
@@ -304,7 +338,7 @@ export function trackRepo(db: DB, client: string, path: string): string {
     throw new Error(`${path} is not a git repository`);
   }
   // The writer reads only its client's repositories, and its lane binds each one it tracks.
-  const other = otherClientsRepo(db, client, repo);
+  const other = repoConflict(db, client, repo);
   if (other) throw new Error(`${other}: client ${client}'s writer tracks only its own client's repositories`);
   const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
   if (was && !was.untracked_at) return `${repo} is tracked already (${was.why === 'merged' ? `since ${was.task_id}'s PR merged there` : 'you added it'})`;
@@ -395,11 +429,17 @@ function changedPaths(repo: string, from: string, to: string): string[] {
  * docs only, or to files no doc names, is checked and passed.
  */
 export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = false): string {
-  if (!force && r.checked_at && nowMs() - Date.parse(r.checked_at) < DRIFT_EVERY_MS) return r.result ?? '';
   const done = (result: string, rev: string | null = r.checked_rev) => {
     run(db, 'UPDATE writer_repos SET checked_rev = ?, checked_at = ?, result = ? WHERE client = ? AND repo = ?', rev, now(), result, client, r.repo);
     return result;
   };
+  // Another client's repository now: Callboard reads nothing there for this writer, and says so until the developer settles it.
+  const conflict = repoConflict(db, client, r.repo);
+  if (conflict) {
+    const result = `${CONFLICT_PREFIX}${conflict}`;
+    return r.result === result ? result : done(result);
+  }
+  if (!force && r.checked_at && nowMs() - Date.parse(r.checked_at) < DRIFT_EVERY_MS && !r.result?.startsWith(CONFLICT_PREFIX)) return r.result ?? '';
   const tip = defaultTip(r.repo);
   if (!tip) return done('cannot check: it has no default branch (main, master, or origin HEAD)');
   if (!r.checked_rev) return done(`checked from ${tip.branch} at ${tip.sha.slice(0, 10)}`, tip.sha);
@@ -1131,7 +1171,8 @@ export function writerLaunchText(db: DB, p: ParticipantRow): string {
     input = {
       id: i.id, kind: i.kind, text: i.text, created: i.created_at, repo: i.repo,
       idea: x ? {
-        id: ideaId(x.id), title: x.title, status: x.status, brief: x.brief, briefPath: x.brief_path, source: x.source, initiative: x.initiative,
+        id: ideaId(x.id), title: x.title, status: x.status, brief: x.brief, briefPath: x.brief_path, briefDoc: x.brief_path ? readBriefDoc(x.brief_path) : null,
+        source: x.source, initiative: x.initiative,
         answers: all<{ question: string | null; answer: string }>(db, 'SELECT question, answer FROM idea_answers WHERE idea_id = ? ORDER BY at, id', x.id),
       } : null,
     };
@@ -1146,6 +1187,19 @@ export function writerLaunchText(db: DB, p: ParticipantRow): string {
     briefFile: briefFile(client, i?.id ?? 0), initiatives, tracked: trackedOf(db, client).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'the developer added it' })),
     started, asked, waiting, lane: laneOn(db, client),
   });
+}
+
+/** The most of an idea's brief document the writer's prompt carries. */
+const BRIEF_DOC_LIMIT = 64 * 1024;
+
+/** An idea's brief document, read here for the writer, whose lane may not bind it. */
+function readBriefDoc(path: string): { text: string; cut: boolean } | { problem: string } {
+  try {
+    const text = readFileSync(path, 'utf8');
+    return text.length > BRIEF_DOC_LIMIT ? { text: text.slice(0, BRIEF_DOC_LIMIT), cut: true } : { text, cut: false };
+  } catch (e) {
+    return { problem: (e as Error).message.split('\n')[0]! };
+  }
 }
 
 /** The repositories the writer's launch reads without asking: its client's. Codex reads them anyway; Claude Code gets Read rules. */
@@ -1306,6 +1360,13 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
         key: `writer-failed:${inputId(i.id)}`, kind: 'writer-failed', initiative: ini, task: ids.task, at: i.decided_at ?? i.created_at, participant: p?.id,
         text: `The writer of ${cl} could not decide ${inputView(db, i).line.replace(/: failed: .*$/, '')}: ${i.reason}.`,
         action: `callboard writer retry ${inputId(i.id)}; or leave it: callboard writer status --client ${cl} lists it`,
+      });
+    }
+    for (const r of all<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND untracked_at IS NULL AND result LIKE ? ORDER BY repo', cl, `${CONFLICT_PREFIX}%`)) {
+      out.push({
+        key: `writer-repo:${cl}:${r.repo}`, kind: 'writer-repo', initiative: ini, task: ids.task, at: r.checked_at, participant: p?.id,
+        text: `The writer of ${cl} tracks ${r.repo}, but ${r.result!.slice(CONFLICT_PREFIX.length)}: Callboard checks nothing there for it, and its session does not read it.`,
+        action: `callboard writer untrack ${r.repo} --client ${cl}; or, if it is ${cl}'s, take it out of the other client's work`,
       });
     }
     const w = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", cl);

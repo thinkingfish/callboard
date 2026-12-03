@@ -556,6 +556,10 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   e.cb('pref', 'set', '--client', 'customer', 'writer', 'on');
   e.cb('idea', 'add', 'Explain the spec', '--client', 'customer', '--initiative', 'custwork');
   e.cb('idea', 'label', 'I1', 'docs');
+  // Another task's checkout, which the client's other sessions write: the writer's lane must not.
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  const [wt] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'custwork.1.author'");
+  execFileSync('git', ['worktree', 'add', '-q', wt!.worktree, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
 
   await e.tickUntil('W1 tasked', () => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = 1')[0]?.status === 'tasked');
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
@@ -564,12 +568,16 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'writer-customer.writer'")[0]!.detail, /in client customer's lane/);
   const [l] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id");
   const options = readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').split('\0');
-  const bound = (path: string) => options.flatMap((o, i) => (options[i + 1] === path ? [o] : []));
+  const bound = (path: string) => options.flatMap((o, i) => (o.startsWith('--') && options[i + 1] === path ? [o] : []));
   // Its directory is its own to write; the client's repository is read-only; the other client's is not there.
   const [home] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'writer-customer.writer'");
   assert.ok(bound(realpathSync(home!.worktree)).some((o) => /^--bind/.test(o)), 'the writer\'s directory is bound read-write');
   assert.ok(bound(realpathSync(custRepo)).some((o) => /^--ro-bind/.test(o)), 'the client\'s repository is bound read-only');
   assert.deepEqual(bound(realpathSync(e.repo)), [], 'the other client\'s repository is not bound');
+  // Nothing under the client's repository is writable: not its git metadata, not another task's checkout or its git directory.
+  assert.ok(bound(realpathSync(wt!.worktree)).length > 0 && bound(realpathSync(wt!.worktree)).every((o) => /^--ro-bind/.test(o)), 'the task\'s checkout is bound read-only');
+  const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
+  assert.deepEqual(writable.filter((x) => x === realpathSync(custRepo) || x.startsWith(realpathSync(custRepo) + '/')), []);
   openGate(custProfile, 'bound');
   await e.tickUntil('the idle writer ended', () => rows<{ status: string }>(e, "SELECT status FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id")[0]?.status === 'ended');
 });

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
@@ -15,7 +15,7 @@ import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
-  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerMemoryText, writerStatusLines, type TaskAsk,
+  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, type TaskAsk,
 } from '../src/writer.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
@@ -570,4 +570,49 @@ test('in its client\'s lane the writer is told what the lane holds, and it track
   assert.throws(() => trackRepo(db, 'acme', zrepo), /zrepo is client zeta's repository: client acme's writer tracks only its own client's repositories/);
   assert.deepEqual(trackedOf(db, 'acme'), []);
   assert.match(trackRepo(db, 'zeta', zrepo), /is tracked for drift from main/);
+});
+
+test('a tracked repository another client claims is neither checked nor read, then or later, and the developer is told', (t) => {
+  const w = world(t);
+  const { db } = w;
+  // Tracked by another client's writer: not this one's to track.
+  const shared = repo(w.dir, 'shared', { 'README.md': '# Shared\n\nSee src/a.ts.\n', 'src/a.ts': 'export const a = 1;\n' });
+  trackRepo(db, 'zeta', shared);
+  assert.throws(() => trackRepo(db, 'acme', shared), /shared is tracked by client zeta's writer: client acme's writer tracks only its own client's repositories/);
+
+  // Tracked by acme first, then given to zeta's work: from then on nothing reads it for acme's writer.
+  const site = repo(w.dir, 'site', { 'README.md': '# Site\n\nSee src/b.ts.\n', 'src/b.ts': 'export const b = 1;\n' });
+  trackRepo(db, 'acme', site);
+  assert.ok(clientRepos(db, 'acme').has(site));
+  run(db, "INSERT INTO repos (initiative_id, path) VALUES ('zed', ?)", site);
+  assert.ok(!clientRepos(db, 'acme').has(site), 'its lane and its --add-dir leave it out');
+  const p = ensureWriter(db, 'acme');
+  assert.ok(!writerReadDirs(db, p).includes(site));
+  commit(site, { 'src/b.ts': 'export const b = 2;\n' }, 'Change b');
+  const r = trackedOf(db, 'acme').find((x) => x.repo === site)!;
+  assert.equal(checkDrift(db, 'acme', r, true), `not checked: ${site} is client zeta's repository`);
+  assert.deepEqual(inputsOf(db, 'acme').filter((i) => i.kind === 'drift'), [], 'no drift read from it');
+  const item = writerItems(w.c, 'acme').find((x) => x.kind === 'writer-repo')!;
+  assert.match(item.text, /tracks .*site, but .*site is client zeta's repository: Callboard checks nothing there for it/);
+  assert.match(item.action, /^callboard writer untrack .*site --client acme/);
+  // Untracked, the item goes.
+  untrackRepo(db, 'acme', site);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-repo'), []);
+});
+
+test("an idea's brief document reaches the writer's prompt as text, since its lane may not bind the document; one it cannot read is named, with what to do", (t) => {
+  const w = world(t);
+  const { db } = w;
+  mkdirSync(join(w.dir, 'design'));
+  const doc = join(w.dir, 'design', 'setup.md');
+  writeFileSync(doc, '# Setup\n\nNew users install with one command.\n');
+  docsIdea(db, 'acme', 'Explain the setup', { title: 'Explain the setup', briefPath: doc });
+  collectIdeas(db, 'acme');
+  const p = ensureWriter(db, 'acme');
+  run(db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", AT);
+  assert.match(writerLaunchText(db, p), new RegExp(`Its brief is the document ${doc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}; Callboard read it for you:\n\n# Setup\n\nNew users install with one command\.\n`));
+  writeFileSync(doc, 'x'.repeat(70 * 1024));
+  assert.match(writerLaunchText(db, p), /Callboard read it for you, and this is its beginning only:/);
+  rmSync(doc);
+  assert.match(writerLaunchText(db, p), /setup\.md, which Callboard could not read \(ENOENT[^)]*\)\. Do not decide without it: ask the developer for it with callboard ask\./);
 });

@@ -146,6 +146,12 @@ export interface IdeaFacts {
   status: string;
   brief: string | null;
   briefPath: string | null;
+  /**
+   * The brief document's text, which Callboard reads for the writer: the
+   * document may lie outside every path its lane binds. Null with the
+   * reason when it could not.
+   */
+  briefDoc?: { text: string; cut: boolean } | { problem: string } | null;
   source: string | null;
   initiative: string | null;
   answers: { question: string | null; answer: string }[];
@@ -219,13 +225,22 @@ function memoryCommands(): string {
   );
 }
 
+/** An idea's brief document in the writer's prompt: its text as Callboard read it, or why it could not, and what to do then. */
+function briefDocText(path: string, doc: IdeaFacts['briefDoc']): string {
+  if (doc && 'text' in doc) {
+    return `Its brief is the document ${path}; Callboard read it for you${doc.cut ? ', and this is its beginning only' : ''}:\n\n${doc.text.trim()}\n\n`;
+  }
+  return `Its brief is the document ${path}, which Callboard could not read${doc ? ` (${doc.problem})` : ''}. ` +
+    `Do not decide without it: ask the developer for it with callboard ask.\n`;
+}
+
 function inputSection(i: InputFacts): string {
   const id = inputId(i.id);
   if (i.kind === 'idea' && i.idea) {
     const x = i.idea;
     return (
       `Input ${id}: idea ${x.id}, "${x.title}", labeled docs (${x.status}${x.source ? `, ${x.source}` : ''}${x.initiative ? `, initiative ${x.initiative}` : ''}).\n` +
-      (x.briefPath ? `Its brief is the document ${x.briefPath}.\n` : x.brief ? `Its brief:\n\n${x.brief.trim()}\n\n` : 'It has no brief: only its title.\n') +
+      (x.briefPath ? briefDocText(x.briefPath, x.briefDoc ?? null) : x.brief ? `Its brief:\n\n${x.brief.trim()}\n\n` : 'It has no brief: only its title.\n') +
       (x.answers.length ? `The developer's answers to it:\n${x.answers.map((a) => `- asked: ${a.question ?? '(no question recorded)'}\n  answered: ${a.answer}`).join('\n')}\n` : '') +
       `Read it as a proposal, not as the docs task's brief: check it against the docs and the code before you write one.\n`
     );
