@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 ---
@@ -69,9 +69,16 @@ single-PR.
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `delivery-default`, which merges it. A new initiative
+is delivered unless `delivery.default` says `shadow` for its client or
+globally, or `initiative add --delivery off` says so for that one; existing
+initiatives and Callboard's own are unchanged.
 
-Verification so far: a new test in `test/e2e-task-create.test.ts` adds
+Review: round 1 found that `docs/design.html` still said every initiative
+starts in shadow; fixed in `2ca5d0b`, and round 3 converged on that
+commit.
+
+Verification: a new test in `test/e2e-task-create.test.ts` adds
 initiatives with no preference (delivered), a client's and a global
 `shadow` (shadow, and only for that client), `--delivery on` and `off`
 over either, refuses `--delivery shadow`, the preference on an initiative
