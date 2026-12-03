@@ -10,7 +10,7 @@ import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } fro
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, eventState, ingestSpool, releaseHold, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { TEST_CLOCK, nowMs } from '../src/clock.ts';
@@ -219,7 +219,7 @@ test('a session that stops on its turn after Callboard\'s prompt, with no signal
   minutes(w, 1.1);
   const [item, ...more] = stopped(w);
   assert.equal(more.length, 0);
-  assert.match(item!.text, /^author codex-author \(codex, profile \/p\/codex\) stopped on its turn at .* after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
+  assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
   assert.match(item!.action, /read its last reply without taking over: tmux capture-pane -p -J -S -80 -t '=ref:'; to answer, type in tmux attach -t '=ref'/);
   assert.ok(isYours(item!), 'the developer\'s own item');
   // Delegating every kind does not move it to a delegate.
@@ -233,6 +233,20 @@ test('a session that stops on its turn after Callboard\'s prompt, with no signal
   // A signal (here a submission) ends it.
   run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.author', ?)", 'a'.repeat(40), new Date(nowMs()).toISOString());
   assert.deepEqual(stopped(w), []);
+});
+
+test('task and attention text name a session by its agent name, and add the role only when two sessions of the task share it', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 3);
+  const next = (): string => describePrediction(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction);
+  assert.match(stopped(w)[0]!.text, /^codex-author stopped on its turn/);
+  assert.match(next(), /^codex-author is working: /);
+  // A custom template can give two sessions one name: the role tells them apart.
+  run(w.db, "UPDATE participants SET agent_name = 'codex-author' WHERE id = 'demo.1.reviewer'");
+  assert.match(stopped(w)[0]!.text, /^codex-author \(author\) stopped on its turn/);
+  assert.match(next(), /^codex-author \(author\) is working: /);
 });
 
 test('no stopped item when the developer typed last; one when a delegate said something last', (t) => {

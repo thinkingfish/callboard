@@ -592,6 +592,16 @@ export function holdWords(db: DB, held: { at: string; event: string }, part: Par
 }
 
 /**
+ * A session as the attention items name it: its agent name, which says the
+ * harness and the role by convention, with the role added only when another
+ * session of its task has the same name.
+ */
+function sessionName(db: DB, part: ParticipantRow): string {
+  const shared = q.participantsOf(db, part.task_id).some((o) => o.id !== part.id && o.agent_name === part.agent_name);
+  return shared ? `${part.agent_name} (${labelOf(db, q.task(db, part.task_id)!, part.role)})` : part.agent_name;
+}
+
+/**
  * A launched session that stopped on its turn without a signal, after a
  * prompt from Callboard or a delegate: it may have asked something in its
  * chat, which nothing reads. Listed once it has sat stopped-after minutes.
@@ -600,7 +610,7 @@ export function holdWords(db: DB, held: { at: string; event: string }, part: Par
 export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: ParticipantRow, procs: () => Procs): AttentionItem | null {
   const stop = unsignalledStop(c, part, procs);
   if (!stop || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
-  const who = `${labelOf(c.db, t, part.role)} ${part.agent_name} (${part.harness}, profile ${part.profile})`;
+  const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
   return {
@@ -635,7 +645,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
-      const from = `Q${qn.id} from ${asker?.agent_name ?? qn.raised_by ?? 'unknown'} (${asker ? `${asker.role}, ${asker.harness}, ${asker.profile}` : 'external'}), blocking task ${t.id} "${t.title || t.branch}"`;
+      const from = `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
       items.push({
@@ -664,7 +674,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const part of park?.kind === 'parked' ? [] : q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
       const role = labelOf(c.db, t, part.role);
-      const who = `${role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;
+      const who = sessionName(c.db, part);
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
         if (!chk.ok) {
@@ -720,7 +730,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
         items.push({
           key: `relay:${t.id}:${p.trigger}`, kind: 'relay', initiative: t.ini_name, task: t.id, at: q.lastPrediction(c.db, t.id)?.at ?? null, participant: p.target.participantId,
-          text: `${p.target.agentName} (${labelOf(c.db, t, p.next)}, ${p.target.harness}, profile ${p.target.profile})'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
+          text: `${p.target.shared ? `${p.target.agentName} (${labelOf(c.db, t, p.next)})` : p.target.agentName}'s turn: ${p.reason}. Delivery is off, so the prompt waits for you.${evidence}`,
           action: `callboard relay show ${t.id}, paste it into ${where}, then: callboard relay done ${t.id} ${p.trigger}`,
         });
       }
@@ -889,7 +899,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
     const since = relayed ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
-    const who = `${part.agent_name} (${labelOf(c.db, t, part.role)}, ${part.harness}, profile ${part.profile})`;
+    const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
       if (part.state !== 'idle' || !part.state_at) continue;

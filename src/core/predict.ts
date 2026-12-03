@@ -8,6 +8,8 @@ export interface Assigned {
   agentName: string;
   profile: string;
   harness: string;
+  /** Another session of the task has the same agent name, so text names this one's role too. */
+  shared?: boolean;
 }
 
 export interface SubmissionRef {
