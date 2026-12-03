@@ -31,6 +31,7 @@ import { writerItems } from './writer.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
+import { ATTENTION_SECTIONS, attentionSection, bySection, type AttentionSection } from './core/attention.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -311,6 +312,8 @@ export interface AttentionItem {
    * taken up yet. Unset: the task as a whole, whose author or worker acts on it.
    */
   participant?: string | null;
+  /** What it asks of the developer, the heading attention lists it under (attentionSection). */
+  section?: AttentionSection;
 }
 
 /** Each item with its task's name, read once per task. */
@@ -829,7 +832,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
+  for (const i of items) i.section = attentionSection(i.kind, i.kind === 'decision' && prBodyQuestion(c.db, i.key));
   return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
+}
+
+/** Whether a [decision] item, by its key decision:Q<n>, asks the developer to approve a PR body. */
+function prBodyQuestion(db: DB, key: string): boolean {
+  const m = /^decision:Q(\d+)$/.exec(key);
+  return !!m && one<{ kind: string | null }>(db, 'SELECT kind FROM questions WHERE id = ?', Number(m[1]))?.kind === 'pr-body';
 }
 
 /**
@@ -915,7 +925,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // unless that work has made no progress for as long.
       const bg = idleBackground(procs, part);
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet, section: 'wrong',
         text: bg && bg.stale
           ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. That work may be hung, so it may be stuck (${p.reason}).`
           : bg
@@ -927,7 +937,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // An external session: Callboard cannot see it, only how long the turn has been open.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since, section: 'wrong',
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
         action: 'check the session yourself',
       });
@@ -952,10 +962,18 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const status = d ? `\n   ${statusOf(d)}` : '';
     return `${label} [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
-  const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
-  if (idle.length) {
-    out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
-    out.push(idle.map((i) => fmt(i, '-')).join('\n'));
+  // Under a heading per section, numbered across sections; idle turns go under what looks wrong, after its items.
+  const shown = bySection([...items, ...idle].map((i) => ({ ...i, section: i.section ?? attentionSection(i.kind) })));
+  const out: string[] = [];
+  if (!shown.length) out.push('Nothing needs your attention.');
+  let n = 0;
+  for (const sec of ATTENTION_SECTIONS) {
+    const these = shown.filter((i) => i.section === sec.key);
+    if (!these.length) continue;
+    if (out.length) out.push('');
+    out.push(`${sec.heading} (${these.length})`);
+    for (const i of these) out.push(fmt(i, `${++n}.`));
+    if (these.some((i) => i.kind === 'idle')) out.push(`   Idle turns: no new round or signal for more than ${idleAfterMinutes(c.db)} min (callboard config set idle-after <minutes> changes it).`);
   }
   const summary = delegatedSummary(listed);
   if (summary) out.push(`\n${summary}: see callboard delegated`);

@@ -27,6 +27,7 @@ import { nowIso, nowMs } from './clock.ts';
 import { callboardBin, callboardHome, dbPath, expandHome } from './paths.ts';
 import { SESSION_COLS, TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
+import { ATTENTION_SECTIONS } from './core/attention.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews } from './board.ts';
@@ -53,8 +54,8 @@ import type { Round } from './core/thread.ts';
 
 export const PAGE_PATH = join(import.meta.dirname, 'console.html');
 
-/** Where the page's script takes the shared pane geometry (src/core/layout.ts) and its views (src/core/views.ts). */
-const LAYOUT_MARK = '/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */';
+/** Where the page's script takes the shared pane geometry (src/core/layout.ts), its views (src/core/views.ts), and attention's sections (src/core/attention.ts). */
+const LAYOUT_MARK = '/* @layout: the console puts layoutPanes, SESSION_COLS, VIEWS, and ATTENTION_SECTIONS here */';
 /** Where the page's script takes the Markdown parser (src/core/markdown.ts), which the terminal's report show uses too. */
 const MARKDOWN_MARK = '/* @markdown: the console puts parseMarkdown here */';
 
@@ -70,7 +71,8 @@ export function pageSource(): string {
   if (!page.includes(LAYOUT_MARK)) throw new Error(`${PAGE_PATH} has lost its layout mark`);
   if (!page.includes(MARKDOWN_MARK)) throw new Error(`${PAGE_PATH} has lost its markdown mark`);
   return page.replace(MARKDOWN_MARK, () => parseMarkdown.toString()).replace(LAYOUT_MARK, () => `const SESSION_COLS = ${SESSION_COLS};\n${layoutPanes.toString()}\n` +
-    `/** The views, numbered in this order on the tabs and by :1, :2, and so on (src/core/views.ts). */\nconst VIEWS = ${JSON.stringify(CONSOLE_VIEWS)};`);
+    `/** The views, numbered in this order on the tabs and by :1, :2, and so on (src/core/views.ts). */\nconst VIEWS = ${JSON.stringify(CONSOLE_VIEWS)};\n` +
+    `/** Attention's sections, in the order the attention view lists them (src/core/attention.ts). */\nconst ATTENTION_SECTIONS = ${JSON.stringify(ATTENTION_SECTIONS)};`);
 }
 
 /** What persists across console starts: the token, and the port each console (by --client) last served on. */

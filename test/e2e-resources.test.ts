@@ -177,7 +177,7 @@ test('status and attention say when the watcher has stopped while sessions run; 
   const status = e.cb('status');
   assert.match(status, /^! The watcher is not running: the last pass was at (\d{4}-\d\d-\d\d )?\d\d:\d\d \(16m ago\), while 1 Callboard session runs\. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered\.\n {2}To start it, for example in tmux: tmux new-session -d -s callboard-watch '([^']+)'/m);
   assert.equal(/tmux new-session -d -s callboard-watch '([^']+)'/.exec(status)![1], cmd);
-  assert.match(e.cb('attention'), /^1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
+  assert.match(e.cb('attention'), /^Something looks wrong \(\d+\)\n1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
 
   // A watcher started while the old one still holds the lock waits for it to exit.
   const holder = spawn('sleep', ['3']);

@@ -1599,8 +1599,8 @@ removed and names `relay show`.
 
 ## Idle turns
 
-`callboard attention` ends with a separate list of turns that have gone
-quiet: a launched session idle on its turn for more than `idle-after`
+`callboard attention` lists turns that have gone quiet under "Something
+looks wrong", after that section's other items: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
 Callboard cannot see an external session, so for those it reports only
@@ -2152,8 +2152,13 @@ move focus between panes:
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item of the developer's, idle turns
-  included, then one pane for the items delegates hold, which opens the
-  delegated view. `Enter` opens the item's task.
+  included, under a heading for what each asks of the developer (PR
+  bodies to approve, questions, finished work to read, something that
+  looks wrong, housekeeping; `src/core/attention.ts`), each with its
+  count; `}` and `{` go to the next and previous section, and
+  `callboard attention` groups the same way. Then one pane for the items
+  delegates hold, which opens the delegated view. `Enter` opens the
+  item's task.
 - *Delegated*: one pane per item a delegate holds, grouped by delegate
   ("Delegations" above). `Enter` opens the item's task, `a` shows the
   delegate's notes and the command it would run, and `:take` takes the

@@ -174,7 +174,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
   vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
+  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -884,7 +884,97 @@ test('thirteen items on a laptop scroll, no column narrower than 60 characters, 
   const g = grid(p);
   assert.equal(g.status, 'grid 3×5, scrolls down');
   assert.equal(g.cells.at(-1), '1 / span 3 @5');
-  assert.match(g.rows!, /^repeat\(5, 301\.6px\)$/, '16 lines of 18.85px each');
+  assert.match(g.rows!, /^repeat\(5, 339\.3px\)$/, 'attention\'s shortest pane: 18 lines of 18.85px each');
+  assert.equal(p.byId('panes').className, 'panes spaced', 'attention spaces its panes out');
+  // The other views keep their density: panes 16 lines at the shortest, a line between them.
+  p.run(`B = ${JSON.stringify({ ...BOARD, streams: Array.from({ length: 13 }, (_, i) => ({ ...BOARD.streams[0], id: `s${i}`, name: `S${i}` })) })}; runCommand(':streams'); render();`);
+  assert.equal(p.byId('panes').className, 'panes');
+  assert.match(grid(p).rows!, /^repeat\(5, 301\.6px\)$/);
+});
+
+/** An attention item under its section, as the board gives it. */
+const inSection = (section: string, kind: string, key: string, taskId: string) => ({ ...item(kind, key, taskId, null), section });
+const heads = (p: Page) => p.byId('panes').children.filter((e) => e.className === 'section-head');
+
+test('attention lists its items under a heading for each section, with its count; an empty section is not shown; } and { go between sections', () => {
+  const p = loadPage();
+  // In attention's own order, which puts a stopped session before what converged.
+  const attention = [
+    inSection('wrong', 'stopped', 'stopped:demo.1.author:3', 'demo.1'),
+    inSection('pr-body', 'decision', 'decision:Q1', 'demo.1'),
+    inSection('question', 'decision', 'decision:Q2', 'demo.2'),
+    inSection('finished', 'converged', 'converged:demo.2:3', 'demo.2'),
+    inSection('finished', 'converged', 'converged:demo.3:1', 'demo.3'),
+  ];
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention })}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:decision:Q1', 'att:decision:Q2', 'att:converged:demo.2:3', 'att:converged:demo.3:1', 'att:stopped:demo.1.author:3']);
+  assert.deepEqual(heads(p).map((e) => e.text), ['PR bodies to approve(1)', 'Questions for you(1)', 'Finished work to read(2)', 'Something looks wrong(1)'], 'no Housekeeping: nothing is in it');
+  assert.equal(heads(p)[0]!.attrs['role'], 'heading');
+  // Each section starts a row, under its heading's own row of the grid; the four rows of panes do not fit 40 lines at 18, so they scroll.
+  const g = grid(p);
+  assert.equal(g.status, 'grid 2×4, scrolls down');
+  assert.equal(g.rows, '37.7px 339.3px 37.7px 339.3px 37.7px 339.3px 37.7px 339.3px');
+  assert.deepEqual(heads(p).map((e) => e.style['gridRow']), ['1', '3', '5', '7']);
+  assert.deepEqual(g.cells.map((c) => c.split(' @')[1]), ['2', '4', '6', '6', '8']);
+  // A section's short row keeps its pane as wide as the panes of a full one.
+  assert.deepEqual(g.cells.map((c) => c.split(' @')[0]), ['1 / span 1', '1 / span 1', '1 / span 1', '2 / span 1', '1 / span 1']);
+
+  // } and { go to the first item of the next or previous section.
+  p.run("key('}');");
+  assert.equal(p.run('S.focus'), 1);
+  assert.equal(p.run('S.msg'), 'Questions for you: 1 item');
+  p.run("key('}'); key('}');");
+  assert.equal(p.run('S.focus'), 4);
+  p.run("key('}');");
+  assert.equal(p.run('S.focus'), 4);
+  assert.equal(p.run('S.msg'), 'this is the last section');
+  p.run("S.focus = 3; key('{');");
+  assert.equal(p.run('S.focus'), 1, 'from the second finished item to the questions');
+  p.run("key('{'); key('{');");
+  assert.equal(p.run('S.focus'), 0);
+  assert.equal(p.run('S.msg'), 'this is the first section');
+  // j and k go from one section to the next; h and l too.
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 1);
+  p.run("key('j'); key('l'); key('j');");
+  assert.equal(p.run('S.focus'), 4);
+  // o shows one pane, with no heading; outside attention, } says where it works.
+  p.run("key('o');");
+  assert.equal(heads(p).length, 0);
+  p.run("key('o'); runCommand(':streams'); key('}');");
+  assert.match(String(p.run('S.msg')), /^\} and \{ move between the sections of attention/);
+  assert.equal(heads(p).length, 0);
+});
+
+test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {
+  const p = loadPage();
+  const attention = [
+    ...Array.from({ length: 6 }, (_, i) => inSection('question', 'decision', `decision:Q${i + 1}`, 'demo.1')),
+    ...Array.from({ length: 7 }, (_, i) => inSection('finished', 'converged', `converged:demo.${i + 10}:1`, `demo.${i + 10}`)),
+  ];
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention })}; runCommand(':attention'); render();`);
+  assert.equal(grid(p).status, 'grid 3×5, scrolls down');
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  const keys = (n: number) => `att:${n < 6 ? `decision:Q${n + 1}` : `converged:demo.${n + 4}:1`}`;
+  // Down a row at a time: each pane j lands on is brought into view; the first row of a section brings its heading first.
+  for (const [want, revealed] of [[3, [keys(3)]], [6, ['section-head', keys(6)]], [9, [keys(9)]], [12, [keys(12)]]] as const) {
+    El.scrolled = [];
+    p.run("key('j');");
+    assert.equal(p.run('S.focus'), want);
+    assert.deepEqual(El.scrolled, revealed, `j to pane ${want + 1}`);
+  }
+  p.run("key('j');");
+  assert.match(String(p.run('S.msg')), /last row/);
+  // And back up.
+  El.scrolled = [];
+  p.run("key('k'); key('k'); key('k');");
+  assert.equal(p.run('S.focus'), 3);
+  assert.deepEqual(El.scrolled, [keys(9), 'section-head', keys(6), keys(3)]);
+  // A board update does not move the view while focus stays where it is.
+  El.scrolled = [];
+  p.run('render();');
+  assert.deepEqual(El.scrolled, []);
 });
 
 const QUIET = (id: string, closed: number) => ({ id, name: `${id} name`, client: 'acme', goal: '', progress: '', delivery: false, scope: [], tasks: [], closed, last: '2026-11-27T10:00:00Z', lastAgo: '2d ago', quiet: true });

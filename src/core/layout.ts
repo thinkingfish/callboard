@@ -12,6 +12,11 @@
 // keep the widths, give every row the minimum height, and let the pane area
 // scroll. Columns never go above the maximum width either: the pane area
 // narrows instead, unless the developer chose plain columns.
+//
+// Panes may come in groups (attention's sections, each under a heading the
+// page draws): a group starts a new row, and a group's last row, when it is
+// short, keeps its panes at the width they have in a full row rather than
+// stretching them across, so the panes of every group line up.
 
 /** What a pane shows; each kind may ask for its own width range. */
 export type PaneKind = 'session' | 'thread' | 'item' | 'repo' | 'stream' | 'task';
@@ -29,6 +34,8 @@ export interface PaneSpec {
   minCol?: number;
   /** The widest this pane is comfortable at, in cells. */
   maxCol?: number;
+  /** The group it belongs to: panes of one group come together, and a new group starts a new row. */
+  group?: string;
 }
 
 export interface LayoutInput {
@@ -58,7 +65,7 @@ export interface Cell {
 
 export interface Layout {
   rule: LayoutRule;
-  /** Column tracks. A row's panes span tracks that add up to this, so every row fills the width. */
+  /** Column tracks. A row's panes span tracks that add up to this, so every row fills the width, except a group's short last row. */
   cols: number;
   rows: number;
   /** The most panes in one row. */
@@ -111,7 +118,12 @@ export function layoutPanes(input: LayoutInput): Layout {
       return Math.max(lo[k]!, input.equal ? maxCol : p.maxCol ?? maxCol);
     });
 
-    /** The panes in rows when the width is cut into c tracks: each spans enough tracks for its minimum, in order. */
+    const groupOf = (k: number) => input.panes[shown[k]!]!.group;
+    const grouped = shown.some((_, k) => groupOf(k) !== undefined);
+    /** Whether the k-th shown pane starts a group other than the one before it. */
+    const starts = (k: number) => k > 0 && groupOf(k) !== groupOf(k - 1);
+
+    /** The panes in rows when the width is cut into c tracks: each spans enough tracks for its minimum, in order; a group starts a new row. */
     const pack = (c: number): { k: number; span: number }[][] => {
       const track = W / c;
       const out: { k: number; span: number }[][] = [];
@@ -119,7 +131,7 @@ export function layoutPanes(input: LayoutInput): Layout {
       let used = 0;
       for (let k = 0; k < n; k++) {
         const span = Math.min(c, Math.max(1, Math.ceil(lo[k]! / track - 1e-9)));
-        if (used + span > c && cur.length) {
+        if ((used + span > c || starts(k)) && cur.length) {
           out.push(cur);
           cur = [];
           used = 0;
@@ -133,7 +145,9 @@ export function layoutPanes(input: LayoutInput): Layout {
 
     let rows: { k: number; span: number }[][];
     if (rule === 'columns') {
-      rows = [shown.map((_, k) => ({ k, span: 1 }))];
+      // Side by side, a row for each group.
+      rows = [];
+      shown.forEach((_, k) => (k === 0 || starts(k) ? rows.push([{ k, span: 1 }]) : rows.at(-1)!.push({ k, span: 1 })));
     } else if (rule === 'rows') {
       rows = shown.map((_, k) => [{ k, span: 1 }]);
     } else {
@@ -163,7 +177,7 @@ export function layoutPanes(input: LayoutInput): Layout {
     let rowHeight: number | null = null;
     let A = W;
     if (rule === 'columns') {
-      const need = n * Math.min(W, minCol);
+      const need = perRow * Math.min(W, minCol);
       if (need > W) {
         A = need;
         width = need;
@@ -181,11 +195,13 @@ export function layoutPanes(input: LayoutInput): Layout {
     // its minimum, then what is left goes to the panes below their maximum,
     // in proportion to the room they have, and what is left after that (a
     // short row stretched across the width) goes to every pane equally.
+    // With groups, a short row takes only its share of the width, as many
+    // panes' worth of it as it has, so its panes are as wide as a full row's.
     const want = rows.map((r) => {
       if (rule === 'columns') return r.map(() => A / r.length);
       const w = r.map((p) => lo[p.k]!);
       const room = r.map((p) => hi[p.k]! - lo[p.k]!);
-      let extra = A - sum(w);
+      let extra = (grouped ? Math.min(A, (A * r.length) / perRow) : A) - sum(w);
       const roomy = sum(room);
       if (roomy > 0 && extra > 0) {
         const g = Math.min(extra, roomy);
@@ -206,7 +222,9 @@ export function layoutPanes(input: LayoutInput): Layout {
         const units = w.map((x) => (x * t) / A);
         const spans = units.map((u) => Math.floor(u + 1e-9));
         const order = units.map((u, j) => ({ j, f: u - spans[j]! })).sort((a, b) => b.f - a.f);
-        for (let left = t - sum(spans), k = 0; left > 0; left--, k++) spans[order[k % order.length]!.j]! += 1;
+        // The tracks this row takes: all of them, unless it is a group's short row.
+        const take = Math.min(t, Math.round(sum(units)));
+        for (let left = take - sum(spans), k = 0; left > 0; left--, k++) spans[order[k % order.length]!.j]! += 1;
         for (let j = 0; j < spans.length; j++) {
           const got = (spans[j]! * A) / t;
           if (spans[j]! < 1 || Math.abs(got - w[j]!) > 1 + 1e-9) return null;

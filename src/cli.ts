@@ -130,7 +130,7 @@ Setup
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
-  config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set idle-after <minutes>       list turns with no new round for that long in attention, as idle turns
   config set stopped-after <minutes>    list a session that stopped on its turn without a signal, after a
                                         prompt from Callboard or a delegate, once it has sat that long (default 2)
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -434,8 +434,9 @@ Views
                                         and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
-  attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
-                                        delegates hold; --delegated lists those items instead
+  attention [--client C] [--delegated]  what needs you, across initiatives, under a heading for what each
+                                        item asks of you, and one line for what your delegates hold;
+                                        --delegated lists those items instead
   delegated [--client C]                the items your delegates hold, by delegate: each one's latest
                                         status, the command it would run, and when it comes back to you
   journal [--status open|shipped|no-go|superseded] [--repo PATH]
@@ -2554,7 +2555,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'set' && key === 'idle-after' && value && Number(value) > 0) {
         setSetting(db, 'idle_after_min', String(Number(value)));
-        say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
+        say(`a turn with no new round for more than ${value} min is listed in attention, as an idle turn`);
         return;
       }
       if (sub === 'set' && key === 'stopped-after' && value && Number(value) > 0) {

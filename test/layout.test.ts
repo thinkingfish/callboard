@@ -217,3 +217,60 @@ test('across sizes and mixes of panes, no pane is narrower than its minimum and 
     }
   }
 });
+
+/** Panes in groups, n of each, as attention's sections give them. */
+const groups = (...ns: number[]): PaneSpec[] => ns.flatMap((n, g) => Array.from({ length: n }, () => ({ kind: 'item' as const, group: `g${g}` })));
+
+test('groups: each starts a new row, and a short row keeps its panes as wide as a full row\'s', () => {
+  // A laptop: 2 + 4 + 1 panes take four rows, as few as any packing gives; the four go two and two, not three and one.
+  const l = layoutPanes({ ...LAPTOP, panes: groups(2, 4, 1) });
+  assert.deepEqual(l.cells.map((c) => c!.row), [0, 0, 1, 1, 2, 2, 3]);
+  assert.equal(l.perRow, 2);
+  // Every pane spans the same tracks as a pane of a full row, from the left; the last group's one pane leaves the rest of its row empty.
+  const w = widths(l, LAPTOP.width);
+  for (const x of w) assert.ok(Math.abs(x - w[0]!) < 1e-9, `every pane as wide as a full row's (${w.join(', ')})`);
+  assert.deepEqual(l.cells[6], { col: 0, row: 3, span: l.cols / 2 });
+  // No two panes overlap, and no row is wider than the tracks.
+  for (let r = 0; r < l.rows; r++) {
+    const cs = l.cells.filter((c) => c!.row === r).map((c) => c!);
+    let at = 0;
+    for (const c of cs) { assert.equal(c.col, at); at += c.span; }
+    assert.ok(at <= l.cols);
+  }
+  // Without groups the same seven panes pack into three rows, the last stretched across.
+  const plain = layoutPanes({ ...LAPTOP, panes: items(7) });
+  wellFormed(plain);
+  assert.equal(plain.rows, 3);
+  assert.equal(plain.cells[6]!.span, plain.cols);
+  // One group packs as no groups do, but its short last row is not stretched either.
+  const one = layoutPanes({ ...LAPTOP, panes: groups(7) });
+  assert.deepEqual(one.cells.slice(0, 6), plain.cells.slice(0, 6));
+  assert.deepEqual(one.cells[6], { col: 0, row: 2, span: 1 });
+});
+
+test('groups: a wide pane in its own group keeps its width, and the others still line up', () => {
+  // A PR body (100 wide at least) above three items: it spans what it needs, not the whole row.
+  const panes: PaneSpec[] = [{ kind: 'item', minCol: 100, group: 'a' }, ...groups(0, 3)];
+  const l = layoutPanes({ ...LAPTOP, panes });
+  const w = widths(l, LAPTOP.width);
+  assert.deepEqual(l.cells.map((c) => c!.row), [0, 1, 1, 1]);
+  assert.ok(w[0]! >= 100 && w[0]! < LAPTOP.width - 30, `the wide pane is ${w[0]} wide, not the row's ${LAPTOP.width}`);
+  for (const x of w.slice(1)) assert.ok(x >= 60);
+});
+
+test('groups: under columns, each group is a row of columns; under rows, a pane a row', () => {
+  const cols = layoutPanes({ ...LAPTOP, rule: 'columns', panes: groups(2, 3) });
+  assert.deepEqual(cols.cells.map((c) => c!.row), [0, 0, 1, 1, 1]);
+  assert.equal(cols.scroll, 'none', 'three columns of 60 fit a laptop');
+  const rows = layoutPanes({ ...LAPTOP, rule: 'rows', panes: groups(2, 3) });
+  assert.deepEqual(rows.cells.map((c) => c!.row), [0, 1, 2, 3, 4]);
+});
+
+test('a taller minimum row: a long list scrolls rather than squeezes', () => {
+  const l = layoutPanes({ ...LAPTOP, minRow: 18, panes: groups(3, 3) });
+  assert.equal(l.rows, 2);
+  assert.equal(l.scroll, 'none', 'two rows of 20 lines fit 40');
+  const many = layoutPanes({ ...LAPTOP, height: LAPTOP.height - 6, minRow: 18, panes: groups(2, 5, 6) });
+  assert.equal(many.scroll, 'y');
+  assert.equal(many.rowHeight, 18);
+});

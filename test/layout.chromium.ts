@@ -5,7 +5,8 @@
 //
 // It starts a console on a Callboard home of its own, opens the page over the
 // DevTools protocol, hands it boards with 1 to 13 attention items, and
-// measures each pane's rectangle in characters of the page's font. It exits
+// measures each pane's rectangle, with the margin attention spaces it out
+// by, in characters of the page's font. It exits
 // non-zero when a rule fails: three panes side by side and six as 3×2 on the
 // laptop, thirteen in a scrolling grid with no column under 60 characters,
 // and one pane on 4K no wider than 120, or filling the width with columns.
@@ -74,7 +75,7 @@ try {
       return {
         label: L.label, ch,
         area: { w: +(r0.width / ch).toFixed(1), h: Math.round(r0.height), scrollH: root.scrollHeight },
-        panes: [...root.querySelectorAll('.pane')].map((p) => { const r = p.getBoundingClientRect(); return { x: Math.round(r.left - r0.left), y: Math.round(r.top - r0.top + root.scrollTop), w: +(r.width / ch).toFixed(1), h: Math.round(r.height) }; }),
+        panes: [...root.querySelectorAll('.pane')].map((p) => { const r = p.getBoundingClientRect(); const m = getComputedStyle(p); const w = r.width + parseFloat(m.marginLeft) + parseFloat(m.marginRight); return { x: Math.round(r.left - r0.left), y: Math.round(r.top - r0.top + root.scrollTop), w: +(w / ch).toFixed(1), h: Math.round(r.height) }; }),
       };
     })())`));
   };
