@@ -56,6 +56,12 @@ give two sessions of one task the same name; then the text adds the role,
   sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
   kept the role prefix or the harness and tmux session. All now use the
   same name.
+- Review round 3 found the park text in `status` and attention
+  (`parkLine`, `parkedItem`, the lost sessions' times, and the `status`
+  note lines) still listing bare names, so two sessions named `helper`
+  read `helper, helper`, and once one note was in, the line did not say
+  which role still owed one. These use `sessionName` too. The event log
+  and the `park` command's own output are not views and keep their text.
 - Left as is: the console's attach note (`author fake-author's session`,
   `attachOf` in `src/board.ts`) and the `park` command's output, which
   name the role before the agent but no harness or profile.
@@ -65,6 +71,9 @@ give two sessions of one task the same name; then the text adds the role,
 - `test/speakers.test.ts`: a new test checks the `[stopped]` item and the
   `Next` text with one name, and again, with the `[typed]` item, after
   the reviewer takes the author's name.
+- `test/park-shutdown.test.ts`: a new test checks the parking status
+  line and attention item with two sessions named `helper`, before and
+  after one note is in.
 - The end-to-end assertions on these strings (`e2e-say`, `e2e-restart`,
   `e2e-launch`, `e2e-delegation`, `e2e-solo`, `e2e-park`, `e2e-close`,
   `e2e-close-race`, `e2e-typed`) now expect the short form, and the

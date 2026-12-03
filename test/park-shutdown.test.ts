@@ -10,7 +10,7 @@ import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { removeSpool, writeSpool } from '../src/spool.ts';
-import { parkPass, parkTask } from '../src/park.ts';
+import { parkLine, parkPass, parkTask, parkedItem } from '../src/park.ts';
 import { endLaunchedSession } from '../src/close.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { tempDir } from './helpers.ts';
@@ -164,4 +164,19 @@ test('a note request held for a draft in the input box: the hold says so without
   assert.ok(!f.typed.some((x) => x.startsWith('r2:')), 'nothing typed into the reviewer');
   const stored = [h.hold_reason, ...(f.db.prepare('SELECT detail FROM events').all() as { detail: string }[]).map((r) => r.detail)].join('\n');
   assert.doesNotMatch(stored, /private draft marker/);
+});
+
+test('two sessions of one name are told apart by role in the park lines: the status line, the attention item, and whose note is in', (t) => {
+  const f = pair(t);
+  run(f.db, "UPDATE participants SET agent_name = 'helper'");
+  run(f.db, "UPDATE tasks SET park_requested_at = ? WHERE id = 'demo.1'", AT);
+  const clock = (iso: string) => iso.slice(11, 16);
+  const task = () => ({ ...q.task(f.db, 'demo.1')!, ini_name: 'Demo' });
+  assert.match(parkLine(f.ctx, task(), clock)!, /waiting for handoff notes from helper \(author\), helper \(reviewer\) until/);
+  assert.match(parkedItem(f.ctx, task(), clock)!.text, /waiting for handoff notes from helper \(author\), helper \(reviewer\);/);
+  // The author's note is in: the line names the reviewer as the one still owed.
+  run(f.db, "INSERT INTO handoff_notes (participant_id, launch_id, task_id, at, text) VALUES ('demo.1.author', 1, 'demo.1', ?, 'where I am')", '2026-12-01T10:01:00.000Z');
+  assert.match(parkLine(f.ctx, task(), clock)!, /waiting for handoff notes from helper \(reviewer\) until/);
+  run(f.db, "UPDATE participants SET agent_name = 'claude-reviewer' WHERE id = 'demo.1.reviewer'");
+  assert.match(parkLine(f.ctx, task(), clock)!, /waiting for handoff notes from claude-reviewer until/, 'a name of its own needs no role');
 });

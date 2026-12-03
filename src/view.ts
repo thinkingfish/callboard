@@ -212,7 +212,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (parked) {
         out.push(`    Parked  ${parked}`);
         const notes = parkNotes(c.db, t);
-        for (const { p: np, note } of notes) out.push(`            note from ${np.agent_name}, ${clock(note.at)}: ${noteGist(note.text)}`);
+        for (const { p: np, note } of notes) out.push(`            note from ${sessionName(c.db, np)}, ${clock(note.at)}: ${noteGist(note.text)}`);
         if (notes.length) out.push(`            the notes in full: callboard park show ${t.id}`);
       }
       if (snap.parts.length === 0) {

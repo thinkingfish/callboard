@@ -585,7 +585,7 @@ export function parkLine(c: Ctx, t: TaskRow, clock: (iso: string) => string): st
   if (!s) return null;
   if (s.kind === 'parking') {
     const missing = missingNotes(c.db, t);
-    return `being parked since ${clock(s.since)}${s.reason ? ` (${s.reason})` : ''}; ${missing.length ? `waiting for handoff notes from ${missing.map((p) => p.agent_name).join(', ')} until ${clock(new Date(parkDeadline(c.db, t)).toISOString())}` : 'its sessions end on the next pass'}`;
+    return `being parked since ${clock(s.since)}${s.reason ? ` (${s.reason})` : ''}; ${missing.length ? `waiting for handoff notes from ${missing.map((p) => sessionName(c.db, p)).join(', ')} until ${clock(new Date(parkDeadline(c.db, t)).toISOString())}` : 'its sessions end on the next pass'}`;
   }
   const who = s.how === 'lost' ? 'its sessions ended unexpectedly' : `by ${s.by && s.by !== 'developer' ? s.by : 'you'}${s.reason ? `: ${s.reason}` : ''}`;
   return `parked since ${clock(s.since)}, ${who}; ${endingWords(c, t) ?? `waits on ${waitsOn(c, t)}. Resume: callboard resume ${t.id}`}`;
@@ -597,14 +597,14 @@ function endingWords(c: Ctx, t: TaskRow): string | null {
   if (!running.length) return null;
   const held = heldOpen(c.db, t);
   if (held.length) {
-    return `you typed into ${held.map((p) => p.agent_name).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
+    return `you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
   }
   const busy = running.filter((p) => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!));
   if (busy.length) {
-    return `${busy.map((p) => p.agent_name).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
+    return `${busy.map((p) => sessionName(c.db, p)).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
       + `to end ${busy.length === 1 ? 'it' : 'them'} sooner, exit in ${busy.map((p) => c.adapter.attachCommand(p.adapter_ref!)).join(' and ')}`;
   }
-  return `ending ${running.map((p) => p.agent_name).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
+  return `ending ${running.map((p) => sessionName(c.db, p)).join(', ')}'s session${running.length === 1 ? '' : 's'}; resume once ${running.length === 1 ? 'it has' : 'they have'} ended`;
 }
 
 /**
@@ -626,9 +626,9 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     return {
       key: `parking:${t.id}:${s.since}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: true,
       text: held.length
-        ? `${title} is being parked, but you typed into ${held.map((p) => p.agent_name).join(', ')}, so its sessions are not ended until you hand ${held.length === 1 ? 'it' : 'them'} back.`
+        ? `${title} is being parked, but you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so its sessions are not ended until you hand ${held.length === 1 ? 'it' : 'them'} back.`
         : missing.length
-          ? `${title} is being parked: waiting for handoff notes from ${missing.map((p) => p.agent_name).join(', ')}; its sessions end once they are in, or at ${clock(new Date(parkDeadline(c.db, t)).toISOString())} without them.`
+          ? `${title} is being parked: waiting for handoff notes from ${missing.map((p) => sessionName(c.db, p)).join(', ')}; its sessions end once they are in, or at ${clock(new Date(parkDeadline(c.db, t)).toISOString())} without them.`
           : `${title} is being parked: every handoff note is in, and the watcher ends its sessions on its next pass.`,
       action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : `nothing; to end the sessions now: callboard park ${t.id} --now; to keep them: callboard resume ${t.id}`,
     };
@@ -645,7 +645,7 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
   const notes = parkNotes(c.db, t);
   const how = s.how === 'lost'
     ? `${title}: its sessions ended unexpectedly (${lostWords(c.db, t, clock)}), without handoff notes. Nothing reaches them until you resume it`
-    : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => n.p.agent_name).join(', ')}` : 'no handoff notes'}`;
+    : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => sessionName(c.db, n.p)).join(', ')}` : 'no handoff notes'}`;
   const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
   const news = review ? ` PR #${review.number}: ${review.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented'} (${review.url}); the author has not been told.` : '';
   // The advisor's questions to the parked author, sent before the park or held since: its advisor session waits on them, and the developer can answer for the author.
@@ -686,7 +686,7 @@ export function sessionEndedItem(c: Ctx, t: TaskRow & { ini_name: string }, cloc
 
 /** Whose sessions were lost, and when, in words. */
 function lostWords(db: DB, t: TaskRow, clock: (iso: string) => string): string {
-  return launched(db, t).filter(({ p }) => isLost(db, p)).map(({ p }) => `${p.agent_name} at ${p.state_at ? clock(p.state_at) : '?'}`).join(', ');
+  return launched(db, t).filter(({ p }) => isLost(db, p)).map(({ p }) => `${sessionName(db, p)} at ${p.state_at ? clock(p.state_at) : '?'}`).join(', ');
 }
 
 /** The notes of a task as callboard park show prints them. */
