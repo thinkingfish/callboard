@@ -85,11 +85,30 @@ The author's brief tells it to commit a draft and run
 Callboard then sends the reviewer the revision and exactly that input.
 
 ```sh
-callboard status                 # what each participant is doing or waiting for
+callboard status
 callboard handoff list demo-a.1
 callboard handoff show H1        # the exact prompt text sent
 callboard log demo-a.1           # sent, read, and acted-on events per handoff
 ```
+
+After the author submits, look under `demo-a.1` in status. When `Next`
+says `codex-reviewer's turn`, match that name to the `reviewer` row below. That session owes the review. Each participant row shows the agent name,
+harness, model (when set), and session state. For the client profile, see
+Demo 1's launch preview.
+
+A name appears on its own in `Next` and Attention when it's unique on the
+task. Two tasks can each have a `helper`. If the author and reviewer on
+*one* task are both named `helper`, `Next` says `helper (reviewer)'s turn`.
+The role in parentheses is the underlying role in `Next` and the template's
+role label in Attention.
+
+> For example, suppose that pair is being parked with the standard role
+> labels. The `Parked` line in status and the single `[parked]` item in
+> `callboard attention` both include
+> `waiting for handoff notes from helper (author), helper (reviewer)`.
+> Once Callboard records the author's note, that phrase shortens to
+> `waiting for handoff notes from helper (reviewer)` in both places.
+> Only the reviewer still owes a note, but both sessions still share the name.
 
 `brief-a.md` states an assumption, ASSUME-PRIVATE-42, that only the author
 sees. To check that it stays private, run
