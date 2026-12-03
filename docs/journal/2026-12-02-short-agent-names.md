@@ -2,6 +2,8 @@
 status: shipped
 opened: 2026-12-02
 updated: 2026-12-02
+prs: [64]
+beta_skills: [pr-guide]
 ---
 
 # Name a session by its agent name in task and attention text
@@ -91,6 +93,16 @@ sessions of one name indistinguishable; round 3 found the same ambiguity
 in the park text. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
 tests, 0 failures.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — the rule to rank review attention by the cost of a
+  missed defect led the body to name one real inconsistency: in a docs
+  task with a shared name, the `Next` line shows the raw role
+  (`reviewer`), while attention shows the template's label (`editor`).
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #64.
