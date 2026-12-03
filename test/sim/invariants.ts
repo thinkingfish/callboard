@@ -57,7 +57,7 @@ export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
-  'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice, and a delivery is never re-sent after it was confirmed',
+  'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice to one session, and a delivery is never re-sent to the session that confirmed it (a relaunch may get what the session it replaces took in and never finished)',
   'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
   'own-turn': 'A session\'s own turns: the state Callboard reads from a Codex session\'s hooks never comes from the turn end of a subagent it spawned, which Codex reports with the subagent\'s thread',
@@ -88,15 +88,16 @@ export function checkAtDelivery(w: World, d: Delivery, actor: Actor): void {
     d.problems.push({ inv: 'right-recipient', text: `${d.ref} was sent ${nonce}, which Callboard has no record of` });
     return;
   }
-  // Invariant 2: a second delivery needs the developer's resend since the last, and no confirmation before it.
-  const earlier = w.deliveries.filter((x) => x.handoff === d.handoff && x.accepted && x.seq < d.seq);
+  // Invariant 2: a second delivery to the same session needs the developer's resend since the last, and no confirmation
+  // before it. A new session may get what the one it replaces took in and never finished.
+  const earlier = w.deliveries.filter((x) => x.handoff === d.handoff && x.accepted && x.seq < d.seq && x.launchId === d.launchId);
   if (earlier.length) {
     const last = earlier[earlier.length - 1]!;
     if (!w.resends.some((r) => r.h === d.handoff && r.seq > last.seq)) {
       d.problems.push({ inv: 'at-most-once', text: `H${d.handoff} (${h.kind}) delivered again to ${d.ref} with no resend from the developer since its delivery at event seq ${last.seq}` });
     }
     const confirmed = all<{ payload: string; event: string }>(w.db,
-      "SELECT payload, event FROM hook_events WHERE participant_id = ? AND event != 'delivered'", h.to_participant)
+      "SELECT payload, event FROM hook_events WHERE participant_id = ? AND launch_id = ? AND event != 'delivered'", h.to_participant, d.launchId)
       .some((e) => ((JSON.parse(e.payload) as { nonces?: string[] }).nonces ?? []).includes(nonce));
     if (confirmed) d.problems.push({ inv: 'at-most-once', text: `H${d.handoff} re-sent to ${d.ref} after the harness had confirmed it (a hook carrying ${nonce} was recorded)` });
   }

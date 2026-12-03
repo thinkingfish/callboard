@@ -28,6 +28,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
+import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
 
 export function ago(iso: string | null): string {
@@ -64,8 +65,23 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
 
 /** What one participant is doing or waiting for, in words. */
 export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
-  const mine = pending.find((h) => h.to_participant === part.id);
+  const task = q.task(db, part.task_id);
+  const park = task ? parkState(task) : null;
+  if (park?.kind === 'parked' && ['launching', 'running', 'unconfirmed', 'ambiguous'].includes(part.status)) {
+    const held = typedHold(db, part);
+    return held ? 'parked, but you typed into it: Callboard ends this session once you release it' : 'parked: Callboard is ending this session';
+  }
+  if (park?.kind === 'parked') {
+    const deferred = pending.filter((h) => h.to_participant === part.id && h.hold_reason === DEFERRED);
+    return `session ended (parked)${deferred.length ? `; ${deferred.map((h) => `H${h.id} (${h.kind})`).join(', ')} waits for the resume` : ''}`;
+  }
+  if (part.status === 'offline' && isLost(db, part)) return `its session ended unexpectedly at ${part.state_at ? clock(part.state_at) : '?'}; to start it again: callboard resume ${part.task_id}`;
+  const mine = pending.find((h) => h.to_participant === part.id && h.kind !== PARK_NOTE);
   const asked = questions.find((x) => x.raised_by === part.id);
+  if (park?.kind === 'parking') {
+    const ask = pending.find((h) => h.to_participant === part.id && h.kind === PARK_NOTE);
+    if (ask) return `asked for its handoff note (H${ask.id}): ${ask.hold_reason ?? 'ready to send'}`;
+  }
   if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
   if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
@@ -86,11 +102,16 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (p.kind === 'docs-return') return 'fixing what you sent back';
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
   }
-  const task = q.task(db, part.task_id);
   const other = task ? labelOf(db, task, part.role === 'reviewer' ? 'author' : 'reviewer') : part.role === 'reviewer' ? 'author' : 'reviewer';
   return part.role === 'reviewer'
     ? (p.next === 'author' && !p.trigger ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
     : `waiting for the ${other}`;
+}
+
+/** A note's first line, cut short, for status. */
+function noteGist(text: string): string {
+  const first = text.split('\n').map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) ?? '';
+  return first.length > 100 ? `${first.slice(0, 99)}…` : first;
 }
 
 /**
@@ -122,7 +143,10 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const held = typedHold(db, part);
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: callboard release ${part.id}` : '';
   const w = waitOf(db, part.id);
-  const waiting = w ? ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}` : '';
+  const task = w ? q.task(db, part.task_id) : undefined;
+  const waiting = !w ? ''
+    : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
+      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -184,6 +208,13 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
       if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
+      const parked = parkLine(c, t, clock);
+      if (parked) {
+        out.push(`    Parked  ${parked}`);
+        const notes = parkNotes(c.db, t);
+        for (const { p: np, note } of notes) out.push(`            note from ${np.agent_name}, ${clock(note.at)}: ${noteGist(note.text)}`);
+        if (notes.length) out.push(`            the notes in full: callboard park show ${t.id}`);
+      }
       if (snap.parts.length === 0) {
         if (!waits) out.push('    (no participants assigned)');
       } else {
@@ -588,6 +619,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
+    // A task being parked or parked: one line, and only what needs the developer whatever its sessions do.
+    const park = parkState(t);
+    const parkedLine = park ? parkedItem(c, t, clock) : null;
+    if (parkedLine) items.push(parkedLine);
     for (const d of all<DerivationRow>(c.db, "SELECT * FROM derivations WHERE source_task = ? AND status = 'proposed'", t.id)) {
       const by = d.by_participant ? q.participant(c.db, d.by_participant) : undefined;
       const widen = d.remote ? `; to also let the next one start by itself, add --add-scope owner (${ownerOf(d.remote)}) or --add-scope repo (${d.remote})` : '';
@@ -621,8 +656,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         action: `check that this is the commit to review; the item clears when ${t.id}'s author submits again`,
       });
     }
-    items.push(...prItems(c, t, !client && !process.env['CALLBOARD_PARTICIPANT']));
-    for (const part of q.participantsOf(c.db, t.id)) {
+    // A review on the PR of a parked task is said on its parked line, which has the resume.
+    items.push(...prItems(c, t, !client && !process.env['CALLBOARD_PARTICIPANT']).filter((i) => !(park?.kind === 'parked' && i.kind === 'pr-review')));
+    // Sessions that ended while others of the task run on: one line for the task, not one per prompt that waits for them.
+    const ended = park ? null : sessionEndedItem(c, t, clock);
+    if (ended) items.push(ended);
+    for (const part of park?.kind === 'parked' ? [] : q.participantsOf(c.db, t.id)) {
       const l = q.latestLaunch(c.db, part.id);
       const role = labelOf(c.db, t, part.role);
       const who = `${role} ${part.agent_name} (${part.harness}, profile ${part.profile || 'unbound'})`;
@@ -641,7 +680,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         items.push({ key: `launch-ambiguous:L${l.id}`, kind: 'launch-ambiguous', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} ambiguous: ${l.cause}. Work for this role is held.`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; then callboard launch abandon L${l.id} and callboard retry ${part.id}` });
       }
       const held = typedHold(c.db, part);
-      if (held && t.delivery) {
+      // While parking, a typed hold is said on the [parked] line, which waits for its release.
+      if (held && t.delivery && !park) {
         // Shown only with delivery on: in shadow mode nothing is held back.
         const waiting = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
         const where = part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : 'the session';
@@ -651,14 +691,17 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
           action: `finish in ${where}, then: callboard release ${part.id}`,
         });
       }
-      const stopped = stoppedItem(c, t, part, procs);
+      const stopped = park ? null : stoppedItem(c, t, part, procs);
       if (stopped) items.push(stopped);
       if (part.status === 'running' && part.state === 'permission') {
         items.push({ key: `permission:${part.id}:${part.state_at}`, kind: 'permission', initiative: t.ini_name, task: t.id, at: part.state_at, participant: part.id, text: `${who} is showing a permission prompt or dialog. Callboard will not answer it.`, action: `answer it in ${c.adapter.attachCommand(part.adapter_ref!)}` });
       }
     }
-    for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND (status IN ('uncertain', 'pending') OR (status = 'sent' AND received_at IS NULL))", t.id)) {
+    // A parked task's handoffs wait for the resume, and a park's own note requests end with it; neither is shown.
+    for (const h of park ? [] : all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND (status IN ('uncertain', 'pending') OR (status = 'sent' AND received_at IS NULL))", t.id)) {
       const to = q.participant(c.db, h.to_participant)!;
+      // A prompt for a session that ended waits for it to start again: the [session-ended] line says so once.
+      if (h.status === 'pending' && isLost(c.db, to)) continue;
       if (h.status === 'sent') {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
@@ -671,7 +714,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     try {
       const snap = taskSnapshot(c, t);
       const p = snap.prediction;
-      if (isTurn(p) && p.target && relayDue(c, t, p, snap.rounds)) {
+      if (!park && isTurn(p) && p.target && relayDue(c, t, p, snap.rounds)) {
         const part = q.participant(c.db, p.target.participantId);
         const where = part?.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : `${p.target.agentName}'s session`;
         const evidence = p.round && p.trigger === `round:${p.round.n}` ? ` It clears by itself once ${p.target.agentName} reads round ${p.round.n}.` : '';
@@ -727,7 +770,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
     });
   }
-  items.push(...resourceItems(c, client));
+  // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.
+  const parkedIds = new Set(tasks.filter((t) => parkState(t)).map((t) => t.id));
+  items.push(...resourceItems(c, client).filter((i) => !parkedIds.has(i.task)));
   // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
   for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
     const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
@@ -762,7 +807,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
@@ -838,6 +883,7 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       continue;
     }
     if (!isTurn(p) || !p.target) continue;
+    if (parkState(t)) continue; // Its sessions are being ended, or have been: the [parked] line says what it waits on.
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);

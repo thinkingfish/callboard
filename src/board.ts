@@ -14,6 +14,7 @@ import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold }
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionItem, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
@@ -63,7 +64,7 @@ export interface StreamView {
  * queued: no roles planned and nothing happened yet. error: the thread
  * cannot be read.
  */
-export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'queued' | 'error';
+export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'queued' | 'parked' | 'error';
 
 export interface SessionView {
   /** Participant ID, e.g. callboard.3.author. */
@@ -174,6 +175,8 @@ export interface TaskView {
   briefing: BriefingView | null;
   /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
   advisor: AdvisorHold | null;
+  /** While the task is being parked or is parked: status's Parked line, and each session's handoff note. */
+  parked: { line: string; notes: { who: string; at: string; text: string }[] } | null;
   error: string | null;
 }
 
@@ -598,6 +601,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     pr: prOf(c, t.id),
     briefing: briefingView(c, t.id),
     advisor: advisorHold(c.db, t.id),
+    parked: parkedView(c, t),
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {
@@ -618,7 +622,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     next: describePrediction(snap.prediction),
     start: waits?.start ?? null,
     who: whoNext(snap.prediction),
-    state: taskState(snap.prediction, false, mine),
+    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
@@ -627,6 +631,11 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     }),
     error: null,
   };
+}
+
+function parkedView(c: Ctx, t: TaskRow): TaskView['parked'] {
+  const line = parkLine(c, t, clock);
+  return line ? { line, notes: parkNotes(c.db, t).map(({ p, note }) => ({ who: p.agent_name, at: note.at, text: note.text })) } : null;
 }
 
 function briefingView(c: Ctx, taskId: string): BriefingView | null {
@@ -690,6 +699,10 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `ack ${i.task}`, run: null };
     case 'round-changed':
       return { command: `ack ${i.task}`, run: null };
+    case 'parked':
+      return i.key.startsWith('parking:') ? { command: `park ${i.task} --now`, run: null } : { command: `resume ${i.task}`, run: null };
+    case 'session-ended':
+      return { command: `resume ${i.task}`, run: null };
     case 'close-left':
     case 'merged':
       return { command: `close ${i.task}`, run: null };

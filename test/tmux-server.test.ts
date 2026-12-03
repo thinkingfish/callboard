@@ -82,8 +82,14 @@ test('an adapter on a named server launches, inspects, and kills there, and noth
   assert.doesNotMatch(dflt, new RegExp(ref), 'not on the default server');
   assert.equal(a.inspect(ref)?.launchId, 1);
   assert.ok(a.sessions().has(ref));
+  // Another session keeps the server running: tmux 3.6 then answers a gone session with empty fields, not an error.
+  const other = `cbunit-${process.pid}-reviewer-L2`;
+  a.launch(other, 2, { argv: ['sleep', '300'], env: {}, unset: [], cwd: dir });
   a.kill(ref);
-  assert.equal(a.inspect(ref), null);
+  assert.equal(a.inspect(ref), null, 'a session that is gone is not reported, whatever else runs on the server');
+  assert.equal(a.inspect(other)?.launchId, 2);
+  a.kill(other);
+  assert.equal(a.inspect(other), null);
 });
 
 test('a launch command of TMUX_COMMAND_MAX bytes starts, and one byte more is what tmux refuses', (t) => {

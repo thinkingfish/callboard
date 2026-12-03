@@ -185,15 +185,27 @@ export function laneSection(client: string, taskId: string): string {
     `Your lane:\n` +
     `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
     `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
-    `- callboard submit, ask, done, derive, pr, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
+    `- callboard submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
     `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
   );
 }
 
-export function briefing(t: TaskCtx, p: PartCtx): string {
-  const body = briefingBody(t, p);
-  return t.lane ? `${body}\n\n${laneSection(t.lane.client, t.taskId)}` : body;
+/**
+ * A briefing: its body, the lane section for a session in a lane, and, for
+ * a session callboard resume starts, the resume section: what its
+ * predecessor's handoff note says, or what Callboard knows without one, and
+ * the prompts it had not finished. A resumed reviewer goes on from there,
+ * instead of waiting for a review request.
+ */
+export function briefing(t: TaskCtx, p: PartCtx, resume?: ResumeCtx): string {
+  let body = briefingBody(t, p);
+  if (resume && p.role === 'reviewer') body = body.replace(REVIEWER_WAIT, '').trimEnd();
+  if (t.lane) body = `${body}\n\n${laneSection(t.lane.client, t.taskId)}`;
+  return resume ? `${body}\n\n${resumeSection(t, p, resume)}` : body;
 }
+
+/** The last line of a fresh reviewer's briefing: it waits for the first review request. */
+const REVIEWER_WAIT = 'Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.';
 
 function briefingBody(t: TaskCtx, p: PartCtx): string {
   if (p.role === 'worker') return workerBriefing(t, p);
@@ -233,7 +245,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
     IDEA_LINE(t, 'reviewer') +
     `\n${speakersSection(t, p)}\n` +
-    `Do not start reviewing yet. Callboard will send you a review request when the author submits. Reply only with the word ready.`
+    REVIEWER_WAIT
   );
 }
 
@@ -566,4 +578,70 @@ export function rebasePrompt(t: TaskCtx, a: { id: number; number: number; url: s
     `3. Submit the rebased branch with its old head, so the reviewer can compare the two: callboard submit --task ${t.taskId} --revision HEAD --rebase-of ${a.old}\n` +
     `Then stop. When the review converges, Callboard tells you to push.`
   );
+}
+
+// ---------------------------------------------------------------- park and resume
+
+/** Handoff notes above this size are refused, by the command and again when Callboard ingests the signal. */
+export const NOTE_LIMIT = 64 * 1024;
+
+/**
+ * The request for a handoff note, typed into each session of a task the
+ * developer parks. The session's successor starts from the note and nothing
+ * else from this conversation, so it asks for what that agent needs.
+ */
+export function parkNotePrompt(t: TaskCtx, a: { id: number; reason: string | null; until: string }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer is parking task ${t.taskId}${a.reason ? ` (${a.reason})` : ''}: Callboard will end this session and keep your worktree, ` +
+    `and a fresh session takes over when the work can go on. It starts from the handoff note you write now and from nothing else in this conversation, ` +
+    `so write it for an agent who has not seen any of it:\n` +
+    `- Where you are: what you were doing, and how far it got.\n` +
+    `- What is committed and what is not. Uncommitted changes stay in the worktree; say what they are and whether they are meant to stay.\n` +
+    `- What you were about to do next.\n` +
+    `- What you are waiting on: a review round, the developer's answer to a question, a PR review, a check.\n` +
+    `- What to check first on resuming.\n` +
+    `Send it on standard input, so you write no file. The closing HANDOFF_NOTE must start its line:\n` +
+    `callboard handoff-note --task ${t.taskId} --file - <<'HANDOFF_NOTE'\n` +
+    `<the note>\n` +
+    `HANDOFF_NOTE\n` +
+    `Then stop, and start nothing new. Callboard ends this session once the note is in, or at ${a.until} without it.`
+  );
+}
+
+/** What a resumed session is told about the session it replaces. */
+export interface ResumeCtx {
+  /** How that session ended, as a clause: "was parked by the developer at 14:05 (PR #54 awaits review)", "ended unexpectedly at 14:05". */
+  ended: string;
+  /** Its handoff note, if it wrote one before it ended. */
+  note: { text: string; at: string } | null;
+  /** What Callboard knows of the task's state, one line each. */
+  known: string[];
+  /** Prompts it was sent and had not finished, oldest first, which Callboard sends again to this session. */
+  owed: { id: number; kind: string }[];
+  /** How many other prompts wait for this session (sent while it had none), sent once it is idle. */
+  waiting: number;
+}
+
+const quoted = (text: string) => `<<<\n${text.trim()}\n>>>`;
+
+export function resumeSection(t: TaskCtx, p: PartCtx, r: ResumeCtx): string {
+  const out: string[] = [
+    `This session resumes your part in task ${t.taskId}: the ${p.role}'s previous session ${r.ended}. ` +
+    `Its worktree, the branch, and the review thread are as it left them; nothing of its conversation carries over except what follows.`,
+  ];
+  out.push(r.note
+    ? `Its handoff note, written ${r.note.at}:\n${quoted(r.note.text)}`
+    : 'It left no handoff note.');
+  if (r.known.length) out.push(`What Callboard knows:\n${r.known.map((l) => `- ${l}`).join('\n')}`);
+  if (r.owed.length) {
+    out.push(`It had taken in ${r.owed.length === 1 ? 'this prompt' : 'these prompts'} and nothing shows it finished: ${r.owed.map((h) => `H${h.id} (${h.kind})`).join(', ')}. ` +
+      `Callboard sends ${r.owed.length === 1 ? 'it' : 'each'} to you again, unless the work has moved past it.`);
+  }
+  const prompts = r.owed.length + r.waiting;
+  const first = r.note ? 'Read the note and check what it says to check first' : 'Check the worktree (git status, git log) and the thread';
+  out.push(prompts
+    ? `${first}. Then stop and wait: ${prompts === 1 ? 'a prompt comes' : `${prompts} prompts come`} next, once you are idle, and you go on from ${prompts === 1 ? 'it' : 'them'}.`
+    : `${first}, then go on where it left off.`);
+  return out.join('\n\n');
 }

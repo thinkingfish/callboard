@@ -127,6 +127,7 @@ test('a session of one client sees none of another client\'s identifiers in any 
     ['usage', 'export', '--csv'], ['usage', 'export', '--json', '--turns'], ['usage', '--list-missing', 'pr-guide'],
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--client', 'iop'], ['idea', 'show', 'I1'],
     ['advisor', 'status'], ['advisor', 'memory'], ['advisor', 'memory', '--log', '--client', 'iop'], ['advisor', 'item', 'idea:I1'],
+    ['park', 'show', 'iopwork.1'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -172,6 +173,13 @@ test('a session of one client sees none of another client\'s identifiers in any 
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, /you can read only your own client's tasks; for your own, run: callboard docs show iopwork\.1/);
+    for (const id of ids) assert.doesNotMatch(got.out, id);
+  }
+  // park show, the same: another client's task is refused as one that does not exist.
+  for (const r of [['park', 'show', 'custwork.2'], ['park', 'show', 'nosuch.1']]) {
+    const got = e.cbRaw(IOP, ...r);
+    assert.equal(got.status, 2, r.join(' '));
+    assert.match(got.out, /you can read only your own client's tasks; for your own, run: callboard park show iopwork\.1/);
     for (const id of ids) assert.doesNotMatch(got.out, id);
   }
   const prefs = /you can read only your own client's preferences; for those in effect for your task, run: callboard pref show --for iopwork\.1/;
@@ -277,7 +285,7 @@ const DEVELOPER: string[][] = [
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
   ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
-  ['idea', 'done', 'I999'], ['lanes', 'show', 'iop'],
+  ['idea', 'done', 'I999'], ['park', 'nosuch'], ['resume', 'nosuch'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--client', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'],
 ];

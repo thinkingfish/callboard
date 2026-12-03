@@ -335,6 +335,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
+      <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
+      <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
       <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
     </table>
@@ -714,8 +716,8 @@ const tid = (id, name) => { const n = name === undefined ? nameOf(id) : name; re
 const tidText = (id, name) => { const n = name === undefined ? nameOf(id) : name; return n ? `${id} ${n}` : id; };
 const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
 const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
-const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', error: '✗' };
-const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', queued: 'dim', error: 'bad' };
+const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', parked: '◌', error: '✗' };
+const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', queued: 'dim', parked: 'dim', error: 'bad' };
 const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : ['converged', 'finished', 'nobody', 'queued', 'planned'].includes(w) ? 'dim' : 'fx');
 // A task waiting its turn: shown dimmed, with what it waits for.
 const waiting = (t) => t.state === 'queued' || t.state === 'planned';
@@ -743,6 +745,8 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
+      t.parked ? row('parked', t.parked.line, 'hold') : '',
+      t.parked ? t.parked.notes.map((n) => row('note', [h('span', { class: 'dim' }, `${n.who}, ${clock(n.at)}: `), h('div', { style: 'white-space:pre-wrap' }, n.text.trimEnd())])) : '',
       row('edit', t.brief !== null ? 'a or :brief edits the brief (until a session starts), :name the name, :title the title' : ':name edits the name, :title the title', 'dim'),
       t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.read ? 'read' : 'ready, not read yet'}: b reads it, with the advisor beside it` : t.briefing.line, t.briefing.text && !t.briefing.read ? 'hold' : 'dim') : '',
       t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
@@ -3883,7 +3887,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'close', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
   'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory'];
 
 function focusedPane() {
@@ -3951,7 +3955,7 @@ function names(head, parts = [head, '']) {
     return [];
   }
   if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key), ...ideas.map((x) => x.id)];
-  if (['ack', 'cap', 'verdict', 'close'].includes(head)) return B.tasks.map((t) => t.id);
+  if (['ack', 'cap', 'verdict', 'park', 'resume', 'close'].includes(head)) return B.tasks.map((t) => t.id);
   if (head === 'take') return heldItems().map((i) => i.takeRef);
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
@@ -4167,6 +4171,27 @@ function runCommand(line) {
       if (!ini) return need('workstream');
       S.confirm = { text: `Turn delivery ${mode.toUpperCase()} for ${ini}? ${mode === 'on' ? 'Callboard will type handoffs into its sessions.' : 'Callboard will only predict; you relay prompts.'}`, run: () => runAction('delivery', [mode, ini]) };
       return;
+    }
+    case 'park': {
+      const named = args[0] && !args[0].startsWith('-') ? args[0] : null;
+      const t = named || focusedTask();
+      if (!t) return need('task');
+      const tail = (named ? rest.slice(named.length) : rest).trim();
+      const flags = [];
+      const m = /--reason=([\s\S]*)$/.exec(tail);
+      const before = m ? tail.slice(0, m.index) : tail;
+      for (const f of before.split(/\s+/).filter(Boolean)) {
+        if (f !== '--now') return say(`E475: park does not take ${f} here`, 'bad');
+        flags.push(f);
+      }
+      if (m) flags.push(`--reason=${m[1].trim()}`);
+      S.confirm = { text: `Park ${t}? ${flags.includes('--now') ? 'Its sessions end at once, without handoff notes' : 'Each session writes a handoff note, then ends'}; the task and its worktrees stay, and :resume starts it again.`, run: () => runAction('park', [t, ...flags]) };
+      return;
+    }
+    case 'resume': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return runAction('resume', [t]);
     }
     case 'close': {
       const named = args[0] && !args[0].startsWith('-') ? args[0] : null;

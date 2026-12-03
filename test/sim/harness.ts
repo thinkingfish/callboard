@@ -563,6 +563,8 @@ export class Actor {
       const b = /Branch: (\S+) \(base (\S+)\)/.exec(text);
       this.branch = b?.[1] ?? '';
       this.base = b?.[2] ?? 'main';
+      // A resumed session told prompts come next waits for them: they carry the work.
+      if (/Then stop and wait: (a prompt comes|\d+ prompts come) next/.test(text)) return [{ a: 'say', text: 'waiting for the prompts' }];
       if (this.role === 'reviewer') return [{ a: 'say', text: 'ready' }];
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];

@@ -328,3 +328,38 @@ test("a question about a queued task's brief, before its branch exists, is answe
   assert.equal(s!.commit_sha, e.git('rev-parse', 'main').trim());
   assert.match(readFileSync(join(s!.case_dir, 'case.md'), 'utf8'), /Branch feat\/demo does not exist yet: the task has not started, so nothing has changed\. The checkout is its base, main, at commit [0-9a-f]{40}: the code the task will change\./);
 });
+
+test('an advisor session that exits by itself is free: the briefing it was writing, and a later question, go to fresh sessions without you', async (t) => {
+  const e = setup(t);
+  const prof = profile(e, [
+    // The first session waits at the gate, busy, until the test has killed it; the fresh one finds the gate open.
+    { match: 'You are briefing the developer', do: brief('advisor-busy') },
+    { match: 'about your briefing on task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'Three tries matched the old client.'] }] },
+  ]);
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  // Standby off, as in the rest of this file: a session on standby would take the slot that exited.
+  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  await e.tickUntil('the advisor busy on the briefing', () => agentDid(prof, 'waiting', { role: 'advisor' }) > 0
+    && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
+  const first = refOf(e, 'advisor-acme.advisor');
+  e.tmux('kill-session', '-t', `=${first}`);
+  openGate(prof, 'advisor-busy');
+
+  await e.tickUntil('the briefing written by a fresh session', () => briefing(e, task)?.status === 'written');
+  assert.ok(rows(e, "SELECT 1 FROM events WHERE kind = 'briefing-requeued' AND detail LIKE '%its advisor session exited%'").length === 1);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor'").length, 2, 'a fresh session in the same slot');
+  assert.doesNotMatch(e.cb('attention'), /advisor-waiting|advisor-full/);
+
+  // Its turn over, that session exits too: your question about the briefing starts a fresh one rather than waiting for it.
+  await e.tickUntil('the briefing session done', () => rows(e, 'SELECT 1 FROM briefings WHERE done_at IS NOT NULL').length > 0);
+  e.tmux('kill-session', '-t', `=${refOf(e, 'advisor-acme.advisor')}`);
+  await e.tickUntil('the advisor seen gone', () => rows(e, "SELECT 1 FROM participants WHERE id = 'advisor-acme.advisor' AND status = 'offline'").length > 0);
+  e.cb('advisor', 'consult', `briefing:${task}`, 'Why three tries?');
+  await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status = 'answered'").length > 0);
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id LIKE 'advisor-%'").length, 3);
+  assert.doesNotMatch(rows<{ reason: string | null }>(e, 'SELECT reason FROM advisor_consults WHERE id = 1')[0]!.reason ?? '', /offline/);
+});

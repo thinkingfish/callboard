@@ -1,4 +1,6 @@
 // Launch plans, the explicit Start, and single-role retry.
+import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
+import { clearDeadPane } from './close.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -509,8 +511,13 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: closed };
   }
   const last = q.latestLaunch(db, p.id);
+  // The first launch since callboard resume carries its predecessor's note and unfinished prompts; read before that session is superseded.
+  const resume = resumeFor({ db, adapter, out: () => {} }, p);
+  // Any other relaunch: what the previous session took in and never finished is sent again to the new one.
+  const owed = resume ? [] : owedOnRelaunch(db, p);
   if (last && last.status === 'confirmed' && p.status === 'offline') {
-    // The confirmed session has exited; a new launch replaces it.
+    // The confirmed session has exited; a new launch replaces it, and the empty tmux session it left goes.
+    clearDeadPane({ db, adapter, out: () => {} }, last);
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
   } else if (last && LIVE.includes(last.status)) {
     return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
@@ -578,7 +585,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const sessionId = p.harness === 'codex' ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
-  const text = advisor ? advisorLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p));
+  const text = advisor ? advisorLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
   const root = advisor ? advisorRoot(p) : repoRoot(task.repo);
   // A briefing too long for the command line goes in a file the first prompt names.
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
@@ -622,6 +629,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       const where = laned ? ` in client ${client}'s lane` : '';
       logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
+      if (resume) markResumed(db, p, r.lastId, resume);
+      else if (owed.length) requeueOwed(db, p, r.lastId, owed);
       return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
@@ -687,6 +696,8 @@ export function startWaiting(c: Ctx): void {
       dropWait(c.db, w.participant_id);
       continue;
     }
+    // A parked task's roles keep their place in the queue, and start once it is resumed or the park is called off.
+    if (deferring(task)) continue;
     const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
     if (r.outcome.startsWith('waiting:')) return; // Oldest first: the rest wait behind it.
     logEvent(c.db, 'launch-resumed', `${p.role}: ${r.outcome}`, { task: p.task_id, participant: p.id });
