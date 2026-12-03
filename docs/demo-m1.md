@@ -298,9 +298,19 @@ combination means the maker ended its turn with P7 outstanding.
 Another proposal can bring P7 back to the maker. If you choose the displayed
 restart from the **developer's shell**, it ends all of the client's advisor
 sessions, including the maker, and restarts briefings in progress. P7 stays
-queued for the fresh maker. L21 and L22 both end. To repeat the timing
-experiment, use a new pair's first briefing and wait for both its serving
-advisor and a new standby before giving a new correction.
+queued for the fresh maker. L21 and L22 both end. To see a standby receive
+a correction made after its launch, wait for a new standby in advisor
+status. From the **developer's shell**, ask about the open briefing:
+
+```sh
+callboard advisor consult briefing:demo-a.1 "What does the retry budget cover?"
+```
+
+That standby takes the question and serves demo-a.1. Once it has answered,
+wait for status to show another standby beside it and record that launch.
+Type a new correction into the serving advisor. After it proposes, release
+its participant from the developer's shell and follow the new P number.
+Use the recorded standby launch in the next section's check.
 
 **If standby is empty**, read the pool line for the reason.
 
@@ -310,8 +320,10 @@ advisor and a new standby before giving a new correction.
 
 Leave the watcher running. If the watcher shed L22, that launch has ended.
 Standby can refill once resources recover and ten minutes have passed since
-the last shed. To repeat the experiment, record the replacement standby
-and give the serving advisor a new correction. Follow its new P number.
+the last shed. To see the replacement standby receive a later correction,
+record its launch first. Then type a new correction into L21. Once L21
+has proposed it, release L21 again and follow the new P number. Use the
+replacement launch when checking which advisor took the next question.
 Zero standby says nothing about P7's disposition.
 (`callboard@bacb8c3:src/advisor.ts:781`,
 `callboard@bacb8c3:test/e2e-advisor-standby.test.ts:125`)
