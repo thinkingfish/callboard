@@ -164,6 +164,77 @@ callboard status      # "review converged at round N"; the initiative stays list
 callboard attention
 ```
 
+## Demo 6: park the retry-policy task during PR review
+
+Demo 5 ends the internal review. Start this exercise once the author has
+opened the retry-policy PR, recorded its URL with
+`callboard pr --task demo-a.1 --url <URL>`, and the watcher is polling it.
+Keep `callboard watch` running. PR #54, the notes, and the feedback below
+are examples.
+
+If the pair has no work until someone reviews the PR, you can free its
+sessions. Parking ends both conversations. On resume, the fresh sessions
+pick up from the worktrees, review thread, and handoff notes.
+
+```sh
+callboard park demo-a.1 --reason "Awaiting review of the retry policy PR"
+```
+
+Callboard asks each session where it stopped and what to check first.
+While it collects notes, `callboard attention` shows whose note is missing.
+The sessions end when both notes arrive or `park-timeout` expires. The
+task, branch, and both worktrees remain. The `[parked]` line shows your
+reason and whose notes arrived. Run `callboard status` for each note's first line. The author's
+might say "Check the budget paragraph in `docs/demo/retry-policy.md`
+first." Run `callboard park show demo-a.1` for the full notes.
+
+| Where to look | What to look for |
+| --- | --- |
+| `callboard attention` → `demo-a.1` → `[parked]` | `PR #54: changes are requested` and the link to the PR on GitHub. For push alerts, set `callboard config set notify-command '<command>'`. |
+| `callboard console` → open the URL it prints → **Repositories** (`:repos`) → **To review** | Other people's open PRs in that repository that request your signed-in GitHub account's review or that you already reviewed. An entry alone doesn't mean you owe another review. |
+
+If the advisor briefing you on the task still needs the author's answer,
+the parked line gives the question ID and a command. For example, if A1
+asks which budget you chose, run
+`callboard advisor answer --task demo-a.1 --question A1 "Per operation."`
+The running advisor receives your answer while the task stays parked.
+Callboard cancels any pending copy of A1 for the author.
+
+Follow the link for #54 and read the feedback on GitHub. Suppose the PR
+reviewer asks for an example of two requests sharing one operation's
+retry budget. Leave the task parked if that work can wait. To continue:
+
+1. Run `callboard resume demo-a.1` to start fresh author and reviewer sessions.
+2. In the console's Workstreams view (`:streams`), open the task and focus
+   the author's session pane. After the briefing, wait for the `state` row
+   to show `idle`. Press `i`, type "For PR #54, show how two requests in
+   one operation share the retry budget," and press Enter.
+3. When the pane says "You typed into this session" and shows a **release**
+   button, click it or run `callboard release demo-a.1.author`. Callboard
+   can now send the author prompts again. Run `callboard pr seen demo-a.1`
+   to mark the review activity seen.
+
+**On returning as the author**, read the resume briefing. It quotes your
+predecessor's note and gives the latest submission, review thread, and
+PR state and URL. In your first turn, check the budget paragraph in
+`docs/demo/retry-policy.md` as the note asks. Then follow the briefing's
+last paragraph:
+
+- If it says to stop and wait, end your turn. Callboard sends each waiting
+  prompt when you are idle. If the developer types into your session,
+  delivery waits until the developer releases it. The briefing names any
+  handoff your predecessor received and left unfinished. Callboard sends
+  it again only if it still applies. Act on each prompt as it arrives.
+- If it says to go on where you left off, continue from the note.
+
+The briefing's PR link lets you read the comments on GitHub. The
+developer's message tells you which request to address. Act on that
+message when it arrives. Neither the alert nor `pr seen` delivers the
+comments as instructions.
+
+For timing, recovery, and command variants, see
+[Parking and resuming a task](design-m1.md#parking-and-resuming-a-task-callboard68-requested-by-yao-on-2026-12-02).
+
 ## Clean up
 
 ```sh
@@ -201,6 +272,10 @@ Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps 
 | `a converged round stamped with a newer submission than the one first handed asks for a catch-up` | — | limits |
 | `a submission during a re-review does not hide the author round that started it` | — | limits |
 | `a converged task shows [converged] until acked, and again after it reopens and converges` | 5 | — |
+| `park asks each session for a handoff note, ends the sessions, and keeps the worktrees; attention shows one line; resume starts from the notes and the unfinished prompt` | 6 | — |
+| `the advisor's question to a parked author, delivered before the park: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked` | 6 | — |
+| `the advisor's question to a parked author, asked after it, which waits for the resume: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked` | 6 | — |
+| `the repositories view shows your pull requests and those you review, in two sections, and asks GitHub for no others` | 6 | — |
 | `notify-command pushes each new item once across restarts, never the backlog, and survives a bad command` | — | — |
 | `the notify timeout also stops processes the command left running after its shell exited` | — | — |
 | `template list shows pair and solo with their roles; template set takes one shape` | — | — |
