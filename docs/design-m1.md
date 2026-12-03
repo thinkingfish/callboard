@@ -3240,32 +3240,44 @@ turn it on: `callboard pref set --client C writer on`.
   the writer is on it is done at once when its session has ended its turn
   or never started (its launch is called off), and otherwise when the turn
   ends. A decision the writer sent before you changed the idea, read after,
-  counts for nothing: your reason and the way back stand.
+  counts for nothing: your reason and the way back stand. The other inputs
+  are drift (below) and your request, `callboard writer ask [--client C]
+  "<request>"` (or `--file`), at most 4000 characters.
 
-  **Example.** Suppose your client is `acme`. For a `docs` idea about a
-  first-time setup guide, you select `/design/setup.md`, a design file outside
-  the repository, as the brief. Put the reader goal and acceptance criteria
-  at the top. Start with “Walk a first-time user through setup. By the last
-  step, they can confirm setup succeeded by seeing ‘Ready’.”
+  **An idea whose brief is a document.** Suppose your design file is
+  `~/design/setup.md`, outside the repository. Begin the file with the
+  reader goal and acceptance criteria. For example, "Walk a first-time
+  user through setup. By the last step, they can confirm setup succeeded
+  by seeing 'Ready'." The writer uses this proposal when it drafts the
+  docs task's own brief and names its readers.
 
-  Callboard reads the selected file for the writer’s launch. The prompt names
-  the path and includes at most the first 64 KiB (65,536 bytes), ending before
-  any UTF-8 character the limit would split. For a longer file it says
-  “this is its beginning only”. If the excerpt gives the writer enough to
-  decide, the writer can proceed. If the success criterion was at the end
-  and the writer needs it, the writer asks `callboard ask --task writer-acme
-  "What counts as successful setup?"`. Answer the question in attention with
-  “Setup succeeds when the user sees ‘Ready’.”
+  ```sh
+  callboard idea add "Write a first-time setup guide" --client acme --brief-path ~/design/setup.md
+  callboard idea label I12 docs
+  ```
 
-  **If the file is missing**, the prompt names `/design/setup.md`, says
-  Callboard could not read it, and includes the read error (for example,
-  `ENOENT`). It directs the writer to ask you for the brief with
-  `callboard ask` before deciding. Answer with the brief text. For example,
-  “Write a guide that walks a first-time user through setup. End with a
-  check that they see ‘Ready’.”[^writer-brief]
+  Use the idea ID printed by `idea add` in place of `I12`. In the console,
+  enter the path in the idea dialog's **Brief document** field. The file
+  must exist when you attach it. Callboard reads it each time it prepares
+  a writer session for this idea. Edits reach the next session.
 
-  Drift (below). Your request: `callboard writer ask
-  [--client C] "<request>"` (or `--file`), at most 4000 characters.
+  - **Readable file.** The prompt names the path and includes up to the
+    first 64 KiB (65,536 bytes), ending before any UTF-8 character the
+    limit would split. For a longer file it says "this is its beginning
+    only". With the goal and criterion above, the excerpt can be enough.
+    If the criterion was at the end and the writer needs it, it can ask
+    `callboard ask --task writer-acme "What counts as successful setup?"`.
+    Use the question ID from attention in your answer, for example
+    `callboard answer Q7 "Setup succeeds when the user sees 'Ready'."`.
+  - **Missing file.** The prompt names the path, says Callboard could
+    not read it, and gives the error, for example `ENOENT: no such file
+    or directory, open '/home/you/design/setup.md'`. It tells the writer,
+    "Do not decide without it: ask the developer for it with callboard ask."
+    Reply with the brief text, for example `callboard answer Q8 "Walk a
+    first-time user through setup. End with a check that they see 'Ready'."`
+    If a long brief moved, update the path with `callboard idea edit I12
+    --brief-path ~/design/new-setup.md`. Run `callboard writer restart
+    --client acme` so a fresh session reads the file.[^writer-brief]
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
   checked from that merge's first parent (or the default branch's tip when
@@ -3353,7 +3365,12 @@ turn it on: `callboard pref set --client C writer on`.
   check sees a code path change and does not read the change itself. The
   writer reads it and closes it when nothing needs to change.
 
-[^writer-brief]: The launch reads the selected path at `callboard@bacb8c3:src/writer.ts:1200` and limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt messages are at `callboard@bacb8c3:src/core/writer.ts:229`.
+[^writer-brief]: The path check is at `callboard@bacb8c3:src/ideas.ts:155`.
+    Each launch builds the prompt at `callboard@bacb8c3:src/launch.ts:594`,
+    reads the selected path at `callboard@bacb8c3:src/writer.ts:1200`, and
+    limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt
+    messages are at `callboard@bacb8c3:src/core/writer.ts:229`. Restart
+    queues the input again at `callboard@bacb8c3:src/writer.ts:1355`.
 
 ## Stored data
 
