@@ -1271,7 +1271,8 @@ Follow the sessions in `callboard advisor status --client <client>`.
    precedence over the empty or idle slots in step 2. This covers a new
    review round, and a first briefing after a question started an advisor
    for the task. The briefing waits for that advisor to finish any pending
-   question and become idle. Callboard then replaces the old session with a
+   question and become idle. Its line under `briefings on open tasks` names
+   the advisor it waits for. Callboard then replaces the old session with a
    fresh one in the same slot. The fresh session does not continue the old
    one's conversation.
 
