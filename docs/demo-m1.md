@@ -172,7 +172,9 @@ opened the retry-policy PR, recorded its URL with
 Keep `callboard watch` running. PR #54, the notes, and the feedback below
 are examples.
 
-If the pair has no work until someone reviews the PR, free its sessions:
+If the pair has no work until someone reviews the PR, you can free its
+sessions. Parking ends both conversations. On resume, the fresh sessions
+pick up from the worktrees, review thread, and handoff notes.
 
 ```sh
 callboard park demo-a.1 --reason "Awaiting review of the retry policy PR"
@@ -180,9 +182,9 @@ callboard park demo-a.1 --reason "Awaiting review of the retry policy PR"
 
 Callboard asks each session where it stopped and what to check first.
 While it collects notes, `callboard attention` shows whose note is missing.
-The sessions end when the notes arrive or the park deadline passes. The
-task, branch, and both worktrees remain. The `[parked]` line shows your reason and whose notes
-arrived. Run `callboard status` for each note's first line. The author's
+The sessions end when both notes arrive or `park-timeout` expires. The
+task, branch, and both worktrees remain. The `[parked]` line shows your
+reason and whose notes arrived. Run `callboard status` for each note's first line. The author's
 might say "Check the budget paragraph in `docs/demo/retry-policy.md`
 first." Run `callboard park show demo-a.1` for the full notes.
 
