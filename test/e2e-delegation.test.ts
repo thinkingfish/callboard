@@ -11,10 +11,18 @@ import { join } from 'node:path';
 import { advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
-function addTask(e: Env, ini: string, branch: string, converge = true): string {
+function addTask(e: Env, ini: string, branch: string, converge = true, commit = false): string {
   const out = e.cb('task', 'add', ini, '--repo', e.repo, '--branch', branch, '--title', `Task on ${branch}`);
   const id = /task (\S+) added/.exec(out)![1]!;
   e.git('branch', branch);
+  if (commit) {
+    // A commit beyond main: a branch with none converges to the no-PR decision, and its PR-body question is withdrawn.
+    e.git('checkout', '-q', branch);
+    writeFileSync(join(e.repo, `${branch.replace('/', '-')}.md`), 'work\n');
+    e.git('add', '.');
+    e.git('commit', '-qm', `Work on ${branch}`);
+    e.git('checkout', '-q', 'main');
+  }
   e.cb('assign', id, '--role', 'reviewer', '--agent', `rev-${ini}`, '--harness', 'codex', '--profile', e.dir);
   e.cb('assign', id, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', e.dir);
   if (converge) e.git('review-note', '--as', `rev-${ini}`, '--role', 'reviewer', '--verdict', 'converged', '--branch', branch, '-m', 'Nothing actionable.');
@@ -80,16 +88,17 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   basicInitiative(e, { profileDir: e.profile('acme') });
   // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
   e.cb('task', 'hold', 'demo.1');
-  const task = addTask(e, 'demo', 'feat/two');
+  const task = addTask(e, 'demo', 'feat/two', true, true);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
   writeFileSync(body, '# Delegations\n\nThe body.\n');
-  e.cb('ask', '--task', task, '--kind', 'pr-body', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
+  e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author, [^\n]*Approve this PR body\? \(the body to approve: /);
   assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
-  assert.doesNotMatch(att, /delegated to claude-lead: see/);
+  // The question is never delegated, whatever else of the task is.
+  assert.doesNotMatch(e.cb('delegated'), /decision|Q1/);
   // Never answered under a delegation.
   const r = e.cbRaw({}, 'answer', 'Q1', '--approve', '--as', 'claude-lead');
   assert.equal(r.status, 2);

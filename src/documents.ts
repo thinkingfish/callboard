@@ -67,7 +67,9 @@ export function replyToDocument(db: DB, qn: QuestionRow, r: DocReply): { answer:
 export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = ''): { answer: string; saved: DocumentRow | null } {
   return tx(db, () => {
     const reply = replyToDocument(db, qn, r);
-    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", reply.answer, now(), qn.id);
+    // An approval records the version approved: the developer's when they changed it, else the asker's copy. Callboard publishes that one.
+    const approved = r.approve ? (reply.saved ?? q.documents(db, qn.id)[0] ?? null)?.id ?? null : null;
+    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", reply.answer, now(), approved, qn.id);
     logEvent(db, 'answer', `Q${qn.id} answered through Callboard (${r.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''}${how ? `, ${how}` : ''}): ${reply.answer}`, { task: qn.task_id });
     return reply;
   });

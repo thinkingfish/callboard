@@ -80,7 +80,10 @@ text. Change it here, not in a harness-specific copy.
   can advance it (`CALLBOARD_TEST_CLOCK`).
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
-- `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
+- `src/publish.ts` is what Callboard publishes once the developer approves
+  a PR body: each converged commit pushed (never forced), the PR opened, a
+  newly approved body set on it, failures and an edited body raised to the
+  developer. `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
@@ -184,14 +187,20 @@ convention.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
 - Close the entry (`shipped` or `no-go`) in the revision that merges,
-  naming the branch. Once the PR is open, add its number to the entry's
-  `prs:` frontmatter in one docs-only commit, which the reviewer gets as a
-  catch-up.
+  naming the branch and the PR's number in its `prs:` frontmatter. The PR
+  opens first: Callboard opens it once the developer approves its body,
+  and then asks for the close, in one docs-only commit that the reviewer
+  gets as a catch-up. There is no separate commit for the PR number.
 
 ## Signals to Callboard
 
 - `callboard submit --task <task> --revision <rev> [--input <path>]...`:
   the author submits a revision for review with the named inputs.
+- `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
+  the author asks the developer to approve a PR's title and body. On
+  approval Callboard pushes the branch and opens the PR with them, and
+  pushes each later converged revision. Authors never push a pair task's
+  branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.
   Do not move your session there. The note and the named files are all

@@ -438,7 +438,7 @@ const indent = (text: string, by: string) => text.split('\n').map((l) => `${by}$
  * policy is always in effect. A repository that keeps no engineering
  * journal gets no skills.journal line, so its sessions never read about one.
  */
-export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean }): string {
+export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean }): string {
   const lines: string[] = [];
   for (const work of Object.keys(SKILL_WORK) as SkillWork[]) {
     if (work === 'journal' && !repo.journal) continue;
@@ -449,11 +449,22 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean 
   if (trailer) lines.push(`- End every commit message with:\n${indent(trailer, '    ')}`);
   const footer = valueOf(eff, 'pr.footer');
   if (footer) lines.push(`- End every PR body with:\n    ${footer}`);
-  lines.push(pushPolicy(eff) === 'allowed'
-    ? '- You may push without asking the developer first.'
-    : '- Ask the developer with callboard ask before every push, and wait for the answer.');
+  // A pair task's branch is pushed by Callboard (src/publish.ts); the policy covers any other push.
+  if (repo.pair) {
+    lines.push(pushPolicy(eff) === 'allowed'
+      ? "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Any other push you may make without asking."
+      : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
+  } else {
+    lines.push(pushPolicy(eff) === 'allowed'
+      ? '- You may push without asking the developer first.'
+      : '- Ask the developer with callboard ask before every push, and wait for the answer.');
+  }
   // The names themselves never reach a session: it checks with a command that does not print them.
-  if (privateNames(eff).length) lines.push('- The developer marked some names private; they must not appear in a public repository. Before every push, run callboard private-check --task <this task> [--file <PR body>], and remove whatever it reports.');
+  if (privateNames(eff).length) {
+    lines.push(repo.pair
+      ? '- The developer marked some names private; they must not appear in a public repository. Before you ask for a PR body\'s approval, run callboard private-check --task <this task> --file <PR body>, and remove whatever it reports; Callboard checks the branch itself before it pushes.'
+      : '- The developer marked some names private; they must not appear in a public repository. Before every push, run callboard private-check --task <this task> [--file <PR body>], and remove whatever it reports.');
+  }
   const notes = valueOf(eff, 'notes');
   if (notes) lines.push(`- Notes:\n${indent(notes, '    ')}`);
   return `Developer preferences (set by the developer for this task):\n${lines.join('\n')}`;

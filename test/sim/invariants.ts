@@ -10,7 +10,7 @@
 // reached the spool before the pass (or command) that delivered. A lost hook
 // is a hold Callboard cannot keep, and no violation.
 import { resolve } from 'node:path';
-import { eventState, hasStarted, taskSnapshot } from '../../src/engine.ts';
+import { eventState, hasStarted, holdingQuestions, taskSnapshot } from '../../src/engine.ts';
 import { predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
 import { all, one, q, type HandoffRow } from '../../src/store.ts';
 import { spoolDir } from '../../src/paths.ts';
@@ -298,7 +298,7 @@ function predictionHistory(w: World): Violation[] {
     reviewer: as(reviewer),
     submission: truth.at(-1) ?? null,
     submissions: truth,
-    openQuestions: q.openQuestions(w.db, task.id).map((x) => ({ id: x.id, text: x.text })),
+    openQuestions: holdingQuestions(w.db, task.id),
     cap: roundCapFor(w.db, task).cap,
     started: hasStarted(w.db, snap.parts),
   });

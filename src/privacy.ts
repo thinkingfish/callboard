@@ -144,9 +144,11 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
   if (!names.length) return null;
   const key = namesKey(names);
   const had = one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit);
-  if (had && had.names_key === key) return had;
   const remote = remoteOf(t.repo);
   const vis = visibilityOf(remote, db);
+  // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
+  // may have been made public. A check that scanned holds while the names are the same, so a dismissal stays.
+  if (had && had.names_key === key && had.remote === remote && (mayBePublic(had.visibility as Visibility) || !mayBePublic(vis.visibility))) return had;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, t.base, commit, t.branch, names) : [];
   run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
