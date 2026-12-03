@@ -241,7 +241,8 @@ it, then answer the developer in your session. B1 is already written. Leave it a
 correction in your answer and proposal. Follow the propose command from the
 latest Callboard prompt that gives instructions for your current assignment.
 A case prompt supersedes your standby instructions. Use its `--task` when
-shown and omit it when the command has none, as on standby or for an idea.
+shown and omit it when the command has none, as on standby or for an idea. A question
+about demo-a.1’s briefing shows `--task demo-a.1`.
 Put the distilled note last. For this direct correction, copy the developer’s message
 exactly into `--developer`. If it exceeds 600 characters, copy one
 contiguous passage within the limit that expresses the correction. In
@@ -300,8 +301,9 @@ Waiting for the memory-maker (1):
 ```
 
 Run the memory log command again. If P7 is under `Declined proposals`,
-look up the decline row below. If it stays under `proposals waiting` in
-status, match the maker line in **If something goes wrong**. Once P7 is
+look up the decline row below. While P7 is under `proposals waiting` in
+status, find the maker line in **If something goes wrong**. Each maker
+row says whether to wait or act. Once P7 is
 applied, read the note number and its indented proposal together under
 `Changes`.
 
@@ -322,7 +324,9 @@ briefing through a consult, the log says `the briefing on demo-a.1`.
 or `callboard advisor memory --client iop --log`. When a row says *start again*,
 return to **Give one advisor the correction**. Record the serving advisor and
 standby, then give a fresh correction, such as “I also know how jitter works.
-Explain which errors are retried.” Follow the new P and N numbers.
+Explain which errors are retried.” If P7 is still queued, leave it with the maker. The maker settles P7
+before or alongside the new proposal. For the fresh trace, follow the new
+P number to the N number cited by its change.
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
@@ -332,7 +336,7 @@ Explain which errors are retried.” Follow the new P and N numbers.
 | `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))` | The watcher shed L22. L21 still serves demo-a.1. | Once memory recovers and a replacement standby is confirmed, start again. |
 | Pool says `standby refills on the next pass` or `(now: another launch is starting)` | The watcher is preparing to refill standby. | Wait for a confirmed standby. |
 | Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Once a standby is confirmed, continue where you were. If L22 was shed, follow the shed row. Check the memory log separately for P7. |
-| Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. If L22 was shed, follow the shed row. |
+| Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
 | `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. |
@@ -373,8 +377,11 @@ ID is the participant name without `.advisor`. Run
 `callboard handoff show H17` with the ID of the last `advisor-case` handoff in the list.
 Look for “Your notes changed since you started” and N4. If the case lacks
 that text, compare the launch on the serving participant’s status line with
-the standby launch you recorded. A standby that started after N4 was
-applied received it in its first prompt.
+the standby launch you recorded. If they differ, a replacement that started
+after N4 was applied received N4 in its first prompt. Compare its answer
+with N4 to see whether it used the note. If the launches match, check the
+order: the recorded standby needs to start before the change, and take
+the case after it. Start again with a fresh correction to observe that order.
 
 ```text
 L21 proposes the developer's correction → P7 waits → the maker applies P7 → N4
