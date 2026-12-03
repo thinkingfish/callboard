@@ -21,8 +21,15 @@ The command forms, sample output and test observations use
 covers scheduling and recovery. This single-PR effort changes the demo
 and its coverage guide.
 
+The editor's first reader trials found two places where a developer could
+lose the standby used in the example. Demo 3 now separates creating the
+second task from starting it. Demo 5 explains which launches survive each
+wait, how to release the advisor after typing, and how to verify a new
+launch if the watcher shed the original standby.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the developer and advisor instructions.
 - `dataflow-diagram` for the figure tracing the shared note to a case.
 - `engineering-journal` for this entry.
+- `review-exchange` for the editor’s findings and their dispositions.

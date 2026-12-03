@@ -28,10 +28,11 @@ that dialog. Worktrees of this repo do not trigger it.
 
 ## One-time setup
 
-For the live advisor walkthrough, choose a dedicated `CALLBOARD_HOME`
-before configuring clients. For example, run
-`export CALLBOARD_HOME="$HOME/.local/share/callboard-demo"` in the
-developer's shell and the terminal where you run the watcher.
+Use a dedicated `CALLBOARD_HOME` for the live advisor walkthrough. Demo 5
+changes the demo client's lane and advisor preferences and writes notes
+that future advisors for that client will receive. Before configuring
+clients, run `export CALLBOARD_HOME="$HOME/.local/share/callboard-demo"`
+in the developer's shell and in the terminal that will run the watcher.
 
 ```sh
 callboard client set iop   --claude ~/.claude --codex ~/.codex
@@ -44,7 +45,7 @@ Keep `callboard watch` running in a spare terminal from demo 2 on, or run
 `callboard tick` by hand between steps.
 
 For Demo 5, configure the demo's `iop` client from the developer's shell.
-A client in a lane keeps zero standby sessions. Leave room on the machine
+A client lane isolates each launch and keeps zero standby sessions. Leave room on the machine
 for the advisor pool and its memory-maker.
 
 ```sh
@@ -116,13 +117,18 @@ Every count should be 0.
 
 ## Demo 3: a decision pause with an independent task
 
-If following the advisor walkthrough, create the independent task here and
-save its plan and start commands for the last step of Demo 5. Answer the
-decision on the first task as usual.
+**Developer's shell** — create the independent task.
 
 ```sh
 callboard task add demo-a --repo . --branch demo/a2 --title "Independent example" \
   --brief "Add docs/demo/example.md with one retry example, commit, and submit it."
+```
+
+For the advisor walkthrough, leave demo-a.2 queued until the end of Demo 5.
+If it converges now, its briefing could take the standby you need for the
+question. To run Demo 3 on its own, start it now.
+
+```sh
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
@@ -131,7 +137,7 @@ callboard plan demo-a.2 && callboard start demo-a.2
 
 ```sh
 callboard attention              # [decision] with the question, the task, and where to answer
-callboard status                 # demo-a.1 paused; demo-a.2 keeps moving
+callboard status                 # demo-a.1 paused; demo-a.2 keeps moving if started
 callboard answer Q1 "Per operation."
 # or: answer in the author's tmux session, then: callboard answered Q1
 ```
@@ -181,6 +187,12 @@ When the reviewer signs `--verdict converged`, the review exchange ends.
 For an advisor-enabled pair such as `demo-a.1`, the watcher assigns a
 briefing before the author drafts the PR body. Keep the task open.
 
+Each client has an advisor *pool*. A *standby* is an advisor that started
+with the client's notes and has no assignment yet. Its *case* prompt gives
+it a briefing or question and names any files it needs. The client's
+*memory-maker* turns proposals (P numbers) into shared notes (N numbers).
+L numbers identify launches, H handoffs, B briefings and I ideas.
+
 **Developer's shell** — check convergence, then read the first briefing
 once the advisor has written it.
 
@@ -193,7 +205,7 @@ callboard advisor status --client iop
 
 ### Give one advisor the correction
 
-Wait for status to show both a serving advisor and a confirmed standby.
+Wait for `callboard advisor status --client iop` to show both a serving advisor and a confirmed standby.
 Copy their participant names and launch numbers. All IDs below are examples.
 The ellipses in output excerpts omit fields such as the tmux session name.
 
@@ -207,22 +219,36 @@ into that advisor's session, leaving L22 available for the next question.
 
 > I know how backoff works. Explain what counts against the retry budget.
 
-**Receiving advisor (L21)** — propose a note about the developer's preference.
-Put the distilled note last and copy the developer's words into `--developer`.
+**Receiving advisor (L21)** — propose the correction as soon as you receive
+it. Put the distilled note last. Copy the developer's words that express
+the correction into `--developer` exactly (up to 600 characters). Quote
+them for your shell so it passes the words unchanged.
 
 ```sh
 callboard advisor propose --task demo-a.1 --kind asks --topic "retry budget" \
   --because "The developer corrected the emphasis of the retry briefing" \
   --developer "I know how backoff works. Explain what counts against the retry budget." \
-  "Explain what consumes the retry budget."
+  "Knows backoff. Explain what consumes the retry budget."
 ```
 
-An untagged message typed here comes from the developer. A console question
-forwarded by Callboard also carries their words. A coordinating agent cannot
-speak for them. For your own inference, omit `--developer`. Changing or
-removing a note grounded in the developer's words requires a proposal
-grounded in their words. (`callboard@bacb8c3:src/core/advisor.ts:312`,
+A message with no tag at the start comes from the developer typing in
+your session. If a `[callboard …]` message forwards a console question,
+use the developer's quoted question. A message tagged with another agent's
+name, such as `[lead]`, cannot speak for the developer. For your own
+inference, omit `--developer`. Your start prompt lists the note kinds and
+the `--replaces N<n>` and `--forget N<n>` forms. Changing or removing a
+note grounded in the developer's words requires another proposal grounded
+in their words. (`callboard@bacb8c3:src/core/advisor.ts:312`,
 `callboard@bacb8c3:test/advisor-memory.test.ts:114`)
+
+**Developer's shell** — once L21 has proposed the correction, hand its
+session back. Typing into it holds delivery, including questions about
+demo-a.1 and checks of an edited PR body. Its status line can show
+`you typed into it at …; release it to hand it back`.
+
+```sh
+callboard release advisor-iop.advisor
+```
 
 ### Trace the proposal into shared memory
 
@@ -250,13 +276,14 @@ Once the maker applies P7, run the memory log command again. Under
 
 ```text
 Changes (1):
-2026-12-03 10:03  N4 add (demo-a.1): asks [retry budget] Explain what consumes the retry budget.
-    proposal P7, from the developer's own words, "I know how backoff works. Explain what counts against the retry budget.", via codex-advisor, writing briefing B1 on demo-a.1: add asks [retry budget] Explain what consumes the retry budget. Because: The developer corrected the emphasis of the retry briefing
+2026-12-03 10:03  N4 add (demo-a.1): asks [retry budget] Knows backoff. Explain what consumes the retry budget.
+    proposal P7, from the developer's own words, "I know how backoff works. Explain what counts against the retry budget.", via codex-advisor, writing briefing B1 on demo-a.1: add asks [retry budget] Knows backoff. Explain what consumes the retry budget. Because: The developer corrected the emphasis of the retry briefing
 ```
 
-N4 is now shared by the client. If P7 disappeared from the queue, check
+N4 now belongs to the notes shared by all of iop's advisors. If P7 disappeared from the queue, check
 both outcomes in the log. A decline lists P7 under `Declined proposals`
-with the maker's `declined:` reason. (`callboard@bacb8c3:src/advisor.ts:1890`,
+with the maker's `declined:` reason. A decline is final for P7. If the
+correction still belongs in memory, give it to an advisor again. (`callboard@bacb8c3:src/advisor.ts:1890`,
 `callboard@bacb8c3:src/core/advisor.ts:702`)
 
 **If P7 still waits**, look at the maker line in advisor status. This
@@ -268,11 +295,12 @@ combination means the maker ended its turn with P7 outstanding.
     P7, from the developer's own words, …
 ```
 
-A subsequent proposal can bring P7 back to the maker. If you choose the
-displayed restart from the **developer's shell**, it ends the client's
-advisor sessions, including the maker, and restarts briefings in progress.
-A restart ends L22 as well. To demonstrate delivery to a standby that
-predates a change, wait for its replacement and use a new correction.
+Another proposal can bring P7 back to the maker. If you choose the displayed
+restart from the **developer's shell**, it ends all of the client's advisor
+sessions, including the maker, and restarts briefings in progress. P7 stays
+queued for the fresh maker. L21 and L22 both end. To repeat the timing
+experiment, use a new pair's first briefing and wait for both its serving
+advisor and a new standby before giving a new correction.
 
 **If standby is empty**, read the pool line for the reason.
 
@@ -280,11 +308,31 @@ predates a change, wait for its replacement and use a new correction.
   pool: 1 serving, 0 on standby, of 3; standby refills when it may (now: memory is below resources.min-available)
 ```
 
-Leave the watcher running. It can refill once memory recovers and the pause
-after shedding standby has elapsed. The standby count tells you nothing
-about P7's disposition. (`callboard@bacb8c3:src/advisor.ts:2024`,
-`callboard@bacb8c3:src/advisor.ts:2255`,
+Leave the watcher running. If the watcher shed L22, that launch has ended.
+Standby can refill once resources recover and ten minutes have passed since
+the last shed. To repeat the experiment, record the replacement standby
+and give the serving advisor a new correction. Follow its new P number.
+Zero standby says nothing about P7's disposition.
+(`callboard@bacb8c3:src/advisor.ts:781`,
 `callboard@bacb8c3:test/e2e-advisor-standby.test.ts:125`)
+
+**Developer's shell** — for other waits, read
+`callboard advisor status --client iop` and act on the line that names
+the waiting work.
+
+| Status text (excerpts) | What to do |
+| --- | --- |
+| Maker says `settling 1 proposal` | Give the maker time. If it also says `it ended its turn without settling it`, use the choices above. |
+| Maker says `its launch waits for memory` | Wait for memory to recover, or free memory. The watcher retries. |
+| `memory-maker: starts on the next pass` | Let the watcher run, or run `callboard tick`. |
+| `memory-maker:` followed by a launch problem | Resolve the problem it names, such as a missing client profile. |
+| `standby refills when it may (now: …)` | Read the reason. For memory pressure and the pause after shedding, use the pool example above. |
+| Question says `waiting for a free advisor session: all … are busy` | Wait for a session to become free. If you hold one by typing into it, release it when you finish. |
+| Session says `release it to hand it back` | Run the displayed `callboard release` with that participant's name. |
+
+(`callboard@bacb8c3:src/advisor.ts:2024`,
+`callboard@bacb8c3:src/advisor.ts:2103`,
+`callboard@bacb8c3:src/advisor.ts:2255`)
 
 ### Ask the advisor that was already waiting
 
@@ -301,24 +349,27 @@ callboard advisor consults idea:I8
 
 After assignment, look for `advisor-iop-2.advisor`, **L22**, now
 `serving idea:I8`. Read the answer with `consults` once it arrives and
-compare it with N4. For direct evidence of what L22 received, run
-`callboard handoff list advisor-iop-2` in the developer's shell, then
+compare it with N4. To inspect what L22 received, use
+`callboard handoff list advisor-iop-2` in the developer's shell. The task
+ID is the participant name without `.advisor`. Run
 `callboard handoff show H17` with the ID of its `advisor-case` handoff.
 Look for “Your notes changed since you started” and N4.
 
 ```text
-P7 (quoted correction) ──maker applies it──▶ N4 (shared note)
-                                                 │
-                                    L22 receives a case for I8
-                                                 ▼
-                                      L22 reads current notes
+L21 proposes the developer's correction → P7 waits → the maker applies P7 → N4
+                                                                           │
+    ┌──────────────────────────────────────────────────────────────────────┘
+    ├─ L22 started before N4. Its case prompt for idea:I8 includes N4.
+    ├─ L24 starts after N4. Its standby prompt includes N4.
+    └─ L21 already serves demo-a.1. Applying P7 sends it no prompt.
 ```
 
-*When L22 receives N4.* Applying P7 updates shared memory. L22 started
-before that change, with notes and no case. Assignment delivers the
-current notes in its case prompt. The change alone sends no message to
-idle or serving sessions. (`callboard@bacb8c3:src/advisor.ts:744`,
-`callboard@bacb8c3:src/advisor.ts:953`,
+*How the correction reaches each session.* Callboard includes current notes
+in a new standby's first prompt. For an existing standby it includes them
+in the case prompt if memory changed since launch. A shared-memory update
+alone sends nothing to a serving session.
+(`callboard@bacb8c3:src/advisor.ts:744`,
+`callboard@bacb8c3:src/core/advisor.ts:397`,
 `callboard@bacb8c3:src/core/advisor.ts:437`)
 
 ### Follow the next briefing to its docs handoff
@@ -343,15 +394,35 @@ codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; serving the briefin
 ```
 
 **Assigned advisor (L24)** — follow “Work for you, from standby” in your
-session. That handoff names the task, case files, required headings and
-output paths. Check the change against the case. Choose `short`, `normal`
-or `deep` using what the developer already knows and the default printed
-there (here, `normal`). For example, you might choose `short` and focus on
-what consumes the budget. Submit with the case's `callboard briefing submit`
-command, your chosen `--depth`, and `--docs <file>` for a docs-task brief.
-If nothing warrants documentation, use `--no-docs "<reason>"`. A durable
-lesson about the developer belongs in a separate `advisor propose` command.
-(`callboard@bacb8c3:src/core/advisor.ts:358`)
+session. Read the case and check the change. The handoff gives the required
+briefing headings, its draft path, and the configured default depth (here,
+`normal`). Choose `short`, `normal` or `deep` using `case.md` and your notes.
+N4 says the developer knows backoff, so a short briefing can focus on
+what consumes the budget.
+
+Submit with exactly one docs option. If readers would benefit from more
+documentation, write the brief for a future docs task to the path the
+handoff names for the docs note. Start with `# <title>` and use the sections it lists. For
+the example demo home and task, the commands look like this. Use the
+paths and kind from your own handoff.
+
+```sh
+callboard briefing submit --task demo-a.2 \
+  --file "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/briefing.md" \
+  --depth short --docs "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/for-docs.md" --kind code
+```
+
+If existing docs cover everything worth keeping, submit this form instead,
+giving your own reason.
+
+```sh
+callboard briefing submit --task demo-a.2 \
+  --file "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/briefing.md" \
+  --depth short --no-docs "The retry policy already explains the budget." --kind code
+```
+
+Propose a lasting lesson about the developer separately with
+`callboard advisor propose`. (`callboard@bacb8c3:src/core/advisor.ts:358`)
 
 **Developer's shell** — after submission, run
 `callboard advisor briefings --client iop`. Find the task and round and
@@ -361,23 +432,34 @@ compare these columns (example values from one row).
 | --- | --- | --- | --- |
 | demo-a.2 | 2 | short | at close |
 
-Here the advisor chose `short` and supplied a docs note. After ordinary
-close, run the same command again. `For the docs` now names the proposed
-idea. Inspect it with `callboard idea show I9` using the displayed ID.
-It carries the `docs` label. If the advisor used `--no-docs`, the row says
-`none`.
-While the task is open, `callboard briefing show demo-a.2` gives the docs
-note's title or the advisor's reason for omitting it.
+Here the advisor chose `short` and supplied a docs note. While the task is
+open, `callboard briefing show demo-a.2` gives the docs note's title, or
+the reason if the row says `none`. When you are ready to close the finished
+task, run `callboard close demo-a.2`, then run the briefings command again.
+Where it said `at close`, you now see a proposed idea's ID. Use that ID
+in `callboard idea show I9` to see the proposal labeled `docs`.
+Abandoning a task drops its docs note.
+
 (`callboard@bacb8c3:src/advisor.ts:2009`,
 `callboard@bacb8c3:src/advisor.ts:2167`,
 `callboard@bacb8c3:src/advisor.ts:2370`)
 
 ## Clean up
 
+**Developer's shell** — after Demo 5, turn off the demo client's advisor
+before abandoning launches so the watcher stops refilling standby.
+
+```sh
+callboard pref set --client iop advisor off
+```
+
 ```sh
 callboard launch abandon L<id>     # for each live launch; stops its tmux session
 git worktree list                  # remove .callboard-worktrees/* entries when done
 ```
+
+Stop the demo watcher. Once you have finished with the demo's notes and
+briefings, you can remove the dedicated demo home.
 
 ## Automated coverage
 
