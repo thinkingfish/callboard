@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorOf, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
+  advisorDirs, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
@@ -298,4 +298,36 @@ test("a client in its lane keeps no standby: a standby session's lane is fixed a
   assert.match(statusLines(c, 'acme').join('\n'), /none kept on standby in its lane, so each briefing or question starts a session/);
   // beta, with no lane, keeps its standby.
   assert.doesNotMatch(statusLines(c, 'beta').join('\n'), /in its lane/);
+});
+
+test("the agents view's pane for each advisor session: one serving a task or item, one on standby, and the memory-maker", (t) => {
+  const { db, c } = pool(t);
+  const p = (id: string) => q.participant(db, id)!;
+  // Serving demo.1, writing its briefing; serving idea I2, with nothing more to do there.
+  assert.deepEqual({ ...advisorStanding(c, p(A1)), sinceAgo: '' },
+    { kind: 'advisor', client: 'acme', task: 'demo.1', item: 'briefing:demo.1', doing: 'it is writing the briefing on demo.1', since: '2026-12-01T10:00:00.000Z', sinceAgo: '' });
+  assert.match((advisorStanding(c, p(A1)) as { sinceAgo: string }).sinceAgo, / ago$/);
+  assert.deepEqual({ ...advisorStanding(c, p(A2)), sinceAgo: '' },
+    { kind: 'advisor', client: 'acme', task: null, item: 'idea:I2', doing: 'idle, serving idea:I2: it keeps the case for your questions about it', since: '2026-12-01T10:05:00.000Z', sinceAgo: '' });
+  // On standby, since it was put there.
+  run(db, "UPDATE advisor_sessions SET task_id = NULL, item = 'standby', assigned_at = '2026-12-01T10:30:00.000Z' WHERE participant = ?", A2);
+  assert.deepEqual({ ...advisorStanding(c, p(A2)), sinceAgo: '' }, { kind: 'standby', client: 'acme', since: '2026-12-01T10:30:00.000Z', sinceAgo: '', held: null });
+  // A slot whose session ended has no pane: the agents view says how to see the pool.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 2");
+  assert.equal(advisorStanding(c, p(A2)), null);
+  // The memory-maker: the proposals waiting for it, and its last changes, newest first.
+  propose(c, A1, { text: 'Asks about limits.', task: 'demo.1' });
+  give(db);
+  remember(c, 'P1', { text: 'Asks about limits.' });
+  propose(c, A1, { text: 'Asks about retries.' });
+  const mm = advisorStanding(c, p(MM));
+  assert.equal(mm?.kind, 'memory-maker');
+  if (mm?.kind !== 'memory-maker') return;
+  assert.equal(mm.client, 'acme');
+  assert.deepEqual([mm.notes, mm.changeCount, mm.waiting.length, mm.changes.length], [1, 1, 1, 1]);
+  assert.match(mm.waiting[0]!, /^P2, from fake-advisor-acme's own inference, writing briefing B1: add asks \[retries\] Asks about retries\. Because: advisor-acme\.advisor learned it$/);
+  assert.match(mm.changes[0]!, /^.* ago: N1 added: asks \[retries\] Asks about limits\. Because: /);
+  // Another client's memory-maker shows its own.
+  const beta = advisorStanding(c, p('advisor-beta-memory.advisor'));
+  assert.deepEqual(beta?.kind === 'memory-maker' ? [beta.client, beta.waiting.length, beta.changeCount] : null, ['beta', 0, 0]);
 });
