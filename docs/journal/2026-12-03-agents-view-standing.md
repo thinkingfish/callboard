@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 ---
@@ -94,7 +94,15 @@ branch even while the session ran.
 
 ## Outcome
 
-Open: implemented, awaiting review.
+Shipped; merges from branch `agents-view-standing`. Every row of the
+agents view now opens something: an advisor serving a task, one on
+standby, and the memory-maker each open a pane of their own beside the
+sessions, the writer's row moves to the writer's pane, an ordinary task's
+row opens its task, and a closed task's row says it is closed. Each row's
+tooltip says which. The review converged in round 5 at `3436420`, after
+round 1 (four findings) and round 3 (one finding) were fixed in
+`70ec149` and `3436420`; `npm run check` passed at each (178 test files,
+0 failures).
 
 ## Appendix: Skills Invoked
 
