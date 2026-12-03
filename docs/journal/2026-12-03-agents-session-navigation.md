@@ -2,7 +2,7 @@
 status: open
 opened: 2026-12-03
 updated: 2026-12-03
-beta_skills: [sharable-artifact]
+beta_skills: [sharable-artifact, format-layout-diagram]
 ---
 
 # Follow a named session from Agents
@@ -30,7 +30,10 @@ why the standing sessions need their own destinations.
 
 | What the reader can verify | Pinned source |
 | --- | --- |
-| Row tooltips, row destinations, movement and Enter | `callboard@35f63b6:src/console.html:1760` |
+| Row tooltips, row destinations, movement and Enter | `callboard@35f63b6:src/console.html:1742`, `callboard@35f63b6:src/console.html:1760`, `callboard@35f63b6:src/console.html:1801` |
+| Pane order and navigation past the session list | `callboard@35f63b6:src/console.html:2202`, `callboard@35f63b6:src/console.html:2386` |
+| Advisor and memory-maker names, case labels and typed holds | `callboard@35f63b6:src/advisor.ts:195`, `callboard@35f63b6:src/advisor.ts:359`, `callboard@35f63b6:src/advisor.ts:653`, `callboard@35f63b6:src/advisor.ts:2057` |
+| Task view, idea reading and client memory dialog | `callboard@35f63b6:src/console.html:2282`, `callboard@35f63b6:src/console.html:3768`, `callboard@35f63b6:src/console.html:3792` |
 | Numbered pane focus and Escape back to sessions | `callboard@35f63b6:src/console.html:4496`, `callboard@35f63b6:src/console.html:4443` |
 | Task links, advisor fields and memory actions | `callboard@35f63b6:src/console.html:1825` |
 | Reading an open task from the advisor pane | `callboard@35f63b6:src/console.html:3761` |
@@ -51,8 +54,16 @@ The task called for one cue in an existing overview, so the page kept its
 existing structure. The inline key uses the page's existing code styling
 in both themes.
 
+### format-layout-diagram (beta)
+
+The ordered text figure follows the pane list in `agentsPanes`. Its fixed
+order shows where the optional pane goes. The byte-offset rules apply to
+binary layouts, so this console figure uses focus positions.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the walkthrough and writer directions.
 - `sharable-artifact` (beta) for the HTML overview.
 - `engineering-journal` for this entry.
+- `format-layout-diagram` (beta) for the focus-order figure.
+- `review-exchange` for editorial findings and their dispositions.
