@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 ---
@@ -31,6 +31,15 @@ from an excerpt. The other supplies the brief when the file is missing.
 - The readable, oversized, and removed file cases are at
   `callboard@bacb8c3:test/writer.test.ts:605`. The multibyte boundary
   case is at `callboard@bacb8c3:test/writer.test.ts:663`.
+
+## Outcome
+
+The setup-guide example merges with this entry on `writer-brief-excerpts`.
+It shows when the first 64 KiB give the writer enough to decide, how to
+answer a question about a missing criterion, and how to supply an unreadable
+brief. The editor converged on `0479c8a` in round 9. At that revision,
+`npm run check` passed typechecking, 515 unit tests, 178 end-to-end tests,
+and the cleanup check.
 
 ## Appendix: Skills Invoked
 
