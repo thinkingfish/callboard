@@ -978,8 +978,10 @@ export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: stri
 
 // ---------------------------------------------------------------- tasks
 
-function assigned(p: ParticipantRow | undefined): Assigned | null {
-  return p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null;
+function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assigned | null {
+  if (!p) return null;
+  const shared = parts.some((o) => o.id !== p.id && o.agent_name === p.agent_name);
+  return { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness, ...(shared ? { shared } : {}) };
 }
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
@@ -1059,7 +1061,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
     // No review, so no bridge or thread is read.
     const report = q.currentReport(c.db, task.id);
     const prediction = predict({
-      solo, worker: assigned(parts.find((p) => p.role === 'worker')), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
+      solo, worker: assigned(parts.find((p) => p.role === 'worker'), parts), report: report ? { id: report.id, at: report.at, outcome: report.outcome } : null,
       rounds: [], author: null, reviewer: null, submission: null,
       openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })), started,
     });
@@ -1082,8 +1084,8 @@ export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; predicti
   const prediction = predict({
     rounds,
     docs,
-    author: assigned(parts.find((p) => p.role === 'author')),
-    reviewer: assigned(parts.find((p) => p.role === 'reviewer')),
+    author: assigned(parts.find((p) => p.role === 'author'), parts),
+    reviewer: assigned(parts.find((p) => p.role === 'reviewer'), parts),
     submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
     submissions,
     openQuestions: q.openQuestions(c.db, task.id).map((x) => ({ id: x.id, text: x.text })),
@@ -1108,7 +1110,8 @@ function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, 
 
 export function describePrediction(p: Prediction): string {
   if (isTurn(p)) {
-    const who = p.target ? `${p.target.agentName} (${p.next}, ${p.target.harness}, profile ${p.target.profile})` : p.next;
+    // The agent name alone: it says the harness and role by convention. The role only tells apart two sessions of one name.
+    const who = !p.target ? p.next : p.target.shared ? `${p.target.agentName} (${p.next})` : p.target.agentName;
     return p.trigger ? `${who}'s turn: ${p.reason}` : `${who} is working: ${p.reason}`;
   }
   if (p.next === 'converged') return `nobody, the review has converged: ${p.reason}`;

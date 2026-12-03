@@ -147,7 +147,8 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   // The leftover session is listed in attention, which otherwise hides the closed task.
   const att = e.cb('attention');
   assert.match(att, /\[close-left\] Initiative demo · demo\.1/);
-  assert.match(att, /fake-reviewer \(fake, cb\w+-demo-1-reviewer-L2\) is still running \(L2 reviewer: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\)/);
+  assert.match(att, /→ exit it in tmux .*cb\w+-demo-1-reviewer-L2/, 'the action names the tmux session');
+  assert.match(att, /is closed, but fake-reviewer is still running \(L2 reviewer: \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\)/);
   assert.match(att, /callboard close demo\.1 --force/);
 
   const forced = await closePastGrace(e, reviewer, ['close', task, '--force']);

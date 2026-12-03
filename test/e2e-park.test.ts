@@ -156,7 +156,7 @@ test('sessions that end without park: one [session-ended] line while another run
   await e.tickUntil('the reviewer offline', () => part(e, `${task}.reviewer`).status === 'offline');
   let att = e.cb('attention');
   assert.deepEqual(kindsFor(att, task).sort(), ['decision', 'session-ended']);
-  assert.match(att, /demo\.1 "Task of demo": reviewer fake-reviewer's session ended unexpectedly \(fake-reviewer at \d\d:\d\d\)\.\n {3}→ callboard resume demo\.1: a fresh session starts with what Callboard knows/);
+  assert.match(att, /demo\.1 "Task of demo": fake-reviewer's session ended unexpectedly \(fake-reviewer at \d\d:\d\d\)\.\n {3}→ callboard resume demo\.1: a fresh session starts with what Callboard knows/);
 
   // Then the author's: within the grace, nothing about the sessions; after it, the task is parked as lost.
   exitHarness(e, part(e, `${task}.author`).adapter_ref!);
