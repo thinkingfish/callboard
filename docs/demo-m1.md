@@ -221,7 +221,7 @@ callboard advisor consults briefing:demo-a.1
 
 Once the answer appears, that advisor serves demo-a.1. Before giving the
 correction, wait for status to show both the serving advisor and a confirmed
-standby. If standby is empty, look up the pool line in **If something goes
+standby. If standby stays empty, look up the pool line’s text in **If something goes
 wrong** below. Record each participant (the name in parentheses) and its
 launch number. All IDs are examples. Ellipses omit fields such as the
 tmux session name and the final `attach:` command.
@@ -260,7 +260,8 @@ For another correction, choose a topic that names its subject, such as
 
 A message with no tag at the start comes from the developer typing in
 your session. If a `[callboard …]` message forwards a console question,
-copy the developer's quoted words into `--developer`. A message tagged with another agent's
+the quoted words are the developer’s. When those words correct you, propose
+the correction and copy them into `--developer`. A message tagged with another agent's
 name, such as `[lead]`, cannot speak for the developer. For your own
 inference, omit `--developer`. Your start prompt lists the note kinds and
 the `--replaces N<n>` and `--forget N<n>` forms. Changing or removing a
@@ -298,9 +299,11 @@ Waiting for the memory-maker (1):
 2026-12-03 10:02  P7, from the developer's own words, "I know how backoff works. Explain what counts against the retry budget.", via codex-advisor, …
 ```
 
-Once the maker applies P7, run the memory log command again. If P7 is
-declined or keeps waiting, see **If something goes wrong** below. Under
-`Changes`, read the note number and its indented proposal together.
+Run the memory log command again. If P7 is under `Declined proposals`,
+look up the decline row below. If it stays under `proposals waiting` in
+status, match the maker line in **If something goes wrong**. Once P7 is
+applied, read the note number and its indented proposal together under
+`Changes`.
 
 ```text
 Changes (1):
@@ -310,7 +313,8 @@ Changes (1):
 
 N4 belongs to the notes shared by all of iop's advisors. In the log,
 `(demo-a.1)` identifies the task the proposal came from. The words
-`writing briefing B1` identify the briefing L21 held when it proposed.
+`writing briefing B1` identify the briefing L21 held when it proposed. For an advisor serving that
+briefing through a consult, the log says `the briefing on demo-a.1`.
 
 ### If something goes wrong
 
@@ -324,10 +328,11 @@ Explain which errors are retried.” Follow the new P and N numbers.
 | --- | --- | --- |
 | P7 under `Declined proposals`, with a `declined:` reason | The maker declined P7. That decision is final. | Read the reason, then start again. |
 | Maker line ends with `settling 1 proposal; attach: …` | P7 still awaits settlement. | Wait. The next row’s added text is the signal to act. |
-| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. Another proposal can bring it back. | To retry now, run the displayed `callboard advisor restart --client iop`. This ends all iop advisor sessions, including the maker, and restarts briefings in progress. P7 stays queued for the next maker. Then start again. |
+| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. The next proposal can bring P7 back to the maker. | For this walkthrough, run the displayed `callboard advisor restart --client iop`. It ends all iop advisor sessions, including L21, L22 and the maker. Only briefings still being written restart. B1 was already written, so no advisor now serves demo-a.1. P7 stays queued for the next maker. L22 is gone, so start again. |
 | `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))` | The watcher shed L22. L21 still serves demo-a.1. | Once memory recovers and a replacement standby is confirmed, start again. |
-| Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Check the memory log separately for P7. |
-| Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. |
+| Pool says `standby refills on the next pass` or `(now: another launch is starting)` | The watcher is preparing to refill standby. | Wait for a confirmed standby. |
+| Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Once a standby is confirmed, continue where you were. If L22 was shed, follow the shed row. Check the memory log separately for P7. |
+| Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. If L22 was shed, follow the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
 | `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. |
@@ -349,8 +354,8 @@ Match the later refilled standby by its own launch in place of L24.
 
 The advisor serving demo-a.1 keeps serving it after release, whether that is
 L21 or its replacement after a restart. A question goes to the advisor
-serving its item, then to a standby if the item has no advisor. Create a
-fresh idea so L22 takes the question. **Developer's shell** — use the idea
+serving its item, then to a standby if the item has no advisor. Once N4 appears under
+`Changes` in the memory log, create a fresh idea so L22 takes the question. **Developer's shell** — use the idea
 ID printed by the first command in the remaining commands.
 
 ```sh
@@ -366,7 +371,10 @@ compare it with N4. To inspect what L22 received, use
 `callboard handoff list advisor-iop-2` in the developer's shell. The task
 ID is the participant name without `.advisor`. Run
 `callboard handoff show H17` with the ID of the last `advisor-case` handoff in the list.
-Look for “Your notes changed since you started” and N4.
+Look for “Your notes changed since you started” and N4. If the case lacks
+that text, compare the launch on the serving participant’s status line with
+the standby launch you recorded. A standby that started after N4 was
+applied received it in its first prompt.
 
 ```text
 L21 proposes the developer's correction → P7 waits → the maker applies P7 → N4
@@ -406,8 +414,8 @@ codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; on standby: its not
 codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; serving the briefing on demo-a.2; …
 ```
 
-**Assigned advisor (L24)** — follow “Work for you, from standby” in your
-session. Check the change in the case files named by the handoff, including
+**Assigned advisor (L24)** — follow the case prompt in your session. Its opening
+instruction reads “Work for you, from standby.” Check the change in the case files named by the handoff, including
 `diff.patch`. The handoff gives the required
 briefing headings, its draft path, and the configured default depth (here,
 `normal`). Choose `short`, `normal` or `deep` using your notes and `case.md`,
@@ -421,8 +429,8 @@ what consumes the budget.
 Write the briefing to the handoff’s draft path. Either docs option is valid
 for demo-a.2. Choose one based on what you read in the case. If readers
 would benefit from more documentation, write a future docs-task brief to
-the docs-note path. Start with `# <title>` and use the sections the handoff
-lists. The example commands use `$CALLBOARD_HOME`, which Callboard sets in
+the docs-note path. Start the docs note with `# <title>` and use the docs-note
+sections listed in the handoff. The example commands use `$CALLBOARD_HOME`, which Callboard sets in
 your session. Use the paths and task kind from your handoff. The pair
 template gives demo-a.2 kind `code` even though it adds Markdown.
 Callboard rejects a `--kind` that differs from the task’s kind.
@@ -453,7 +461,7 @@ compare these columns (example values from one row).
 | --- | --- | --- | --- |
 | demo-a.2 | 2 | short | at close |
 
-Here the advisor chose `short` and supplied a docs note. While the task is
+In this example row, the advisor chose `short` and supplied a docs note. While the task is
 open, `callboard briefing show demo-a.2` gives the docs note's title, or
 the reason if the row says `none`. When you are ready to close the finished
 task, run `callboard close demo-a.2`, then run the briefings command again.
