@@ -107,12 +107,16 @@ Match `codex-reviewer` in `Next` to the row labeled `reviewer`. That
 session owes the review. The line underneath names the handoff (`H1`
 here), which you can inspect with `callboard handoff show`. A row shows
 the agent name, harness, model (when set), and session state. For the
-client profile, see Demo 1's launch preview.
+client profile, see Demo 1's launch preview. A row can say `running/idle`
+even when that session owes the next action. Read `Next` for whose turn it is.
 
 If round 1 has findings, `Next` says
 `claude-author's turn: reviewer round 1 has findings`. Follow the
 `author` row. When no session owes an action, `Next` begins with
 `nobody` and gives the reason, such as `nobody, the review has converged`.
+When a question pauses the task, as in Demo 3, look for
+`nobody, waiting on Yao (question): question Q1 is open` followed by the
+question you need to answer.
 
 Even with a custom template, `plan` names each session after its harness
 and role. You can choose an external session's name with `callboard assign`.
@@ -131,15 +135,19 @@ role in parentheses only when two participants on the same task share one.
 > Callboard starts only the reviewer. Both rows show the bare name
 > `codex-reviewer`. The headings on the left, `author` and `reviewer`,
 > tell them apart. After submission, `codex-reviewer (reviewer)'s turn`
-> points to the reviewer row. During parking, the `Parked` line and the
+> points to the reviewer row. If you park this task with
+> `callboard park demo-a.1`, Callboard asks launched sessions for handoff
+> notes before ending those sessions. The `Parked` line in status and the
 > single `[parked]` item in Attention both include
 > `waiting for handoff notes from codex-reviewer (reviewer)`. Only the
 > launched reviewer owes a note. The external author still shares its name.
 
 After a shared name, the parentheses in `Next` hold the role (`author` or
 `reviewer`). In `Parked` and Attention they hold the label heading the row.
-Templates you make with `callboard template set` use the role itself as
-the label. The built-in `docs` template labels the reviewer `editor`, so
+A pair template you make with `callboard template set` uses `author` and
+`reviewer` as both roles and labels. You can use `callboard assign` for
+either role before launch, as in the example above. The built-in `docs`
+template keeps the `author` label and calls the reviewer `editor`, so
 `(reviewer)` in `Next` points to the `editor` row. That same session gets
 `(editor)` in `Parked` and Attention when its name is shared.
 
