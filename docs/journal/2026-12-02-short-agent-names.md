@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-02
 updated: 2026-12-02
 ---
@@ -81,7 +81,13 @@ give two sessions of one task the same name; then the text adds the role,
 
 ## Outcome
 
-Open until the review converges and the PR merges.
+Shipped on branch `short-agent-names`. The task's `Next` line, the
+attention items, and the park text in `status` and attention name a
+session by its agent name alone, adding the role only when two sessions
+of a task share a name. Review converged in round 5 at `0a8454e`, after
+two rounds of findings, each about sentences still showing the long
+form. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
+tests, 0 failures.
 
 ## Appendix: Skills Invoked
 
