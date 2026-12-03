@@ -2538,14 +2538,19 @@ one place earlier.*
 field identifies its case, and **since** tells you how long it has had
 that assignment. Read **state** (the session's state now) alongside
 **doing** (its work on the case). For example, **doing** can say the
-advisor is writing a briefing or answering a question. When it says
-`idle, …: it keeps the case for your questions about it`, the advisor
-is waiting for follow-up questions. If **doing** reports that you typed
-into the session, it gives the time and the `callboard release` command
-to hand it back. To attach in a terminal, copy the command under
-**attach** and run it. Watching does not hold the session. Sending a prompt
-from that terminal holds it until you release it. If no command is
-available, the field reads `no session to attach to`.
+advisor is writing a briefing or answering a question. When **doing** reads
+`idle, serving the briefing on demo.1: it keeps the case for your questions about it`,
+the advisor has finished its work on that briefing and is waiting for
+follow-up questions.
+
+To attach in a terminal, copy the tmux command under **attach** and run
+it. If no command is available, the field reads `no session to attach to`.
+Watching does not hold the session. Sending a prompt from that terminal
+holds it until you release it. To leave the session running, detach with
+tmux's prefix key, then `d` (by default Ctrl-b, then `d`). If **doing**
+reports that you typed into the session, it shows when and gives a
+complete release command, such as `callboard release advisor-acme.advisor`.
+Run the command as shown in a terminal to hand the session back.
 
 - **Read the open task with the advisor.** From the advisor's pane,
   press `b`. The reading dialog shows the briefing, or the task brief
@@ -2567,8 +2572,8 @@ advisor pool.
 
 **Standby and ended advisors.** A standby advisor's pane shows
 **standby** and **since**. If you typed into that session, **typed**
-shows when and gives the `callboard release <participant>` command to
-put it back on standby. To include ended sessions in the list, use
+shows when and gives the complete `callboard release` command. Run it
+as shown to put the advisor back on standby. To include ended sessions in the list, use
 `:agents all`. Opening an ended advisor's row points you to
 `callboard advisor status --client <client>` for its pool.
 
