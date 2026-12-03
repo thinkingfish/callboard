@@ -1812,15 +1812,21 @@ session: an author in a lane has no credential, and a parked or ended one
 cannot push. Each pass, for each open pair task with an approved PR body,
 with delivery on or off and whether or not its sessions run:
 
-- **Where origin pushes.** Callboard checks the private names against
-  origin's fetch URL and opens the PR in that repository, so before every
-  push, the one before opening the PR included, it requires each of
+- **Where origin pushes.** Callboard pushes only to a GitHub repository it
+  can name from origin's fetch URL: the one it checks for private names
+  and opens the PR in. An ssh host alias or another host is refused before
+  any transfer, though git could push there. Once a PR is recorded, that
+  repository must be the PR's, so a later commit never goes to another
+  one. Before every push, the one before opening the PR included, each of
   origin's push URLs (`git remote get-url --push --all origin`: git pushes
-  to all of them, after `pushurl` and `pushInsteadOf`) to be the fetch
-  URL, name the same repository, or be a local path, which publishes
-  nothing. Otherwise, an ssh host alias included, the step is a failure
-  that says what to change in origin's configuration. A URL's user and
-  password are never shown or stored, there or in git's errors.
+  to all of them, after `pushurl` and `pushInsteadOf`) must name that
+  repository or be a path on this machine. A push to a path counts only
+  once GitHub's branch head is the commit (`gh api
+  repos/<owner/name>/git/ref/heads/<branch>`); until then
+  `origin/<branch>` keeps what GitHub had, and the push is a failure.
+  Otherwise the step is a failure that says what to change in origin's
+  configuration. A URL's user and password are never shown or stored,
+  there or in git's errors.
 - **Push.** With the latest submission's review converged, Callboard runs
   `git push origin <commit>:refs/heads/<branch>` in the task's repository,
   with the developer's own git credentials, no terminal (a credential

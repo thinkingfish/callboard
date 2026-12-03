@@ -613,6 +613,8 @@ export interface FakeGh {
   editBody: (n: number, body: string) => void;
   /** The bare repository pushes to origin go to: git -C <it> rev-parse refs/heads/<branch> is what was pushed. */
   remote: string;
+  /** Make the repository at this path stand in for GitHub's branch heads, whatever origin's push URL is; null: where origin pushes. */
+  githubAt: (path: string | null) => void;
 }
 
 /** An open pull request as gh pr list finds it; the developer is dev. */
@@ -669,6 +671,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   };
   return {
     remote,
+    githubAt: (path) => toggle('github', path),
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
     failEdit: (msg) => toggle('fail-edit', msg),

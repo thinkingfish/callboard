@@ -120,36 +120,49 @@ function pushed(db: DB, task: TaskRow, commit: string): boolean {
 }
 
 /**
- * Why a push to origin would not land only in the repository Callboard
- * checks and opens the PR in (origin's fetch URL, remoteOf), or null. Git
- * pushes to every push URL of origin: its pushurl values, else its url
- * values, each rewritten by url.<base>.pushInsteadOf, so one of them can be a
- * public fork or mirror of a private repository. Each must be the fetch URL,
- * the same repository by another protocol, or a path on this machine, which
- * publishes nothing (the PR then opens only if GitHub has the commit). The
- * text never shows a credential a URL carries.
+ * Where a push to origin lands, or why Callboard does not push there. The
+ * repository is the GitHub one origin's fetch URL names (remoteOf): the one
+ * Callboard checks for private names and opens the PR in. Callboard pushes
+ * only when it can name it, so an ssh host alias or a host other than GitHub
+ * is refused before any transfer. Once a PR is recorded it must be the PR's,
+ * so later commits go where the PR is. Git pushes to every push URL of
+ * origin (its pushurl values, else its url values, each rewritten by
+ * url.<base>.pushInsteadOf), so each must name that repository too, or be a
+ * path on this machine, which publishes nothing; `local` then says GitHub
+ * must be asked whether it has the commit. The text never shows a credential
+ * a URL carries.
  */
-export function destinationProblem(db: DB, task: TaskRow): string | null {
+export function destination(db: DB, task: TaskRow): { problem: string } | { slug: string; local: boolean } {
   const urls = (args: string[]) => (git(task.repo, ['remote', 'get-url', ...args, 'origin']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   const fetchUrl = urls([])[0];
   const pushUrls = urls(['--push', '--all']);
-  if (!fetchUrl || !pushUrls.length) return `${task.repo} has no origin to push to`;
+  const names = privateNamesFor(db, task);
+  const say = (text: string) => ({ problem: redact(withoutCredentials(text), names) });
+  if (!fetchUrl || !pushUrls.length) return say(`${task.repo} has no origin to push to`);
   const home = remoteOf(task.repo);
-  const off = pushUrls.filter((u) => {
-    if (u === fetchUrl) return false;
-    const to = normalizeRemote(u);
-    return to === null ? !localPath(u) : to !== home;
-  });
-  if (!off.length) return null;
-  const what = (u: string) => normalizeRemote(u) === null ? 'which Callboard cannot tell is the same repository' : 'a different repository';
-  const where = off.length === 1 ? `${withoutCredentials(off[0]!)}, ${what(off[0]!)}` : off.map((u) => `${withoutCredentials(u)} (${what(u)})`).join(' and ');
-  const fix = git(task.repo, ['config', '--get-all', 'remote.origin.pushurl'])
-    ? `remove origin's push URL so that git pushes where it fetches (git config --unset-all remote.origin.pushurl)`
-    : urls(['--all']).length > 1
-      ? `keep one URL for origin, since git pushes to each (git config --get-all remote.origin.url lists them)`
-      : `remove the url.<base>.pushInsteadOf rule that rewrites it (git config --get-regexp 'pushinsteadof$' shows it)`;
-  return redact(withoutCredentials(`origin fetches from ${fetchUrl} but ${off.length < pushUrls.length ? 'also ' : ''}pushes to ${where}. ` +
-    `Callboard pushes only to the repository it checks for private names and opens the PR in; to publish from Callboard, ${fix}, or push and open the PR by hand`), privateNamesFor(db, task));
+  const slug = githubSlug(home);
+  if (!slug) {
+    return say(`origin fetches from ${fetchUrl}, which Callboard cannot tell is a GitHub repository (an ssh host alias, or another host), so it can neither check it for private names nor open the PR there. ` +
+      `To publish from Callboard, set origin's URL to the repository's GitHub URL (git remote set-url origin https://github.com/<owner>/<name>.git), or push and open the PR by hand`);
+  }
+  const pr = q.pr(db, task.id);
+  if (pr && prRemote(pr) !== home) {
+    return say(`origin is ${slug} now, but PR #${pr.number} is on ${pr.repo}, so pushing there would not update the PR. ` +
+      `To publish from Callboard, point origin back at the PR's repository (git remote set-url origin https://github.com/${pr.repo}.git), or push by hand`);
+  }
+  const off = pushUrls.filter((u) => !localPath(u) && normalizeRemote(u) !== home);
+  if (off.length) {
+    const what = (u: string) => normalizeRemote(u) === null ? 'which Callboard cannot tell is the same repository' : 'a different repository';
+    const where = off.length === 1 ? `${off[0]!}, ${what(off[0]!)}` : off.map((u) => `${u} (${what(u)})`).join(' and ');
+    const fix = git(task.repo, ['config', '--get-all', 'remote.origin.pushurl'])
+      ? `remove origin's push URL so that git pushes where it fetches (git config --unset-all remote.origin.pushurl)`
+      : urls(['--all']).length > 1
+        ? `keep one URL for origin, since git pushes to each (git config --get-all remote.origin.url lists them)`
+        : `remove the url.<base>.pushInsteadOf rule that rewrites it (git config --get-regexp 'pushinsteadof$' shows it)`;
+    return say(`origin fetches from ${fetchUrl} but ${off.length < pushUrls.length ? 'also ' : ''}pushes to ${where}. ` +
+      `Callboard pushes only to the repository it checks for private names and opens the PR in; to publish from Callboard, ${fix}, or push and open the PR by hand`);
+  }
+  return { slug, local: pushUrls.some(localPath) };
 }
 
 /** Text with the user and password a URL may carry (https://user:token@host/…) taken out. */
@@ -162,11 +175,11 @@ const localPath = (url: string) => /^(\/|\.\.?\/|~\/|file:\/\/)/.test(url.trim()
 function push(c: Out, task: TaskRow, commit: string): boolean {
   if (pushed(c.db, task, commit)) return true;
   if (waiting(lastAttempt(c.db, task.id, 'push', { commit }))) return false;
-  const elsewhere = destinationProblem(c.db, task);
-  if (elsewhere) {
-    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: elsewhere, command: null });
-    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin pushes to a different repository`, { task: task.id });
-    c.out(`${task.id}: not pushed: origin pushes to a different repository`);
+  const to = destination(c.db, task);
+  if ('problem' in to) {
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: to.problem, command: null });
+    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
+    c.out(`${task.id}: not pushed: origin is not a repository Callboard can publish to`);
     return false;
   }
   const head = remoteHead(task.repo, task.branch);
@@ -186,6 +199,28 @@ function push(c: Out, task: TaskRow, commit: string): boolean {
     logEvent(c.db, 'publish-failed', `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, { task: task.id });
     c.out(`${task.id}: git push failed: ${error}`);
     return false;
+  }
+  if (to.local) {
+    // git reports a push to a path on this machine as done, but GitHub has the commit only if that path reaches it: ask GitHub.
+    let there: string | null = null;
+    let why = '';
+    try {
+      there = githubHead(to.slug, task.branch, task.repo);
+    } catch (e) {
+      why = `: gh could not read it (${(e as Error).message})`;
+    }
+    if (there !== commit) {
+      // origin/<branch> stands for GitHub's branch, so it goes back to what GitHub had: the push is not done.
+      if (head) git(task.repo, ['update-ref', `refs/remotes/origin/${task.branch}`, head]);
+      else git(task.repo, ['update-ref', '-d', `refs/remotes/origin/${task.branch}`]);
+      const error = `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but ${task.branch} on ${to.slug} ` +
+        `${why ? `could not be checked${why}` : there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
+        `Check where origin pushes (git remote get-url --push --all origin)`;
+      record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: null });
+      logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch} on ${to.slug}: GitHub's branch is not it`, { task: task.id });
+      c.out(`${task.id}: not pushed: GitHub's ${task.branch} is not ${commit.slice(0, 10)}`);
+      return false;
+    }
   }
   // git moves origin/<branch> itself when the remote's fetch refspec covers it; this makes sure, so the watcher polls at once.
   if (remoteHead(task.repo, task.branch) !== commit) git(task.repo, ['update-ref', `refs/remotes/origin/${task.branch}`, commit]);
@@ -238,11 +273,11 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
   };
   if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
   // The push before creating is a push like any other: origin's push URLs may have changed since the commit was pushed.
-  const elsewhere = destinationProblem(c.db, task);
-  if (elsewhere) {
-    record(c, task, { step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', error: elsewhere, command: null });
-    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin pushes to a different repository`, { task: task.id });
-    c.out(`${task.id}: PR not opened: origin pushes to a different repository`);
+  const to = destination(c.db, task);
+  if ('problem' in to) {
+    record(c, task, { step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', error: to.problem, command: null });
+    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
+    c.out(`${task.id}: PR not opened: origin is not a repository Callboard can publish to`);
     return;
   }
   try {

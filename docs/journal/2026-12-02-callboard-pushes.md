@@ -186,16 +186,32 @@ Four more, all about where Callboard publishes, all fixed:
   them included, and stored that text. URLs lose their user and password
   in that text and in git's push errors.
 
+### Review round 7 (2026-12-03)
+
+Two more holes in where Callboard pushes, both fixed:
+
+- With a PR open, a later commit was pushed wherever origin pointed now,
+  so with origin moved to another repository the PR stayed on the old
+  commit while Callboard recorded the push. Pushes now go only to the
+  PR's repository. A push to a path on this machine likewise counted
+  without GitHub having the commit; it now counts only once GitHub's
+  branch head is the commit.
+- An origin URL Callboard cannot read (an ssh host alias for both fetch
+  and push) skipped the private-name scan, as its visibility was "none",
+  and was still pushed. Callboard now pushes only to a GitHub repository
+  it can name.
+
 ## Outcome
 
 Open: implementation under review.
 
 ## Deferred or Reopen Items
 
-- A push URL that differs from the fetch URL and that `normalizeRemote`
-  cannot read (an ssh host alias) is refused, even when it reaches the same
-  repository; set the push URL to the fetch URL, or push by hand. Reopen if
-  a real remote layout trips it.
+- An origin URL that `normalizeRemote` cannot read (an ssh host alias,
+  for fetch or push) is refused, even when it reaches the right GitHub
+  repository; use the repository's GitHub URL, or push by hand. Reopen if
+  a real remote layout trips it, by letting the developer name the
+  repository an alias stands for.
 
 ## Appendix: Skills Invoked
 

@@ -292,8 +292,17 @@ test('origin pushing to another repository than the one Callboard checks is refu
   assert.match(e.cb('attention'), /but pushes to fork:someone\/fork\.git, which Callboard cannot tell is the same repository\./);
   assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
 
-  // Fixed, but meanwhile someone pushed on top, and this machine fetched it: the push is refused, and stays shown.
+  // An alias for both URLs: git can push through it, but Callboard cannot tell which repository to check or open the PR in, so it does not push.
   e.git('config', '--unset', 'remote.origin.pushurl');
+  e.git('remote', 'set-url', 'origin', 'work-github:acme/demo.git');
+  e.git('config', `url.${gh.remote}.pushInsteadOf`, 'work-github:acme/demo.git');
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the alias for origin refused', () => /cannot tell is a GitHub repository/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), /origin fetches from work-github:acme\/demo\.git, which Callboard cannot tell is a GitHub repository \(an ssh host alias, or another host\), so it can neither check it for private names nor open the PR there\./);
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed, though git could have');
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/demo.git');
+
+  // Fixed, but meanwhile someone pushed on top, and this machine fetched it: the push is refused, and stays shown.
   const other = e.git('commit-tree', '-p', commit, '-m', 'Someone else', `${commit}^{tree}`);
   execFileSync('git', ['push', '-q', gh.remote, `${other}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
   e.git('update-ref', 'refs/remotes/origin/feat/demo', other);
@@ -382,6 +391,44 @@ test("a newly approved body is checked for private names against the PR's reposi
   await e.tickUntil('the body refused', () => /could not set the body you approved in Q2/.test(e.cb('attention')));
   assert.match(e.cb('attention'), /the title or body you approved in Q2 holds a name marked private \(not shown here\)/);
   assert.ok(!gh.calls().some((c) => c.startsWith('pr edit')), 'gh pr edit was not run');
+
+  // A later commit converges: it would go to acme/secret, not to PR #7's acme/demo, so it is not pushed to either.
+  const secret = join(e.dir, 'secret.git');
+  execFileSync('git', ['init', '-q', '--bare', secret], { stdio: 'ignore' });
+  e.git('config', `url.${secret}.pushInsteadOf`, 'https://github.com/acme/secret.git');
+  const pushedBefore = onOrigin(gh, 'feat/demo');
+  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  await e.tickUntil('the push refused', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
+  assert.match(e.cb('attention'), /origin is acme\/secret now, but PR #7 is on acme\/demo, so pushing there would not update the PR\. To publish from Callboard, point origin back at the PR's repository \(git remote set-url origin https:\/\/github\.com\/acme\/demo\.git\), or push by hand/);
+  assert.equal(onOrigin(gh, 'feat/demo'), pushedBefore, "the PR's repository is unchanged");
+  assert.equal(execFileSync('git', ['for-each-ref', 'refs/heads'], { cwd: secret, encoding: 'utf8' }), '', 'nothing reached acme/secret');
+});
+
+test("a push to a path on this machine counts only when GitHub has the commit; until then the failure stays shown", async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  // origin pushes to a mirror on this machine, which does not reach GitHub.
+  const mirror = join(e.dir, 'mirror.git');
+  execFileSync('git', ['init', '-q', '--bare', mirror], { stdio: 'ignore' });
+  e.git('config', 'remote.origin.pushurl', mirror);
+  gh.githubAt(gh.remote);
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the push reported', () => /\[publish\]/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but feat/demo on acme/demo does not exist, so GitHub does not have the converged commit\\.`));
+  assert.equal(execFileSync('git', ['for-each-ref', 'refs/remotes/origin/feat/demo'], { cwd: e.repo, encoding: 'utf8' }), '', 'origin/feat/demo still says what GitHub has');
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.match(e.cb('attention'), /\[publish\]/, 'still shown');
+  assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
+  assert.ok(!gh.calls().some((c) => c.startsWith('pr create')), 'no PR opened');
+
+  // origin pushes to GitHub's stand-in again: the retry pushes, and the PR opens.
+  e.git('config', '--unset', 'remote.origin.pushurl');
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  assert.equal(onOrigin(gh, 'feat/demo'), commit);
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
 });
 
 test('an approved body that holds a name marked private since is not published; the item names the places, never the name', async (t) => {
