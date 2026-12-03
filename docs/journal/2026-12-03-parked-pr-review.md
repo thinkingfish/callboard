@@ -1,5 +1,5 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
 ---
@@ -37,8 +37,12 @@ lifecycle.
 
 ## Outcome
 
-The walkthrough and the design note's notification correction await editor
-review on `parked-pr-review`.
+The merge branch `parked-pr-review` carries Demo 6 and the design note's
+corrected notification rules. The walkthrough shows where to read a change
+request, how to give it to the resumed author, and when that author should
+wait for a prompt. The editor converged in round 7 at `f50ec4c`.
+`npm run check` passed on a full rerun after a scratch tmux server exited
+during the first run.
 
 ## Appendix: Skills Invoked
 
