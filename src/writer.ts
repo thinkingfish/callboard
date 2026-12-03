@@ -28,6 +28,7 @@ import { valueOf } from './core/prefs.ts';
 import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, waitOf } from './gate.ts';
 import { laneOn, otherClientsRepo, realPath } from './lanes.ts';
+import { clearDeadPane } from './close.ts';
 import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
@@ -684,6 +685,15 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
   const old = writerOf(db, client);
   const live = liveLaunch(db, old);
   if (old && live) endSession(c, old, live, `replaced by a fresh session for ${inputId(i.id)}`);
+  // A session that exited by itself is retired here, as a relaunch retires it, before replanning takes away the sign that it exited.
+  const last = old ? q.latestLaunch(db, old.id) : undefined;
+  if (old && last && last.status === 'confirmed' && old.status === 'offline') {
+    clearDeadPane(c, last);
+    tx(db, () => {
+      run(db, "UPDATE launches SET status = 'superseded', cause = ?, resolved_at = ? WHERE id = ?", `it had exited; replaced by a fresh session for ${inputId(i.id)}`, now(), last.id);
+      logEvent(db, 'session-ended', `L${last.id} writer ${old.harness}: it had exited; replaced by a fresh session for ${inputId(i.id)}`, { task: old.task_id, participant: old.id });
+    });
+  }
   let p: ParticipantRow;
   try {
     p = ensureWriter(db, client);

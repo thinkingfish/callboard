@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
 import { setPref } from '../src/prefs.ts';
-import { q, run } from '../src/store.ts';
+import { all, q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
@@ -23,6 +23,7 @@ import { tempDir } from './helpers.ts';
 import { owedOnRelaunch } from '../src/park.ts';
 
 const AT = '2026-12-01T09:00:00.000Z';
+const rows = (db: DB, sql: string, ...a: (string | number)[]) => all<Record<string, unknown>>(db, sql, ...a).map((r) => ({ ...r }));
 
 interface World { db: DB; c: Ctx; dir: string; app: string; said: string[] }
 
@@ -692,9 +693,12 @@ test('a writer session that exited by itself frees its place: a hold typed into 
   assert.deepEqual(owedOnRelaunch(db, q.participant(db, p.id)!), [], "the next session is for another input; W1's answer is in the prompt of W1's");
   // A changed setting reaches the next session: the exited one is not live.
   setPref(db, { layer: 'client', scope: 'acme' }, 'writer.model', 'gpt-next');
-  driveWriter(w.c, 'acme');
+  // This adapter starts what it is given.
+  const adapter = { ...w.c.adapter, commandProblem: () => null, launch: () => 'tag-2' } as unknown as Ctx['adapter'];
+  driveWriter({ ...w.c, adapter }, 'acme');
   assert.equal(q.participant(db, p.id)!.model, 'gpt-next');
-  // W2 went to a fresh launch (the stub adapter refuses it), not held by the typed-into session.
-  assert.doesNotMatch(inputOf(db, 2)!.reason ?? '', /is yours since/);
-  assert.match(inputOf(db, 2)!.reason ?? '', /the writer's launch was/);
+  // W2 went to a fresh launch, not held by the typed-into session; the exited one is superseded.
+  const launches = rows(db, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', p.id);
+  assert.deepEqual(launches, [{ id: 1, status: 'superseded' }, { id: 2, status: 'started' }]);
+  assert.deepEqual({ status: inputOf(db, 2)!.status, launch: inputOf(db, 2)!.launch_id, reason: inputOf(db, 2)!.reason }, { status: 'working', launch: 2, reason: null });
 });
