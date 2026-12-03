@@ -67,6 +67,10 @@ branch even while the session ran.
   found by position; they now find it by its key. The writer's started
   tasks came from its last ten decisions; `writerView` now lists every
   input it started a docs task for.
+- Round 3 found that Enter on the writer's row, on a screen too small for
+  both panes, scrolled the sessions table back over the writer's pane: the
+  picked row was brought into view after every key. Now only j and k
+  bring it into view; the pane Enter opens keeps the view.
 
 ## Evidence
 
@@ -75,7 +79,11 @@ branch even while the session ran.
   one on standby, the memory-maker, and the writer, Esc closing the pane,
   `a` opening the served task, j and Enter from the sessions pane,
   `:usage` and its zoom with a pane open, and the messages for an advisor
-  with no session and a closed task's row.
+  with no session and a closed task's row. A second test, at 65 by 24
+  characters, records what each key scrolls into view: j brings the
+  picked row, and Enter on the writer's row only the writer's pane. The
+  page fixture now records `scrollIntoView` and matches selectors of more
+  than one class, such as `.pane.focus`.
 - `test/advisor-memory.test.ts`: a new test checks `advisorStanding` for a
   session serving a task, one serving an idea with nothing left to do,
   one on standby, one whose launch ended, one whose participant went

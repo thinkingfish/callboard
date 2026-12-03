@@ -61,11 +61,15 @@ class El extends Node {
   querySelectorAll(sel: string): El[] {
     if (!sel.startsWith('.')) return [];
     const out: El[] = [];
-    const walk = (e: El): void => { for (const k of e.children) { if (k.className.split(' ').includes(sel.slice(1))) out.push(k); walk(k); } };
+    const want = sel.slice(1).split('.');
+    const walk = (e: El): void => { for (const k of e.children) { const has = k.className.split(' '); if (want.every((c) => has.includes(c))) out.push(k); walk(k); } };
     walk(this);
     return out;
   }
   closest(): null { return null; }
+  /** What scrollIntoView brought into view, in order, while a test records it: a pane's key, else the class. */
+  static scrolled: string[] | null = null;
+  scrollIntoView(): void { El.scrolled?.push(this.dataset['key'] ?? this.className); }
   /** The element focused last, as document.activeElement. */
   static focused: El | null = null;
   focus(): void { El.focused = this; }
@@ -1837,6 +1841,25 @@ test('the agents view: a row of an advisor, the memory-maker, or the writer open
   rowOf('demo.1').fire('click', ev());
   assert.deepEqual([p.run('S.mode'), p.run('S.task')], ['streams', 'demo.1']);
   assert.equal(p.sent.length, 0);
+});
+
+test('the agents view scrolls to the row j and k pick, and leaves the view to the pane Enter opens', (t) => {
+  const p = withBoard();
+  // 65 characters by 24 lines: the sessions and the writer's pane cannot both fit, so the panes scroll.
+  p.run(`viewport = () => ({ width: 65, height: 24 }); B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(WRITER)}];`);
+  p.run("runCommand(':agents all'); render();");
+  assert.notEqual(p.run('L.scroll'), 'none', 'the panes scroll');
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  // j moves the pick down to the writer's row, the last, and each move brings the row into view.
+  for (let i = 0; i < 6; i++) p.run("key('j')");
+  assert.ok(agentTrs(p).at(-1)!.className.split(' ').includes('pick'), 'the writer\'s row is picked');
+  assert.ok(El.scrolled.length >= 6 && El.scrolled.every((s) => s === 'agent pick'), `j reveals the picked row: ${El.scrolled.join(', ')}`);
+  // Enter moves to the writer's pane, which keeps the view: the sessions' row is not scrolled back.
+  El.scrolled = [];
+  p.run("key('Enter')");
+  assert.equal(p.run('focusedPane().key'), 'agents:writer:acme');
+  assert.deepEqual(El.scrolled, ['agents:writer:acme'], 'only the writer\'s pane is brought into view');
 });
 
 /** A usage group as /api/usage gives it. */

@@ -1794,7 +1794,10 @@ function pickedAgentRow() {
   return rows.find((r) => r.id === S.ag.pick) || rows[0] || null;
 }
 
-/** A key in the agents view while its sessions pane is focused; false for one it leaves to the other panes. */
+/**
+ * A key in the agents view while its sessions pane is focused: 'moved' when it moved the
+ * picked row, 'opened' when Enter opened it, false for one it leaves to the other panes.
+ */
 function agentsKey(k) {
   const p = focusedPane();
   if (!p || p.key !== 'agents:sessions') return false;
@@ -1805,12 +1808,12 @@ function agentsKey(k) {
     // Past the first or last row, j and k move between panes again.
     if (!next) return false;
     S.ag.pick = next.id;
-    return true;
+    return 'moved';
   }
   if (k === 'Enter') {
     const r = pickedAgentRow();
     if (r) openAgentRow(r); else say('no session to open', 'dim');
-    return true;
+    return 'opened';
   }
   return false;
 }
@@ -4466,9 +4469,11 @@ function key(k) {
     revealPick();
     return;
   }
-  if (S.mode === 'agents' && S.level === 0 && $('help').hidden && agentsKey(k)) {
+  const agentsDid = S.mode === 'agents' && S.level === 0 && $('help').hidden && agentsKey(k);
+  if (agentsDid) {
     render();
-    revealPick();
+    // The moved row comes into view; a pane Enter opened keeps the view render() gave it.
+    if (agentsDid === 'moved') revealPick();
     return;
   }
   const inSearch = S.mode === 'repos' && S.level === 0 && S.search;
