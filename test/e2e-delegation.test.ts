@@ -84,12 +84,13 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
   writeFileSync(body, '# Delegations\n\nThe body.\n');
-  e.cb('ask', '--task', task, '--kind', 'pr-body', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
+  e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author [^\n]*Approve this PR body\? \(the body to approve: /);
   assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
-  assert.doesNotMatch(att, /delegated to claude-lead: see/);
+  // The question is never delegated (the task itself, not started, is [ready], and that is).
+  assert.doesNotMatch(e.cb('delegated'), /decision|Q1/);
   // Never answered under a delegation.
   const r = e.cbRaw({}, 'answer', 'Q1', '--approve', '--as', 'claude-lead');
   assert.equal(r.status, 2);

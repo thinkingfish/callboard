@@ -262,7 +262,7 @@ test('no stopped item when the developer typed last; one when a delegate said so
   assert.match(item.text, new RegExp(`after claude-lead's message M${r.id} \\(callboard say\\), with no submission, round, question, or report since Callboard's briefing`));
 });
 
-test('no stopped item for the reviewer\'s ready, after a prompt that ends with stop, or while background work runs', (t) => {
+test('no stopped item for the reviewer\'s ready, after a prompt that ends with stop (an approved PR body\'s answer too), or while background work runs', (t) => {
   const w = world(t);
   // Background work: the harness's child runs a shell script.
   const procDir = tempDir(t);
@@ -292,6 +292,13 @@ test('no stopped item for the reviewer\'s ready, after a prompt that ends with s
   tick(w.c);
   minutes(w, 5);
   assert.equal(unsignalledStop(w.c, author(w.db), none), null);
+  // An approved PR body's answer ends with "Then stop" too: Callboard publishes it.
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind, answer, approved_doc) VALUES (3, 'demo.1', 'demo.1.author', 'PR body ready', 'answered', '2026-01-01', 'pr-body', 'open it', 1)");
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (6, 'demo.1', 'answer:Q3', 'answer', 'demo.1.author', 'feat/demo', NULL, 0, '', 'sent', '2026-01-01')");
+  turnEnds(['[callboard handoff H6]\nThe developer answered your PR-body question Q3 ... you do nothing for it ... Then stop.']);
+  tick(w.c);
+  minutes(w, 5);
+  assert.equal(unsignalledStop(w.c, author(w.db), none), null, 'an approved PR body owes nothing');
   // A findings prompt asks for a round.
   run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (8, 'demo.1', 'round:2', 'findings', 'demo.1.author', 'feat/demo', 2, 2, '', 'sent', '2026-01-01')");
   turnEnds(['[callboard handoff H8]\nclaude-reviewer signed review round 2 ...']);

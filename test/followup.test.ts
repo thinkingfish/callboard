@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readPoll } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
-import { entryStatus } from '../src/followup.ts';
+import { entryPrs, entryStatus } from '../src/followup.ts';
 import { checksPrompt, convergedPrompt, prBodyAnswerPrompt, prBodyQuestion, rebasePrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb } from '../src/db.ts';
 import { setPref } from '../src/prefs.ts';
@@ -93,40 +93,49 @@ test('a journal entry is closed when its frontmatter says shipped or no-go', () 
 
 const t: TaskCtx = { taskId: 'cb.27', title: 'Prompts', initiative: 'M1', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: resolvePrefs([]), journal: true };
 
-test('each prompt names the next command, and the push approval follows the push policy', () => {
+test('each prompt names the next command, and none asks the author to push or open the PR', () => {
   const base = { id: 9, round: 4, commit: 'c0ffee', reviewer: 'codex-reviewer' };
   const body = convergedPrompt(t, { ...base, stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/feat-x.md' });
   assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet\.\n/);
-  assert.match(body, /callboard ask --task cb\.27 --kind pr-body --file \/w\/pr-bodies\/feat-x\.md "PR body for feat\/x is ready for your approval\. Approving it also approves pushing feat\/x/);
+  assert.match(body, /callboard ask --task cb\.27 --kind pr-body --title "<the PR title>" --file \/w\/pr-bodies\/feat-x\.md "PR body for feat\/x is ready for your approval\. Approving it lets Callboard push feat\/x, open the PR with this title and body exactly/);
+  assert.match(body, /Do not push, and do not open the PR: once the developer approves, Callboard does both/);
   assert.match(body, /name no client the work is for that you saw in your brief, your task, or the review thread/);
   // The check covers the listed names; the author is not sent looking for a list it cannot read (callboard client list is the developer's).
   assert.match(body, /That check already covers every name the developer marked private\./);
   assert.match(body, /You cannot list clients, and you need no list: do not look for one, only remove names you saw\./);
-  for (const prompt of [body, prBodyAnswerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'open it', body: '/h/b.md' })]) {
+  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', body: '/h/documents/Q5/v1-agent.md', approved: true });
+  const comment = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'shorter, please', body: '/h/documents/Q5/v1-agent.md' });
+  for (const prompt of [body, approved, comment]) {
     assert.doesNotMatch(prompt, /callboard client|client list|list of clients|which names count/);
+    assert.doesNotMatch(prompt, /git push|gh pr create|gh pr edit|callboard pr --task/, 'Callboard pushes and opens the PR');
   }
   const allowed = { ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }, { layer: 'global', scope: '', key: 'skills.pr-body', value: 'my-pr' }]) };
-  assert.doesNotMatch(prBodyQuestion(allowed), /approves pushing/);
+  assert.match(prBodyQuestion(allowed), /Approving it lets Callboard push feat\/x/, 'whatever the policy, Callboard pushes only once the body is approved');
   assert.match(convergedPrompt(allowed, { ...base, stage: 'pr-body', journal: 'closed' }), /with the my-pr skill/);
-  const push = convergedPrompt(t, { ...base, stage: 'push', pr: { number: 3, url: 'https://github.com/o/r/pull/3', force: true } });
-  assert.match(push, /git push --force-with-lease origin feat\/x/);
-  assert.match(push, /The developer approved this push when approving the PR body/);
-  assert.doesNotMatch(convergedPrompt(allowed, { ...base, stage: 'push', pr: { number: 3, url: 'u', force: false } }), /approved this push/);
-  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', body: '/h/documents/Q5/v1-agent.md' });
-  assert.match(approved, /4\. Record it, so Callboard watches it: callboard pr --task cb\.27 --url <the URL gh printed>/);
-  assert.match(approved, /--body-file \/h\/documents\/Q5\/v1-agent\.md\n/);
-  assert.match(approved, /callboard private-check --task cb\.27 --file \/h\/documents\/Q5\/v1-agent\.md/);
-  assert.match(approved, /ask again the same way: callboard ask --task cb\.27 --kind pr-body --file <path>/);
+  assert.match(approved, /The developer approved it\. Callboard pushes feat\/x once its latest review has converged, and opens the PR with the approved title and body exactly \(\/h\/documents\/Q5\/v1-agent\.md\); you do nothing for it\./);
+  assert.match(prBodyAnswerPrompt(t, { id: 2, qid: 6, question: 'q', answer: 'open it', approved: true, pr: { number: 3, url: 'u' } }), /Callboard sets the approved title and body on PR #3 \(u\)/);
+  assert.match(comment, /The developer did not approve it: the answer is a comment\. Revise the body as it says, starting from \/h\/documents\/Q5\/v1-agent\.md/);
+  assert.match(comment, /ask again the same way: callboard ask --task cb\.27 --kind pr-body --title "<the PR title>" --file <path>/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [{ name: 'test', run: null }] }), /gh pr checks 3 --repo o\/r, then gh run view <run id> --repo o\/r --log-failed/);
-  assert.match(rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' }), /--rebase-of abc/);
+  assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [] }), /When the review converges, Callboard pushes it to the PR\./);
+  const rebase = rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' });
+  assert.match(rebase, /--rebase-of abc/);
+  assert.match(rebase, /needs a force push, which Callboard never makes: it asks the developer to push it\. Do not push it yourself\./);
 });
 
-test('the journal prompts name the entry and its frontmatter, never an index row', () => {
-  const close = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['docs/journal/2026-11-29-x.md'] });
-  assert.match(close, /1\. Close docs\/journal\/2026-11-29-x\.md with the engineering-journal skill: set its status to shipped \(or no-go\), record the result, and name the branch feat\/x as the one that merges it\.\n/);
-  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it' });
-  assert.match(approved, /Add the PR number to the journal entry's prs: frontmatter, in one docs-only commit/);
+test('the journal prompt comes once the PR is open, names the entry and the PR number for its prs:, never an index row', () => {
+  const close = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['docs/journal/2026-11-29-x.md'], pr: { number: 12, url: 'https://github.com/o/r/pull/12' } });
+  assert.match(close, /PR #12 \(https:\/\/github\.com\/o\/r\/pull\/12\) is open: Callboard pushed the reviewed commits to it\./);
+  assert.match(close, /1\. Close docs\/journal\/2026-11-29-x\.md with the engineering-journal skill: set its status to shipped \(or no-go\), record the result, name the branch feat\/x as the one that merges it, and set prs: \[12\] in its frontmatter\.\n/);
+  assert.match(close, /when it converges, Callboard pushes it to the PR\. Do not push it yourself\./);
+  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', approved: true });
   for (const p of [close, approved]) assert.doesNotMatch(p, /README|index|row/i);
+});
+
+test("an entry's prs: lists the PR numbers its frontmatter names", () => {
+  assert.deepEqual(entryPrs('---\nstatus: shipped\nprs: [61, 63]\n---\n'), [61, 63]);
+  assert.deepEqual(entryPrs('---\nstatus: open\nprs: []  # once open\n---\n'), []);
+  assert.deepEqual(entryPrs('# none\n'), []);
 });
 
 test('a merge commit is scanned for what its resolution added, not for what its parents already had', (t) => {

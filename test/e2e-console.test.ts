@@ -439,11 +439,11 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
   e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Nothing actionable.');
   const file = join(e.dir, 'pr-body.md');
   writeFileSync(file, '## Summary\n\nRevises the spec.\n');
-  e.cb('ask', '--task', 'demo.2', '--kind', 'pr-body', '--file', file, '--as', 'claude-author', 'PR body ready for feat/a');
+  e.cb('ask', '--task', 'demo.2', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, '--as', 'claude-author', 'PR body ready for feat/a');
   // Another client's question, and one on a task whose review has not converged.
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'feat/h', '--title', 'Hush task');
   e.cb('ask', '--task', 'hush.1', 'Which name?');
-  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready for feat/demo');
+  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready for feat/demo');
   e.cb('tick');
   const qs = rows<{ id: number; task_id: string; commit_sha: string | null }>(e, 'SELECT id, task_id, commit_sha FROM questions ORDER BY id');
   const [q1, theirs, early] = qs;

@@ -24,17 +24,17 @@ const part = (role: PartCtx['role']): PartCtx => ({ role, agentName: `claude-${r
 
 /** Every text an author (or its reviewer) receives from launch to an open PR, in order. */
 function texts(t: TaskCtx): Record<string, string> {
-  const converged = (stage: 'pr-body' | 'push' | 'private', journal?: 'closed' | 'no-entry' | 'none') =>
-    convergedPrompt(t, { id: 1, round: 2, commit: 'c0ffee', reviewer: 'r', stage, journal, bodyFile: '/w/pr.md', pr: { number: 7, url: 'https://github.com/o/r/pull/7', force: false }, places: ['a.md:1'] });
+  const converged = (stage: 'pr-body' | 'private', journal?: 'closed' | 'no-entry' | 'none') =>
+    convergedPrompt(t, { id: 1, round: 2, commit: 'c0ffee', reviewer: 'r', stage, journal, bodyFile: '/w/pr.md', places: ['a.md:1'] });
   return {
     author: briefing(t, part('author')),
     reviewer: briefing(t, part('reviewer')),
     worker: briefing(t, part('worker')),
     prefs: renderPrefs(t.prefs, t),
     'pr-body': converged('pr-body', t.journal ? 'no-entry' : 'none'),
-    push: converged('push'),
     private: converged('private'),
-    answer: prBodyAnswerPrompt(t, { id: 2, qid: 1, question: 'PR body ready', answer: 'open it', body: '/h/v1.md' }),
+    answer: prBodyAnswerPrompt(t, { id: 2, qid: 1, question: 'PR body ready', answer: 'open it', body: '/h/v1.md', approved: true }),
+    comment: prBodyAnswerPrompt(t, { id: 3, qid: 1, question: 'PR body ready', answer: 'shorter', body: '/h/v1.md' }),
   };
 }
 
@@ -45,10 +45,11 @@ test('a repository without a journal: no briefing, preference, or prompt on the 
 
 test('a repository with a journal: the briefing names the journal step, the preference reaches the session, and the PR number goes in the entry', () => {
   const x = texts(ctx(true));
-  assert.match(x['author']!, /through to an open PR: closing the journal entry, drafting the PR body/);
+  assert.match(x['author']!, /drafting the PR body and asking the developer to approve it, then closing the journal entry with the PR number once the PR is open\./);
   assert.match(x['prefs']!, /For engineering journal entries, use the engineering-journal skill\./);
   assert.match(x['pr-body']!, /No PR is open yet, and this branch changes no journal entry\./);
-  assert.match(x['answer']!, /5\. Add the PR number to the journal entry's prs: frontmatter/);
+  assert.match(x['answer']!, /Once the PR is open, Callboard tells you to close the journal entry with its number\./);
+  assert.doesNotMatch(x['answer']!, /docs-only commit/, 'no catch-up commit for the PR number');
 });
 
 test("keepsJournal reads docs/journal committed at the base or on the task's branch, not the working tree or another branch", (t) => {
@@ -100,7 +101,7 @@ test("a task's context, preference section, and docs skills follow whether its r
   assert.deepEqual(journalState(e.repo, 'main', 'feat/demo'), { kind: 'closed' });
   const adopted = read();
   assert.equal(adopted.tctx.journal, true);
-  assert.match(prBodyAnswerPrompt(adopted.tctx, { id: 2, qid: 1, question: 'q', answer: 'open it', body: '/h/v1.md' }), /Add the PR number to the journal entry's prs: frontmatter/);
+  assert.match(prBodyAnswerPrompt(adopted.tctx, { id: 2, qid: 1, question: 'q', answer: 'open it', body: '/h/v1.md', approved: true }), /close the journal entry with its number/);
   assert.doesNotMatch(adopted.docs, JOURNAL, "the docs task's branch did not adopt one");
 
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });

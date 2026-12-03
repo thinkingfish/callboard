@@ -1,0 +1,271 @@
+// What Callboard publishes for a pair task once the developer approved its
+// PR body: it pushes each converged commit to the task's branch on origin,
+// opens the PR with the approved title and body exactly, and sets the body
+// again when the developer approves a new one. It runs in the watcher, with
+// the developer's own git and gh credentials, so an author in a lane, parked,
+// or gone needs none. A push is never forced. Every attempt is a row in
+// publishes; a failed one waits for the developer (attention shows the error
+// and the command to run by hand) until they retry it or do it by hand.
+import { execFileSync } from 'node:child_process';
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { remoteOf } from './derive.ts';
+import { isAncestor } from './followup.ts';
+import { blocks, checkCommit, gh, githubSlug } from './privacy.ts';
+import { parsePrUrl } from './prwatch.ts';
+import { storeVersion } from './documents.ts';
+import { one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
+import { lineDiff, type DiffLine } from './core/document.ts';
+
+type Out = { db: DB; out: (s: string) => void };
+
+/** A PR body as GitHub may return it: line ends and trailing white space do not count as an edit. */
+export function sameBody(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\r\n?/g, '\n').trimEnd();
+  return norm(a) === norm(b);
+}
+
+/** Whether an answer to a PR-body question approves it: the developer answered 'open it'. */
+export function approves(answer: string): boolean {
+  return /^open it\b/i.test(answer.trim());
+}
+
+/** The task's latest approved PR-body question, with the body version the developer approved. */
+export function approvedBody(db: DB, taskId: string): { qn: QuestionRow; doc: DocumentRow } | undefined {
+  const qn = one<QuestionRow>(db,
+    "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL ORDER BY id DESC LIMIT 1", taskId);
+  const doc = qn ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
+  return qn && doc ? { qn, doc } : undefined;
+}
+
+/** The body Callboard last set on the task's PR (the approved one it carries), or undefined. */
+export function bodyOnPr(db: DB, pr: PrRow): { qn: QuestionRow; doc: DocumentRow } | undefined {
+  if (pr.body_question === null) return undefined;
+  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', pr.body_question);
+  const doc = qn?.approved_doc ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
+  return qn && doc ? { qn, doc } : undefined;
+}
+
+/** The PR's title: the one the developer approved with the body, else the task's title, else its branch. */
+export function prTitle(task: TaskRow, qn: QuestionRow): string {
+  return (qn.title ?? '').trim() || task.title.trim() || task.branch;
+}
+
+function git(repo: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/** origin/<branch> as this machine last saw it: after Callboard's own push, the commit it pushed. */
+export function remoteHead(repo: string, branch: string): string | null {
+  return git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]) || null;
+}
+
+const sq = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+const command = (argv: string[]) => argv.map(sq).join(' ');
+
+function pushCommand(task: TaskRow, commit: string, lease?: string): string {
+  return command(['git', '-C', task.repo, 'push', ...(lease ? [`--force-with-lease=refs/heads/${task.branch}:${lease}`] : []), 'origin', `${commit}:refs/heads/${task.branch}`]);
+}
+
+/**
+ * Runs git push without a terminal: a credential prompt fails at once
+ * instead of waiting. Throws with git's own lines about what went wrong.
+ */
+function gitPush(repo: string, commit: string, branch: string): void {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (!env['GIT_SSH_COMMAND'] && !git(repo, ['config', '--get', 'core.sshCommand'])) env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes';
+  try {
+    execFileSync('git', ['push', 'origin', `${commit}:refs/heads/${branch}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, env });
+  } catch (e) {
+    const err = e as { stderr?: string; message: string; signal?: string };
+    if (err.signal) throw new Error(`git push did not finish in 120 seconds`);
+    const lines = (err.stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const told = lines.filter((l) => /^(error|fatal|remote:|!|hint: Updates were rejected)/.test(l));
+    throw new Error((told.length ? told : lines).slice(0, 4).join(' ') || err.message.split('\n')[0] || 'git push failed');
+  }
+}
+
+function record(c: Out, task: TaskRow, row: Omit<PublishRow, 'id' | 'task_id' | 'at' | 'retry_at'>): void {
+  run(c.db, 'INSERT INTO publishes (task_id, step, commit_sha, question_id, status, error, command, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, row.step, row.commit_sha, row.question_id, row.status, row.error, row.command, now());
+}
+
+/** The latest attempt at one step for one commit or question, or undefined. */
+function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { commit: string } | { question: number }): PublishRow | undefined {
+  return 'commit' in key
+    ? one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? AND commit_sha = ? ORDER BY id DESC LIMIT 1', taskId, step, key.commit)
+    : one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? AND question_id = ? ORDER BY id DESC LIMIT 1', taskId, step, key.question);
+}
+
+/** A failed attempt the developer has not asked Callboard to try again. */
+const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && !r.retry_at;
+
+/** Whether the converged commit is on origin already: Callboard pushed it, or the developer did and this machine saw it. */
+function pushed(db: DB, task: TaskRow, commit: string): boolean {
+  if (remoteHead(task.repo, task.branch) === commit) return true;
+  return lastAttempt(db, task.id, 'push', { commit })?.status === 'done';
+}
+
+/** Pushes the converged commit, never forced; true when it is on origin. */
+function push(c: Out, task: TaskRow, commit: string): boolean {
+  if (pushed(c.db, task, commit)) return true;
+  if (waiting(lastAttempt(c.db, task.id, 'push', { commit }))) return false;
+  const head = remoteHead(task.repo, task.branch);
+  if (head && !isAncestor(task.repo, head, commit)) {
+    // A rebased branch: only a force push would take it, and Callboard never makes one.
+    const error = `the converged commit ${commit.slice(0, 10)} does not descend from ${head.slice(0, 10)}, the head of ${task.branch} on origin (the branch was rebased, or someone else pushed to it); Callboard never force-pushes`;
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: pushCommand(task, commit, head) });
+    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: ${error}`, { task: task.id });
+    c.out(`${task.id}: not pushed: ${error}`);
+    return false;
+  }
+  try {
+    gitPush(task.repo, commit, task.branch);
+  } catch (e) {
+    const error = (e as Error).message;
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: pushCommand(task, commit) });
+    logEvent(c.db, 'publish-failed', `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, { task: task.id });
+    c.out(`${task.id}: git push failed: ${error}`);
+    return false;
+  }
+  // git moves origin/<branch> itself when the remote's fetch refspec covers it; this makes sure, so the watcher polls at once.
+  if (remoteHead(task.repo, task.branch) !== commit) git(task.repo, ['update-ref', `refs/remotes/origin/${task.branch}`, commit]);
+  record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'done', error: null, command: null });
+  logEvent(c.db, 'publish', `Callboard pushed ${commit.slice(0, 10)} to ${task.branch} on origin`, { task: task.id });
+  c.out(`${task.id}: pushed ${commit.slice(0, 10)} to origin/${task.branch}`);
+  return true;
+}
+
+/** Opens the PR with the approved title and body, and records it as callboard pr would. */
+function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
+  if (waiting(lastAttempt(c.db, task.id, 'open', { question: a.qn.id }))) return;
+  const slug = githubSlug(remoteOf(task.repo));
+  const title = prTitle(task, a.qn);
+  const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, '--body-file', a.doc.path];
+  const byHand = `${command(['gh', ...argv])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`;
+  const fail = (error: string) => {
+    record(c, task, { step: 'open', commit_sha: null, question_id: a.qn.id, status: 'failed', error, command: byHand });
+    logEvent(c.db, 'publish-failed', `could not open the PR for ${task.branch}: ${error}`, { task: task.id });
+    c.out(`${task.id}: PR not opened: ${error}`);
+  };
+  if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
+  let url: string | undefined;
+  try {
+    const out = gh(argv, task.repo);
+    url = out.split('\n').map((l) => l.trim()).reverse().find((l) => parsePrUrl(l));
+    if (!url) return fail(`gh pr create printed no PR URL: ${out.trim().split('\n')[0] ?? ''}`);
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+  const pr = parsePrUrl(url)!;
+  tx(c.db, () => {
+    run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
+    run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, 'callboard', ?)",
+      task.id, url, pr.repo, pr.number, now(), a.qn.id);
+    record(c, task, { step: 'open', commit_sha: null, question_id: a.qn.id, status: 'done', error: null, command: null });
+    logEvent(c.db, 'pr', `Callboard opened PR #${pr.number} with the body you approved in Q${a.qn.id}: ${url}; Callboard watches it`, { task: task.id });
+  });
+  c.out(`${task.id}: opened PR #${pr.number} (${url})`);
+}
+
+/** Sets a newly approved title and body on the open PR. */
+function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
+  if (waiting(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))) return;
+  const argv = ['pr', 'edit', pr.url, '--title', prTitle(task, a.qn), '--body-file', a.doc.path];
+  try {
+    gh(argv, task.repo);
+  } catch (e) {
+    const error = (e as Error).message;
+    record(c, task, { step: 'body', commit_sha: null, question_id: a.qn.id, status: 'failed', error, command: command(['gh', ...argv]) });
+    logEvent(c.db, 'publish-failed', `could not set the body you approved in Q${a.qn.id} on PR #${pr.number}: ${error}`, { task: task.id });
+    c.out(`${task.id}: PR #${pr.number} body not set: ${error}`);
+    return;
+  }
+  tx(c.db, () => {
+    // The next poll reads the body afresh, whatever it read before.
+    run(c.db, 'UPDATE prs SET body_question = ?, body = ?, fingerprint = NULL WHERE task_id = ?', a.qn.id, a.doc.text, task.id);
+    record(c, task, { step: 'body', commit_sha: null, question_id: a.qn.id, status: 'done', error: null, command: null });
+    logEvent(c.db, 'publish', `Callboard set the body you approved in Q${a.qn.id} on PR #${pr.number}`, { task: task.id });
+  });
+  c.out(`${task.id}: PR #${pr.number} carries the body of Q${a.qn.id}`);
+}
+
+/**
+ * One pass for a task: with a PR body approved, push the converged commit
+ * (`converged`, the commit the latest submission's review converged on, or
+ * null while a review is under way), open the PR once that is on origin,
+ * and set a newly approved body on an open PR. A private name in the commit
+ * holds the push: the author is told to remove it.
+ */
+export function publishPass(c: Out, task: TaskRow, converged: string | null): void {
+  const a = approvedBody(c.db, task.id);
+  if (!a) return;
+  const pr = q.pr(c.db, task.id);
+  if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
+  if (converged) {
+    if (blocks(checkCommit(c.db, task, converged))) return;
+    if (!push(c, task, converged)) return;
+  }
+  if (!pr) {
+    // Bodies approved before Callboard published were pushed and opened by their authors.
+    if (converged && (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '')) open(c, task, a);
+    return;
+  }
+  if (pr.body_question !== a.qn.id) setBody(c, task, pr, a);
+}
+
+/** What Callboard could not publish for the task and still waits on the developer, or undefined. */
+export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
+  const r = one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
+  if (!waiting(r)) return undefined;
+  const pr = q.pr(db, task.id);
+  if (r!.step === 'push' && pushed(db, task, r!.commit_sha!)) return undefined;
+  if (r!.step === 'open' && pr) return undefined;
+  if (r!.step === 'body' && pr?.body_question === r!.question_id) return undefined;
+  return r;
+}
+
+/** callboard pr retry: the failed attempts Callboard tries again on its next pass; how many. */
+export function retryPublish(db: DB, taskId: string): number {
+  return run(db, "UPDATE publishes SET retry_at = ? WHERE task_id = ? AND status = 'failed' AND retry_at IS NULL", now(), taskId).changes;
+}
+
+/**
+ * The open PR's body differs from the one Callboard set (someone edited it
+ * on GitHub): the approved text, the PR's, and the line diff between them.
+ */
+export function bodyDrift(db: DB, pr: PrRow | undefined): { qn: QuestionRow; approved: string; github: string; diff: DiffLine[] } | null {
+  if (!pr || pr.state !== 'OPEN' || pr.body === null) return null;
+  const on = bodyOnPr(db, pr);
+  if (!on || sameBody(on.doc.text, pr.body)) return null;
+  return { qn: on.qn, approved: on.doc.text, github: pr.body, diff: lineDiff(on.doc.text.replace(/\r\n?/g, '\n').trimEnd(), pr.body.replace(/\r\n?/g, '\n').trimEnd()) };
+}
+
+/** callboard pr restore: puts the approved body back on the PR. */
+export function restoreBody(db: DB, task: TaskRow): string {
+  const pr = q.pr(db, task.id);
+  const drift = bodyDrift(db, pr);
+  if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to restore`);
+  const on = bodyOnPr(db, pr)!;
+  gh(['pr', 'edit', pr.url, '--body-file', on.doc.path], task.repo);
+  run(db, 'UPDATE prs SET body = ?, fingerprint = NULL WHERE task_id = ?', on.doc.text, task.id);
+  logEvent(db, 'publish', `the body you approved in Q${on.qn.id} is back on PR #${pr.number}`, { task: task.id });
+  return `PR #${pr.number} carries the body you approved in Q${on.qn.id} again`;
+}
+
+/** callboard pr keep: the body edited on GitHub becomes the approved one, saved as your version of it. */
+export function keepBody(db: DB, task: TaskRow): string {
+  const pr = q.pr(db, task.id);
+  const drift = bodyDrift(db, pr);
+  if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to keep`);
+  const saved = tx(db, () => {
+    const v = storeVersion(db, drift.qn.id, 'developer', pr.body!, null);
+    run(db, 'UPDATE questions SET approved_doc = ? WHERE id = ?', v.id, drift.qn.id);
+    logEvent(db, 'publish', `you kept PR #${pr.number}'s body as edited on GitHub; it is the approved body of Q${drift.qn.id} now (v${v.version})`, { task: task.id });
+    return v;
+  });
+  return `PR #${pr.number}'s body as edited on GitHub is the approved one now, saved as ${saved.path}`;
+}

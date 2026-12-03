@@ -195,6 +195,10 @@ export interface QuestionRow {
   kind: string | null;
   /** For a pr-body question, the task's converged commit when it was asked; null for one asked before Callboard recorded it. */
   commit_sha: string | null;
+  /** For a pr-body question, the PR's title as the asker gave it. */
+  title: string | null;
+  /** For an approved pr-body question, the document version the developer approved. */
+  approved_doc: number | null;
 }
 
 export interface DocumentRow {
@@ -259,6 +263,23 @@ export interface PrRow {
   failures: number;
   error: string | null;
   error_at: string | null;
+  /** The body as the watcher last read it; null before it was read. */
+  body: string | null;
+  /** The approved PR-body question whose body Callboard last set on the PR. */
+  body_question: number | null;
+}
+
+export interface PublishRow {
+  id: number;
+  task_id: string;
+  step: 'push' | 'open' | 'body';
+  commit_sha: string | null;
+  question_id: number | null;
+  status: 'done' | 'failed';
+  error: string | null;
+  command: string | null;
+  at: string;
+  retry_at: string | null;
 }
 
 export interface PrivateCheckRow {

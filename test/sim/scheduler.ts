@@ -11,7 +11,7 @@
 // the same order (an event that no longer applies is skipped), then goes on
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
-import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { spoolDir } from '../../src/paths.ts';
 import { join } from 'node:path';
 import { type DB } from '../../src/db.ts';
@@ -143,58 +143,68 @@ export interface RunResult {
   stuck: string | null;
 }
 
-/** The scripted GitHub: one PR at a time, created, pushed to, and merged by the simulator. */
+/**
+ * The scripted GitHub: one PR at a time, opened by Callboard (gh pr create,
+ * which the scripted gh records in created), its head wherever Callboard
+ * pushed origin/feat/demo, and merged by the simulator.
+ */
 class SimGh {
   private readonly w: World;
   private n = 0;
-  private pr: { n: number; branch: string; head: string; state: 'OPEN' | 'MERGED'; merge: string | null } | null = null;
+  private pr: { n: number; branch: string; state: 'OPEN' | 'MERGED'; merge: string | null } | null = null;
   constructor(w: World) {
     this.w = w;
   }
 
-  create(branch: string, head: string): string {
-    this.pr = { n: ++this.n, branch, head, state: 'OPEN', merge: null };
-    this.write();
-    return this.url();
-  }
-
-  push(branch: string, head: string): void {
-    if (this.pr && this.pr.branch === branch && this.pr.state === 'OPEN') {
-      this.pr.head = head;
+  /** Takes in a PR the scripted gh opened since, and tells gh the number of the next. */
+  private adopt(): void {
+    const created = join(this.w.paths.ghDir, 'created');
+    const n = existsSync(created) ? Number(readFileSync(created, 'utf8').trim()) : 0;
+    if (n && n !== this.pr?.n) {
+      this.pr = { n, branch: 'feat/demo', state: 'OPEN', merge: null };
+      this.n = n;
       this.write();
     }
+    writeFileSync(join(this.w.paths.ghDir, 'next'), String(this.n + 1));
+  }
+
+  /** The file gh pr create copies: an open PR whose head gh reads from origin when asked. */
+  template(): void {
+    writeFileSync(join(this.w.paths.ghDir, 'pr-template.json'), JSON.stringify(this.json('OPEN', null)));
+    this.adopt();
   }
 
   open(): { n: number } | null {
+    this.adopt();
     return this.pr?.state === 'OPEN' ? this.pr : null;
   }
 
-  /** Merges the PR's head into main, as GitHub's merge button does. */
+  /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
   merge(): void {
+    this.adopt();
     if (!this.pr || this.pr.state !== 'OPEN') return;
     const env = gitEnvAt(this.w.clock);
-    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-m', `Merge pull request #${this.pr.n}`, this.pr.head], env);
+    const head = gitIn(this.w.paths.repo, ['rev-parse', `refs/remotes/origin/${this.pr.branch}`]);
+    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-m', `Merge pull request #${this.pr.n}`, head], env);
     this.pr.merge = gitIn(this.w.paths.repo, ['rev-parse', 'HEAD']);
     this.pr.state = 'MERGED';
     this.write();
   }
 
-  private url(): string {
-    return `https://github.com/acme/demo/pull/${this.pr!.n}`;
+  private json(state: 'OPEN' | 'MERGED', merge: string | null): Record<string, unknown> {
+    return {
+      state, mergedAt: state === 'MERGED' ? this.w.clock.iso() : null, mergeCommit: merge ? { oid: merge } : null,
+      headRefOid: '@ORIGIN@', mergeable: 'MERGEABLE', reviewDecision: '',
+      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
+      latestReviews: [], comments: [],
+    };
   }
 
   private write(): void {
     const p = this.pr!;
-    const at = this.w.clock.iso();
-    const json = {
-      state: p.state, mergedAt: p.state === 'MERGED' ? at : null, mergeCommit: p.merge ? { oid: p.merge } : null,
-      headRefOid: p.head, mergeable: 'MERGEABLE', reviewDecision: '',
-      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
-      latestReviews: [], comments: [],
-    };
     // The file gh reads; written whole, so a poll never sees half of it.
     const path = join(this.w.paths.ghDir, `pr-${p.n}.json`);
-    writeFileSync(`${path}.tmp`, JSON.stringify(json));
+    writeFileSync(`${path}.tmp`, JSON.stringify(this.json(p.state, p.merge)));
     renameSync(`${path}.tmp`, path);
   }
 }
@@ -267,6 +277,7 @@ export class World implements RuntimeHost, ActorHost {
     this.db = openWorldDb();
     this.ctx = { db: this.db, adapter: this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
     this.gh = new SimGh(this);
+    this.gh.template();
     this.clock.onSleep = () => this.pause('sleep');
   }
 
@@ -317,14 +328,6 @@ export class World implements RuntimeHost, ActorHost {
     const value = readThread(this.paths.repo, 'feat/demo');
     this.thr = { key, value };
     return value.map((r) => ({ ...r }));
-  }
-
-  ghCreate(branch: string, head: string): string {
-    return this.gh.create(branch, head);
-  }
-
-  ghPush(branch: string, head: string): void {
-    this.gh.push(branch, head);
   }
 
   /** Things the world did, counted: hooks lost or held, prompts left in an input box, dialogs, crashes. */

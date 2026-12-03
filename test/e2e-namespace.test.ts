@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
 import { readStatus } from '../src/agents.ts';
-import { advance, agentDid, AUTHOR_STD, cbAsync, MEMORY_MAKER, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
+import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -580,4 +580,33 @@ test('park and resume inside a lane: each note comes through the lane\'s spool, 
     const [l] = rows<{ id: number }>(e, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id DESC', `custwork.1.${role}`);
     assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND detail LIKE ?", `L${l!.id} %`)[0]!.detail, /in client customer's lane/);
   }
+});
+
+test('an author in a lane, with no credential, gets its PR opened: Callboard pushes and opens it from outside the lane', { skip: noBwrap }, async (t) => {
+  const { e, custRepo, custProfile } = twoClients(t);
+  const gh = fakeGh(e, 'https://github.com/acme/iop.git');
+  // The customer's repository on the fake GitHub; its pushes go to a bare repository, as the test's own do.
+  const origin = 'https://github.com/acme/cust.git';
+  const bare = join(e.dir, 'cust-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  execFileSync('git', ['remote', 'add', 'origin', origin], { cwd: custRepo });
+  execFileSync('git', ['config', `url.${bare}.pushInsteadOf`, origin], { cwd: custRepo });
+  e.env['FAKE_GH_REPO'] = custRepo;
+  writeFileSync(join(custProfile, 'author.script.json'), JSON.stringify([
+    ...AUTHOR_STD,
+    { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+    { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+  ]));
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('plan', 'custwork.1', '--template', 'fakepair');
+  e.cb('delivery', 'on', 'custwork');
+  e.cb('start', 'custwork.1');
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length);
+  e.cb('answer', 'Q1', 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, "SELECT 1 FROM prs WHERE task_id = 'custwork.1'").length);
+  const head = execFileSync('git', ['rev-parse', 'feat/cust'], { cwd: custRepo, encoding: 'utf8' }).trim();
+  assert.equal(execFileSync('git', ['rev-parse', 'refs/heads/feat/cust'], { cwd: bare, encoding: 'utf8' }).trim(), head);
+  assert.ok(gh.calls().some((c) => c.startsWith('pr create --repo acme/cust --base main --head feat/cust ')));
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'custwork.1.author'")[0]?.detail ?? '', /in client customer's lane/);
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
 });

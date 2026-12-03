@@ -1,0 +1,289 @@
+// What Callboard publishes once the developer approves a PR body: a failed
+// push or gh raised to the developer with the command to run by hand, and
+// tried again only when they ask; a rebased branch never force-pushed; a
+// body edited on GitHub shown with its difference, restored or kept; a new
+// approved body set on the open PR; a parked task's PR opened with no
+// session; and a PR-body question that waits for its review to converge, so
+// it never holds a newer one. Fake harness, fake gh, and a bare origin.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { basicInitiative, fakeGh, rows, setup, type Env, type FakeGh } from './helpers.ts';
+
+const converged = (body = 'Nothing actionable.') => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body } }];
+
+/** A pair task whose author drafts and asks for its PR body at convergence, and does nothing more. */
+function pairTask(e: Env, extra: { author?: unknown[]; reviewer?: unknown[] } = {}): { task: string; gh: FakeGh; prof: string } {
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      ...(extra.author ?? []),
+      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+      // A rule answers one prompt: one for each answer and review a test may bring.
+      ...[1, 2, 3].map(() => ({ match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] })),
+    ],
+    reviewer: [...(extra.reviewer ?? []), ...[1, 2, 3, 4, 5].map(() => ({ match: 'Review request|answered in round', do: converged() }))],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  return { task, gh, prof };
+}
+
+const onOrigin = (gh: FakeGh, branch: string) => {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: gh.remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+};
+
+const openQuestion = (e: Env) => rows<{ id: number; status: string; commit_sha: string }>(e, "SELECT id, status, commit_sha FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0];
+const authorWorktree = (e: Env, task: string) => rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = ?", `${task}.author`)[0]!.worktree;
+const asAuthor = (task: string) => ({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' });
+
+/** Commits in the author's worktree and submits it, as the author would. */
+function submitAsAuthor(e: Env, task: string, file: string, text: string, opts: { resetTo?: string } = {}): string {
+  const wt = authorWorktree(e, task);
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  if (opts.resetTo) git('reset', '-q', '--soft', opts.resetTo);
+  writeFileSync(join(wt, file), text);
+  git('add', file);
+  git('-c', 'user.email=a@example.invalid', '-c', 'user.name=A', 'commit', '-qm', `Change ${file}`);
+  const r = e.cbRaw(asAuthor(task), 'submit', '--task', task, '--revision', git('rev-parse', 'HEAD'));
+  assert.equal(r.status, 0, r.out);
+  return git('rev-parse', 'HEAD');
+}
+
+test('a failed push and a failed gh pr create go to the developer with the command to run by hand; Callboard tries again only when asked, and never forces', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  // Someone else pushed to the branch: the push is rejected, not forced.
+  const other = e.git('commit-tree', '-m', 'Someone else', `${e.git('rev-parse', 'main')}^{tree}`);
+  execFileSync('git', ['push', '-q', gh.remote, `${other}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
+  gh.failCreate('GraphQL: Resource not accessible by integration (createPullRequest)');
+
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
+  let att = e.cb('attention');
+  assert.match(att, new RegExp(`Callboard could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: .*rejected.*\\. It tries again only when you ask; nothing was forced\\.`));
+  assert.ok(att.includes(`→ run it by hand: git -C ${e.repo} push origin ${commit}:refs/heads/feat/demo; or fix the cause, then: callboard pr retry demo.1`), att);
+  assert.equal(onOrigin(gh, 'feat/demo'), other, 'the remote kept what it had');
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM publishes WHERE step = 'push'").length, 1, 'not tried again on its own');
+
+  // The developer clears the way and asks again: the push goes, then gh pr create fails.
+  execFileSync('git', ['update-ref', '-d', 'refs/heads/feat/demo'], { cwd: gh.remote });
+  assert.match(e.cb('pr', 'retry', task), /Callboard tries again on its next pass/);
+  await e.tickUntil('the PR refused', () => /could not open the PR/.test(e.cb('attention')));
+  assert.equal(onOrigin(gh, 'feat/demo'), commit);
+  att = e.cb('attention');
+  assert.match(att, /Callboard could not open the PR for feat\/demo with the body you approved in Q1: GraphQL: Resource not accessible by integration \(createPullRequest\)\./);
+  assert.match(att, /→ run it by hand: gh pr create --repo acme\/demo --base main --head feat\/demo --title 'Change feat\/demo' --body-file \S+v1-agent\.md, then record it: callboard pr --task demo\.1 --url <the URL gh printed>; or fix the cause, then: callboard pr retry demo\.1/);
+  assert.doesNotMatch(att, /could not push/, 'the push is done');
+
+  gh.failCreate(null);
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+  assert.match(e.cb('log', task), /Callboard opened PR #7 with the body you approved in Q1/);
+  assert.match(e.cbRaw({}, 'pr', 'retry', task).out, /nothing it could not publish/);
+});
+
+test('a rebased branch is never force-pushed: the developer gets the command, and once it is pushed by hand the item goes', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  const old = onOrigin(gh, 'feat/demo')!;
+
+  // The author rewrites the branch (as a rebase does) and its review converges.
+  const rebased = submitAsAuthor(e, task, 'draft.md', 'draft v1, rebased\n', { resetTo: 'main' });
+  await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`does not descend from ${old.slice(0, 10)}, the head of feat/demo on origin \\(the branch was rebased, or someone else pushed to it\\); Callboard never force-pushes`));
+  const cmd = new RegExp(`run it by hand: (git -C \\S+ push --force-with-lease=refs/heads/feat/demo:${old} origin ${rebased}:refs/heads/feat/demo);`).exec(att)?.[1];
+  assert.ok(cmd, att);
+  assert.equal(onOrigin(gh, 'feat/demo'), old);
+
+  // The developer runs it: origin/<branch> moves, and the item goes without a retry.
+  execFileSync('sh', ['-c', cmd!], { stdio: 'ignore' });
+  assert.equal(onOrigin(gh, 'feat/demo'), rebased);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+  assert.equal(rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'failed'").length, 1, 'Callboard tried once, without force');
+});
+
+test('a body edited on GitHub is shown against the approved one, then restored or kept; a newly approved body is set on the open PR; journal shows the recorded PR', async (t) => {
+  const e = setup(t);
+  mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
+  e.git('add', '.');
+  e.git('commit', '-qm', 'journal');
+  const entry = 'docs/journal/2026-12-02-demo.md';
+  const { task, gh } = pairTask(e, {
+    author: [
+      { match: 'close the engineering journal entry', do: [{ say: 'later' }] },
+      { match: 'You are the author', do: [
+        { commit: { file: entry, text: '---\nstatus: open\nopened: 2026-12-02\n---\n# Demo entry\n', message: 'Open the entry' } },
+        { submit: { inputs: [] } },
+      ] },
+    ],
+  });
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR opened and polled', () => rows(e, 'SELECT 1 FROM prs WHERE body IS NOT NULL').length === 1);
+  const approved = rows<{ text: string }>(e, 'SELECT text FROM documents WHERE question_id = 1')[0]!.text;
+  assert.equal(gh.view(7).body, approved);
+  assert.doesNotMatch(e.cb('attention'), /pr-body-edited/);
+  // The entry's frontmatter names no PR yet; the journal shows the one Callboard recorded.
+  assert.match(e.cb('journal', '--repo', authorWorktree(e, task)), /2026-12-02 {2}open {4}#7 {2}Demo entry/);
+
+  gh.editBody(7, `${approved}\nEdited on GitHub.\n`);
+  await e.tickUntil('the edit seen', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+  let att = e.cb('attention');
+  assert.match(att, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) has a body that differs from the one you approved in Q1: someone edited it on GitHub\. 2 lines added \(- yours, \+ GitHub's\):\n {5}\+ \n {5}\+ Edited on GitHub\./);
+  assert.match(att, /→ put yours back: callboard pr restore demo\.1; or keep GitHub's as the approved body: callboard pr keep demo\.1/);
+  assert.match(e.cb('pr', 'restore', task), /PR #7 carries the body you approved in Q1 again/);
+  assert.equal(gh.view(7).body, approved);
+  await e.tickUntil('the item gone', () => !/\[pr-body-edited\]/.test(e.cb('attention')));
+
+  gh.editBody(7, 'Rewritten on GitHub.\n');
+  await e.tickUntil('the second edit seen', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+  assert.match(e.cb('pr', 'keep', task), /PR #7's body as edited on GitHub is the approved one now, saved as \S+v2-developer\.md/);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[pr-body-edited\]/);
+
+  // The author wants a different body: a new question, and on approval Callboard sets it on the PR.
+  const wt = authorWorktree(e, task);
+  const file = join(wt, '..', 'pr-bodies', 'next.md');
+  mkdirSync(join(wt, '..', 'pr-bodies'), { recursive: true });
+  writeFileSync(file, '## Summary\n\nA better body.\n');
+  const asked = e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Do the demo', '--file', file, 'PR body for feat/demo, again');
+  assert.equal(asked.status, 0, asked.out);
+  await e.tickUntil('the new question open', () => openQuestion(e)?.id === 2);
+  e.cb('answer', 'Q2', '--approve');
+  await e.tickUntil('the new body on the PR', () => gh.view(7).body === '## Summary\n\nA better body.\n');
+  assert.equal(gh.view(7).title, 'Do the demo');
+  assert.ok(gh.calls().some((c) => /^pr edit https:\/\/github\.com\/acme\/demo\/pull\/7 --title Do the demo --body-file \S+Q2\/v1-agent\.md$/.test(c)));
+  await e.tickUntil('the answer sent', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer' AND trigger_key = 'answer:Q2' AND status = 'sent'").length);
+  assert.match(rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE trigger_key = 'answer:Q2'")[0]!.prompt, /Callboard sets the approved title and body on PR #7/);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[pr-body-edited\]|\[publish\]/);
+});
+
+test('a parked task gets its PR opened on approval with no session started; the answer waits for the resume', async (t) => {
+  const e = setup(t);
+  const note = (who: string) => ({
+    match: 'The developer is parking task[\\s\\S]*callboard handoff-note --task \\S+ --file - <<',
+    do: [{ cb: ['handoff-note', '--task', '{task}', '--file', '-'], input: `NOTE-${who}: waiting on the PR body\n` }],
+  });
+  const { task, gh } = pairTask(e, { author: [note('author')], reviewer: [note('reviewer')] });
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+  e.cb('park', task, '--reason', 'waiting on the body');
+  await e.tickUntil('the task parked', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND parked_at IS NOT NULL', task).length);
+  assert.equal(e.sessions().length, 0);
+  const launches = rows(e, 'SELECT 1 FROM launches').length;
+
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  assert.equal(onOrigin(gh, 'feat/demo'), e.git('rev-parse', 'feat/demo'));
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(e.sessions().length, 0, 'no session started');
+  assert.equal(rows(e, 'SELECT 1 FROM launches').length, launches);
+  assert.deepEqual(rows(e, "SELECT status FROM handoffs WHERE kind = 'answer'").map((r) => (r as { status: string }).status), ['pending'], 'the answer waits for the resume');
+  assert.match(e.cb('status'), /PR #7/);
+});
+
+test('a PR-body question waits while a newer revision is under review, never holds that review, and is raised again for the commit that converged', async (t) => {
+  const e = setup(t);
+  const { task } = pairTask(e);
+  const first = await e.tickUntil('the PR-body question', () => openQuestion(e));
+  assert.equal(first.commit_sha, e.git('rev-parse', 'feat/demo'));
+  assert.match(e.cb('attention'), /\[decision\]/);
+
+  // The author submits again before the developer answers: the review goes ahead, and the question waits.
+  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  await e.tickUntil('the question waiting', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'waiting'", first.id).length);
+  assert.doesNotMatch(e.cb('attention'), /\[decision\]/);
+  assert.match(e.cbRaw({}, 'answer', `Q${first.id}`, 'open it').out, /Q1 waits: a newer revision of demo\.1 is under review, so its PR body is not before you yet/);
+  await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 1, 'the author is not asked for a body again');
+
+  // A body asked for while a review is under way waits for it; a newer one replaces it.
+  submitAsAuthor(e, task, 'draft.md', 'draft v3\n');
+  const file = join(e.dir, 'body.md');
+  writeFileSync(file, '## Summary\n\nv3\n');
+  for (const title of ['One', 'Two']) assert.equal(e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', title, '--file', file, 'Again?').status, 0);
+  e.cb('tick');
+  const states = rows<{ id: number; status: string; title: string }>(e, "SELECT id, status, title FROM questions WHERE kind = 'pr-body' ORDER BY id");
+  assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 was withdrawn: a newer PR-body question on demo\.1 replaced it/);
+});
+
+/** A pair task whose author submits its branch as it was created, with no commits beyond main. */
+function emptyTask(e: Env, author: unknown[] = []): { task: string; gh: FakeGh } {
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      ...author,
+      { match: 'You are the author', do: [{ submit: { inputs: [] } }] },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+    ],
+    reviewer: [1, 2, 3].map(() => ({ match: 'Review request|answered in round', do: converged('The artifact is done; nothing to review in the branch.') })),
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  return { task, gh };
+}
+
+test('a converged branch with no commits gets one decision, close with no PR, never a PR-body question; closing it touches no GitHub', async (t) => {
+  const e = setup(t);
+  const { task, gh } = emptyTask(e);
+  const [qn] = await e.tickUntil('the no-PR decision', () => {
+    const r = rows<{ id: number; kind: string; text: string; raised_by: string }>(e, "SELECT id, kind, text, raised_by FROM questions WHERE status = 'open'");
+    return r.length ? r : null;
+  });
+  assert.equal(qn!.kind, 'no-pr');
+  assert.match(qn!.text, /^feat\/demo converged at commit [0-9a-f]{10}, but it has no commits beyond main: there is nothing to push and no PR to open\. Answer 'close it' to close demo\.1 with no PR, or say what you expected, and it goes back to its author\.$/);
+  const att = e.cb('attention');
+  assert.match(att, /\[decision\] Initiative demo · demo\.1/);
+  assert.match(att, /→ close it with no PR: callboard answer Q1 "close it"; or send it back: callboard answer Q1 "<what you expected>"/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 0, 'no PR body is asked for');
+  assert.equal(rows(e, "SELECT 1 FROM questions").length, 1, 'one decision, raised once');
+
+  const closed = e.cb('answer', 'Q1', 'close it');
+  assert.match(closed, /demo\.1 closed as converged \(round 1 acknowledged\): no PR: feat\/demo has no commits beyond main/);
+  assert.match(rows<{ close_reason: string }>(e, 'SELECT close_reason FROM tasks WHERE id = ?', task)[0]!.close_reason, /^no PR: feat\/demo has no commits beyond main/);
+  e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer'").length, 0, 'nothing goes to the author');
+  assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
+  assert.equal(onOrigin(gh, 'feat/demo'), null);
+});
+
+test('a branch with no commits sent back returns to the normal path once it has commits', async (t) => {
+  const e = setup(t);
+  const { task } = emptyTask(e, [{ match: 'sent task demo\\.1 back', do: [{ commit: { file: 'draft.md', text: 'draft\n', message: 'Draft' } }, { submit: { inputs: [] } }] }]);
+  await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
+  e.cb('answer', 'Q1', 'I expected the draft in the repository');
+  await e.tickUntil('the PR-body question after the commits converged', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length);
+  const back = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
+  assert.match(back, /The developer sent task demo\.1 back: feat\/demo has no commits beyond main, and they expected some\.\nTheir words: I expected the draft in the repository\n/);
+  assert.match(back, /callboard submit --task demo\.1 --revision HEAD/);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr'").length, 1);
+  assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NULL', task).length, 1);
+});

@@ -13,9 +13,15 @@
 //   fail-list        two lines: gh pr list fails, the second line to stderr,
 //                    when the call's arguments contain the first
 //   fail             if present, its text goes to stderr and gh exits 1
+//   fail-create      if present, gh pr create fails with its text, and
+//                    fail-edit gh pr edit
+//   create-number    the number gh pr create gives the PR it opens (default 7).
+//                    It writes pr-<n>.json: open, its head origin/<--head> in
+//                    FAKE_GH_REPO, and its title and body from the call
+// gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
 // Every call is appended to calls.log.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = process.env['FAKE_GH_DIR']!;
@@ -53,9 +59,42 @@ if (a === 'repo' && b === 'view') {
   process.stdout.write(`${JSON.stringify(pr)}\n`);
 } else if (a === 'pr' && b === 'list') {
   prList();
+} else if (a === 'pr' && b === 'create') {
+  failIf('fail-create');
+  const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
+  writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
+    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@refs/remotes/origin/${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
+    statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: readFileSync(opt('--body-file')!, 'utf8'),
+  }));
+  process.stdout.write(`Creating pull request for ${opt('--head')} into ${opt('--base')} in ${opt('--repo')}\n\nhttps://github.com/${opt('--repo')}/pull/${n}\n`);
+} else if (a === 'pr' && b === 'edit') {
+  failIf('fail-edit');
+  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write(`no pull requests found for ${target}\n`);
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  if (opt('--title') !== undefined) pr['title'] = opt('--title');
+  if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
+  writeFileSync(file, JSON.stringify(pr));
+  process.stdout.write(`${target}\n`);
 } else {
   process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
   process.exit(1);
+}
+
+function opt(name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+function failIf(name: string): void {
+  const f = join(dir, name);
+  if (existsSync(f)) {
+    process.stderr.write(readFileSync(f, 'utf8'));
+    process.exit(1);
+  }
 }
 
 function prList(): void {
@@ -67,10 +106,6 @@ function prList(): void {
       process.exit(1);
     }
   }
-  const opt = (name: string) => {
-    const i = args.indexOf(name);
-    return i >= 0 ? args[i + 1] : undefined;
-  };
   const me = (login: string) => (login === '@me' ? 'dev' : login);
   type Pr = Record<string, unknown> & { _author: string; _requested?: string[]; _reviewedBy?: string[] };
   const file = join(dir, 'pr-list.json');

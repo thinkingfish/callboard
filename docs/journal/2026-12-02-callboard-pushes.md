@@ -1,0 +1,135 @@
+---
+status: open
+opened: 2026-12-02
+updated: 2026-12-02
+---
+
+# Callboard pushes and opens the PR with the approved body
+
+## Goal
+
+The developer, 2026-12-02: "I also wonder if we should make the lead do all
+the Github related work instead of having the author do it, given the lane
+restrictions and the fact we often close the author/reviewer while PR is
+outstanding, but the lead is usually around." The lead proposed Callboard
+itself instead (the watcher runs outside lanes with the developer's `gh`
+credential, needs no handoff, and does not depend on a hand-started lead
+session); the developer agreed on the PR number: "your recommendation on PR
+number makes sense."
+
+Move the mechanical GitHub steps of a pair task out of the author's session
+into the watcher: after the developer approves a PR body, Callboard pushes the
+converged commit, opens the PR with exactly the approved title and body,
+records it, and pushes each later converged commit. Callboard task
+`callboard.70`. Lifecycle mode: single-PR.
+
+Added 2026-12-03 by the developer, through the lead: a converged task whose
+branch has no commits beyond its base gets no PR-body question; it gets one
+decision instead, close with no PR or send it back.
+
+## Decision Criteria
+
+Written after the work started, from the task brief:
+
+1. After the developer approves a PR body, the PR opens with no step by the
+   author: the branch is pushed, the PR carries the approved title and body
+   byte for byte, and Callboard watches it.
+2. Each later converged commit reaches the PR with no step by the author. No
+   push is ever forced; a refused push is an attention item with the command.
+3. A failed push or `gh` call is an attention item with the error and the
+   command to run by hand; Callboard does not retry it on its own.
+4. A body edited on GitHub is shown to the developer with its difference.
+5. No docs-only commit for the PR number.
+6. An open PR-body question never holds a newer submission's review (idea I54).
+7. An author in a lane, or a parked task, gets its PR opened all the same.
+8. A converged branch with no commits gets the close-with-no-PR decision and
+   never a PR-body question.
+
+## Scope
+
+In: the watcher's push, PR creation, and body updates (`src/publish.ts`);
+the approval recorded on the question; when PR-body questions are raised;
+the author's prompts after convergence; attention items for failures and
+edited bodies; `callboard pr retry|restore|keep`; the PR number in
+`callboard journal`; AGENTS.md's journal rule; the design note.
+
+Out: merging (the developer's, or the lead's under the merge grant); review
+comments on the PR (unchanged: `[pr-review]`).
+
+## Evidence
+
+- On 2026-12-01 and 2026-12-02 authors edited PR bodies on GitHub after the
+  developer approved them; the lead found one by hand on 2026-12-02.
+- An open PR-body question held a newer submission's review (idea I54):
+  every open question held the exchange (`predict`'s `question` hold).
+- A laned author has no credential (callboard.48), and a parked or dead
+  author (callboard.68) cannot push.
+
+## Design and Implementation
+
+See `docs/design-m1.md`, "After convergence: to an open PR, and watching it".
+
+- **The approval is recorded.** `questions.approved_doc` names the document
+  version the developer approved: their edit, or the asker's copy. It is set
+  by `answerWithDocument` (console, `answer --approve`, the advisor's clean
+  check) and by a typed `open it`. Existing approvals are backfilled from
+  their answer text. A PR-body question now carries the PR's title
+  (`ask --kind pr-body --title`), which the developer approves with the body.
+- **Publishing** (`src/publish.ts`, run each pass for every pair task, with
+  delivery on or off, parked or not): with an approved body and the latest
+  submission converged, push that commit with `git push origin
+  <commit>:refs/heads/<branch>` (no terminal prompt, never `--force`), then,
+  with no PR yet, `gh pr create --body-file <approved copy>`, recorded as
+  `callboard pr` records one; with a PR open and a newer approval, `gh pr
+  edit`. A commit that does not descend from `origin/<branch>` is refused
+  before trying: it would need a force push. Each attempt is a `publishes`
+  row; a failed one waits for `callboard pr retry` or for the work done by
+  hand (the item clears once `origin/<branch>` is the commit, or the PR is
+  recorded).
+- **Edited bodies.** The watcher reads the PR's `body`; attention's
+  `[pr-body-edited]` shows the lines that differ from the approved body.
+  `pr restore` puts the approved body back; `pr keep` saves GitHub's as the
+  developer's version and approves it.
+- **When the question is raised.** A PR-body question no longer holds the
+  review. It waits (`status = 'waiting'`) while a submitted revision's
+  review has not converged; a newer submission sends an unanswered one back
+  to waiting; it is raised again, for the new converged commit, when that
+  review converges. Asked before any submission it is open: there is no
+  review to hold, and nothing is pushed before one converges. A newer
+  PR-body question withdraws an unanswered older one.
+- **A branch with no commits** (added 2026-12-03). At a convergence whose
+  commit is where the branch forked from its base, Callboard drafts nothing
+  and publishes nothing: it asks the developer one question itself, on the
+  author's behalf (`kind = 'no-pr'`), which, like a PR body, does not hold
+  the review. `close it` closes the task at once
+  with the reason `no PR: <branch> has no commits beyond <base>`; any other
+  answer reaches the author as the task sent back. A branch that gains
+  commits takes the usual steps at its next convergence.
+- **The briefing's push rule.** A pair task's "Developer preferences"
+  section no longer tells its sessions to ask before every push: it says
+  Callboard pushes the task's branch and they never do, and `push.policy`
+  covers any other push. The private-name line asks for `private-check
+  --file` on the PR body before its approval is asked for; the branch is
+  checked by Callboard before each push.
+- **The PR number and the journal.** Picked: the entry's `prs:` is filled
+  when the entry is closed in the merging revision, which now comes after
+  the PR opens. Callboard's journal prompt goes once the PR is open and asks
+  for status, branch, and `prs: [N]` in one docs-only commit, which replaces
+  both the old close commit before the PR and the `prs:` catch-up after it.
+  Filling it at merge was rejected: Callboard would have to commit to the
+  base branch, outside any review. Until the entry closes, `callboard
+  journal` in the developer's shell shows the number Callboard recorded.
+
+## Outcome
+
+Open: implementation under review.
+
+## Deferred or Reopen Items
+
+- Callboard does not scan the approved body for private names before opening
+  the PR; the author's `private-check --file` before asking, and the
+  developer's reading, still cover it.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.
