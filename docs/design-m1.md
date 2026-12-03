@@ -3248,8 +3248,9 @@ turn it on: `callboard pref set --client C writer on`.
   `~/design/setup.md`, outside the repository. Begin the file with the
   reader goal and acceptance criteria. For example, "Walk a first-time
   user through setup. By the last step, they can confirm setup succeeded
-  by seeing 'Ready'." The writer uses this proposal when it drafts the
-  docs task's own brief and names its readers.
+  by seeing 'Ready'." The writer reads the document as a proposal and
+  uses the goal and criteria when it drafts the docs task's own brief
+  and names its readers.
 
   ```sh
   callboard idea add "Write a first-time setup guide" --client acme --brief-path ~/design/setup.md
@@ -3259,7 +3260,10 @@ turn it on: `callboard pref set --client C writer on`.
   Use the idea ID printed by `idea add` in place of `I12`. For an existing
   idea, `callboard idea edit I12 --brief-path ~/design/setup.md` attaches
   the document and replaces any text brief. To find the attached file,
-  run `callboard idea show I12` and look for `brief: <path>`. In the console,
+  run `callboard idea show I12` and look for `brief: <path>`.
+  The new idea in this example is open and has no blocker. Attach the
+  document first because adding the `docs` label makes the idea eligible
+  for the writer. In the console,
   enter the path in the idea dialog's **Brief document** field. The file
   must exist when you attach it. Callboard reads it each time it prepares
   a writer session for this idea. Edits reach the next session. To find
@@ -3380,6 +3384,7 @@ turn it on: `callboard pref set --client C writer on`.
 
 [^writer-brief]: The path check is at `callboard@bacb8c3:src/ideas.ts:155`.
     `idea show` prints the path at `callboard@bacb8c3:src/ideas.ts:534`.
+    The writer takes in eligible labeled ideas at `callboard@bacb8c3:src/writer.ts:494`.
     Each launch builds the prompt at `callboard@bacb8c3:src/launch.ts:594`,
     reads the selected path at `callboard@bacb8c3:src/writer.ts:1200`, and
     limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt
