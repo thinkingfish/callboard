@@ -1225,27 +1225,27 @@ in the read lane, scoped to the socket's client (taken from the socket,
 never from the request), and returns the text.
 
 **Reading the advisor pool after enabling a lane.** Suppose your client
-has two standby sessions, you have typed into one, and you enable the lane
-with room for a briefing. Follow the sessions in
-`callboard advisor status --client <client>`.
+has two standby sessions, you have typed into one, and you enable the lane.
+Follow the sessions in `callboard advisor status --client <client>`.
 
 1. **Find your conversation.** On the next `callboard tick`, Callboard treats
    `advisor.standby` as 0 and ends the untouched session before assigning work.
-   The pool line can still read `0 serving, 1 on standby`. That one is
-   the session you typed into, and it stays yours until you release it.
+   The pool line can still read `0 serving, 1 on standby`. That one is the
+   session you typed into. While you hold it, Callboard neither ends it nor
+   gives it work, and it takes up one of the slots counted in step 2.
    Its session line contains `you typed into it` and ends with the command
    that attaches to it. You can detach and attach again. It started before
    the lane, so it runs outside the lane, as you, until it ends. Ignore the
    two standby hints on this line, `the next briefing or question takes it`
-   and `release it to put it back on standby`. No work goes to it, and if
-   you run `callboard release <participant>`, the next pass ends the
+   and `release it to put it back on standby`. If you run the
+   `callboard release` command that the line prints, the next pass ends the
    session and your conversation with it.
 2. **Expect a launch for the first briefing.** When a task's review
    converges, its briefing starts a fresh session with the task's checkout
-   mounted read-write. A lane's mounts are fixed at launch. A standby
-   session started in a lane would see a later checkout through its read-only
-   repository mount, or not at all if the repository became
-   the client's later. The client runs at most `advisor.max-sessions`
+   mounted read-write. A lane's mounts are fixed at launch, so a standby
+   session started in a lane could not write a later task's checkout, and
+   could not see it at all if the repository became the client's later.
+   The client runs at most `advisor.max-sessions`
    advisor sessions, one per slot. While fewer are live, the briefing's
    session starts in an empty slot. At the limit, it replaces the idle
    session that took its work longest ago. A session that is writing,
@@ -1259,14 +1259,15 @@ with room for a briefing. Follow the sessions in
    and is typed into it when it is free. No additional session starts. While the
    question is pending, the name after `with` in `your question C<n> on
    <item>: with <agent>` matches the start of that advisor's line. If that
-   session has exited, been freed, or been replaced, and no live advisor
-   serves the task, the question starts a fresh session under step 2's
-   rules.
+   session has exited, been freed with `callboard advisor free`, or been
+   replaced, and no live advisor serves the task, the question starts a fresh
+   session under step 2's rules.
 4. **Expect another launch for a new briefing round.** When the task's
    review converges again and an advisor still serves the task, its slot takes
    precedence over the empty or idle slots in step 2. The new briefing
    waits for that advisor to finish any pending question and become free.
    Callboard then replaces the old session with a fresh one in the same slot.
+   The fresh session does not continue the old one's conversation.
 
 [Lane at launch](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/launch.ts#L561)
 · [Standby retirement](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L849-L860)
