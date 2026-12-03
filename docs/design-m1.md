@@ -3256,7 +3256,10 @@ turn it on: `callboard pref set --client C writer on`.
   callboard idea label I12 docs
   ```
 
-  Use the idea ID printed by `idea add` in place of `I12`. In the console,
+  Use the idea ID printed by `idea add` in place of `I12`. For an existing
+  idea, `callboard idea edit I12 --brief-path ~/design/setup.md` attaches
+  the document and replaces any text brief. To find the attached file,
+  run `callboard idea show I12` and look for `brief: <path>`. In the console,
   enter the path in the idea dialog's **Brief document** field. The file
   must exist when you attach it. Callboard reads it each time it prepares
   a writer session for this idea. Edits reach the next session. To find
@@ -3376,6 +3379,7 @@ turn it on: `callboard pref set --client C writer on`.
   writer reads it and closes it when nothing needs to change.
 
 [^writer-brief]: The path check is at `callboard@bacb8c3:src/ideas.ts:155`.
+    `idea show` prints the path at `callboard@bacb8c3:src/ideas.ts:534`.
     Each launch builds the prompt at `callboard@bacb8c3:src/launch.ts:594`,
     reads the selected path at `callboard@bacb8c3:src/writer.ts:1200`, and
     limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt
