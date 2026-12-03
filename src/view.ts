@@ -17,7 +17,8 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type P
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckLine, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { stuckTickHolder } from './ticklock.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs } from './background.ts';
@@ -158,7 +159,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
-  if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
+  const stuck = stuckTickHolder();
+  if (stuck) out.push(`! ${stuckLine(stuck)}\n  To ${stuckAction(stuck)}\n`);
+  else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   for (const ini of inis) {
@@ -821,7 +824,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' || k === 'lock' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));

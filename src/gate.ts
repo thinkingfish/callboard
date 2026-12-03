@@ -16,6 +16,8 @@ import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, 
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
+import { duration } from './background.ts';
+import { type Holder, heldMs, stuckTickHolder } from './ticklock.ts';
 
 // ---------------------------------------------------------------- thresholds
 
@@ -353,6 +355,35 @@ export function watcherAction(h: WatcherHealth): string {
   return `start it, for example in tmux: tmux new-session -d -s callboard-watch '${watchCommand(h)}'`;
 }
 
+// ---------------------------------------------------------------- tick lock
+
+/** "callboard process 4242 (a watcher's pass)": who holds a lock. */
+export function holderText(h: Holder): string {
+  return `callboard process ${h.pid} (${h.what})`;
+}
+
+/** How long a holder has held the tick lock: "for 12m 05s (since 10:02)". */
+function heldText(h: Holder): string {
+  const ms = heldMs(h);
+  return ms === null ? 'for an unknown time' : `for ${duration(ms / 1000)} (since ${clock(new Date(h.since!).toISOString())})`;
+}
+
+/** A holder that has kept the tick lock much longer than a pass takes, and what that stops. */
+export function stuckLine(h: Holder): string {
+  return `The tick lock has been held ${heldText(h)} by ${holderText(h)}; a pass takes seconds, so it may be stuck. Until it lets go, no pass runs, nothing is delivered, and callboard say, park, close, and tick wait for it.`;
+}
+
+export function stuckAction(h: Holder): string {
+  return `free it, if process ${h.pid} is stuck: kill ${h.pid}`;
+}
+
+/** [lock]: the tick lock held much longer than a pass takes. It stops every client's work, so every view lists it. */
+function lockItem(): AttentionItem | null {
+  const h = stuckTickHolder();
+  if (!h) return null;
+  return { key: `lock:${h.pid}:${h.since ?? ''}`, kind: 'lock', initiative: '-', task: '-', at: h.since === null ? null : new Date(h.since).toISOString(), text: stuckLine(h), action: stuckAction(h) };
+}
+
 // ---------------------------------------------------------------- sweep
 
 /** Session names Callboard gives: cb<home tag>-<task>-<role>-L<launch>. */
@@ -631,7 +662,10 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const v = viewOf(c.db, client);
   const items: AttentionItem[] = [];
   const health = watcherHealth(c.db, v.client);
-  if (health.stale) {
+  const lock = lockItem();
+  // A stuck holder is why no pass runs: the watcher may be running, waiting for it.
+  if (lock) items.push(lock);
+  else if (health.stale) {
     items.push({ key: `watcher:${health.lastPass ?? 'never'}`, kind: 'watcher', initiative: '-', task: '-', at: health.lastPass, text: watcherLine(health, v), action: watcherAction(health) });
   }
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
@@ -757,6 +791,8 @@ export function resourcesText(c: Ctx, client?: string): string {
      JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
   for (const w of waits) out.push(`${pad('Waiting')}${w.participant_id} since ${clock(w.since)} (${w.via}): ${w.reason}`);
   const h = watcherHealth(c.db, v.client);
+  const stuck = stuckTickHolder();
+  if (stuck) out.push(`${pad('Tick lock')}${stuckLine(stuck)} To ${stuckAction(stuck)}`);
   out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
   return out.join('\n');
 }

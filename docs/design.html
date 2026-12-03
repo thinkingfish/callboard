@@ -228,7 +228,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <rect class="box-accent" x="730" y="136" width="210" height="260" rx="5"/>
         <text class="tb" x="746" y="162">callboard tick</text>
         <text class="tm" x="746" y="182">callboard watch runs it every</text>
-        <text class="tm" x="746" y="198">few seconds, under a lock</text>
+        <text class="tm" x="746" y="198">few seconds, each under a lock</text>
         <text class="tl" x="746" y="224">1  ingest signals</text>
         <text class="tl" x="746" y="243">2  reconcile launches</text>
         <text class="tl" x="746" y="262">3  predict each task's turn</text>
@@ -678,7 +678,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li><b>Reporting.</b> <code>callboard resources</code> prints available memory, swap, pressure, tmpfs, and Callboard's share: its sessions by task, finished ones first with the command that closes each, and test temp space. The console's status bar shows the same in one line. <code>[memory]</code> appears in attention when available memory falls below the threshold while sessions run.</li>
     <li><b>Cleanup on close.</b> Closing a task also removes its sessions' Claude Code temp files, at the path Callboard recorded when it launched each session. Codex keeps no per-session temp files.</li>
     <li><b>Cleanup by rule, not by an agent.</b> Every five minutes the watcher lists, as <code>[cleanup]</code> with sizes, what Callboard does not track: tmux sessions named like its own that its database never launched, temp directories over <code>resources.cleanup-size</code> (default 500 MiB), test directories left by earlier runs, and finished tasks whose sessions have sat idle. Each item has a command for you to run (<code>callboard cleanup session|temp|tests</code>, or <code>callboard close</code>). Callboard deletes only what it created, or what you name.</li>
-    <li><b>A stopped watcher is noticed.</b> <code>callboard watch</code> waits up to 30 seconds for a watcher it replaces to let go of the lock, instead of exiting at once. When no pass has run for three intervals while sessions run, <code>status</code>, <code>attention</code>, and the console say so, with the command to start the watcher.</li>
+    <li><b>Commands run beside the watcher.</b> The watcher holds the tick lock only while a pass runs, so <code>say</code>, <code>park</code>, <code>close</code>, and <code>tick</code> take it between passes; one that asks during a pass waits for it, and the watcher lets it in before its next pass. A process that holds the lock for minutes is named, with how long and how to stop it, by the command waiting for it, in <code>attention</code> as <code>[lock]</code>, in <code>status</code>, and in the console.</li>
+    <li><b>A stopped watcher is noticed.</b> <code>callboard watch</code> waits up to 30 seconds for a watcher it replaces to exit, instead of exiting at once, and refuses to run beside one. When no pass has run for three intervals while sessions run, <code>status</code>, <code>attention</code>, and the console say so, with the command to start the watcher.</li>
     <li><b>Tests leave nothing behind.</b> Each test removes its directory and kills its tmux sessions when it ends, pass or fail. <code>npm test</code> runs one suite at a time per machine, end-to-end files four at once, in a directory of its own under <code>CALLBOARD_TEST_TMP</code> or the system temp directory, and fails if anything is left afterwards.</li>
   </ul>
 </section>

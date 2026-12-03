@@ -518,7 +518,7 @@ test('a watcher and console started before the tmux-server setting changes follo
   assert.match((JSON.parse(screen.body) as { text: string }).text, /fake-agent/);
 });
 
-test('watch --console serves the console from the watcher, which holds the tick lock', async (t) => {
+test('watch --console serves the console from the watcher, which holds the watcher lock', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e, 'watch', '--interval', '1', '--console');
@@ -528,7 +528,7 @@ test('watch --console serves the console from the watcher, which holds the tick 
   // queued task records no prediction, so that is no evidence.)
   e.cb('ask', '--task', 'demo.1', 'Is the watcher ticking?');
   await waitFor('the watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
-  assert.equal(readFileSync(join(e.home, 'tick.lock'), 'utf8'), String(c.proc.pid), 'the watcher holds the lock; its console takes none of its own');
+  assert.equal(readFileSync(join(e.home, 'watch.lock'), 'utf8').split('\n')[0], String(c.proc.pid), 'the watcher holds the watcher lock; its console takes no lock of its own');
   c.proc.kill();
 });
 

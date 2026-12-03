@@ -179,16 +179,16 @@ test('status and attention say when the watcher has stopped while sessions run; 
   assert.equal(/tmux new-session -d -s callboard-watch '([^']+)'/.exec(status)![1], cmd);
   assert.match(e.cb('attention'), /^1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
 
-  // A watcher started while the old one still holds the lock waits for it to exit.
+  // A watcher started while the old one still holds the watcher lock waits for it to exit.
   const holder = spawn('sleep', ['3']);
-  writeFileSync(join(e.home, 'tick.lock'), String(holder.pid));
+  writeFileSync(join(e.home, 'watch.lock'), String(holder.pid));
   const w = spawn(join(ROOT, 'bin', 'callboard'), ['watch', '--interval', '1'], { env: e.env, stdio: ['ignore', 'pipe', 'pipe'] });
   e.stopFirst(() => w.kill('SIGKILL'));
   let out = '';
   w.stdout.on('data', (d) => (out += d));
   w.stderr.on('data', (d) => (out += d));
   await waitFor('the watcher to start watching', () => /watching every 1s/.test(out) || w.exitCode !== null, { env: e });
-  assert.match(out, new RegExp(`waiting up to 30s for callboard process ${holder.pid}, which holds the tick lock, to exit\\nwatching every 1s`));
+  assert.match(out, new RegExp(`waiting up to 30s for the watcher already running \\(callboard process ${holder.pid}\\) to exit\\nwatching every 1s`));
   // Its passes clear the warning.
   await waitFor("the watcher's passes to clear the warning", () => !/watcher is not running/.test(e.cb('status')), { env: e });
   assert.equal(rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'watch_interval_s'")[0]!.value, '1');

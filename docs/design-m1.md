@@ -200,8 +200,11 @@ the file starts with the launch nonce, so it too reads as Callboard's
 
 **`callboard say <participant> --as <agent> "<text>"`** (or `--file F`)
 is how a delegate types into a session. It needs the `own-holds`
-delegation, and it runs under the tick lock, so no pass types into the
-session meanwhile. It refuses a session that is not idle at an empty input
+delegation, and it types under the tick lock, so no pass types into the
+session meanwhile. The watcher holds that lock only while a pass runs, so
+`say` takes it between passes; one that asks during a pass waits for that
+pass, and the watcher lets it in before starting the next (see "The tick
+lock is held per pass"). It refuses a session that is not idle at an empty input
 box, one the developer typed into and has not released, and text that
 starts with `[callboard`, holds a Callboard marker anywhere, or starts
 with another agent's tag. It types
@@ -2452,9 +2455,9 @@ fetched in the background and kept for 60 s.
 
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
-one, where the watcher holds the lock. A `:close` behaves exactly as
+one, and takes no lock of its own. A `:close` behaves exactly as
 `callboard close` typed in a terminal, including its brief look at hook
-events when no watcher holds the lock.
+events, which it takes between the watcher's passes.
 
 **One URL across restarts (requested by Yao on 2026-11-29).** Each start
 used to make a new token, so after a restart an open page's event stream
@@ -2846,14 +2849,55 @@ leaves the sweep's findings out, as they belong to no client.
 `tmux respawn-pane -k` and exited within seconds, most likely because the
 old process still held the tick lock; the pane closed with the message,
 and for 16 minutes nothing was processed. `watch` now waits up to 30 s
-for the lock's holder to exit, saying so, before it gives up with the
-command to stop the other process. Each pass records its time
+for the watcher already running to exit (it holds `watch.lock`), saying so,
+before it gives up with the command to stop the other process. Each pass records its time
 (`last_pass_at`) and `watch` its interval. When no pass has run for three
 intervals (and at least 30 s), counted from the last pass or from the
 latest launch if that is later, while Callboard sessions run, `status`
 opens with a warning, attention lists `[watcher]` first, and the console's
 status bar shows it, each with the command that starts a watcher for this
 home.
+
+**The tick lock is held per pass (2026-12-03).** The watcher used to take
+the tick lock once and keep it for its whole life, so every command that
+needs it failed while a watcher ran: `say` waited 30 s and died, `park`'s
+immediate pass and the refresh before `close` skipped their work without a
+word, and a lead's messages to a session waited hours for a gap between
+two watchers. Now two locks do the two jobs (`src/ticklock.ts`):
+
+- `watch.lock` keeps one watcher at a time; a watcher holds it for its
+  whole life, and a second `watch` waits 30 s for it, then refuses.
+- `tick.lock` keeps one process at a time reconciling and typing into
+  sessions. The watcher takes it at the start of each pass and lets it go
+  at the end, sleeping without it; `say`, `park`, `tick`, and the refresh
+  before `close` (and `archive --close-tasks`, `resume`) take it between
+  passes. A command that finds it held waits up to 30 s, and leaves a
+  ticket under `tick.waiters/` while it does; the watcher starts no pass
+  while a live ticket is there, so a waiter gets the lock within a pass.
+  A refresh that still could not take it says so and goes on with what the
+  last pass recorded; `park` says its requests go in on the next pass.
+
+Each lock file holds its holder's pid, when it took the lock (on
+Callboard's clock), and what for (`a watcher's pass`, `callboard say`). It
+is held while that pid is alive; Node has no portable kernel lock, and
+Callboard takes no dependency for one. When the tick lock has been held for
+two minutes (a pass takes seconds), a waiter says so at once, naming the
+pid, what it holds the lock for, and how long, and gives up after its wait
+with the same words; the watcher prints it once and logs a `tick-lock`
+event; attention lists `[lock]` first, in place of `[watcher]`, since the
+watcher may be running and waiting for it; `status` opens with it; and the
+console's status bar shows it. Each says how to free it: `kill <pid>`.
+
+`submit`, `ask`, `done`, and the other agent signals take no lock: they
+write to the spool, and the next pass takes them in. They were never
+blocked by the watcher. A signal the pass refuses is listed in the
+developer's full attention as `[signal-rejected]`, but not in a view
+narrowed to a client, so a lead working in one does not see it; that is
+left for another change.
+
+The simulator needed no change: it runs whole passes and whole commands
+in one process, one at a time, which is the order the per-pass lock
+gives.
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
