@@ -168,6 +168,24 @@ The reviewer found five more, all fixed:
 - When the review thread could not be read, a pair task's PR-body question
   opened instead of waiting. It waits.
 
+### Review round 5 (2026-12-03)
+
+Four more, all about where Callboard publishes, all fixed:
+
+- The push before `gh pr create` skipped the destination check, so a push
+  URL changed after the first push sent the commit there. Every push is
+  checked now.
+- Git pushes to every push URL of origin, and the check read only the
+  first. It reads them all (`get-url --push --all`), and one ineligible
+  URL refuses the push.
+- A new body for an open PR, and the approval of one, were checked for
+  private names against origin, not the PR's repository. Both use the PR's
+  repository now. The commit check's saved result also counted for any
+  origin; it is kept for the repository it was checked for.
+- The destination error showed origin's URLs as configured, a token in
+  them included, and stored that text. URLs lose their user and password
+  in that text and in git's push errors.
+
 ## Outcome
 
 Open: implementation under review.

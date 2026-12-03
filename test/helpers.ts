@@ -599,7 +599,8 @@ export interface FakeGh {
   list: (prs: ListedPr[]) => void;
   /** Make the gh pr list calls whose arguments contain match fail with message, or work again with null. */
   failList: (match: string | null, message?: string) => void;
-  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL') => void;
+  /** What gh repo view answers for visibility: for every repository, or for one (owner/name). */
+  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL', slug?: string) => void;
   calls: () => string[];
   /** The number gh pr create gives the next PR it opens. */
   createNumber: (n: number) => void;
@@ -713,8 +714,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       if (match === null) rmSync(join(dir, 'fail-list'), { force: true });
       else writeFileSync(join(dir, 'fail-list'), `${match}\n${message}\n`);
     },
-    visibility(v) {
-      writeFileSync(join(dir, 'visibility'), v);
+    visibility(v, slug) {
+      writeFileSync(join(dir, slug ? `visibility-${slug.replace('/', '-')}` : 'visibility'), v);
     },
     calls: () => readFileSync(join(dir, 'calls.log'), 'utf8').split('\n').filter(Boolean),
   };

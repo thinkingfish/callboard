@@ -42,7 +42,7 @@ import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEAS
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { keepBody, privateInBody, prTitle, restoreBody, retryPublish } from './publish.ts';
+import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
@@ -2847,7 +2847,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         // What would be published: the title and the body approved, checked for private names before the approval is recorded.
         const t = q.task(db, qn.task_id)!;
         const mine = doc?.body ?? null;
-        const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body');
+        // A PR already open gets the body where it is; otherwise the PR opens in origin's repository.
+        const open = q.pr(db, t.id);
+        const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
         if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
       if (cmd === 'answer') {

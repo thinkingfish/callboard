@@ -1,6 +1,7 @@
 // A scripted stand-in for gh, for the end-to-end tests. It answers only what
 // Callboard asks, from files the test writes in FAKE_GH_DIR:
-//   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view
+//   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view;
+//                    visibility-<owner>-<repo>, when present, for that repository
 //   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
 //                    headRefOid starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
@@ -36,7 +37,9 @@ if (existsSync(fail)) {
 }
 const [a, b, target] = args;
 if (a === 'repo' && b === 'view') {
-  const v = existsSync(join(dir, 'visibility')) ? readFileSync(join(dir, 'visibility'), 'utf8').trim() : 'PUBLIC';
+  const own = join(dir, `visibility-${(target ?? '').replace('/', '-')}`);
+  const file = existsSync(own) ? own : join(dir, 'visibility');
+  const v = existsSync(file) ? readFileSync(file, 'utf8').trim() : 'PUBLIC';
   process.stdout.write(`${JSON.stringify({ visibility: v })}\n`);
 } else if (a === 'api' && b === 'user') {
   process.stdout.write('{"login":"dev"}\n');

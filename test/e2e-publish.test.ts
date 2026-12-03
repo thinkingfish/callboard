@@ -305,6 +305,85 @@ test('origin pushing to another repository than the one Callboard checks is refu
   assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
 });
 
+test('every push goes only where Callboard checks: the push before opening the PR too, and every push URL of origin; a credential in a URL is never shown or kept', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  gh.failCreate('HTTP 502: Bad Gateway');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR refused', () => /could not open the PR/.test(e.cb('attention')));
+  assert.equal(onOrigin(gh, 'feat/demo'), commit, 'pushed to origin');
+
+  // Before the developer asks again, origin pushes to a mirror too, its URL carrying a token: the push before gh pr create is refused.
+  const token = 'sekret-token-123';
+  e.git('config', '--add', 'remote.origin.pushurl', gh.remote);
+  e.git('config', '--add', 'remote.origin.pushurl', `https://dev:${token}@github.com/someone/mirror.git`);
+  gh.failCreate(null);
+  const creates = gh.calls().filter((c) => c.startsWith('pr create')).length;
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the mirror refused', () => /someone\/mirror/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), /Callboard could not open the PR for feat\/demo with the body you approved in Q1: origin fetches from https:\/\/github\.com\/acme\/demo\.git but also pushes to https:\/\/github\.com\/someone\/mirror\.git, a different repository\. Callboard pushes only to the repository it checks for private names and opens the PR in; to publish from Callboard, remove origin's push URL so that git pushes where it fetches \(git config --unset-all remote\.origin\.pushurl\), or push and open the PR by hand/);
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
+
+  // A later revision converges: its push is refused too, so it reaches neither the mirror nor origin.
+  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  await e.tickUntil('the push refused', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
+  assert.equal(onOrigin(gh, 'feat/demo'), commit, 'nothing pushed');
+  for (const [what, text] of [['attention', e.cb('attention')], ['publishes', JSON.stringify(rows(e, 'SELECT * FROM publishes'))], ['events', JSON.stringify(rows(e, 'SELECT * FROM events'))]]) {
+    assert.ok(!text!.includes(token), `${what} never holds the token`);
+  }
+});
+
+test('a commit cleared for a private origin is checked again once origin is a public repository, and its push is held', async (t) => {
+  const e = setup(t);
+  const { gh } = pairTask(e, { author: [{ match: 'You are the author', do: [{ commit: { file: 'notes.md', text: 'Zanzibar\n', message: 'Notes' } }, { submit: { inputs: [] } }] }] });
+  gh.visibility('PRIVATE', 'acme/demo');
+  e.cb('pref', 'set', 'privacy.names', 'Zanzibar');
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  assert.deepEqual(rows<{ hits_json: string; visibility: string }>(e, 'SELECT hits_json, visibility FROM private_checks WHERE commit_sha = ?', commit).map((r) => ({ ...r })), [{ hits_json: '[]', visibility: 'private' }]);
+  // Origin is now a public repository: the clean result was for acme/demo, so it does not hold.
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/public.git');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the name raised', () => /\[private-name\]/.test(e.cb('attention')));
+  assert.equal(rows<{ remote: string }>(e, 'SELECT remote FROM private_checks WHERE commit_sha = ?', commit)[0]!.remote, 'github.com/acme/public');
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(rows(e, 'SELECT 1 FROM publishes'), []);
+});
+
+test("a newly approved body is checked for private names against the PR's repository, wherever origin points now", async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  // Origin is a private repository now; PR #7 stays on acme/demo, which is public.
+  gh.visibility('PRIVATE', 'acme/secret');
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/secret.git');
+  const wt = authorWorktree(e, task);
+  const file = join(wt, '..', 'pr-bodies', 'next.md');
+  mkdirSync(join(wt, '..', 'pr-bodies'), { recursive: true });
+  writeFileSync(file, '## Summary\n\nA better body.\n');
+  const asked = e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Do the demo', '--file', file, 'PR body for feat/demo, again');
+  assert.equal(asked.status, 0, asked.out);
+  await e.tickUntil('the new question open', () => openQuestion(e)?.id === 2);
+
+  // At approval: the body would go to PR #7, so acme/demo's visibility counts.
+  e.cb('pref', 'set', 'privacy.names', 'Summary');
+  const refused = e.cbRaw({}, 'answer', 'Q2', '--approve');
+  assert.notEqual(refused.status, 0, refused.out);
+  assert.match(refused.out, /Q2 not approved: a name marked private \(not shown here\) is in/);
+
+  // Marked private after the approval: the publisher checks the PR's repository too, and does not set the body.
+  e.cb('pref', 'unset', 'privacy.names');
+  e.cb('answer', 'Q2', '--approve');
+  e.cb('pref', 'set', 'privacy.names', 'Summary');
+  await e.tickUntil('the body refused', () => /could not set the body you approved in Q2/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), /the title or body you approved in Q2 holds a name marked private \(not shown here\)/);
+  assert.ok(!gh.calls().some((c) => c.startsWith('pr edit')), 'gh pr edit was not run');
+});
+
 test('an approved body that holds a name marked private since is not published; the item names the places, never the name', async (t) => {
   const e = setup(t);
   const { gh } = pairTask(e);

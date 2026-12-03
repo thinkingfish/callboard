@@ -52,6 +52,9 @@ export function privateInBody(db: DB, task: TaskRow, title: string, text: string
   return placesOf([...scanText('the PR title', title, names), ...scanText(label, text, names)]);
 }
 
+/** The repository a recorded PR is in, as remoteOf names one. */
+export const prRemote = (pr: Pick<PrRow, 'repo'>) => `github.com/${pr.repo}`.toLowerCase();
+
 /** The PR's title: the one the developer approved with the body, else the task's title, else its branch. */
 export function prTitle(task: TaskRow, qn: QuestionRow): string {
   return (qn.title ?? '').trim() || task.title.trim() || task.branch;
@@ -91,7 +94,7 @@ function gitPush(repo: string, commit: string, branch: string): void {
     if (err.signal) throw new Error(`git push did not finish in 120 seconds`);
     const lines = (err.stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
     const told = lines.filter((l) => /^(error|fatal|remote:|!|hint: Updates were rejected)/.test(l));
-    throw new Error((told.length ? told : lines).slice(0, 4).join(' ') || err.message.split('\n')[0] || 'git push failed');
+    throw new Error(withoutCredentials((told.length ? told : lines).slice(0, 4).join(' ') || err.message.split('\n')[0] || 'git push failed'));
   }
 }
 
@@ -117,25 +120,40 @@ function pushed(db: DB, task: TaskRow, commit: string): boolean {
 }
 
 /**
- * Why a push to origin would not land in the repository Callboard checks and
- * opens the PR in (origin's fetch URL, remoteOf), or null. Git pushes to
- * origin's push URL, which pushurl or url.<base>.pushInsteadOf can point
- * elsewhere: a public fork of a private repository, say. The same repository
- * by another protocol is fine, and so is a path on this machine, which
- * publishes nothing (and the PR then opens only if GitHub has the commit).
+ * Why a push to origin would not land only in the repository Callboard
+ * checks and opens the PR in (origin's fetch URL, remoteOf), or null. Git
+ * pushes to every push URL of origin: its pushurl values, else its url
+ * values, each rewritten by url.<base>.pushInsteadOf, so one of them can be a
+ * public fork or mirror of a private repository. Each must be the fetch URL,
+ * the same repository by another protocol, or a path on this machine, which
+ * publishes nothing (the PR then opens only if GitHub has the commit). The
+ * text never shows a credential a URL carries.
  */
 export function destinationProblem(db: DB, task: TaskRow): string | null {
-  const url = (args: string[]) => git(task.repo, ['remote', 'get-url', ...args, 'origin']);
-  const fetchUrl = url([]);
-  const pushUrl = url(['--push']);
-  if (!fetchUrl || !pushUrl) return `${task.repo} has no origin to push to`;
-  if (pushUrl === fetchUrl) return null;
-  const to = normalizeRemote(pushUrl);
-  if (to === null ? localPath(pushUrl) : to === remoteOf(task.repo)) return null;
-  const what = to === null ? 'which Callboard cannot tell is the same repository' : 'a different repository';
-  return redact(`origin fetches from ${fetchUrl} but pushes to ${pushUrl}, ${what}. Callboard pushes only to the repository it checks for private names and opens the PR in; ` +
-    `make origin's push URL that repository (git remote set-url --push origin ${fetchUrl}), or push and open the PR by hand`, privateNamesFor(db, task));
+  const urls = (args: string[]) => (git(task.repo, ['remote', 'get-url', ...args, 'origin']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const fetchUrl = urls([])[0];
+  const pushUrls = urls(['--push', '--all']);
+  if (!fetchUrl || !pushUrls.length) return `${task.repo} has no origin to push to`;
+  const home = remoteOf(task.repo);
+  const off = pushUrls.filter((u) => {
+    if (u === fetchUrl) return false;
+    const to = normalizeRemote(u);
+    return to === null ? !localPath(u) : to !== home;
+  });
+  if (!off.length) return null;
+  const what = (u: string) => normalizeRemote(u) === null ? 'which Callboard cannot tell is the same repository' : 'a different repository';
+  const where = off.length === 1 ? `${withoutCredentials(off[0]!)}, ${what(off[0]!)}` : off.map((u) => `${withoutCredentials(u)} (${what(u)})`).join(' and ');
+  const fix = git(task.repo, ['config', '--get-all', 'remote.origin.pushurl'])
+    ? `remove origin's push URL so that git pushes where it fetches (git config --unset-all remote.origin.pushurl)`
+    : urls(['--all']).length > 1
+      ? `keep one URL for origin, since git pushes to each (git config --get-all remote.origin.url lists them)`
+      : `remove the url.<base>.pushInsteadOf rule that rewrites it (git config --get-regexp 'pushinsteadof$' shows it)`;
+  return redact(withoutCredentials(`origin fetches from ${fetchUrl} but ${off.length < pushUrls.length ? 'also ' : ''}pushes to ${where}. ` +
+    `Callboard pushes only to the repository it checks for private names and opens the PR in; to publish from Callboard, ${fix}, or push and open the PR by hand`), privateNamesFor(db, task));
 }
+
+/** Text with the user and password a URL may carry (https://user:token@host/…) taken out. */
+export const withoutCredentials = (text: string) => text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/gi, '$1');
 
 /** A remote that is a path on this machine: pushing there publishes nothing. */
 const localPath = (url: string) => /^(\/|\.\.?\/|~\/|file:\/\/)/.test(url.trim());
@@ -219,6 +237,14 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
     c.out(`${task.id}: PR not opened: ${error}`);
   };
   if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
+  // The push before creating is a push like any other: origin's push URLs may have changed since the commit was pushed.
+  const elsewhere = destinationProblem(c.db, task);
+  if (elsewhere) {
+    record(c, task, { step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', error: elsewhere, command: null });
+    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin pushes to a different repository`, { task: task.id });
+    c.out(`${task.id}: PR not opened: origin pushes to a different repository`);
+    return;
+  }
   try {
     gitPush(task.repo, commit, task.branch);
   } catch (e) {
@@ -269,7 +295,8 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
 /** Sets a newly approved title and body on the open PR. */
 function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
   if (waiting(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))) return;
-  const places = privateInBody(c.db, task, prTitle(task, a.qn), a.doc.text, a.doc.path);
+  // The repository the body goes to is the PR's, wherever origin points now.
+  const places = privateInBody(c.db, task, prTitle(task, a.qn), a.doc.text, a.doc.path, prRemote(pr));
   if (places.length) return privateFailure(c, task, 'body', a, places);
   const argv = ['pr', 'edit', pr.url, '--title', prTitle(task, a.qn), '--body-file', a.doc.path];
   try {
@@ -364,7 +391,7 @@ export function restoreBody(db: DB, task: TaskRow): string {
   if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to restore`);
   const on = bodyOnPr(db, pr)!;
   // The names marked private now, in the PR's own repository: a name marked since the approval is not published again.
-  const places = privateInBody(db, task, prTitle(task, on.qn), on.doc.text, on.doc.path, `github.com/${pr.repo}`.toLowerCase());
+  const places = privateInBody(db, task, prTitle(task, on.qn), on.doc.text, on.doc.path, prRemote(pr));
   if (places.length) {
     throw new Error(`the body you approved in Q${on.qn.id} holds a name marked private (not shown here), at ${places.join(', ')}, so Callboard does not put it back. ` +
       `Edit the PR's body on GitHub, or keep GitHub's: callboard pr keep ${task.id}`);

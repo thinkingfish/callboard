@@ -1813,12 +1813,14 @@ cannot push. Each pass, for each open pair task with an approved PR body,
 with delivery on or off and whether or not its sessions run:
 
 - **Where origin pushes.** Callboard checks the private names against
-  origin's fetch URL and opens the PR in that repository, so before the
-  first push it requires origin's push URL (`git remote get-url --push
-  origin`, which expands `pushurl` and `pushInsteadOf`) to be the fetch
+  origin's fetch URL and opens the PR in that repository, so before every
+  push, the one before opening the PR included, it requires each of
+  origin's push URLs (`git remote get-url --push --all origin`: git pushes
+  to all of them, after `pushurl` and `pushInsteadOf`) to be the fetch
   URL, name the same repository, or be a local path, which publishes
-  nothing. Otherwise, an ssh host alias included, the push is a failure,
-  with the `git remote set-url --push` that fixes it.
+  nothing. Otherwise, an ssh host alias included, the step is a failure
+  that says what to change in origin's configuration. A URL's user and
+  password are never shown or stored, there or in git's errors.
 - **Push.** With the latest submission's review converged, Callboard runs
   `git push origin <commit>:refs/heads/<branch>` in the task's repository,
   with the developer's own git credentials, no terminal (a credential
@@ -1845,9 +1847,10 @@ with delivery on or off and whether or not its sessions run:
   otherwise.
 - **Private names.** Before opening the PR or setting a body, the approved
   title and body are checked again, for names marked private since the
-  approval: a hit is a failure, shown with the places only. `pr restore`
-  checks the body it would put back the same way, against the PR's
-  repository, and refuses on a hit. The branch's commits are checked as
+  approval: a hit is a failure, shown with the places only. A body for a
+  PR already open, at approval, when set, and on `pr restore`, is checked
+  against the PR's repository, wherever origin points now; `pr restore`
+  refuses on a hit. The branch's commits are checked as
   before, and a hit holds the push.
 - **No commits.** A converged commit with no commits beyond the base is
   never pushed and gets no PR, whatever was approved.
@@ -1917,7 +1920,9 @@ already had. git skips that for an octopus merge, and still exits 0, so
 an octopus merge, and any merge on a git older than 2.36, counts for its
 whole diff against its first parent: it may report more, never less. The check applies when the origin is
 public according to `gh repo view`, cached for an hour, or when
-Callboard cannot tell. A hit raises `[private-name]` and turns the
+Callboard cannot tell. A commit's result is kept for the repository it
+was checked for: it is checked again when origin names another, or when
+a repository that was private is public now. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 says the name is fine to publish there. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
