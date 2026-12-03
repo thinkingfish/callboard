@@ -2,6 +2,7 @@
 status: shipped
 opened: 2026-12-02
 updated: 2026-12-03
+prs: [71]
 ---
 
 # Callboard pushes and opens the PR with the approved body
