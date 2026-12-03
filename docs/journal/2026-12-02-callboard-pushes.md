@@ -1,7 +1,7 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Callboard pushes and opens the PR with the approved body
@@ -232,9 +232,57 @@ Two more, both fixed:
   could undo a fetch made elsewhere meanwhile. It never writes the ref
   now; it asks the watcher to poll the PR at once instead.
 
+### Merge of main (2026-12-03)
+
+At the lead's request, origin/main (bacb8c3: the writer, #62, and short
+agent names, #64) was merged in b446296, keeping both sides of each
+conflict. A writer's docs task is a pair task, its writer the author and
+its editor the reviewer, so it is published like any other; a test in
+`test/e2e-docs.test.ts` shows Callboard pushing a docs task's branch and
+opening its PR on the developer's approval. The writer session itself
+never pushes.
+
 ## Outcome
 
-Open: implementation under review.
+Shipped on branch `callboard-pushes`, which merges this entry. The review
+converged at round 13 on d7510f6, after findings in rounds 1, 3, 5, 7, 9,
+and 11, all fixed on this branch (see the review sections above), and the
+merge of main converged at round 14 on b446296. `npm run check` on the
+merge: 519 of 519 unit and simulator tests and 197 of 197 end-to-end
+tests passed, none skipped; the docs test added after that run passed in
+its file (3 of 3).
+
+Against the criteria, each shown by an end-to-end test with the fake
+harness, the fake `gh`, and a bare repository standing in for GitHub:
+
+1. Met. One approval pushes the branch and opens the PR with the
+   approved title and body byte for byte, and Callboard watches it
+   (`test/e2e-followup.test.ts`, "a converged task goes to an open PR that
+   Callboard pushes and opens on the developer's one approval …").
+2. Met. A later converged commit is pushed to the open PR; a rebased
+   branch is never forced, and the developer gets the
+   `--force-with-lease` command (`test/e2e-publish.test.ts`).
+3. Met. A failed push or `gh` call is a `[publish]` item with the error
+   and the command, tried again only on `callboard pr retry`
+   (`test/e2e-publish.test.ts`, "a failed push and a failed gh pr create
+   …").
+4. Met. An edited body is shown line by line, and restored or kept
+   (`test/e2e-publish.test.ts`, "a body edited on GitHub is shown …").
+5. Met. The entry closes once, after the PR opens, with its number; no
+   catch-up commit (`test/e2e-followup.test.ts`, the test in 1). This
+   entry itself closes under main's flow, which asks before the PR opens,
+   since that is the Callboard running this task.
+6. Met. A PR-body question waits while a newer revision is under review
+   and never holds it (idea I54) (`test/e2e-publish.test.ts`, "a PR-body
+   question waits while a newer revision is under review …").
+7. Met. A laned author with no credential, and a parked task, get the PR
+   opened by Callboard (`test/e2e-lanes.test.ts`, run with bubblewrap, and
+   `test/e2e-publish.test.ts`, "a parked task gets its PR opened …").
+8. Met. A converged branch with no commits gets the close-with-no-PR
+   decision and never a body question (`test/e2e-publish.test.ts`).
+
+Not measured: none of this has run against GitHub itself. The first PR
+Callboard opens after this merges is the first live run.
 
 ## Deferred or Reopen Items
 
@@ -246,4 +294,8 @@ Open: implementation under review.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry: opened, updated after each review
+  round, and closed.
+
+The effort spanned sessions whose earlier context was compacted; this
+roster lists only what the record shows.
