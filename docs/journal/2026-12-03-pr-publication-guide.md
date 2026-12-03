@@ -11,7 +11,7 @@ beta_skills: [sharable-artifact]
 The HTML guide still asked the author or a delegate to open the PR. A
 developer following it could also close the journal before there was a PR
 number to record. The revised guide follows one approval from the proposed
-copy to the recorded PR, then through the journal catch-up. It places the
+copy to the recorded PR, then through review of the journal commit. It places the
 three publication problems beside the steps they interrupt.
 
 ## Evidence
@@ -47,8 +47,9 @@ approval link reached the existing dialog keyboard walkthrough.
 ### sharable-artifact (beta)
 
 The two-theme check covered the command text in Attention as well as the
-numbered steps. The overview fits the existing reading column without a
-separate figure or a change to the page styles.
+numbered steps. The overview fits the existing reading column. The two new
+`h4` headings needed their own spacing rule because the stylesheet previously
+styled only `h1` through `h3`.
 
 ## Appendix: Skills Invoked
 
