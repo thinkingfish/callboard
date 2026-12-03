@@ -194,7 +194,7 @@ class SimGh {
   private json(state: 'OPEN' | 'MERGED', merge: string | null): Record<string, unknown> {
     return {
       state, mergedAt: state === 'MERGED' ? this.w.clock.iso() : null, mergeCommit: merge ? { oid: merge } : null,
-      headRefOid: '@ORIGIN@', mergeable: 'MERGEABLE', reviewDecision: '',
+      headRefOid: '@ORIGIN@', headRefName: 'feat/demo', headRepository: { name: 'demo' }, headRepositoryOwner: { login: 'acme' }, mergeable: 'MERGEABLE', reviewDecision: '',
       statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
       latestReviews: [], comments: [],
     };

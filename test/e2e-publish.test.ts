@@ -417,7 +417,9 @@ test("a push to a path on this machine counts only when GitHub has the commit; u
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the push reported', () => /\[publish\]/.test(e.cb('attention')));
   assert.match(e.cb('attention'), new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but feat/demo on acme/demo does not exist, so GitHub does not have the converged commit\\.`));
-  assert.equal(execFileSync('git', ['for-each-ref', 'refs/remotes/origin/feat/demo'], { cwd: e.repo, encoding: 'utf8' }), '', 'origin/feat/demo still says what GitHub has');
+  // git moved origin/feat/demo to the commit; Callboard leaves it, and does not count it.
+  assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/demo'), commit);
+  assert.deepEqual(rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'done'"), []);
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.match(e.cb('attention'), /\[publish\]/, 'still shown');
   assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
@@ -429,6 +431,49 @@ test("a push to a path on this machine counts only when GitHub has the commit; u
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
   assert.equal(onOrigin(gh, 'feat/demo'), commit);
   assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+});
+
+test('with the PR open, a commit pushed by hand to a path on this machine counts only once GitHub has it', async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  const first = onOrigin(gh, 'feat/demo');
+  // origin pushes to a mirror on this machine now, and the developer pushes the next revision there by hand: git moves origin/feat/demo.
+  const mirror = join(e.dir, 'mirror.git');
+  execFileSync('git', ['init', '-q', '--bare', mirror], { stdio: 'ignore' });
+  e.git('config', 'remote.origin.pushurl', mirror);
+  gh.githubAt(gh.remote);
+  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  execFileSync('git', ['push', '-q', 'origin', `${next}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
+  assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/demo'), next);
+  await e.tickUntil('the push reported', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
+  assert.match(e.cb('attention'), new RegExp(`but feat/demo on acme/demo is at ${first!.slice(0, 10)}, so GitHub does not have the converged commit`));
+  assert.equal(onOrigin(gh, 'feat/demo'), first, "GitHub's branch, and so PR #7, is unchanged");
+  assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/demo'), next, 'Callboard does not rewrite origin/feat/demo');
+});
+
+test("a PR recorded by hand whose head is a fork's branch, or another branch, gets no push: the developer is told why", async (t) => {
+  const e = setup(t);
+  const { task, gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  const commit = e.git('rev-parse', 'feat/demo');
+  // A PR from a fork, recorded with the normal command: its base is acme/demo, its head someone/demo's feat/demo, behind the converged commit.
+  const behind = e.git('rev-parse', 'main');
+  gh.pr(9, { head: behind, headRepo: 'someone/demo', headRef: 'feat/demo' });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/9');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the push refused', () => /PR #9 follows/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: PR #9 follows feat/demo on someone/demo, not feat/demo on acme/demo, so pushing feat/demo would not update it\\. Push the converged commit to the PR's branch by hand, or record a PR whose head is feat/demo \\(callboard pr --task demo\\.1 --url <its URL>\\)`));
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
+
+  // A PR in acme/demo from another branch: refused too.
+  gh.pr(10, { head: behind, headRef: 'other' });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/10');
+  e.cb('pr', 'retry', task);
+  await e.tickUntil('the push refused again', () => /PR #10 follows other on acme\/demo, not feat\/demo on acme\/demo/.test(e.cb('attention')));
+  assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
 });
 
 test('an approved body that holds a name marked private since is not published; the item names the places, never the name', async (t) => {

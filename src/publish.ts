@@ -113,10 +113,22 @@ function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { co
 /** A failed attempt the developer has not asked Callboard to try again. */
 const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && !r.retry_at;
 
-/** Whether the converged commit is on origin already: Callboard pushed it, or the developer did and this machine saw it. */
+/**
+ * Whether the converged commit is on origin already: Callboard pushed it, or
+ * the developer did and GitHub or this machine shows it. The open PR's head
+ * as the watcher last read it is GitHub's word. origin/<branch> counts only
+ * when every push URL is on GitHub: git moves it on a push to a path on this
+ * machine too, which GitHub may never see.
+ */
 function pushed(db: DB, task: TaskRow, commit: string): boolean {
-  if (remoteHead(task.repo, task.branch) === commit) return true;
-  return lastAttempt(db, task.id, 'push', { commit })?.status === 'done';
+  if (lastAttempt(db, task.id, 'push', { commit })?.status === 'done') return true;
+  if (q.pr(db, task.id)?.head_oid === commit) return true;
+  return remoteHead(task.repo, task.branch) === commit && !pushUrls(task.repo).some(localPath);
+}
+
+/** origin's push URLs: git pushes to each. */
+function pushUrls(repo: string): string[] {
+  return (git(repo, ['remote', 'get-url', '--push', '--all', 'origin']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
 }
 
 /**
@@ -132,7 +144,7 @@ function pushed(db: DB, task: TaskRow, commit: string): boolean {
  * must be asked whether it has the commit. The text never shows a credential
  * a URL carries.
  */
-export function destination(db: DB, task: TaskRow): { problem: string } | { slug: string; local: boolean } {
+export function destination(db: DB, task: TaskRow): { problem: string } | { wait: string } | { slug: string; local: boolean } {
   const urls = (args: string[]) => (git(task.repo, ['remote', 'get-url', ...args, 'origin']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   const fetchUrl = urls([])[0];
   const pushUrls = urls(['--push', '--all']);
@@ -149,6 +161,12 @@ export function destination(db: DB, task: TaskRow): { problem: string } | { slug
   if (pr && prRemote(pr) !== home) {
     return say(`origin is ${slug} now, but PR #${pr.number} is on ${pr.repo}, so pushing there would not update the PR. ` +
       `To publish from Callboard, point origin back at the PR's repository (git remote set-url origin https://github.com/${pr.repo}.git), or push by hand`);
+  }
+  // The PR follows its head: a branch that may be in a fork, or named otherwise than the task's.
+  if (pr && (!pr.head_repo || !pr.head_ref)) return { wait: `the watcher has not read PR #${pr.number}'s head yet` };
+  if (pr && (pr.head_repo!.toLowerCase() !== slug.toLowerCase() || pr.head_ref !== task.branch)) {
+    return say(`PR #${pr.number} follows ${pr.head_ref} on ${pr.head_repo}, not ${task.branch} on ${slug}, so pushing ${task.branch} would not update it. ` +
+      `Push the converged commit to the PR's branch by hand, or record a PR whose head is ${task.branch} (callboard pr --task ${task.id} --url <its URL>)`);
   }
   const off = pushUrls.filter((u) => !localPath(u) && normalizeRemote(u) !== home);
   if (off.length) {
@@ -176,6 +194,7 @@ function push(c: Out, task: TaskRow, commit: string): boolean {
   if (pushed(c.db, task, commit)) return true;
   if (waiting(lastAttempt(c.db, task.id, 'push', { commit }))) return false;
   const to = destination(c.db, task);
+  if ('wait' in to) return false;
   if ('problem' in to) {
     record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: to.problem, command: null });
     logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
@@ -210,9 +229,7 @@ function push(c: Out, task: TaskRow, commit: string): boolean {
       why = `: gh could not read it (${(e as Error).message})`;
     }
     if (there !== commit) {
-      // origin/<branch> stands for GitHub's branch, so it goes back to what GitHub had: the push is not done.
-      if (head) git(task.repo, ['update-ref', `refs/remotes/origin/${task.branch}`, head]);
-      else git(task.repo, ['update-ref', '-d', `refs/remotes/origin/${task.branch}`]);
+      // Not done. origin/<branch> is left as git set it (a fetch elsewhere may move it at any time): pushed() does not trust it here.
       const error = `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but ${task.branch} on ${to.slug} ` +
         `${why ? `could not be checked${why}` : there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
         `Check where origin pushes (git remote get-url --push --all origin)`;
@@ -274,6 +291,7 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
   if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
   // The push before creating is a push like any other: origin's push URLs may have changed since the commit was pushed.
   const to = destination(c.db, task);
+  if ('wait' in to) return;
   if ('problem' in to) {
     record(c, task, { step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', error: to.problem, command: null });
     logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
@@ -319,8 +337,9 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
   const pr = parsePrUrl(url)!;
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
-    run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, 'callboard', ?)",
-      task.id, url, pr.repo, pr.number, now(), a.qn.id);
+    // Its head is the branch Callboard pushed, in the repository it opened it in.
+    run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question, head_repo, head_ref) VALUES (?, ?, ?, ?, ?, 'callboard', ?, ?, ?)",
+      task.id, url, pr.repo, pr.number, now(), a.qn.id, slug, task.branch);
     record(c, task, { step: 'open', commit_sha: null, question_id: a.qn.id, status: 'done', error: null, command: null });
     logEvent(c.db, 'pr', `Callboard opened PR #${pr.number} with the body you approved in Q${a.qn.id}: ${url}; Callboard watches it`, { task: task.id });
   });

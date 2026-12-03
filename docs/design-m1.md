@@ -1816,14 +1816,22 @@ with delivery on or off and whether or not its sessions run:
   can name from origin's fetch URL: the one it checks for private names
   and opens the PR in. An ssh host alias or another host is refused before
   any transfer, though git could push there. Once a PR is recorded, that
-  repository must be the PR's, so a later commit never goes to another
-  one. Before every push, the one before opening the PR included, each of
+  repository must be the PR's, and the PR's head (as the watcher reads it:
+  `headRepositoryOwner`, `headRepository`, `headRefName`) must be the
+  task's branch in it, so a later commit never goes where the PR does not
+  follow: a PR from a fork, or from another branch, recorded with
+  `callboard pr`, gets no push, and the item says why. A PR whose head the
+  watcher has not read yet waits for it; one Callboard opened records its
+  head at once. Before every push, the one before opening the PR included, each of
   origin's push URLs (`git remote get-url --push --all origin`: git pushes
   to all of them, after `pushurl` and `pushInsteadOf`) must name that
   repository or be a path on this machine. A push to a path counts only
   once GitHub's branch head is the commit (`gh api
-  repos/<owner/name>/git/ref/heads/<branch>`); until then
-  `origin/<branch>` keeps what GitHub had, and the push is a failure.
+  repos/<owner/name>/git/ref/heads/<branch>`); until then the push is a
+  failure. git moves `origin/<branch>` on such a push, by Callboard or by
+  hand, so with a path among the push URLs Callboard does not take it as
+  GitHub's branch, and it never rewrites it. A commit pushed by hand also
+  counts once the watcher reads it as the open PR's head.
   Otherwise the step is a failure that says what to change in origin's
   configuration. A URL's user and password are never shown or stored,
   there or in git's errors.
@@ -1879,7 +1887,7 @@ with delivery on or off and whether or not its sessions run:
   it. Neither is delegated.
 
 **The PR watcher.** A task with a recorded PR is polled with `gh pr view
-<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments`,
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body`,
 read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
 push, which shows as a move of the local `origin/<branch>`. A poll that

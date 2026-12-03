@@ -252,6 +252,9 @@ export interface PrRow {
   merged_at: string | null;
   merge_commit: string | null;
   head_oid: string | null;
+  /** owner/name of the repository the PR's head branch is in, and that branch, as gh last reported them; null until then. */
+  head_repo: string | null;
+  head_ref: string | null;
   mergeable: string | null;
   checks: string | null;
   failing_json: string | null;

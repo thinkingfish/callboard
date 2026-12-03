@@ -5,7 +5,10 @@
 //   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
 //                    headRefOid starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
-//                    _failingOn, if set, makes failing checks fail on that head only
+//                    _failingOn, if set, makes failing checks fail on that head only;
+//                    its head branch (headRefName, headRepository, headRepositoryOwner) is,
+//                    unless the file says, the URL's repository and the branch headRefOid
+//                    names (@refs/remotes/origin/<branch>), else feat/demo
 //   pr-list.json     the open pull requests gh pr list searches: gh's fields,
 //                    with _author (a login), _requested and _reviewedBy (logins);
 //                    the developer (@me) is dev. --author and --search
@@ -17,8 +20,8 @@
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
 //   create-number    the number gh pr create gives the PR it opens (default 7).
-//                    It writes pr-<n>.json: open, its head origin/<--head> in
-//                    FAKE_GH_REPO, and its title and body from the call
+//                    It writes pr-<n>.json: open, its head <--head> where GitHub
+//                    stands in (@github:<branch>, below), and its title and body from the call
 // gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
@@ -37,6 +40,16 @@ if (existsSync(fail)) {
   process.exit(1);
 }
 const [a, b, target] = args;
+/** The head of a branch where GitHub stands in: the repository in the file github, else where FAKE_GH_REPO's origin pushes; null when it has no such branch. */
+function onGithub(branch: string): string | null {
+  try {
+    const remote = existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
+      : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
 if (a === 'repo' && b === 'view') {
   const own = join(dir, `visibility-${(target ?? '').replace('/', '-')}`);
   const file = existsSync(own) ? own : join(dir, 'visibility');
@@ -45,16 +58,12 @@ if (a === 'repo' && b === 'view') {
 } else if (a === 'api' && b === 'user') {
   process.stdout.write('{"login":"dev"}\n');
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
-  const branch = b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, '');
-  const repo = process.env['FAKE_GH_REPO'];
-  try {
-    const remote = existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
-      : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: repo, encoding: 'utf8' }).trim();
-    process.stdout.write(`${execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()}\n`);
-  } catch {
+  const head = onGithub(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, ''));
+  if (!head) {
     process.stderr.write('gh: Not Found (HTTP 404)\n');
     process.exit(1);
   }
+  process.stdout.write(`${head}\n`);
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);
@@ -64,7 +73,13 @@ if (a === 'repo' && b === 'view') {
   }
   const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   const head = pr['headRefOid'];
-  if (typeof head === 'string' && head.startsWith('@')) {
+  const [, owner, name] = /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(target ?? '') ?? [];
+  pr['headRepositoryOwner'] ??= { login: owner };
+  pr['headRepository'] ??= { name };
+  pr['headRefName'] ??= typeof head === 'string' && /^@(github:|refs\/remotes\/origin\/)/.test(head) ? head.replace(/^@(github:|refs\/remotes\/origin\/)/, '') : 'feat/demo';
+  if (typeof head === 'string' && head.startsWith('@github:')) {
+    pr['headRefOid'] = onGithub(head.slice('@github:'.length));
+  } else if (typeof head === 'string' && head.startsWith('@')) {
     pr['headRefOid'] = execFileSync('git', ['rev-parse', head.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
   }
   // _failingOn: the checks fail on that head only; any other head passes them.
@@ -80,7 +95,7 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-create');
   const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
   writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
-    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@refs/remotes/origin/${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
+    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
     statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: readFileSync(opt('--body-file')!, 'utf8'),
   }));
   process.stdout.write(`Creating pull request for ${opt('--head')} into ${opt('--base')} in ${opt('--repo')}\n\nhttps://github.com/${opt('--repo')}/pull/${n}\n`);

@@ -201,6 +201,23 @@ Two more holes in where Callboard pushes, both fixed:
   and was still pushed. Callboard now pushes only to a GitHub repository
   it can name.
 
+### Review round 9 (2026-12-03)
+
+Three more, all fixed:
+
+- The PR's repository was read from its URL, which names the base. A PR
+  recorded by hand from a fork, or from another branch, would have
+  Callboard push the task's branch where the PR does not follow it. The
+  watcher now reads the PR's head repository and branch, and Callboard
+  pushes only when they are the task's branch in origin's repository.
+- With a local push URL, a hand push moved `origin/<branch>`, and
+  Callboard took that as GitHub having the commit. It no longer trusts
+  `origin/<branch>` when a push URL is a local path: only a push it
+  checked with GitHub counts, or the open PR's head as the watcher reads
+  it.
+- After a failed check, Callboard reset `origin/<branch>`, which could
+  undo a fetch made meanwhile elsewhere. It no longer rewrites the ref.
+
 ## Outcome
 
 Open: implementation under review.

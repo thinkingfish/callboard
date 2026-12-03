@@ -641,6 +641,9 @@ export interface PrState {
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   review?: 'CHANGES_REQUESTED' | 'APPROVED';
   mergeCommit?: string;
+  /** The PR's head branch, and the repository (owner/name) it is in: by default the URL's repository, and the branch head names. */
+  headRef?: string;
+  headRepo?: string;
 }
 
 /**
@@ -699,6 +702,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
+        ...(s.headRef ? { headRefName: s.headRef } : {}),
+        ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
         comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
       }));
     },

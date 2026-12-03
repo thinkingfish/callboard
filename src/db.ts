@@ -991,6 +991,9 @@ export function openDb(path: string): DB {
   // The PR's body as the watcher last read it, and the approved question whose body Callboard last set on it.
   addColumn(db, 'prs', 'body', 'TEXT');
   addColumn(db, 'prs', 'body_question', 'INTEGER');
+  // The PR's head as gh last reported it: Callboard pushes later commits only when that is the task's branch in origin's repository.
+  addColumn(db, 'prs', 'head_repo', 'TEXT');
+  addColumn(db, 'prs', 'head_ref', 'TEXT');
   // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.

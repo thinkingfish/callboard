@@ -58,9 +58,10 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   assert.doesNotMatch(section, /Zanzibar/);
 });
 
-test('a gh poll reads as state, head, failing checks with their runs, conflicts, and human review activity', () => {
+test('a gh poll reads as state, head and the branch and repository it is in, failing checks with their runs, conflicts, and human review activity', () => {
   const p = readPoll(JSON.stringify({
     state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: 'abc', mergeable: 'CONFLICTING', reviewDecision: 'CHANGES_REQUESTED',
+    headRefName: 'fix/x', headRepository: { name: 'demo' }, headRepositoryOwner: { login: 'someone' },
     statusCheckRollup: [
       { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' },
       { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/1' },
@@ -73,9 +74,11 @@ test('a gh poll reads as state, head, failing checks with their runs, conflicts,
   assert.deepEqual(p.failing, [{ name: 'test', run: '77' }, { name: 'ci/legacy', run: null }]);
   assert.equal(p.humanAt, '2026-11-29T09:00:00Z', 'bots and the developer themself are not news');
   assert.equal(p.mergeable, 'CONFLICTING');
+  assert.deepEqual([p.head, p.headRepo, p.headRef], ['abc', 'someone/demo', 'fix/x'], "a fork's head");
   const merged = readPoll(JSON.stringify({ state: 'MERGED', mergedAt: '2026-11-29T14:00:00Z', mergeCommit: { oid: 'def' }, statusCheckRollup: [] }), null);
   assert.equal(merged.mergeCommit, 'def');
   assert.equal(merged.checks, 'none');
+  assert.deepEqual([merged.headRepo, merged.headRef], [null, null], 'not reported: unknown');
   assert.equal(readPoll(JSON.stringify({ state: 'OPEN', statusCheckRollup: [{ name: 't', status: 'IN_PROGRESS' }] }), null).checks, 'pending');
   assert.deepEqual(parsePrUrl('https://github.com/Acme/demo/pull/98'), { repo: 'acme/demo', number: 98 });
   assert.deepEqual(parsePrUrl('https://github.com/acme/demo/pull/98/files'), null);
