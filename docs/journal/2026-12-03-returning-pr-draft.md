@@ -15,10 +15,12 @@ lifecycle on `returning-pr-draft`.
 
 ## Evidence
 
-- Asking stores the submitted body and withdraws earlier unanswered drafts.
-  Reopening a waiting question updates its commit. The console uses that
-  commit for the diff. See `callboard@4f4b9c0:src/engine.ts:660`,
-  `callboard@4f4b9c0:src/engine.ts:738`, and
+- Asking stores a read-only copy of the submitted body and withdraws earlier unanswered drafts.
+  Reopening a waiting question updates its commit. A waiting draft also suppresses the prompt for a new body.
+  The console uses that
+  commit for the diff. See `callboard@4f4b9c0:src/documents.ts:18`,
+  `callboard@4f4b9c0:src/engine.ts:660`,
+  `callboard@4f4b9c0:src/engine.ts:738`, `callboard@4f4b9c0:src/engine.ts:1477`, and
   `callboard@4f4b9c0:src/console.ts:876`.
 - Approval records the chosen document version. A comment answers the
   question without approving a document. PR creation takes the approved
@@ -29,3 +31,4 @@ lifecycle on `returning-pr-draft`.
 
 - `technical-prose` — wording for the developer and pair-task author.
 - `engineering-journal` — single-PR record and pinned evidence.
+- `review-exchange` — checked the editor’s findings against the implementation.

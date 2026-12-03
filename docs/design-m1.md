@@ -1792,30 +1792,37 @@ reason, and records nothing (idea I54).
 **Example: reviewing a returning draft.** On pair task T, with no PR open,
 the author asks Q1 with the body “The command displays the result.”
 Before the developer answers, the author submits a revision that also saves
-the result to a file. Q1 leaves Attention while the revision is under review.
+the result to a file. Q1 leaves attention while the revision is under review.
 
-When review converges, the developer opens Q1 again in Attention and
-compares the diff with the body. The diff shows the newly converged commit,
-including the file write. The body still reads “The command displays the
-result.” Callboard copied the text when the author asked. Editing the
-author’s source file leaves Q1’s copy as it was. Approving Q1 as shown
-would publish that original sentence.
+When review converges, Q1 returns to attention. Because Q1 was waiting,
+Callboard skips the prompt for a new draft. The developer opens Q1 and
+switches between the body (`p`) and the code change (`d`). The diff runs
+from the merge base to the newly converged commit and includes the file
+write. The body still reads “The command displays the result.” Callboard
+copied the text when the author asked. Even if the author edits the source
+file, approving Q1 as shown would publish that original sentence.
 
-- To fix the wording in Q1, the developer edits the body to read
-  “The command displays the result and saves it to a file” and chooses
-  **Approve**. That edited sentence becomes the public PR body.
-- To have the author revise it, the developer writes “Please describe both
-  the displayed result and the saved file” and chooses **Send comment**.
-  The comment answers Q1 and leaves publication pending. The author asks a
-  new PR-body question with the revised text. The developer reads and
-  approves the corrected copy there.
+- To fix the wording in Q1, the developer presses `i`, edits the body to
+  read “The command displays the result and saves it to a file”, and chooses
+  **Approve**. By default, the advisor checks the edited body first. With
+  no findings, approval goes through and the edited sentence becomes the
+  public PR body.
+- To ask the author for a revision, the developer writes “Please describe
+  both the displayed result and the saved file” and chooses **Send comment**.
+  This also works for an outdated title, since the dialog edits only the
+  body. The comment answers Q1 and leaves publication pending. Callboard
+  asks the author to revise Q1’s copy and ask again. The new question
+  opens at once because review has already converged. The developer reads
+  and approves the corrected copy there.
 
-If the author spots the omission while Q1 is still unanswered, they correct
-the file and ask again with
+If the author spots the omission while Q1 is still unanswered, they
+correct the file, run `callboard private-check --task T --file <path>`,
+and ask again with
 `callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`.
-This creates Q2 and withdraws Q1 whether Q1 was open or waiting. Q2 follows
-the same convergence rules. When Q2 appears in Attention, the developer
-reads and approves the corrected copy on Q2.
+This creates Q2 and withdraws Q1 whether Q1 was open or waiting. If the
+revision is still under review, Q2 waits until convergence. If review has
+already converged, Q2 opens at once. The developer reads and approves the
+corrected copy on Q2.
 
 **The answer.** A PR-body question is one asked with `--kind pr-body`
 (see the decision dialog below). The developer approves it with the
@@ -2523,11 +2530,11 @@ empty file, and one over 64 KiB.
   text box with its text, cursor, and draft as they were. The diff is
   the task's change from the merge base of the commit with its base
   branch (the local branch or origin's, whichever the commit joined
-  last) to the commit the body is for: the task's converged commit when
-  the question was asked, which Callboard records with a PR-body
-  question (`questions.commit_sha`); for a question asked before that,
-  the task's latest converged commit, and the view says so. The console
-  reads it on first use from `GET /api/diff?question=N`, which runs
+  last) to the commit recorded on the question (`questions.commit_sha`).
+  Callboard records the converged commit when the author asks and updates
+  it when a waiting question reopens. If the question has no recorded
+  commit, the view uses the task’s latest converged commit and says so.
+  The console reads it on first use from `GET /api/diff?question=N`, which runs
   read-only `git diff` in the task's repository (its worktrees share the
   commits), never takes the tick lock, and refuses another client's
   question as one that does not exist. The view names the commit, the
