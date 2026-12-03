@@ -276,8 +276,9 @@ harness, the fake `gh`, and a bare repository standing in for GitHub:
    and never holds it (idea I54) (`test/e2e-publish.test.ts`, "a PR-body
    question waits while a newer revision is under review …").
 7. Met. A laned author with no credential, and a parked task, get the PR
-   opened by Callboard (`test/e2e-lanes.test.ts`, run with bubblewrap, and
-   `test/e2e-publish.test.ts`, "a parked task gets its PR opened …").
+   opened by Callboard (`test/e2e-namespace.test.ts`, "an author in a
+   lane, with no credential, gets its PR opened …", run with bubblewrap,
+   and `test/e2e-publish.test.ts`, "a parked task gets its PR opened …").
 8. Met. A converged branch with no commits gets the close-with-no-PR
    decision and never a body question (`test/e2e-publish.test.ts`).
 
