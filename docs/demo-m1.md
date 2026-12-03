@@ -175,7 +175,7 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 
 Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps in the [acceptance walkthrough](requirements-m1.md#acceptance-walkthrough). A dash means the test has no corresponding step in that column.
 
-`limits` refers to the kickoff letter’s [Limits on acting for me](kickoff-m1.md#limits-on-acting-for-me). The `shadow` demos cover its request to predict handoffs before turning on delivery. They correspond to the [suggested rollout test](requirements-m1.md#reliability-of-the-local-observer).
+`limits` refers to the kickoff letter’s [Limits on acting for me](kickoff-m1.md#limits-on-acting-for-me). In Demo, `shadow` marks tests of the shadow mode requested in the [kickoff letter](kickoff-m1.md). Before automatic delivery, Callboard predicts whose turn it is while the developer relays the exchange by hand. In Walkthrough, `rollout test` refers to the requirements’ [suggested rollout test](requirements-m1.md#reliability-of-the-local-observer).
 
 | Test (`npm test`) | Demo | Walkthrough |
 | --- | --- | --- |
