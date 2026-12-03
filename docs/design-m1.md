@@ -1795,29 +1795,34 @@ Before the developer answers, the author submits a revision that also saves
 the result to a file. Q1 leaves attention while the revision is under review.
 
 When review converges, Q1 returns to attention. Because Q1 was waiting,
-Callboard skips the prompt for a new draft. The developer opens Q1 and
-switches between the body (`p`) and the code change (`d`). The diff runs
-from the merge base to the newly converged commit and includes the file
-write. The body still reads “The command displays the result.” Callboard
-copied the text when the author asked. Even if the author edits the source
-file, approving Q1 as shown would publish that original sentence.
+Callboard skips step 4’s prompt to the author for a new draft. The developer
+opens Q1’s dialog with `a` and switches between the body (`p`) and the code
+change (`d`). The diff runs from the merge base to the newly converged
+commit and includes the file write. The body still reads “The command
+displays the result.” Callboard
+copied the text when the author asked. Even if the author edits their draft
+file (`pr-bodies/<branch>.md`), approving Q1 as shown would publish that
+original sentence.
 
 - To fix the wording in Q1, the developer presses `i`, edits the body to
   read “The command displays the result and saves it to a file”, and chooses
-  **Approve**. By default, the advisor checks the edited body first. With
-  no findings, approval goes through and the edited sentence becomes the
-  public PR body.
+  **Approve**. Unless the `advisor` preference is `off`, the advisor checks
+  the edited body first. With no findings, approval goes through and the
+  edited sentence becomes the public PR body. If the dialog lists findings,
+  the developer can revise the body and choose **Approve** again, or choose
+  **Approve anyway**.
 - To ask the author for a revision, the developer writes “Please describe
   both the displayed result and the saved file” and chooses **Send comment**.
-  This also works for an outdated title, since the dialog edits only the
-  body. The comment answers Q1 and leaves publication pending. Callboard
-  asks the author to revise Q1’s copy and ask again. The new question
-  opens at once because review has already converged. The developer reads
-  and approves the corrected copy there.
+  The dialog shows the PR title under the question. If it also needs a
+  change, the developer includes the new title in the comment so the author
+  can supply it with `--title`. The comment answers Q1 and leaves publication
+  pending. Callboard asks the author to revise Q1’s copy and ask again.
+  The new question opens at once because review has already converged.
+  The developer reads and approves the corrected copy there.
 
 If the author spots the omission while Q1 is still unanswered, they
-correct the file, run `callboard private-check --task T --file <path>`,
-and ask again with
+correct their own draft file, run `callboard private-check --task T --file <path>`,
+and make sure nothing names a client the work is for. As in step 4, they ask with
 `callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`.
 This creates Q2 and withdraws Q1 whether Q1 was open or waiting. If the
 revision is still under review, Q2 waits until convergence. If review has
