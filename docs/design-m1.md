@@ -1241,8 +1241,9 @@ Follow the sessions in `callboard advisor status --client <client>`.
    `callboard release` command that the line prints, the next `callboard tick`
    ends the session and your conversation with it.
 2. **Expect a launch for the first briefing.** When a task's review
-   converges, its briefing starts a fresh session with the task's checkout
-   mounted read-write. A lane's mounts are fixed at launch, so a standby
+   converges and no advisor serves the task (step 3), its briefing starts
+   a fresh session with the task's checkout mounted read-write.
+   A lane's mounts are fixed at launch, so a standby
    session started in a lane could not write a later task's checkout, and
    could not see it at all if the repository became the client's later.
    The client runs at most `advisor.max-sessions`
@@ -1258,19 +1259,21 @@ Follow the sessions in `callboard advisor status --client <client>`.
    shows `serving the briefing on <task>`. An advisor started for a question
    about one of the task's items also serves the task. Its line can read
    `serving <item>`. A later question about the same task goes to the
-   serving advisor and is typed into its session when it is free.
+   serving advisor and is typed into its session when it is idle.
    No additional session starts. While the
    question is pending, the name after `with` in `your question C<n> on
    <item>: with <agent>` matches the start of that advisor's line. If that
    session has exited, been freed with `callboard advisor free`, or been
    replaced, and no live advisor serves the task, the question starts a fresh
    session under step 2's rules.
-4. **Expect another launch for a new briefing round.** When the task's
-   review converges again and an advisor still serves the task, its slot takes
-   precedence over the empty or idle slots in step 2. The new briefing
-   waits for that advisor to finish any pending question and become free.
-   Callboard then replaces the old session with a fresh one in the same slot.
-   The fresh session does not continue the old one's conversation.
+4. **Expect a launch in the serving advisor's slot.** When a briefing is
+   due on a task that an advisor already serves, that advisor's slot takes
+   precedence over the empty or idle slots in step 2. This covers a new
+   review round, and a first briefing after a question started an advisor
+   for the task. The briefing waits for that advisor to finish any pending
+   question and become idle. Callboard then replaces the old session with a
+   fresh one in the same slot. The fresh session does not continue the old
+   one's conversation.
 
 [Lane at launch](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/launch.ts#L561)
 · [Standby retirement](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L849-L860)
