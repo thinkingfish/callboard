@@ -1789,6 +1789,34 @@ thread cannot be read, a pair task's question waits rather than opening.
 `callboard answer` on a waiting or withdrawn question says so, with the
 reason, and records nothing (idea I54).
 
+**Example: reviewing a returning draft.** On pair task T, with no PR open,
+the author asks Q1 with the body “The command displays the result.”
+Before the developer answers, the author submits a revision that also saves
+the result to a file. Q1 leaves Attention while the revision is under review.
+
+When review converges, the developer opens Q1 again in Attention and
+compares the diff with the body. The diff shows the newly converged commit,
+including the file write. The body still reads “The command displays the
+result.” Callboard copied the text when the author asked. Editing the
+author’s source file leaves Q1’s copy as it was. Approving Q1 as shown
+would publish that original sentence.
+
+- To fix the wording in Q1, the developer edits the body to read
+  “The command displays the result and saves it to a file” and chooses
+  **Approve**. That edited sentence becomes the public PR body.
+- To have the author revise it, the developer writes “Please describe both
+  the displayed result and the saved file” and chooses **Send comment**.
+  The comment answers Q1 and leaves publication pending. The author asks a
+  new PR-body question with the revised text. The developer reads and
+  approves the corrected copy there.
+
+If the author spots the omission while Q1 is still unanswered, they correct
+the file and ask again with
+`callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`.
+This creates Q2 and withdraws Q1 whether Q1 was open or waiting. Q2 follows
+the same convergence rules. When Q2 appears in Attention, the developer
+reads and approves the corrected copy on Q2.
+
 **The answer.** A PR-body question is one asked with `--kind pr-body`
 (see the decision dialog below). The developer approves it with the
 console's Approve, `callboard answer Q<n> --approve`, or the answer `open
