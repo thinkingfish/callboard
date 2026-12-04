@@ -136,7 +136,12 @@ Open until the PR. Implemented and tested:
   the end-to-end limit holds, and the run once admitted; the same count
   as the runner's own with an older runner's slot and with a run that
   holds both its lock and a slot; `waiting-after` shorter than
-  `idle-after`; a monitor counted once with its latest event.
+  `idle-after`; a monitor counted once with its latest event. Round 7
+  found that the fixture's `flock <file> sleep 600` left the `sleep`
+  holding the lock after cleanup signalled `flock`: the fixture now holds
+  each lock in one process (`flock --no-fork`) and waits for it to exit,
+  and a test checks that the lock is free once the test that held it
+  ends.
 - `test/console-page.test.ts`: the waiting panes, last and dimmed under
   their heading, in the delegated view for a delegated task, and the
   task glyph.

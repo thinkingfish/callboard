@@ -199,11 +199,17 @@ test('a command the watcher has not read yet counts as making progress', (t) => 
 /**
  * Holds a file's flock, as a test run holds its ticket or lock file, until
  * the test ends; resolves, once it is held, with the pid of the flock
- * process that holds it, as /proc/locks names it.
+ * process that holds it, as /proc/locks names it. --no-fork: flock runs
+ * sleep in its own process, so the holder is that one process, and the
+ * lock goes when the test ends it.
  */
-async function holdFlock(t: Cleanup, file: string): Promise<number> {
-  const child = spawn('flock', [file, 'sleep', '600'], { stdio: 'ignore' });
-  t.after(() => { child.kill(); });
+async function holdFlock(t: Cleanup & { after: (fn: () => Promise<void>) => void }, file: string): Promise<number> {
+  const child = spawn('flock', ['--no-fork', file, 'sleep', '600'], { stdio: 'ignore' });
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  t.after(async () => {
+    child.kill();
+    await exited;
+  });
   await waitFor(`the flock on ${file}`, () => flockHeld(file));
   return child.pid!;
 }
@@ -313,6 +319,18 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   assert.deepEqual(counts(), [0, 0]);
   writeFileSync(slot, '7000');
   assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('a lock a test holds is free once that test ends: its one holder process is gone', async (t) => {
+  const file = join(tempDir(t), 'held.lock');
+  writeFileSync(file, '');
+  let holder = 0;
+  await t.test('holds it', async (s) => {
+    holder = await holdFlock(s, file);
+    assert.ok(heldInProcLocks()!(file));
+  });
+  assert.equal(flockHeld(file), false, 'nothing holds it, sleep included');
+  assert.equal(spawnSync('kill', ['-0', String(holder)]).status, 1, 'its holder has exited');
 });
 
 test('a command that names a ticket it does not hold waits for no test run: a leftover ticket, or another run\'s', async (t) => {
