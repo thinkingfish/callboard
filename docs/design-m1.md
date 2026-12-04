@@ -2729,6 +2729,95 @@ for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
 
+**Follow a named advisor.** Suppose you know the session name
+`claude-advisor`. Open Agents with `:6` or `:agents` and press `1` to
+focus **sessions**. In the first column, look for the session name at the
+end of the dim second line. If several clients have a `claude-advisor`,
+use the first line to tell them apart. For example, in
+`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of client
+`acme`'s advisor. The task it serves is `demo.1`. A second advisor
+for that client is named `claude-advisor-2` on task `advisor-acme-2`.
+A row labeled `advisor · standby` has its notes loaded and no assigned case.
+
+Use `j` or Down for the next row and `k` or Up for the previous one.
+Past the last or first row, these keys move focus to the pane below or
+above if there is one. Press Enter to open the picked row. A click also
+picks and opens a row. Hovering over it shows its destination.
+
+```text
+1  sessions
+2  advisor or memory-maker pane     while open
+   usage (or skill coverage)
+   profile panes                    one per profile shown
+   writer · <client>                one per client with a writer
+```
+
+*Agents panes in focus order. Use `h` and `l` for the previous and next
+panes, or press a pane's number to focus it. Opening an advisor or
+memory-maker pane inserts it second. Closing it moves each later pane
+one place earlier.*
+
+**Read the advisor's pane.** Opening the serving advisor's row focuses
+`claude-advisor · advisor · acme` beside **sessions**. The **serves**
+field identifies its case, and **since** tells you how long it has had
+that assignment. Read **state** (the session's state now) alongside
+**doing** (its work on the case). For example, **doing** can say the
+advisor is writing a briefing or answering a question. When **doing** reads
+`idle, serving the briefing on demo.1: it keeps the case for your questions about it`,
+the advisor has finished its work on that briefing and is waiting for
+follow-up questions.
+
+To attach in a terminal, copy the tmux command under **attach** and run
+it. If no command is available, the field reads `no session to attach to`.
+Watching does not hold the session. Sending a prompt from that terminal
+holds it until you release it. To leave the session running, detach with
+tmux's prefix key, then `d` (by default Ctrl-b, then `d`). If **doing**
+reports that you typed into the session, it shows when and gives a
+complete release command, such as `callboard release advisor-acme.advisor`.
+Run the command as shown in a terminal to hand the session back.
+
+- **Read the open task with the advisor.** From the advisor's pane,
+  press `b`. The reading dialog shows the briefing, or the task brief
+  before a briefing is written, with a box beside it for your question.
+  The question goes to the advisor that serves the case.
+- **Follow the open task in Workstreams.** From the same pane, press
+  `a` or click the task link under **serves** to open its sessions and
+  thread. Press `b` from any of the task's panes to read it with the
+  advisor. Use `:6` to return to Agents.
+- **Return to the session list.** Press Esc from the advisor's pane to
+  close it and focus **sessions**.
+
+These task actions require an open task under **serves**. A closed task
+appears as text, for example `demo.1 (closed)`. A case can also be an
+item such as `idea:I2`. To read that idea with the advisor, open Ideas
+(`:5`), move to `I2` with `j` and `k`, and press `b`. Your question goes
+to the advisor that serves `idea:I2`. For an item without an open task,
+`a` in the advisor's pane gives the command for the client's advisor pool.
+
+**Standby and ended advisors.** A standby advisor's pane shows
+**standby** and **since**. If you typed into that session, **typed**
+shows when and gives the complete `callboard release` command. Run it
+as shown to put the advisor back on standby. To include ended sessions in the list, use
+`:agents all`. Opening an ended advisor's row points you to
+`callboard advisor status --client <client>` for its pool.
+
+**Memory-maker.** Look for `<harness>-memory-maker` on task
+`advisor-<client>-memory`. Its row opens a pane titled
+`<harness>-memory-maker · memory-maker · <client>`. It shows the
+changes the client's advisors have proposed and are waiting for it to
+review, plus up to five latest changes and the total change count. Press
+`a` or click **memory** to open that client's advisor memory in a
+dialog with its notes, changes, and the proposals behind each change.
+Copy the **attach** command into a terminal when available. Esc from the
+memory-maker's pane closes it and returns focus to **sessions**.
+
+**Writer and ordinary tasks.** The writer's row focuses the existing
+[writer pane for its client](#the-writer-callboard66). Press `1` there to
+return to **sessions**. An ordinary task's session row opens its task
+directly in Workstreams if open, or reports that the task is closed.
+The [journal entry](journal/2026-12-03-agents-session-navigation.md#evidence)
+cites the source of each key and destination.
+
 The model and effort are the ones in effect: what the session's own log
 last reported (Claude Code writes the effort on each assistant message, and
 Codex's `turn_context` carries model and effort), then the launch's
@@ -3617,11 +3706,21 @@ turn it on: `callboard pref set --client C writer on`.
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a
   fresh one. The writer's questions are decisions in attention.
-- **In the console.** The agents view lists the writer's session like any
-  other, and after the profiles a pane per client shows its session, its
-  queue, what it decided, and what it tracks. The ideas view shows the
-  same pane after the ideas, and a docs idea the writer took in shows its
-  input.
+- **In the console.** In Agents, click the writer's row
+  (`<harness>-writer`), or pick it and press Enter. Focus moves to
+  `writer · <client>`, after the profile panes. You can reach that pane
+  with `l` even when the writer has no session row. Press `1` to return to
+  **sessions**. The **session** field gives the writer's status and,
+  while it runs, its terminal attach command. Its **queue** lists inputs,
+  and **decided** shows up to ten recent decisions. For an older task,
+  look under **docs tasks it started**. It lists every input that
+  produced a docs task, closed tasks included, with the input ID beside
+  the task. Click an open task's link to follow it in Workstreams. The
+  writer pane has no keyboard shortcut for these links. A closed task
+  remains as text marked `(closed)`. The console does not open it.
+  The **tracks for drift** section lists the repositories
+  the writer watches. The ideas view shows the same pane after the ideas,
+  and a docs idea the writer took in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
   a doc names, once merged into a tracked repository, reads as drift: the
   check sees a code path change and does not read the change itself. The
