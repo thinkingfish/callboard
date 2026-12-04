@@ -123,6 +123,57 @@ test('initiative list shows each active initiative with its client, delivery, an
   assert.match(e.cbRaw(as, 'initiative', 'add', 'x', '--client', 'acme').out, /this is the developer's action/);
 });
 
+test('a new initiative is delivered unless delivery.default says shadow; --delivery overrides it; initiatives already added keep theirs', (t) => {
+  const e = setup(t);
+  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  const delivery = (id: string) => rows<{ delivery: number }>(e, 'SELECT delivery FROM initiatives WHERE id = ?', id)[0]!.delivery;
+
+  // No preference: delivered, and the output says how to turn it off.
+  assert.equal(e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One').trim().split('\n')[0],
+    'initiative one added, delivery on (the default; callboard delivery off one keeps prompts for you to paste)');
+  assert.equal(delivery('one'), 1);
+  assert.match(e.cb('pref', 'show'), /delivery\.default\s+on\s+\(default\)/);
+
+  // A client's shadow reaches only that client's new initiatives.
+  e.cb('pref', 'set', '--client', 'acme', 'delivery.default', 'shadow');
+  assert.match(e.cb('initiative', 'add', 'two', '--client', 'acme', '--name', 'Two'),
+    /^initiative two added, delivery off: Callboard predicts and you paste its prompts \(delivery\.default for client acme; callboard delivery on two turns delivery on\)/);
+  assert.equal(delivery('two'), 0);
+  e.cb('initiative', 'add', 'three', '--client', 'globex', '--name', 'Three');
+  assert.equal(delivery('three'), 1);
+
+  // Set globally, it reaches every client without its own.
+  e.cb('pref', 'set', 'delivery.default', 'shadow');
+  assert.match(e.cb('initiative', 'add', 'four', '--client', 'globex', '--name', 'Four'), /delivery off: .*\(delivery\.default, set globally;/);
+  assert.equal(delivery('four'), 0);
+
+  // --delivery decides for that initiative, over either layer.
+  assert.match(e.cb('initiative', 'add', 'five', '--client', 'acme', '--name', 'Five', '--delivery', 'on'), /^initiative five added, delivery on \(--delivery on; /);
+  assert.equal(delivery('five'), 1);
+  e.cb('pref', 'unset', 'delivery.default');
+  e.cb('pref', 'unset', '--client', 'acme', 'delivery.default');
+  assert.match(e.cb('initiative', 'add', 'six', '--client', 'acme', '--name', 'Six', '--delivery', 'off'), /delivery off: .*\(--delivery off; /);
+  assert.equal(delivery('six'), 0);
+  const bad = e.cbRaw({}, 'initiative', 'add', 'seven', '--client', 'acme', '--delivery', 'shadow');
+  assert.equal(bad.status, 2);
+  assert.match(bad.out, /--delivery is on or off, not "shadow"/);
+  assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE id = 'seven'").length, 0);
+
+  // Changing the preference never changes an initiative already added.
+  e.cb('pref', 'set', 'delivery.default', 'shadow');
+  e.cb('pref', 'set', '--client', 'globex', 'delivery.default', 'on');
+  assert.deepEqual(['one', 'two', 'three', 'four', 'five', 'six'].map(delivery), [1, 0, 1, 0, 1, 0]);
+  // The event log records the delivery each started with, and why.
+  assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delivery'").some((r) => r.detail === 'delivery off for two when it was added (delivery.default, client acme)'));
+
+  // It is read when an initiative is added, so it is yours or a client's, never an initiative's or a repository's; and only on or shadow.
+  const layer = e.cbRaw({}, 'pref', 'set', '--initiative', 'one', 'delivery.default', 'shadow');
+  assert.equal(layer.status, 2);
+  assert.match(layer.out, /delivery\.default is set only on a global or client layer/);
+  assert.match(e.cbRaw({}, 'pref', 'set', 'delivery.default', 'off').out, /delivery\.default is on or shadow, not "off"/);
+});
+
 test('task brief changes a queued or planned task\'s brief, keeping the old text in an event, until a session starts; task title changes at any time', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme'), brief: 'First brief.' });

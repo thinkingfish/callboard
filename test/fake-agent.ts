@@ -100,7 +100,7 @@ type Action =
   | { commit: { file: string; text: string; message: string } }
   | { submit: { inputs: string[]; note?: string; revision?: string; rebaseOf?: string } }
   | { ask: string }
-  | { askDoc: { file: string; text: string; question: string } }
+  | { askDoc: { file: string; text: string; question: string; title?: string } }
   | { quote: string }
   | { askAsPrompted: true }
   | { pr: string }
@@ -264,20 +264,20 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('askDoc' in x) {
       // Asks with a document (a PR body), written to the file first.
       writeFileSync(x.askDoc.file, x.askDoc.text);
-      log.push(`$ callboard ask --kind pr-body → ${sh(bin, ['ask', '--task', taskId, '--kind', 'pr-body', '--file', x.askDoc.file, x.askDoc.question]).split('.')[0]}`);
+      log.push(`$ callboard ask --kind pr-body → ${sh(bin, ['ask', '--task', taskId, '--kind', 'pr-body', '--title', x.askDoc.title ?? `Change ${branch}`, '--file', x.askDoc.file, x.askDoc.question]).split('.')[0]}`);
     } else if ('quote' in x) {
       // Shows the prompt's first line that matches, so a test can read it on the screen.
       log.push(`● ${prompt.split('\n').find((l) => new RegExp(x.quote).test(l)) ?? `(no line matches ${x.quote})`}`);
     } else if ('askAsPrompted' in x) {
       // The exact command the prompt gave, as an agent that follows it would run it; a PR body is written to its file first.
-      const m = /callboard ask --task \S+ (?:--kind (\S+) --file (\S+) )?"(.*)"/.exec(prompt);
+      const m = /callboard ask --task \S+ (?:--kind (\S+) --title "[^"]*" --file (\S+) )?"(.*)"/.exec(prompt);
       if (!m) throw new Error('the prompt gives no question to ask');
       const [, kind, file, q] = m;
       if (kind && file) {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, `## Summary\n\nThe change on ${branch}.\n`);
       }
-      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--file', file] : []), q!])}`);
+      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--title', `Change ${branch}`, '--file', file] : []), q!])}`);
     } else if ('pr' in x) {
       log.push(`$ callboard pr → ${sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
     } else if ('push' in x) {

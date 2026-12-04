@@ -244,8 +244,10 @@ export interface ConsoleAct {
 /** A [decision] item's question, which the console answers in its dialog. */
 export interface QuestionView {
   id: number;
-  /** plain, or pr-body: a PR body to approve, carried as doc. */
+  /** plain; pr-body: a PR body to approve, carried as doc, with its title; no-pr: Callboard's question on a branch with no commits. */
   kind: string;
+  /** For a pr-body question, the PR's title the developer approves with the body. */
+  title: string | null;
   /** The question as the asker wrote it. */
   text: string;
   /** The participant that asked, when it is a session Callboard knows; its session is where the answer goes. */
@@ -737,10 +739,10 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const m = i.kind === 'decision' ? /^decision:Q(\d+)$/.exec(i.key) : null;
   const qn = m ? one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', Number(m[1])) : undefined;
   if (!qn) return null;
-  const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
+  const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
-    id: qn.id, kind: qn.kind ?? 'plain', text: qn.text, asker: asker?.id ?? null,
+    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null,
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };

@@ -15,7 +15,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
+    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'delivery.default', 'repos.roots', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
   ]);
   assert.equal(prefKey('briefing.depth').default, 'normal');
   assert.equal(prefKey('briefing.depth').check(' deep '), 'deep');
@@ -27,6 +27,10 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.throws(() => prefKey('writer').check('maybe'));
   assert.equal(prefKey('advisor.max-sessions').check(' 02 '), '2');
   for (const bad of ['0', '11', 'two', '1.5']) assert.throws(() => prefKey('advisor.max-sessions').check(bad), /advisor\.max-sessions is a number from 1 to 10/);
+  // A new initiative is delivered unless the developer says shadow.
+  assert.equal(prefKey('delivery.default').default, 'on');
+  assert.equal(prefKey('delivery.default').check(' shadow '), 'shadow');
+  assert.throws(() => prefKey('delivery.default').check('off'), /delivery\.default is on or shadow, not "off"/);
   assert.equal(prefKey('advisor').default, 'on');
   assert.equal(prefKey('advisor.harness').default, 'codex');
   assert.throws(() => prefKey('advisor').check('sometimes'), /advisor is on or off/);

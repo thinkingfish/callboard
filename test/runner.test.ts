@@ -180,7 +180,7 @@ test('two runs started at once on an idle machine both run, and each admission i
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room$/);
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
@@ -198,7 +198,7 @@ test('a run waits while the CPU is busy, says why, and starts when it eases', as
   await until('the second runs', () => b.testPid() !== null);
   // The window it was admitted on may straddle the drop.
   assert.match(b.stderr(), /^admitted after waiting [\d.]+ s: CPU \d+\.\d of 16 cores busy.*, 1 run in progress$/m);
-  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=\\d+\\.\\d/16 .* in-progress=1 .* by=room$`));
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=\\d+\\.\\d/16 .* in-progress=1 .* by=room passed=0$`));
 });
 
 test('a run waits while the disk is busy, and starts when it eases', async (t) => {
@@ -233,7 +233,7 @@ test('a run starts when no other is in progress, however busy the machine', asyn
   m.set({ cpu: 16, disk: 100, pressure: 80, available: 1 });
   const a = runner(t, dir, 'a', m.env);
   await until('the test runs', () => a.testPid() !== null);
-  assert.match(logLines(dir)[0]!, / cpu=1[56]\.\d\/16 .* in-progress=0 .* by=alone$/);
+  assert.match(logLines(dir)[0]!, / cpu=1[56]\.\d\/16 .* in-progress=0 .* by=alone passed=0$/);
 });
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
@@ -334,7 +334,7 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
 });
 
-test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them', async (t) => {
+test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {
   const dir = testDir(t);
   const m = machine(t, dir);
   const slot = join(dir, 'callboard-test-slot-1.lock');
@@ -356,6 +356,11 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
   const d = runner(t, dir, 'd', m.env, 'e2e-still-running.ts');
   await until('the third says why it waits', () => /waiting for the machine/.test(d.stderr()));
   assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
+  const e = runner(t, dir, 'e', m.env); // unit files only, behind the third in line
+  await until('a unit-only run goes ahead of the third', () => e.testPid() !== null);
+  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has unit files only\): CPU /m);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* e2e=no .* passed=1$`));
+  e.release();
   c.release();
   a.release();
   assert.equal(await a.exited, 0);

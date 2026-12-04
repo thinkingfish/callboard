@@ -24,6 +24,9 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
+import { bodyDrift, publishProblem } from './publish.ts';
+import { diffSummary } from './core/document.ts';
+import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
@@ -534,6 +537,9 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
  * fails, and a private name that holds back the push. The names appear only
  * in the unscoped view, in the item's secret.
  */
+/** Changed lines of an edited PR body that attention shows; the rest are counted. */
+const DRIFT_LINES = 12;
+
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
@@ -550,8 +556,31 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const failed = publishProblem(c.db, t);
+  if (failed) {
+    const what = failed.step === 'push'
+      ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
+      : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
+    items.push({
+      ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
+      text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
+      action: failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
+    });
+  }
   const pr = q.pr(c.db, t.id);
   if (!pr) return items;
+  const drift = bodyDrift(c.db, pr);
+  if (drift) {
+    const changed = drift.diff.filter((l) => l.op !== ' ');
+    // Indented as attention indents an item's text.
+    const shown = changed.slice(0, DRIFT_LINES).map((l) => `     ${l.op} ${l.text}`).join('\n');
+    items.push({
+      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
+      text: `PR #${pr.number} (${pr.url}) has a body that differs from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
+        `${diffSummary(drift.approved, drift.github)} (- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
+      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved body: callboard pr keep ${t.id}`,
+    });
+  }
   const seen = pr.seen_at ?? '';
   if (pr.state === 'MERGED') {
     items.push({
@@ -650,15 +679,19 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
-      const from = `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
+      const from = qn.kind === 'no-pr'
+        ? `Q${qn.id} from Callboard, on task ${t.id} "${t.title || t.branch}"`
+        : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
-      const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
+      const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path})` : ''}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
-          : `callboard answer Q${qn.id} "<answer>"${where}`,
+          : qn.kind === 'no-pr'
+            ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
+            : `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
     // A submission that is not on the task's branch is accepted (it may be on

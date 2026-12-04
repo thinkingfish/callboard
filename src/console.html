@@ -2947,12 +2947,13 @@ function openDialog(item) {
     h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
     attach,
     h('div', { class: 'v' }, qn.text),
+    doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
     err,
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
     h('div', { class: 'help-line' }, doc
-      ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
+      ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,

@@ -78,8 +78,6 @@ export interface ActorHost {
   cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult;
   git(cwd: string, args: string[]): string;
   thread(): Round[];
-  ghCreate(branch: string, head: string): string;
-  ghPush(branch: string, head: string): void;
   fact(f: Fact): void;
   /** Records a prompt someone typed (no Callboard nonce); returns its id. */
   newTyped(ref: string, launchId: number, participant: string, text: string): number;
@@ -95,8 +93,6 @@ type Step =
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
   | { a: 'ask'; text: string; file?: string }
-  | { a: 'push' }
-  | { a: 'open-pr' }
   | { a: 'say'; text: string }
   /** The advisor writes its briefing, every section, and submits it. */
   | { a: 'brief'; task: string; file: string }
@@ -369,28 +365,14 @@ export class Actor {
           mkdirSync(dirname(s.file), { recursive: true });
           writeFileSync(s.file, `## Summary\n\nThe change on ${this.branch}.\n`);
         }
-        const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--file', s.file] : []), s.text]);
+        const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--title', `Change ${this.branch}`, '--file', s.file] : []), s.text]);
         this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
-        return;
-      }
-      case 'push': {
-        const head = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
-        // Stands in for git push: the remote-tracking ref moves, as a real push moves it.
-        this.host.git(this.cwd, ['update-ref', `refs/remotes/origin/${this.branch}`, head]);
-        this.host.ghPush(this.branch, head);
-        this.log.push(`● pushed ${head.slice(0, 7)}`);
         return;
       }
       case 'brief': {
         writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
         const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
-        return;
-      }
-      case 'open-pr': {
-        const url = this.host.ghCreate(this.branch, this.host.git(this.cwd, ['rev-parse', 'HEAD']));
-        const r = this.cli(['pr', '--task', this.task, '--url', url]);
-        this.log.push(`● ${url}: ${r.code === 0 ? 'recorded' : r.out.trim().split('\n')[0]}`);
         return;
       }
       case 'propose':
@@ -599,12 +581,10 @@ export class Actor {
         ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
       ];
     }
-    const body = /--kind pr-body --file (\S+) "(.*)"/.exec(text);
+    const body = /--kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(text);
     if (body && /draft the PR body/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];
-    if (/answered your PR-body question/.test(text)) {
-      return /\nAnswer: open it/.test(text) ? [{ a: 'push' }, { a: 'open-pr' }] : [{ a: 'say', text: 'revising' }];
-    }
-    if (/the reviewed commits now go to it/.test(text)) return [{ a: 'push' }];
+    // Callboard pushes and opens the PR on an approval: nothing for the author to do.
+    if (/answered your PR-body question/.test(text)) return [{ a: 'say', text: /The developer approved it/.test(text) ? 'nothing to do' : 'revising' }];
     return [{ a: 'say', text: 'ok' }];
   }
 
