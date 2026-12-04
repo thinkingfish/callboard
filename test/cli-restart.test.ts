@@ -189,15 +189,24 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   assert.match(e.cb('config', 'show'), /idle-after 30 min/);
 });
 
-test('a converged round stamped with a newer submission than the one first handed asks for a catch-up', (t) => {
+// The prediction itself is predict.test.ts's (catch-ups after a newer
+// submission, and after an author round); here, the thread and the relay text.
+test('a converged round stamped with a newer submission than the one first handed asks for a catch-up, as does one after an author round', (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
-  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Re-review');
+  for (const x of [task, 'demo.2']) {
+    e.cb('assign', x, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+    e.cb('assign', x, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  }
+  const head = () => e.git('rev-parse', 'HEAD').toString().trim();
+  const last = (x: string) => rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', x)[0]!;
+
+  // A is submitted and handed; B is submitted while the reviewer works; the round is signed at B.
   e.git('checkout', '-qb', 'feat/demo');
   e.git('commit', '-q', '--allow-empty', '-m', 'A');
-  const a = e.git('rev-parse', 'HEAD').toString().trim();
+  const a = head();
   e.cb('submit', '--task', task, '--revision', a, '--as', 'claude-author');
   e.cb('tick');
   e.git('commit', '-q', '--allow-empty', '-m', 'B');
@@ -205,10 +214,28 @@ test('a converged round stamped with a newer submission than the one first hande
   e.cb('tick');
   e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
   e.cb('tick');
-  const last = rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions ORDER BY id DESC LIMIT 1')[0]!;
-  assert.equal(last.next, 'reviewer');
-  assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}, but the branch was at`));
+  assert.equal(last(task).next, 'reviewer');
+  assert.match(last(task).reason, new RegExp(`converged on ${a.slice(0, 10)}, but the branch was at`));
   assert.match(e.cb('relay', 'show', task), new RegExp(`git diff ${a} `));
+
+  // On demo.2: findings, the author's round at C, then D submitted during the re-review, which converges at D.
+  e.git('checkout', '-qb', 'feat/two');
+  e.git('commit', '-q', '--allow-empty', '-m', 'v1');
+  e.cb('submit', '--task', 'demo.2', '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
+  e.git('commit', '-q', '--allow-empty', '-m', 'C');
+  const cc = head();
+  e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed at C');
+  e.cb('tick');
+  assert.match(e.cb('relay', 'show', 'demo.2'), new RegExp(`git checkout --detach ${cc}`), 'the re-review reads the author round\'s commit');
+  e.git('commit', '-q', '--allow-empty', '-m', 'D');
+  e.cb('submit', '--task', 'demo.2', '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  assert.equal(last('demo.2').next, 'reviewer', last('demo.2').reason);
+  assert.match(last('demo.2').reason, new RegExp(`converged on ${cc.slice(0, 10)}`));
 });
 
 test('in shadow mode, attention lists each due relay until it is relayed or the round is read', (t) => {
@@ -276,30 +303,4 @@ test('a relay acknowledgement covers only the turn it names, even between watche
   e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
   e.cb('tick');
   assert.match(e.cb('attention'), /\[relay\][\s\S]*codex-reviewer's turn: author round 2 answers the review/);
-});
-
-test('a submission during a re-review does not hide the author round that started it', (t) => {
-  const e = setup(t);
-  const prof = e.profile('acme', {});
-  const task = basicInitiative(e, { profileDir: prof });
-  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
-  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
-  e.git('checkout', '-qb', 'feat/demo');
-  e.git('commit', '-q', '--allow-empty', '-m', 'v1');
-  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
-  e.cb('tick');
-  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n1. x');
-  e.git('commit', '-q', '--allow-empty', '-m', 'A');
-  const a = e.git('rev-parse', 'HEAD').toString().trim();
-  e.git('review-note', '--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed at A');
-  e.cb('tick');
-  assert.match(e.cb('relay', 'show', task), new RegExp(`git checkout --detach ${a}`));
-  e.git('commit', '-q', '--allow-empty', '-m', 'B');
-  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
-  e.cb('tick');
-  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Nothing actionable.');
-  e.cb('tick');
-  const last = rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions ORDER BY id DESC LIMIT 1')[0]!;
-  assert.equal(last.next, 'reviewer', last.reason);
-  assert.match(last.reason, new RegExp(`converged on ${a.slice(0, 10)}`));
 });

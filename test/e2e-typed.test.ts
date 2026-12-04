@@ -52,10 +52,9 @@ test('a typed prompt holds a pending handoff until the developer releases the se
   assert.doesNotMatch(att, /\[handoff-blocked\]/, 'the typed item already says why the handoff waits');
   assert.match(e.cb('status'), /reviewer\s+fake-reviewer[^\n]*typed into at [^\n]*UserPromptSubmit[^\n]*callboard release demo\.1\.reviewer/);
 
-  // Release: the next pass delivers, and the exchange carries on.
+  // Release: the next pass delivers.
   assert.match(e.cb('release', 'demo.1.reviewer'), /released/);
   await e.tickUntil('the released handoff sent and received', () => rows<H>(e, 'SELECT * FROM handoffs WHERE id = ? AND status = ?', h.id, 'sent').length > 0 && prompts().length > 2);
   assert.deepEqual(prompts().slice(1), [[], [`[callboard handoff H${h.id}]`]]);
   assert.doesNotMatch(e.cb('attention'), /\[typed\]/);
-  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
 });

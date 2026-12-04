@@ -1,9 +1,10 @@
 // [close-left] means a close finished and left a session running, never a
 // close still ending sessions. A watcher pass that lands while a close waits
 // on a slow session raises nothing and pushes nothing; a close that really
-// leaves a session running, or whose process died, is still reported. Each
-// test closes through a different command: close <task>, initiative archive
-// --close-tasks, and close --all.
+// leaves a session running, or whose process died, is still reported. The
+// tests close through close <task> and close --all; initiative archive
+// --close-tasks runs the same close (runClose), which e2e-close.test.ts
+// covers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -72,17 +73,6 @@ test('a tick while close waits on a slow session raises no [close-left] and push
   const { task, prof } = await convergedTask(e, { exitGate: true });
   e.cb('config', 'set', 'close-grace', String(GRACE));
   await tickDuringClose(e, task, prof, cbAsync(e, 'close', task));
-});
-
-test('initiative archive --close-tasks: a tick during its close raises no [close-left]', async (t) => {
-  const e = setup(t);
-  const { task, prof } = await convergedTask(e, { exitGate: true });
-  e.cb('config', 'set', 'close-grace', String(GRACE));
-  const archiving = cbAsync(e, 'initiative', 'archive', 'demo', '--close-tasks');
-  await tickDuringClose(e, task, prof, archiving.then((r) => {
-    assert.match(r.out, /initiative demo archived/);
-    return r;
-  }));
 });
 
 test('close --all that leaves a session running raises [close-left] once it finishes; so does a close that died', async (t) => {

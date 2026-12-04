@@ -870,6 +870,10 @@ export interface FakeGh {
   /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
   failCreate: (msg: string | null) => void;
   failEdit: (msg: string | null) => void;
+  /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
+  failRef: (msg: string | null) => void;
+  /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
+  createPrints: (text: string | null) => void;
   /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
   view: (n: number) => Record<string, unknown> & { title?: string; body?: string };
   /** Someone edits PR #n's body on GitHub. */
@@ -947,6 +951,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
+    failRef: (msg) => toggle('fail-ref', msg),
+    createPrints: (text) => toggle('create-prints', text),
     view: read,
     editBody(n, body) {
       writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));

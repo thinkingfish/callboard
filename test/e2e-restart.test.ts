@@ -39,7 +39,9 @@ test('interrupted after a prompt is sent: restart finds the evidence and never r
   const h = rows<H>(e, 'SELECT * FROM handoffs')[0]!;
   assert.equal(h.status, 'sent');
   assert.match(e.cb('log', task), /H1 delivery confirmed after interruption \((received|read|acted on)/);
-  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
+  // The reviewer acts on H1 (round 1), and passes after it send nothing again.
+  await e.tickUntil("the reviewer's round on H1", () => rows(e, 'SELECT 1 FROM rounds').length > 0);
+  for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(transcriptCount(prof, '[callboard handoff H1]'), 1, 'prompt delivered exactly once');
   // One history entry for the handoff's delivery.
   assert.equal(rows(e, "SELECT 1 FROM events WHERE detail LIKE 'H1 %' AND kind IN ('handoff-sent', 'handoff-reconciled')").length, 1);

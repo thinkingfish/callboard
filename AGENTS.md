@@ -109,8 +109,8 @@ text. Change it here, not in a harness-specific copy.
   event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
-  `test/sim-engine.test.ts`, and `test/sim-scenarios.test.ts` run it in
-  `npm test`. `npm run sim:core` checks the pure core exhaustively.
+  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`, and
+  `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).

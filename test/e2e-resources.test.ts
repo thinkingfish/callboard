@@ -279,14 +279,7 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   assert.match(picked.out, /you can read only your own client's work \(client acme\)/);
   assert.doesNotMatch(picked.out.replace(/--client globex/, ''), secret);
 
-  // A session whose participant this home does not know reads nothing, and learns nothing of any client.
-  const stranger = { CALLBOARD_PARTICIPANT: 'missing.worker' };
-  for (const cmd of ['resources', 'attention']) {
-    const got = e.cbRaw(stranger, cmd);
-    assert.equal(got.status, 2, `${cmd}: ${got.out}`);
-    assert.match(got.out, /this session is participant missing\.worker, which Callboard does not know, so it can read nothing from Callboard/);
-    assert.doesNotMatch(got.out, /demo|acme|globex|hush|Hush/);
-  }
+  // A session whose participant this home does not know is refused by the lane gate before any command reads: cli-lanes.test.ts.
 
   // A reserve on globex holds acme's launch, named only as other work; globex's own launch is not held by it.
   assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a client layer/);
