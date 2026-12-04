@@ -62,6 +62,8 @@ change.
 
 Signals are CLI commands an agent runs from its shell:
 
+- `callboard check --task T` runs the repository's check command in the
+  current checkout and records the result by commit (see Recorded checks).
 - `callboard submit --task T --revision REV --input PATH…` names the
   revision and the inputs. The revision is resolved to a full commit when
   the command runs, in the directory it runs in, so `HEAD` is the author's
@@ -95,6 +97,89 @@ submission.
 From a session Callboard launched, every signal must name that session's
 own task. The CLI checks this when the command runs, and ingest checks
 it again (see Agent lanes).
+
+### Recorded checks (callboard.99, requested by Yao on 2026-12-03)
+
+AGENTS.md asks the author to pass the repository's check before it signs a
+round, and reviewers ran the same full suite again on the same commit, so a
+round cost two full runs. `callboard check --task T` runs the check once
+and records it, so the reviewer of that commit does not run it again.
+
+- **The command comes from the repository.** A `check` script in
+  `package.json` runs as `npm run check`; otherwise a `check` target in
+  the Makefile runs as `make check`. A repository that declares neither has
+  no recorded checks: `callboard check` says what to add, and review
+  requests say nothing about checks, as before.
+- **What is recorded.** The commit checked out when the run starts, whether
+  the tree was clean (no uncommitted changes, untracked files included and
+  ignored files aside, before or after the run, and HEAD unmoved), the
+  result and exit status, the duration, and the log. Each run is a JSON
+  record beside its log in `.git/callboard-checks/<commit>/` of the
+  repository's common git directory, where every worktree reads it: the
+  author's `submit`, the reviewer, and the engine. A lane binds that
+  directory read-write. Outside a lane, the launch makes it and names it
+  to the harness's own sandbox: Codex gets `--add-dir` for it, as for the
+  spool, and Claude Code an `Edit` rule, so a session in Codex's
+  workspace-write sandbox can record a check without asking. Runs older
+  than 14 days are removed when a new one is recorded. The command needs no
+  database, so it works in a lane, and, like every task signal, a session
+  runs it only for its own task.
+- **Sessions write the directory, so nothing in it is trusted.** Callboard
+  opens only real directories and regular files with the names it gives
+  them (a commit's full object name; `<ms>-<pid>.json` and `.log`), never
+  follows a link, and reads at most 64 KiB without blocking, so a FIFO
+  cannot stall the engine's pass. Each directory is opened once with
+  `O_NOFOLLOW` and then used through `/proc/self/fd/<fd>`, so a link put
+  in its place after it was opened leads nowhere: reads, a run's writes,
+  and pruning's removals all go through the opened directory. Pruning
+  removes only run files, then a commit directory with `rmdir`, only
+  while it is empty. A run opens the records directory the same way,
+  makes and opens the commit's directory through it, and creates its files
+  exclusively, so a link in place of either refuses the run before it
+  starts.
+- **The command is read at the commit.** A review request and `submit`
+  read the check command at the commit they are about, which may not be
+  the branch tip. A makefile is the first of `GNUmakefile`, `makefile`,
+  and `Makefile`, as GNU make reads them, and `check` counts anywhere in a
+  rule's list of targets. A run uses the command its checkout declares, and
+  counts for the commit only if the commit declares the same command in
+  the same file: an ignored `GNUmakefile` beside a committed `Makefile`
+  decides what `make check` runs while `git status` stays clean, so such a
+  run is recorded as not clean.
+- **Which run counts.** The latest run on a clean tree. A run with
+  uncommitted changes never counts, since it did not test the commit.
+- **What each side is told.** `submit` prints the submitted commit's
+  standing, and the submission's event records it. Each run says who ran
+  it. A review request (first review, re-review, or catch-up) for a commit
+  whose counted run passed shows the run and tells the reviewer not to run
+  the full suite again: it runs the tests that bear on a finding, and the
+  full suite only when it doubts the result, saying why in its round. For
+  a failed run, an unclean one, or none, the request says so and tells the
+  reviewer to run targeted tests, and, if the repository's agent
+  instructions keep a full check for converging on that revision, to record
+  it on the commit with `callboard check` before it signs `--verdict
+  converged`, converging only if it passes. Which revisions need it is the
+  repository's rule: here, a docs-only commit needs only the quick check.
+  `submit` says the same. The author's
+  briefing says to run the full check through `callboard check` so it is
+  recorded; when an author runs it is AGENTS.md's rule.
+- **Trust.** A record is what a session wrote, like a submission: it shows
+  the reviewer what ran and where the log is, and the reviewer reruns the
+  suite when it doubts it. The request is written when the handoff is
+  created, so a check that finishes after the submission is not in it.
+- **The merge may reuse a run on the PR's exact head.** On 2026-12-03 the
+  developer decided that rounds before convergence do not run the full
+  suite: the reviewer runs it on the commit it converges on, and the lead
+  before merging. The lead's check may reuse the reviewer's (or anyone's)
+  recorded run when it passed on a clean tree, it is for the PR's head,
+  and that head contains the PR's base, both as `gh` last reported them
+  (`headRefOid`, `baseRefOid`, which the PR watch stores), so the merge
+  adds nothing the run did not test. A poll can be stale, so `callboard
+  status`'s `Check` line gives the lead the two commands that confirm both
+  at merge time. Local refs are never taken for the PR's base. Before the
+  PR is polled, or with no PR, or when the base commit is not in the
+  repository, nothing is reusable, and the check before merging runs as
+  before.
 
 ## When Callboard types into a session
 
@@ -985,6 +1070,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | `/tmp` and `$HOME` | the session's scratch on disk (below), each empty at start | hides the host's `/tmp` (other sessions' files, the tmux socket in `/tmp/tmux-<uid>/`) and the developer's home |
 | C's repositories (its active initiatives' repos and its open tasks' repos), with their `.git` | read-only | sessions write in their worktrees; anything git or Callboard runs from `.git` stays as the developer left it (below) |
 | in each repository's common `.git`: `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, `review-feedback` (its `bin/` read-only) | read-write | what git writes when a worktree commits or fetches, and the review thread |
+| in each repository's common `.git`: `callboard-checks`, made if missing | read-write | `callboard check`'s records and logs (see Recorded checks) |
 | C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
 | each worktree's `.git` file, its git directory's `commondir` and `config.worktree` | read-only | the pointers git follows from a worktree |
 | `pr-bodies/` beside the worktrees | read-write | where an author writes its PR body |

@@ -10,6 +10,8 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
+import { checkCommandAt, readChecks, runCheck } from './check.ts';
+import { type CheckRecord, checkStanding, describeRun, submitCheckLine } from './core/check.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
@@ -180,8 +182,12 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
+  check --task T [--as NAME]            run the repository's check command (a "check" script in package.json, or a
+                                        check target in its Makefile) in the current checkout, and record the result
+                                        by commit, with whether the tree was clean, so its reviewer need not run it again
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
+                                        Prints the commit's recorded check, or that there is none.
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
   pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
                                         A pair task's PR is opened by Callboard once you approve its body
@@ -921,6 +927,8 @@ export const LANES: Record<string, LaneEntry> = {
   statusline: SIGNAL,
   'notify-run': DEV,
   submit: SIGNAL,
+  // Runs the check in the session's own checkout and records it beside the repository's git data; no database.
+  check: SIGNAL,
   ask: SIGNAL,
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
@@ -1007,7 +1015,7 @@ export const LANES: Record<string, LaneEntry> = {
 const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
+const TASK_SIGNALS = ['submit', 'check', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
 
 /**
  * The PR Callboard recorded for each journal entry a task's branch changes,
@@ -2078,6 +2086,29 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit))}\n`);
+    return;
+  }
+  if (cmd === 'check') {
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task) die('check needs --task');
+    const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
+    let running: Promise<CheckRecord>;
+    try {
+      running = runCheck({ cwd: process.cwd(), task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk) }, (s) => {
+        process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}; its output also goes to ${s.log}\n`);
+      });
+    } catch (e) {
+      die((e as Error).message);
+    }
+    void running.then((r) => {
+      process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (!r.clean) process.stdout.write('callboard check: a run on a tree that was not clean does not count for the commit; commit or remove the changes and run it again\n');
+      process.exitCode = r.result === 'pass' ? 0 : (r.exit || 1);
+    }, (e: Error) => {
+      process.stderr.write(`callboard check: ${e.message}\n`);
+      process.exitCode = 1;
+    });
     return;
   }
   if (cmd === 'ask') {

@@ -3,7 +3,7 @@
 //   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view;
 //                    visibility-<owner>-<repo>, when present, for that repository
 //   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
-//                    headRefOid starting with @ is resolved with git rev-parse
+//                    headRefOid (or baseRefOid) starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
 //                    _failingOn, if set, makes failing checks fail on that head only;
 //                    its head branch (headRefName, headRepository, headRepositoryOwner) is,
@@ -81,6 +81,10 @@ if (a === 'repo' && b === 'view') {
     pr['headRefOid'] = onGithub(head.slice('@github:'.length));
   } else if (typeof head === 'string' && head.startsWith('@')) {
     pr['headRefOid'] = execFileSync('git', ['rev-parse', head.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+  }
+  const base = pr['baseRefOid'];
+  if (typeof base === 'string' && base.startsWith('@')) {
+    pr['baseRefOid'] = execFileSync('git', ['rev-parse', base.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
   }
   // _failingOn: the checks fail on that head only; any other head passes them.
   const on = pr['_failingOn'];

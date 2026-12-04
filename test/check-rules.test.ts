@@ -20,7 +20,7 @@ test("the author's briefing and findings prompt ask for the repository's author-
 
 test('every review request says the full check comes before a converged verdict, and a failure is a finding', () => {
   const p = part('reviewer');
-  const line = /Check the commit as the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) say\. Where they keep a full check for convergence, run it on this exact commit before --verdict converged; a failure there is a finding\.\nWrite exactly one round:/;
+  const line = /Check the commit as the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) say\. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding\.\nWrite exactly one round:/;
   const prompts = {
     first: firstReviewPrompt(t, p, { id: 1, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '' }),
     again: reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a', inputs: [] }),
