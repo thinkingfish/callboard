@@ -63,7 +63,7 @@ test('a converged task delegated to claude-lead is listed by callboard delegated
   e.cb('ask', '--task', task, 'Approve the PR body in pr-body.md?', '--as', 'claude-author');
   e.cb('tick');
   att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Q1 from claude-author, blocking task demo\.2 "Task on feat\/two": Approve the PR body in pr-body\.md\?/);
+  assert.match(yours(att), /^Questions for you \(1\)\n1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Q1 from claude-author, blocking task demo\.2 "Task on feat\/two": Approve the PR body in pr-body\.md\?/);
   assert.doesNotMatch(yours(att), /\n2\. /, 'only the question counts');
   // While the question is open the task is held on it, so its [converged] item steps aside; the delegate stays on the task.
   assert.doesNotMatch(att, /\[converged\]/);
@@ -95,7 +95,7 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author, [^\n]*Approve this PR body\? \(the body to approve: /);
+  assert.match(yours(att), /^PR bodies to approve \(1\)\n1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author, [^\n]*Approve this PR body\? \(the body to approve: /);
   assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
   // The question is never delegated, whatever else of the task is.
   assert.doesNotMatch(e.cb('delegated'), /decision|Q1/);

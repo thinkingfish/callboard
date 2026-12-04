@@ -254,9 +254,41 @@ and it never contains keystrokes that could answer a dialog. Callboard
 never sends to sessions recorded with `callboard assign`; those exist for
 shadow mode only.
 
-Delivery is off for every initiative until you run
-`callboard delivery on <initiative>`. While off, Callboard only records
-predictions.
+An initiative's delivery is set when it is added, and changes only with
+`callboard delivery on|off <initiative>`. While off (shadow), Callboard
+only records predictions, and you paste its prompts (`relay show`).
+
+### Delivery for a new initiative (callboard.86, requested by Yao on 2026-12-03)
+
+Until 2026-12-03 every initiative started in shadow, and the developer
+turned delivery on for each. Two new initiatives sat in shadow that day
+until the developer noticed, and a docs task's writer and editor could not
+exchange rounds until delivery was turned on. New initiatives are now
+delivered by default.
+
+- **The preference.** `delivery.default` is `on` (the default) or
+  `shadow`, set globally or per client (`callboard pref set [--client C]
+  delivery.default shadow`). It is read once, when `initiative add` runs,
+  so it has no initiative or repository layer. No briefing carries it.
+- **The flag.** `initiative add --delivery on|off` decides for that
+  initiative over either layer. The console's new-task form passes none,
+  so an initiative added there follows the preference.
+- **What `initiative add` says.** It names the delivery it chose, why
+  (the default, `delivery.default` on which layer, or `--delivery`), and
+  the command that changes it: "delivery on (the default; callboard
+  delivery off <initiative> keeps prompts for you to paste)". The event
+  log records the same, as a `delivery` event beside later `delivery
+  on|off` changes.
+- **Nothing migrates.** Initiatives that existed before keep their
+  delivery, and changing `delivery.default` later never changes an
+  initiative already added.
+- **Callboard's own initiatives.** The advisor's (`advisor-<client>`) and
+  the writer's (`writer-<client>`) are created by Callboard with delivery
+  on, as they always were, whatever `delivery.default` says: their
+  sessions take Callboard's prompts and have no one to relay for them.
+- **Tests.** The end-to-end helper `basicInitiative`, and the two-client
+  setups of the lane tests, add their initiatives with `--delivery off`,
+  so tests that turn delivery on at a chosen step keep doing so.
 
 ### Who is talking to a session (callboard.41)
 
@@ -858,7 +890,9 @@ briefing carries the values in effect for its task.
   no briefing carries them. `repos.roots` (global or per client) names
   the directories the console's repository search looks under, and
   `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
-  (default 10); no briefing carries either.
+  (default 10); no briefing carries either. `delivery.default` (global or
+  per client) is the delivery a new initiative starts with (see [Delivery
+  for a new initiative](#delivery-for-a-new-initiative-callboard86-requested-by-yao-on-2026-12-03)).
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
@@ -1732,8 +1766,8 @@ removed and names `relay show`.
 
 ## Idle turns
 
-`callboard attention` ends with a separate list of turns that have gone
-quiet: a launched session idle on its turn for more than `idle-after`
+`callboard attention` lists turns that have gone quiet under "Something
+looks wrong", after that section's other items: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
 Callboard cannot see an external session, so for those it reports only
@@ -2425,8 +2459,13 @@ move focus between panes:
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item of the developer's, idle turns
-  included, then one pane for the items delegates hold, which opens the
-  delegated view. `Enter` opens the item's task.
+  included, under a heading for what each asks of the developer (PR
+  bodies to approve, questions, finished work to read, something that
+  looks wrong, housekeeping; `src/core/attention.ts`), each with its
+  count; `}` and `{` go to the next and previous section, and
+  `callboard attention` groups the same way. Then one pane for the items
+  delegates hold, which opens the delegated view. `Enter` opens the
+  item's task.
 - *Delegated*: one pane per item a delegate holds, grouped by delegate
   ("Delegations" above). `Enter` opens the item's task, `a` shows the
   delegate's notes and the command it would run, and `:take` takes the
@@ -2548,7 +2587,9 @@ grid, thirteen form a scrolling 2×7 grid, and one pane is 120 wide.
   pane area keeps its own scroll position.
 - *Rules and sizes.* `:layout auto` is the default. `columns` puts every
   pane side by side across the full width, and scrolls sideways rather
-  than go under 60 characters; `rows` stacks them; `grid` is auto with
+  than go under 60 characters; in attention it makes a row of columns for
+  each section, and those rows keep the minimum height, scrolling down
+  (and sideways too) when they do not fit; `rows` stacks them; `grid` is auto with
   no more panes in a row than the square root of their count. `=` makes
   every pane the same size, ignoring session and document widths, and
   `=` again gives them back. The choice is per viewer, kept in the
@@ -2777,6 +2818,95 @@ measures it). Ended, exited, and failed sessions are left out unless asked
 for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
+
+**Follow a named advisor.** Suppose you know the session name
+`claude-advisor`. Open Agents with `:6` or `:agents` and press `1` to
+focus **sessions**. In the first column, look for the session name at the
+end of the dim second line. If several clients have a `claude-advisor`,
+use the first line to tell them apart. For example, in
+`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of client
+`acme`'s advisor. The task it serves is `demo.1`. A second advisor
+for that client is named `claude-advisor-2` on task `advisor-acme-2`.
+A row labeled `advisor · standby` has its notes loaded and no assigned case.
+
+Use `j` or Down for the next row and `k` or Up for the previous one.
+Past the last or first row, these keys move focus to the pane below or
+above if there is one. Press Enter to open the picked row. A click also
+picks and opens a row. Hovering over it shows its destination.
+
+```text
+1  sessions
+2  advisor or memory-maker pane     while open
+   usage (or skill coverage)
+   profile panes                    one per profile shown
+   writer · <client>                one per client with a writer
+```
+
+*Agents panes in focus order. Use `h` and `l` for the previous and next
+panes, or press a pane's number to focus it. Opening an advisor or
+memory-maker pane inserts it second. Closing it moves each later pane
+one place earlier.*
+
+**Read the advisor's pane.** Opening the serving advisor's row focuses
+`claude-advisor · advisor · acme` beside **sessions**. The **serves**
+field identifies its case, and **since** tells you how long it has had
+that assignment. Read **state** (the session's state now) alongside
+**doing** (its work on the case). For example, **doing** can say the
+advisor is writing a briefing or answering a question. When **doing** reads
+`idle, serving the briefing on demo.1: it keeps the case for your questions about it`,
+the advisor has finished its work on that briefing and is waiting for
+follow-up questions.
+
+To attach in a terminal, copy the tmux command under **attach** and run
+it. If no command is available, the field reads `no session to attach to`.
+Watching does not hold the session. Sending a prompt from that terminal
+holds it until you release it. To leave the session running, detach with
+tmux's prefix key, then `d` (by default Ctrl-b, then `d`). If **doing**
+reports that you typed into the session, it shows when and gives a
+complete release command, such as `callboard release advisor-acme.advisor`.
+Run the command as shown in a terminal to hand the session back.
+
+- **Read the open task with the advisor.** From the advisor's pane,
+  press `b`. The reading dialog shows the briefing, or the task brief
+  before a briefing is written, with a box beside it for your question.
+  The question goes to the advisor that serves the case.
+- **Follow the open task in Workstreams.** From the same pane, press
+  `a` or click the task link under **serves** to open its sessions and
+  thread. Press `b` from any of the task's panes to read it with the
+  advisor. Use `:6` to return to Agents.
+- **Return to the session list.** Press Esc from the advisor's pane to
+  close it and focus **sessions**.
+
+These task actions require an open task under **serves**. A closed task
+appears as text, for example `demo.1 (closed)`. A case can also be an
+item such as `idea:I2`. To read that idea with the advisor, open Ideas
+(`:5`), move to `I2` with `j` and `k`, and press `b`. Your question goes
+to the advisor that serves `idea:I2`. For an item without an open task,
+`a` in the advisor's pane gives the command for the client's advisor pool.
+
+**Standby and ended advisors.** A standby advisor's pane shows
+**standby** and **since**. If you typed into that session, **typed**
+shows when and gives the complete `callboard release` command. Run it
+as shown to put the advisor back on standby. To include ended sessions in the list, use
+`:agents all`. Opening an ended advisor's row points you to
+`callboard advisor status --client <client>` for its pool.
+
+**Memory-maker.** Look for `<harness>-memory-maker` on task
+`advisor-<client>-memory`. Its row opens a pane titled
+`<harness>-memory-maker · memory-maker · <client>`. It shows the
+changes the client's advisors have proposed and are waiting for it to
+review, plus up to five latest changes and the total change count. Press
+`a` or click **memory** to open that client's advisor memory in a
+dialog with its notes, changes, and the proposals behind each change.
+Copy the **attach** command into a terminal when available. Esc from the
+memory-maker's pane closes it and returns focus to **sessions**.
+
+**Writer and ordinary tasks.** The writer's row focuses the existing
+[writer pane for its client](#the-writer-callboard66). Press `1` there to
+return to **sessions**. An ordinary task's session row opens its task
+directly in Workstreams if open, or reports that the task is closed.
+The [journal entry](journal/2026-12-03-agents-session-navigation.md#evidence)
+cites the source of each key and destination.
 
 The model and effort are the ones in effect: what the session's own log
 last reported (Claude Code writes the effort on each assistant message, and
@@ -3217,8 +3347,8 @@ day). `test/admission.ts` decides:
   one (`callboard-test-slot-<n>.lock`), with its pid written in them, so a
   runner on a branch without this change waits for it, and this runner
   does not count it twice; a slot another run of this runner holds is
-  left to it. Waiting is still first come, first served, so a unit-only
-  run that arrives after a waiting full suite waits behind it.
+  left to it. A unit-only run goes ahead of a waiting run that this
+  limit holds (below).
 - **First come, first served.** A waiting run holds a ticket,
   `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
   arrival time, locked with flock(1) like a run's lock file. Only the
@@ -3231,6 +3361,21 @@ day). `test/admission.ts` decides:
   2026-11-29 after a run waited 31 minutes on the old single slot while
   later runs took it first. Runners from before this change take their
   slot without a ticket, so they can still go out of turn.
+- **Unit-only runs pass runs held by the end-to-end limit.** The ticket
+  also says whether the run has end-to-end files and the limit it waits
+  under. A run of unit files only goes ahead of an earlier run with
+  end-to-end files when, at this check, that many runs with end-to-end
+  files are in progress: that run cannot start before one of them ends,
+  whatever else holds it. It still waits for its own room on the machine,
+  and behind earlier unit-only runs, tickets of unknown kind, and runs
+  with end-to-end files that the limit lets go. Those wait on CPU, disk,
+  memory, or pressure alone, which a unit run would take, so a stream of
+  unit runs cannot starve them: once the limit lets a full run go, no
+  new run passes it. Such a run says so, waiting or starting ("starting
+  ahead of 2 earlier runs that wait on the end-to-end limit (this run
+  has unit files only): …"), and its admission logs `passed=<n>`. Asked
+  on 2026-12-03 after a one-file unit rerun waited over 40 minutes
+  behind three full runs at 12 of 16 cores busy.
 
 The two preferences are read from the global layer of the developer's
 Callboard database, read-only (a runner on another branch must not
@@ -3256,6 +3401,28 @@ wait, and whether the run started on room or because it was alone) and a
 `finished` line per run that ends (what it added, and how many windows it
 measured alone or shared); the projection reads the `finished` lines.
 Without flock, runs go one at a time with a pid lock file.
+
+**Quick check (decided with Yao, 2026-12-03).** Every author round used
+to pass `npm run check`, and the reviewer reran it each round: a
+three-round task cost about seven full runs of 16 to 21 minutes, each
+through admission, and on 2026-12-03 full runs waited 30 to 80 minutes.
+Only the converged commit's full run matters for the merge. So
+`npm run check:quick` (`test/run.ts --quick`) runs `tsc --noEmit`, every
+unit file, and only the end-to-end files named after `--`, two at once
+(`CALLBOARD_TEST_CONCURRENCY` overrides). It never enters admission: no
+ticket, no lock, no log line, whatever else runs ("quick check doesnt
+enter the test queue and is allowed to run freely", the developer's
+words). It keeps the rest: its own `cb-run-*` root, a tmux server per test
+home, and the leftovers check. It ends with a summary of what ran and how
+each part ended, for a round to quote. An author round passes it, naming
+the end-to-end files that cover the change; the reviewer reviews with it
+and runs the full `npm run check` on the exact commit before
+`--verdict converged`; a docs-only commit needs only the quick check; the
+lead's full check before a merge is unchanged (`AGENTS.md`, Review
+exchange). Callboard's prompts point at the repository's rule rather
+than name a command, since they serve every repository. Admission does
+not see quick runs, so a full run's `finished` line may count a quick
+run's use as its own.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
@@ -3651,11 +3818,21 @@ turn it on: `callboard pref set --client C writer on`.
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a
   fresh one. The writer's questions are decisions in attention.
-- **In the console.** The agents view lists the writer's session like any
-  other, and after the profiles a pane per client shows its session, its
-  queue, what it decided, and what it tracks. The ideas view shows the
-  same pane after the ideas, and a docs idea the writer took in shows its
-  input.
+- **In the console.** In Agents, click the writer's row
+  (`<harness>-writer`), or pick it and press Enter. Focus moves to
+  `writer · <client>`, after the profile panes. You can reach that pane
+  with `l` even when the writer has no session row. Press `1` to return to
+  **sessions**. The **session** field gives the writer's status and,
+  while it runs, its terminal attach command. Its **queue** lists inputs,
+  and **decided** shows up to ten recent decisions. For an older task,
+  look under **docs tasks it started**. It lists every input that
+  produced a docs task, closed tasks included, with the input ID beside
+  the task. Click an open task's link to follow it in Workstreams. The
+  writer pane has no keyboard shortcut for these links. A closed task
+  remains as text marked `(closed)`. The console does not open it.
+  The **tracks for drift** section lists the repositories
+  the writer watches. The ideas view shows the same pane after the ideas,
+  and a docs idea the writer took in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
   a doc names, once merged into a tracked repository, reads as drift: the
   check sees a code path change and does not read the change itself. The

@@ -42,8 +42,8 @@ function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string
   writeFileSync(join(iopProfile, 'iop-login.json'), 'IOP-PROFILE-SECRET\n');
   e.cb('client', 'set', 'iop', '--fake', iopProfile);
   e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--repo', e.repo);
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo);
+  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
@@ -608,7 +608,7 @@ test('park and resume inside a lane: each note comes through the lane\'s spool, 
     reviewer: [{ match: 'This session resumes your part in task[\\s\\S]*NOTE-reviewer: in the lane', do: [] }, note('reviewer')],
   });
   e.cb('client', 'set', 'customer', '--fake', prof);
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo);
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');

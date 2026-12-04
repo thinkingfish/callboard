@@ -270,6 +270,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
+      AUTHOR_CHECK +
       CHECK_LINE(t) +
       `When review findings arrive, Callboard will prompt you here. Answer them with git review-note --role author --replies-to <round>.\n` +
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
@@ -306,8 +307,19 @@ export interface FirstReviewArgs {
   check?: CheckStanding;
 }
 
+/**
+ * Which check a round needs is the repository's rule (AGENTS.md here: a quick
+ * check each round, the full check before convergence); the prompts only
+ * point at it, and say that the full check comes before a converged verdict.
+ */
+const AUTHOR_CHECK =
+  `Before you submit a revision or sign a round, run the check the repository's agent instructions (AGENTS.md or CLAUDE.md) ask of an author round, and say which tests ran.\n`;
+const REVIEWER_CHECK =
+  `Check the commit as the repository's agent instructions (AGENTS.md or CLAUDE.md) say. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding.\n`;
+
 function reviewerSteps(t: TaskCtx, p: PartCtx): string {
   return (
+    REVIEWER_CHECK +
     `Write exactly one round:\n` +
     `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch} --verdict converged|findings -F <file>\n` +
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
@@ -381,7 +393,7 @@ export function findingsPrompt(
     `\nSteps:\n` +
     `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
     `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.\n` +
-    `3. Commit your fixes, then sign one round:\n` +
+    `3. Commit your fixes, run the check your repository asks of an author round, then sign one round:\n` +
     `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round} -F <file>\n` +
     `Signing the round returns the work to the same reviewer.\n` +
     SIGNALS(t)

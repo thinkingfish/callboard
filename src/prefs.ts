@@ -76,6 +76,16 @@ export function prefsForTask(db: DB, t: TaskRow): Effective[] {
   return prefsFor(db, chainForTask(db, t));
 }
 
+/**
+ * The delivery a new initiative of this client starts with when initiative
+ * add names none: delivery.default on the client's layer, else the global
+ * one, else its default (on). from is 'default', 'global', or 'client C'.
+ */
+export function deliveryDefault(db: DB, client: string): { on: boolean; from: string } {
+  const e = prefsFor(db, { client }).find((x) => x.key === 'delivery.default')!;
+  return { on: e.value !== 'shadow', from: e.from ?? 'default' };
+}
+
 /** The reviewer-round cap in effect for a task, and where it came from. */
 export type RoundCap =
   | { cap: number; from: 'task' }

@@ -73,8 +73,8 @@ test('the author is told to run its full check through callboard check, when the
   const b = briefing(t, author);
   assert.match(b, /When you run the repository's full check, run it in your worktree with everything committed, as callboard check --task demo\.1, instead of `npm run check` by itself\./);
   assert.doesNotMatch(briefing({ ...t, check: null }, author), /callboard check/);
-  // When an author runs it is AGENTS.md's rule (callboard.101), so the findings prompt does not say.
-  assert.match(findingsPrompt(t, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, then sign one round:/);
+  // When an author runs it is the repository's rule (AGENTS.md), which the findings prompt points at without naming callboard check.
+  assert.match(findingsPrompt(t, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, run the check your repository asks of an author round, then sign one round:/);
 });
 
 test('status says the check before merging may reuse a run only on the PR\'s polled head, containing its polled base, and to confirm both at merge', () => {

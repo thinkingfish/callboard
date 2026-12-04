@@ -268,7 +268,9 @@ test('a turn with no new round for longer than idle-after is listed under idle t
   // Past idle-after (30 min by default) on Callboard's clock.
   advance(e, 31 * 60_000);
   const idle = e.cb('attention');
-  assert.match(idle, /Nothing needs your attention\.\n\nIdle turns \(no new round for more than 30 min/);
+  // An idle turn is listed under what looks wrong, with when turns count as idle and how to change it.
+  assert.match(idle, /^Something looks wrong \(1\)\n1\. \[idle\] /);
+  assert.match(idle, /\n {3}Idle turns: no new round or signal for more than 30 min \(callboard config set idle-after <minutes> changes it\)\./);
   assert.match(idle, /codex-reviewer's turn has been open since .* external session/);
   assert.match(idle, /check the session yourself/);
   // A new round ends the turn; a fresh turn is off the list.
