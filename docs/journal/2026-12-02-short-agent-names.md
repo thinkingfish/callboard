@@ -49,17 +49,24 @@ participant, `callboard assign` records the name supplied with `--agent`
 [Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
 On a fresh demo, plan `demo-a.1`, then use the example’s `assign` command
 to give the external author the planned reviewer’s name, `codex-reviewer`.
-Now `callboard start demo-a.1` launches only the reviewer. Its checkout
-is detached, so this launch never creates the task branch
-(`callboard@4482f98:src/launch.ts:437`). As the external author, run
-these commands from the demo repository:
+Now `callboard start demo-a.1` launches only the reviewer. A reviewer’s
+checkout is detached, so this launch never creates the task branch
+(`callboard@4482f98:src/launch.ts:440`). Run the commands below from the
+Callboard repository root used in Demo 1. Its `bin/callboard` runs the
+code in that checkout (`callboard@4482f98:bin/callboard:5`). Give the
+external author a separate worktree on the task branch. Callboard accepts
+the commit from that worktree because it shares the repository’s Git
+directory (`callboard@4482f98:src/engine.ts:490`).
 
 ```sh
-git switch -c demo/a main
-# Write docs/demo/retry-policy.md using docs/demo/spec.md.
-git add docs/demo/retry-policy.md
-git commit -m "Draft the retry policy note"
-callboard submit --task demo-a.1 --revision HEAD --input docs/demo/spec.md
+git worktree add -b demo/a ../demo-a-author main
+# Write ../demo-a-author/docs/demo/retry-policy.md using docs/demo/spec.md.
+(
+  cd ../demo-a-author || exit 1
+  git add docs/demo/retry-policy.md &&
+    git commit -m "Draft the retry policy note" &&
+    callboard submit --task demo-a.1 --revision HEAD --input docs/demo/spec.md
+)
 ```
 
 After the watcher or `callboard tick` processes the submission,
@@ -67,7 +74,8 @@ After the watcher or `callboard tick` processes the submission,
 The suffix is the underlying role.
 
 To see the template’s label, use a second task. The built-in `docs`
-template labels its Claude reviewer `editor`
+template names its Claude session `claude-reviewer` after the underlying
+role, `reviewer`. Its display label for that role is `editor`
 (`callboard@4482f98:src/launch.ts:78`). A docs task needs a reader and
 their goal before it can start (`callboard@4482f98:src/docs.ts:110`).
 
@@ -86,9 +94,12 @@ callboard plan TASK_ID
 callboard assign TASK_ID --role author --agent claude-reviewer \
   --harness codex --profile ~/.codex
 callboard start TASK_ID
-git switch -c demo/a-docs main
-git cherry-pick demo/a
-callboard submit --task TASK_ID --revision HEAD --input docs/demo/spec.md
+git worktree add -b demo/a-docs ../demo-a-docs-author main
+(
+  cd ../demo-a-docs-author || exit 1
+  git cherry-pick demo/a &&
+    callboard submit --task TASK_ID --revision HEAD --input docs/demo/spec.md
+)
 ```
 
 On the reviewer’s turn, `Next` shows `claude-reviewer (reviewer)'s turn`.
@@ -101,7 +112,7 @@ Both regression tests create the collision directly in SQLite:
 - In `test/speakers.test.ts`, the test whose name begins “task and attention text name a session by
   its agent name” starts with a Codex author. It checks that `Next` and
   `[stopped]` show `codex-author` alone. Its comment describes the
-  `callboard assign` route. The test sets the reviewer’s name to
+  `callboard assign` route. The test sets the external reviewer’s name to
   `codex-author` and checks that `Next`, `[stopped]`, and `[typed]` show
   `codex-author (author)` (`callboard@4482f98:test/speakers.test.ts:238`).
 - In `test/park-shutdown.test.ts`, the test whose name begins “two sessions of one name are told
@@ -111,11 +122,15 @@ Both regression tests create the collision directly in SQLite:
   `Parked` line names only `helper (reviewer)` as owing a note
   (`callboard@4482f98:test/park-shutdown.test.ts:169`).
 
-These tests cover `Next` on the author’s turn, `[stopped]`, `[typed]`,
-the `Parked` line, and the `[parked]` item. No test gives two sessions
-the same name and checks `Next` on the reviewer’s turn, the `docs`
-template’s `(editor)` suffix, the relay’s paste destination, the handoff
-items, `[session-ended]`, or `[close-left]`. To run both test files:
+Only these two tests create a same-task name collision. Their assertions
+cover `Next` on the author’s turn, `[stopped]`, `[typed]`, the `Parked`
+line, and the `[parked]` item. Both bypass `callboard assign`. The
+external-author assignment in Demo 2 and shared names in other displays
+therefore lack regression coverage. Examples include `Next` on the
+reviewer’s turn, the docs reviewer’s `(editor)` label, the relay’s paste
+destination, and the status lines for individual handoff notes.
+
+Run both files from the repository root.
 
 ```sh
 npm test -- test/speakers.test.ts test/park-shutdown.test.ts
