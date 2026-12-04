@@ -303,9 +303,17 @@ export function setup(t: Cleanup): Env {
     if (server) killServer(server);
     else killSessions(socket, ownSharedSessions(socket, tag, dir));
   };
+  // Whether this test started a tmux server (or, on the shared server, a
+  // session), looked at before anything ends it: a CLI file's test fails if
+  // it did (see below), even when it called e.cleanup() itself.
+  let startedTmux = false;
+  const lookForTmux = () => {
+    if (CLI_FILE && !startedTmux) startedTmux = server ? serverRunning(server) || existsSync(serverSocket(server)) : sessions().length > 0;
+  };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
     const c0 = performance.now();
+    lookForTmux();
     for (const f of first) {
       try {
         f();
@@ -328,11 +336,12 @@ export function setup(t: Cleanup): Env {
   });
   // A CLI file's test that started a session, or only a tmux server, fails:
   // it belongs in an end-to-end file. Hooks run in the order they were
-  // added, so this looks before the cleanup ends the server.
+  // added, so this looks before the cleanup ends the server; an earlier
+  // e.cleanup() looked before it did.
   if (CLI_FILE) {
     t.after(() => {
-      const started = server ? serverRunning(server) || existsSync(serverSocket(server)) : sessions().length > 0;
-      if (started) throw new Error(`this test started a tmux ${server ? `server (${server})` : 'session'}; a test that does belongs in a test/e2e-*.test.ts file, not a CLI file`);
+      lookForTmux();
+      if (startedTmux) throw new Error(`this test started a tmux ${server ? `server (${server})` : 'session'}; a test that does belongs in a test/e2e-*.test.ts file, not a CLI file`);
     });
   }
   t.after(cleanup);

@@ -124,7 +124,9 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   a `cli-*` file (node runs each file in a process of its own) and fails
   a test there that started its tmux server, saying it belongs in an
   end-to-end file. It runs as an `after` hook added before the cleanup,
-  so it looks before the cleanup kills the server.
+  and the cleanup looks first too, so a test that calls `e.cleanup()`
+  itself cannot hide the server it started (review round 1).
+  `test/tier-guard.test.ts` runs a fixture CLI file under it.
 - **How each tier went.** A reporter of its own, `test/tier-times.ts`,
   runs beside node's (spec on a terminal, TAP otherwise, as before) and
   records for each file when it ended, how long it took, and whether it
@@ -132,6 +134,12 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   helper (`test/sim/seeds.ts`) names the helper in its own events. The
   summary gives each tier's result and the time from the phase's start to
   its last file's end; a full run prints the same.
+  Each process's exit status counts toward the run whatever its tiers
+  say, and a glob's files count by the names the reporter gives: before
+  review round 1, a glob that took in a failing file passed the run. A run
+  that names its own reporter (`npm test -- --test-reporter=...`) keeps
+  node's reporters as it named them, and each tier then gets its
+  process's status and time.
 - **Which tests moved.** Each candidate file ran once as a `cli-` copy
   under the guard. 64 of 89 tests passed it and moved: all of queued,
   delegated-tab, and ideas (renamed); six of task-create, five of

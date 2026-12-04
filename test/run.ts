@@ -228,10 +228,11 @@ delete env['NODE_TEST_CONTEXT'];
 const halt = () => new Promise<never>(() => {});
 const started = Date.now();
 const seconds = (ms: number) => `${(ms / 1000).toFixed(0)}s`;
-/** How a group of files ended: its exit status, and how long it took. */
+/** How a group of files ended: its exit status, how long it took, and how many files it ran when the reporter says. */
 interface Part {
   code: number;
   ms: number;
+  n?: number;
 }
 // Every group runs, whatever the one before returns.
 const typesStart = Date.now();
@@ -239,12 +240,14 @@ const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).r
 if (stopping) await halt();
 // Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
 const first = await files([...unitFiles, ...cliFiles], UNIT);
-const unit = first(unitFiles);
-const cli = first(cliFiles);
+const unit = first.tier('unit', unitFiles);
+const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
-const e2e = (await files(e2eFiles, E2E))(e2eFiles);
+const last = await files(e2eFiles, E2E);
+const e2e = last.tier('e2e', e2eFiles);
 if (stopping) await halt();
-const failed = types.code || unit.code || cli.code || e2e.code;
+// Each process's own status counts, whatever its tiers say: a failure no tier was blamed for still fails the run.
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code;
 const took = seconds(Date.now() - started);
 // A quick check says the same in its summary, at the end.
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `Suite took ${took}:\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
@@ -256,43 +259,51 @@ finish();
 process.exit(failed || check);
 
 /**
- * Runs files in one node --test process, n at once, and resolves with how
- * the files of a tier among them ended: a tier failed when a file of its
- * failed, or when the process failed with no file to blame; it took until
- * its last file ended. node --test starts files in the order of their
- * paths, whatever order they are given in.
+ * Runs files in one node --test process, n at once, and resolves with its
+ * exit status and how the files of a tier among them ended. The reporter
+ * names each file that ran, so a glob's files count by their own names: a
+ * tier failed when a file of its failed, or when the process failed with no
+ * file to blame; it took until its last file ended. A run that names a
+ * reporter of its own (npm test -- --test-reporter=...) keeps it alone, and
+ * each tier gets the process's status and time. node --test starts files in
+ * the order of their paths, whatever order they are given in.
  */
-async function files(list: string[], n: number): Promise<(tier: string[]) => Part> {
-  if (!list.length) return () => ({ code: 0, ms: 0 });
+async function files(list: string[], n: number): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
+  if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
   const out = join(root, `tier-times-${list.length}.json`);
-  const begin = Date.now();
+  const own = list.some((a) => a.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
-  const reporters = [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const begin = Date.now();
   const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...list], env);
   const ms = Date.now() - begin;
-  let times: FileTime[] = [];
+  let times: FileTime[] | null = null;
   try {
-    times = JSON.parse(readFileSync(out, 'utf8')) as FileTime[];
+    if (!own) times = JSON.parse(readFileSync(out, 'utf8')) as FileTime[];
   } catch {
     /* no times: each tier gets the process's status and time */
   }
-  const blamed = times.some((x) => x.failed);
-  return (tier) => {
-    if (!tier.length) return { code: 0, ms: 0 };
-    const paths = new Set(tier.map((f) => resolve(PROJECT, f)));
-    const mine = times.filter((x) => paths.has(x.file));
-    return { code: mine.some((x) => x.failed) || (code && !blamed) ? 1 : 0, ms: mine.length ? Math.max(...mine.map((x) => x.end)) - begin : ms };
+  const blamed = times?.some((x) => x.failed) ?? false;
+  return {
+    code,
+    tier: (t, given) => {
+      if (!given.length) return { code: 0, ms: 0 };
+      if (!times) return { code, ms };
+      const mine = times.filter((x) => tierOf(x.file) === t);
+      return { code: mine.some((x) => x.failed) || (code && !blamed) ? 1 : 0, ms: mine.length ? Math.max(...mine.map((x) => x.end)) - begin : ms, n: mine.length };
+    },
   };
 }
 
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
 function tierLines(): string[] {
-  const result = (n: number, p: Part) => (n ? `${n}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
+  // The files the reporter saw run, or else the files named (an option passed through to node --test is not one).
+  const result = (given: string[], p: Part) => (given.length ? `${p.n ?? given.filter((a) => !a.startsWith('-')).length}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
   return [
     `  unit and CLI files, ${UNIT} at once:`,
-    `    unit files: ${result(unitFiles.length, unit)}`,
-    `    CLI files: ${result(cliFiles.length, cli)}`,
-    `  end-to-end files, ${E2E} at once: ${result(e2eFiles.length, e2e)}`,
+    `    unit files: ${result(unitFiles, unit)}`,
+    `    CLI files: ${result(cliFiles, cli)}`,
+    `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
   ];
 }
 
