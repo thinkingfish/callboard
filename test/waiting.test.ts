@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { all, run, q } from '../src/store.ts';
@@ -17,7 +17,7 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
+import { LOCK_READS, flockHeld, heldInProcLocks, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
 import { ORDER_FORMAT } from '../src/core/testqueue.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
@@ -119,6 +119,18 @@ const listed = (w: World): { kind: string; text: string }[] => {
   return [...(stop ? [{ kind: 'stopped', text: '' }] : []), ...idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author')];
 };
 const waiting = (w: World) => quietTurns(w.c, undefined, procs(w)).waiting;
+/**
+ * Asserts that background work's text says it made no progress for `min`
+ * minutes, and the seconds this test took since `realStart` (Date.now()
+ * when its last progress was recorded): the test clock is the real clock
+ * plus the minutes added, so those seconds count too.
+ */
+function quietFor(text: string, min: number, realStart: number): void {
+  const quiet = /, no progress for (\d+)m (\d\d)s$/.exec(text);
+  assert.ok(quiet, `it says how long it made no progress: ${text}`);
+  const s = Number(quiet[1]) * 60 + Number(quiet[2]);
+  assert.ok(s >= min * 60 && s <= min * 60 + Math.ceil((Date.now() - realStart) / 1000), `no progress for ${min} minutes, and the seconds this test took: ${quiet[0]}`);
+}
 
 test('a session waiting on a command that makes progress is waiting, not an idle turn, until it has waited past waiting-after', (t) => {
   const w = world(t);
@@ -176,10 +188,9 @@ test('a command that makes no progress for longer than idle-after no longer hold
   minutes(w, 11);
   watch(w);
   assert.deepEqual(waiting(w), []);
-  const quiet = /^waiting on background work: npm run check, .*, no progress for (\d+)m (\d\d)s$/.exec(backgroundText(idleBackground(procs(w), author(w.db))!));
-  assert.ok(quiet, 'it says how long it made no progress');
-  const quietS = Number(quiet[1]) * 60 + Number(quiet[2]);
-  assert.ok(quietS >= 31 * 60 && quietS <= 31 * 60 + Math.ceil((Date.now() - realStart) / 1000), `no progress for 31 minutes, and the seconds this test took: ${quiet[0]}`);
+  const text = backgroundText(idleBackground(procs(w), author(w.db))!);
+  assert.match(text, /^waiting on background work: npm run check, /);
+  quietFor(text, 31, realStart);
   assert.equal(listed(w).length, 1, 'listed for the developer');
   // It moves again: waiting again.
   writeProc(w.proc, [harness, check(150)]);
@@ -435,6 +446,29 @@ test('/proc/locks shows the same held locks a try does, without taking one; a ti
   assert.equal(inProgress(dir, DEFAULT, false).length, 1);
 });
 
+test('a lock held all along is seen though one reading of /proc/locks leaves it out, as the kernel does while other locks come and go', (t) => {
+  const file = join(tempDir(t), 'held.lock');
+  writeFileSync(file, '');
+  const st = statSync(file, { bigint: true });
+  const hex = (n: bigint) => n.toString(16).padStart(2, '0');
+  const key = `${hex((st.dev >> 8n) & 0xfffn)}:${hex(st.dev & 0xffn)}:${st.ino}`;
+  const line = `1: FLOCK  ADVISORY  WRITE 4242 ${key} 0 EOF\n`;
+  const other = '2: FLOCK  ADVISORY  WRITE 77 00:01:1 0 EOF\n';
+  // Readings like those the kernel gives while other locks change: the held lock only in the second.
+  const readings = [other, other + line, other];
+  let n = 0;
+  const holders = procLocks('/proc/locks', () => readings[n++] ?? '')!;
+  assert.equal(n, LOCK_READS);
+  assert.deepEqual(holders(file), [4242], 'held, and its holder named once');
+  // Held in every reading: still one holder.
+  n = 0;
+  assert.deepEqual(procLocks('/proc/locks', () => [line, line, line][n++] ?? '')!(file), [4242]);
+  // Not in any: not held.
+  n = 0;
+  assert.deepEqual(procLocks('/proc/locks', () => other)!(file), []);
+  assert.equal(procLocks('/proc/locks', () => null), null, 'unreadable: not known');
+});
+
 test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
   const w = world(t);
   setSetting(w.db, 'waiting_after_min', '5');
@@ -468,6 +502,7 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   record(start);
   // 31 minutes with no CPU time, but an event a minute ago: making progress.
   minutes(w, 30);
+  const realStart = Date.now();
   record(nowMs());
   minutes(w, 1);
   watch(w);
@@ -478,6 +513,6 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   // No event either for longer than idle-after: stale, quiet since that event.
   minutes(w, 31);
   watch(w);
-  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /, no progress for 32m 00s$/);
+  quietFor(backgroundText(idleBackground(procs(w), author(w.db))!), 32, realStart);
   assert.deepEqual(waiting(w), []);
 });

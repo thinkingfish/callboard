@@ -271,7 +271,10 @@ Callboard session at all is attributed by its worktree.
 ### Merge with main
 
 Main gained #77, #79, #81, #82 and #83 while this PR was open, and was
-merged in once, as a merge commit. Only #81 (idle versus waiting)
+merged in as a merge commit. #80 (reviewer reuses check) merged later,
+and main was merged in a second time, again as one merge commit. Its one
+conflict was in `previewParticipant`'s launch arguments, where this
+branch's `homeId` and #80's `writableDirs` are both kept. Only #81 (idle versus waiting)
 touched the test queue. It moved the runner's ticket
 and run-lock readers into a `src/testqueue.ts` of its own, so the
 watcher could say how many runs wait ahead of a session's test run.
@@ -315,6 +318,19 @@ makes the summary say that a new run's wait is not known.
 slot. The round also made a test from main deterministic: its "31m 00s"
 assertion now allows for the seconds the test itself takes, because the
 test clock is the real clock plus an offset.
+
+The quick check after the second merge failed twice in
+`test/waiting.test.ts`. A second "no progress for 32m 00s" assertion
+from main had the same clock flake as round 13's, and now goes through
+the same bounded check. The other failure was in this branch's test of
+a moved run: the watcher read the run as waiting for no test run. #81's
+`procLocks` read `/proc/locks` once, and the kernel writes that file a
+page at a time by position in its list of locks. A lock taken or freed
+elsewhere during the read can shift a lock held all along out of it. A
+churn script missed a held lock in 4.9% of single readings, 0.15% of two
+combined, and none of 441 three-reading tries. `procLocks` now combines
+three readings (`LOCK_READS`). A lock freed during them still shows, so
+a run that has just gone counts for one more look.
 
 ## Deferred or Reopen Items
 

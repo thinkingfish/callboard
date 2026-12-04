@@ -70,22 +70,37 @@ export function flockHeld(file: string): boolean {
 }
 
 /**
- * Who holds each file's flock, from one reading of /proc/locks, which takes
- * no lock: the holders' pids, as this process's /proc numbers them, by
- * file. A FLOCK line names the file as <major>:<minor>:<inode>, the
- * device's numbers in hex, after its holder's pid. Null when it cannot be
- * read (not Linux).
+ * How many times procLocks reads /proc/locks. The kernel makes the file a
+ * page at a time, by position in its list of locks, so a lock taken or
+ * freed elsewhere while it is read shifts the list, and a lock held all
+ * along can be left out of one reading (2 to 5 in 100 readings, with eight
+ * unit test files at once). A lock held all along is in at least one of
+ * three readings, all but certainly; a lock freed during them still shows,
+ * which counts a run that has just gone for one more look.
  */
-export function procLocks(locks = '/proc/locks'): ((file: string) => number[]) | null {
-  const text = read(locks);
-  if (text === null) return null;
+export const LOCK_READS = 3;
+
+/**
+ * Who holds each file's flock, from LOCK_READS readings of /proc/locks
+ * (each from `readOnce`), which take no lock: the holders' pids, as this
+ * process's /proc numbers them, by file, in any of the readings. A FLOCK
+ * line names the file as <major>:<minor>:<inode>, the device's numbers in
+ * hex, after its holder's pid. Null when it cannot be read (not Linux).
+ */
+export function procLocks(locks = '/proc/locks', readOnce: () => string | null = () => read(locks)): ((file: string) => number[]) | null {
   const holders = new Map<string, number[]>();
-  for (const line of text.split('\n')) {
-    const f = line.trim().split(/\s+/);
-    // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
-    if (f[1] !== 'FLOCK' || !f[5]) continue;
-    const key = f[5].toLowerCase();
-    holders.set(key, [...(holders.get(key) ?? []), Number(f[4])]);
+  for (let i = 0; i < LOCK_READS; i++) {
+    const text = readOnce();
+    if (text === null) return null;
+    for (const line of text.split('\n')) {
+      const f = line.trim().split(/\s+/);
+      // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
+      if (f[1] !== 'FLOCK' || !f[5]) continue;
+      const key = f[5].toLowerCase();
+      const pid = Number(f[4]);
+      const known = holders.get(key) ?? [];
+      if (!known.includes(pid)) holders.set(key, [...known, pid]);
+    }
   }
   return (file) => {
     let st;
@@ -102,7 +117,7 @@ export function procLocks(locks = '/proc/locks'): ((file: string) => number[]) |
   };
 }
 
-/** Whether someone holds the flock on a file, from one reading of /proc/locks (procLocks). */
+/** Whether someone holds the flock on a file, from readings of /proc/locks (procLocks). */
 export function heldInProcLocks(locks = '/proc/locks'): ((file: string) => boolean) | null {
   const holders = procLocks(locks);
   return holders && ((file) => holders(file).length > 0);

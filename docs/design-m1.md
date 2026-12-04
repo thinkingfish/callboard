@@ -3189,7 +3189,10 @@ ticket. The watcher never tries one: a try could take a new ticket's free
 lock just before its runner does, and an older runner's registration
 then fails (this runner waits up to 2 s for a lock it has just made). It
 reads `/proc/locks` instead, which lists held flocks by device
-and inode and takes no lock. A session in a lane runs its
+and inode and takes no lock. It reads it three times and counts a lock
+held in any reading: the kernel writes the file a page at a time by
+position in its list of locks, so a lock taken or freed elsewhere during
+a reading can shift a lock held all along out of it. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
