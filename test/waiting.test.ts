@@ -17,7 +17,7 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { flockHeld, queue, queuePlace, ticketName } from '../src/testqueue.ts';
+import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, inProgress, waiters } from './admission.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
 
@@ -263,11 +263,25 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   const proc = join(tempDir(t), 'proc');
   writeProc(proc, queuedTree(lock, 100));
   const arrived = nowMs();
-  /** Callboard's count, and the runner's own (test/admission.ts), for the run waiting with ticket 1003. */
+  /**
+   * Callboard's count, and the runner's own (test/admission.ts), for the run
+   * waiting with ticket 1003. Callboard's is taken with no flock command on
+   * the PATH: it reads /proc/locks, and never tries a lock, which could take
+   * a new ticket's lock before its runner does.
+   */
   const counts = () => {
     const me = { pid: 1003, arrived, e2e: false, e2eRuns: 1 };
-    return [queuePlace(processTable(proc)!, COMMAND)!.ahead, queue(me, waiters(lock, false), inProgress(lock, DEFAULT, false)).ahead];
+    const path = process.env['PATH'];
+    process.env['PATH'] = noFlock;
+    let view: number | undefined;
+    try {
+      view = queuePlace(processTable(proc)!, COMMAND)?.ahead;
+    } finally {
+      process.env['PATH'] = path;
+    }
+    return [view, queue(me, waiters(lock, false), inProgress(lock, DEFAULT, false)).ahead];
   };
+  const noFlock = tempDir(t);
   await ticket(t, lock, 1003, { arrived, e2e: false, e2eRuns: 1 });
   // An earlier run with end-to-end files, limited to one such run at once.
   await ticket(t, lock, 5000, { arrived: arrived - 1000, e2e: true, e2eRuns: 1 });
@@ -290,6 +304,28 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   assert.deepEqual(counts(), [0, 0]);
   writeFileSync(slot, '7000');
   assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('/proc/locks shows the same held locks a try does, without taking one; a ticket or run file that is not an object does not stop the reading', async (t) => {
+  const dir = tempDir(t);
+  const free = join(dir, 'free.lock');
+  const taken = join(dir, 'taken.lock');
+  writeFileSync(free, '');
+  writeFileSync(taken, '');
+  await holdFlock(t, taken);
+  const seen = heldInProcLocks()!;
+  assert.deepEqual([seen(free), seen(taken), seen(join(dir, 'missing.lock'))], [false, true, false]);
+  assert.deepEqual([flockHeld(free), flockHeld(taken)], [false, true], 'a try agrees');
+  // Held, but JSON that names no place in line, and a run file that says nothing usable.
+  for (const [name, text] of [[ticketName(1), 'null'], [ticketName(2), '7'], ['callboard-test-run-3.lock', 'null']] as const) {
+    writeFileSync(join(dir, name), text);
+    await holdFlock(t, join(dir, name));
+  }
+  assert.equal(parseTicket('null'), null);
+  assert.deepEqual(waiters(dir, false), [], 'the runner skips them');
+  assert.deepEqual(waitersIn(dir, heldInProcLocks()!), []);
+  assert.deepEqual(runsIn(dir, heldInProcLocks()!), [{ pid: 0, started: 0, e2e: true }], 'a held run file is a run of unknown kind');
+  assert.equal(inProgress(dir, DEFAULT, false).length, 1);
 });
 
 test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {

@@ -3064,7 +3064,12 @@ runner counts them, by the same code (src/testqueue.ts, which
 `test/admission.ts` uses): waiters are tickets whose lock is held, runs in
 progress are run files whose lock is held and held slot locks of an older
 runner that name none of those runs, and a run of unit files only passes
-earlier runs the end-to-end limit holds. A session in a lane runs its
+earlier runs the end-to-end limit holds. The runner sees a lock is held
+by trying it, under its admission lock, where a run also registers its
+ticket. Callboard never tries one: a try could take a new ticket's free
+lock just before its runner does, and make that runner's registration
+fail. It reads `/proc/locks` instead, which lists held flocks by device
+and inode and takes no lock. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts

@@ -18,11 +18,18 @@
 // slot lock of an older runner (callboard-test-slot-<n>.lock) counts as a
 // run with end-to-end files unless it names a run of this runner.
 //
+// How a lock is seen to be held differs. The runner tries the lock
+// (flockHeld), under its admission lock, which is also held while a run
+// registers its ticket. A view must never take a lock: a try that takes a
+// new ticket's free lock before its runner does would make that runner's
+// registration fail. So Callboard reads /proc/locks, which lists the files
+// whose flock is held and takes no lock (heldInProcLocks).
+//
 // A session in a lane runs in a pid namespace and a /tmp of its own, so the
 // ticket's path is the lane's: the queue is read through the flock
 // process's /proc/<pid>/root.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type ProcTable, cmdline, treeOf } from './resources.ts';
 
@@ -37,9 +44,43 @@ export const RUN = /^callboard-test-run-\d+\.lock$/;
 /** A slot lock of a runner from before tickets, which knows only slots; a run of this runner writes its pid into those it holds. */
 export const SLOT = /^callboard-test-slot-\d+\.lock$/;
 
-/** Whether someone holds the flock on a file. */
+/**
+ * Whether someone holds the flock on a file, by trying it: the try holds
+ * the lock for a moment when it is free. Only the runner uses it, under its
+ * admission lock.
+ */
 export function flockHeld(file: string): boolean {
   return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
+}
+
+/**
+ * Whether someone holds the flock on a file, from one reading of
+ * /proc/locks, which takes no lock. A FLOCK line names the file as
+ * <major>:<minor>:<inode>, the device's numbers in hex. Null when it
+ * cannot be read (not Linux).
+ */
+export function heldInProcLocks(locks = '/proc/locks'): ((file: string) => boolean) | null {
+  const text = read(locks);
+  if (text === null) return null;
+  const held = new Set<string>();
+  for (const line of text.split('\n')) {
+    const f = line.trim().split(/\s+/);
+    // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
+    if (f[1] === 'FLOCK' && f[5]) held.add(f[5].toLowerCase());
+  }
+  return (file) => {
+    let st;
+    try {
+      st = statSync(file, { bigint: true });
+    } catch {
+      return false;
+    }
+    // Linux's dev_t: the major in bits 8–19 and above 32, the minor in bits 0–7 and 20–31.
+    const major = ((st.dev >> 8n) & 0xfffn) | ((st.dev >> 32n) & ~0xfffn);
+    const minor = (st.dev & 0xffn) | ((st.dev >> 12n) & ~0xffn);
+    const hex = (n: bigint) => n.toString(16).padStart(2, '0');
+    return held.has(`${hex(major)}:${hex(minor)}:${st.ino}`);
+  };
 }
 
 export interface Waiter {
@@ -54,15 +95,18 @@ export interface Waiter {
 
 /** A ticket's waiter; null when it names no pid and arrival, which is no place in line. */
 export function parseTicket(text: string): Waiter | null {
-  let w: Partial<Waiter>;
+  let w: unknown;
   try {
-    w = JSON.parse(text) as Partial<Waiter>;
+    w = JSON.parse(text);
   } catch {
     return null;
   }
-  if (!(Number(w.pid) > 0 && Number(w.arrived) > 0)) return null;
-  const kind = typeof w.e2e === 'boolean' && Number(w.e2eRuns) > 0 ? { e2e: w.e2e, e2eRuns: Number(w.e2eRuns) } : {};
-  return { pid: Number(w.pid), arrived: Number(w.arrived), ...kind };
+  // Any JSON parses, null and numbers too: only an object can name a place in line.
+  if (typeof w !== 'object' || w === null) return null;
+  const t = w as Partial<Waiter>;
+  if (!(Number(t.pid) > 0 && Number(t.arrived) > 0)) return null;
+  const kind = typeof t.e2e === 'boolean' && Number(t.e2eRuns) > 0 ? { e2e: t.e2e, e2eRuns: Number(t.e2eRuns) } : {};
+  return { pid: Number(t.pid), arrived: Number(t.arrived), ...kind };
 }
 
 /** Whether waiter a arrived before b; the pid breaks a tie. */
@@ -92,7 +136,7 @@ export function queue(me: Waiter, all: readonly Waiter[], inProgress: readonly {
  * ticket whose lock is free is a dead waiter's: it is skipped, and passed
  * to `free` (an admission check removes it).
  */
-export function waitersIn(dir: string, held: (file: string) => boolean = flockHeld, free?: (file: string) => void): Waiter[] {
+export function waitersIn(dir: string, held: (file: string) => boolean, free?: (file: string) => void): Waiter[] {
   const out: Waiter[] = [];
   for (const name of list(dir)) {
     if (!TICKET.test(name)) continue;
@@ -125,7 +169,7 @@ export interface RunLock {
  * the pid written in it is one of the runs read, which holds the older
  * runners' slots so they wait for it.
  */
-export function runsIn(dir: string, held: (file: string) => boolean = flockHeld, free?: (file: string) => void): RunLock[] {
+export function runsIn(dir: string, held: (file: string) => boolean, free?: (file: string) => void): RunLock[] {
   const out: RunLock[] = [];
   const names = list(dir);
   for (const name of names) {
@@ -137,7 +181,9 @@ export function runsIn(dir: string, held: (file: string) => boolean = flockHeld,
     }
     let r: { pid?: unknown; started?: unknown; footprint?: unknown; e2e?: unknown } = {};
     try {
-      r = JSON.parse(read(file) ?? '') as typeof r;
+      const v: unknown = JSON.parse(read(file) ?? '');
+      // A held run file that says nothing usable is still a run: of unknown start, with end-to-end files.
+      if (typeof v === 'object' && v !== null) r = v as typeof r;
     } catch {
       r = {};
     }
@@ -177,11 +223,12 @@ export interface QueuePlace {
 
 /**
  * The place in the test queue of a run under this process, or null when
- * none of its processes holds a ticket: the runs ahead of it as the
- * runner's own queue() counts them, from the same waiters and runs in
- * progress.
+ * none of its processes holds a ticket (or /proc/locks cannot be read):
+ * the runs ahead of it as the runner's own queue() counts them, from the
+ * same waiters and runs in progress, seen held in /proc/locks.
  */
-export function queuePlace(t: ProcTable, pid: number, held: (file: string) => boolean = flockHeld): QueuePlace | null {
+export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlace | null {
+  let held: ((file: string) => boolean) | null | undefined;
   for (const p of treeOf(t, pid)) {
     const ticket = (cmdline(t, p) ?? []).find((a) => TICKET.test(basename(a)) && a.startsWith('/'));
     if (!ticket) continue;
@@ -190,6 +237,9 @@ export function queuePlace(t: ProcTable, pid: number, held: (file: string) => bo
     // Gone (admitted) since the tree was read: not waiting.
     const me = parseTicket(read(join(root, ticket)) ?? '');
     if (!me) continue;
+    // Who holds what, read once, and never by taking a lock (see the top of this file).
+    if (held === undefined) held = heldInProcLocks(locks);
+    if (!held) return null;
     const dir = join(root, dirname(ticket));
     const { ahead } = queue(me, waitersIn(dir, held), runsIn(dir, held));
     return { ahead, arrived: me.arrived };

@@ -82,7 +82,16 @@ out by construction).
   unit-only run passes runs held by the end-to-end limit. Round 1 found
   the first revision judged a runner's liveness by its pid and left the
   slot locks out, so its count could differ from the runner's; sharing
-  the code removes that class of difference.
+  the code removes that class of difference. What differs is how a held
+  lock is seen: the runner tries it (`flockHeld`), under its admission
+  lock, where registration happens too; Callboard reads `/proc/locks`
+  (`heldInProcLocks`). Round 3 found that a view trying locks outside the
+  admission lock could take a new ticket's lock before its runner did,
+  failing that registration into the runner's fallback lock, which normal
+  admission does not see. Round 3 also found that a held ticket of JSON
+  `null` threw in `parseTicket` (and a run file of `null` in the run
+  reader, which main already had); both now skip it, or count the run as
+  one of unknown kind.
 - **Waiting.** `quietTurns` (`src/view.ts`) splits quiet turns into idle
   items and waiting sessions: idle on its turn, with background work that
   is not stale, for no longer than `waiting-after`. A waiting session is
