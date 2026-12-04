@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [80]
+beta_skills: [pr-guide]
 ---
 
 # Reviewers reuse the author's recorded check
@@ -147,9 +149,30 @@ rewriting a handoff whose check finishes after the handoff was composed.
 
 ## Outcome
 
-Open. The criteria are implemented and tested in `test/check.test.ts`
-(the rules and prompts) and `test/e2e-check.test.ts` (the CLI, the
-records, `submit`, and the composed request).
+Shipped on branch `review-reuses-check`, PR #80, which merges this entry.
+Criteria 1 to 4 and 6 are met. Criterion 5 was replaced on 2026-12-03, as
+described above: a merge may reuse a passing record on the PR's polled
+head when that head contains the PR's polled base, once the lead confirms
+both at merge time.
+
+Verification, at 367e309:
+
+- The reviewer ran the full `npm run check` through `callboard check`,
+  so this change recorded its own check. The run passed on a clean tree
+  (exit 0, 1733 s, run by `callboard.99.reviewer`), and its record is in
+  `.git/callboard-checks/367e3091d2a096c44c783252962512d1fb27fece/`.
+- `test/check.test.ts` covers the rules and prompt text.
+  `test/e2e-check.test.ts` covers the CLI, the records, links and FIFOs in
+  the records directory, an ignored makefile, `submit`, the composed review
+  request, and `status` against a fake `gh` whose base moves. The reviewer
+  ran that file on b9120d9 (11 of 11) and the full check on 367e309.
+- The review converged in round 7, after findings in rounds 1, 3, and 5:
+  Codex's sandbox, pruning through links, blocking reads, the command
+  read at the wrong revision, makefile targets, merge reuse judged on local
+  refs, an ignored makefile earning a clean pass, `submit` timing advice,
+  and a run writing through a linked records root.
+- Not covered: a directory swapped while a run uses it. The cost claim,
+  one full run saved per review round, is not measured.
 
 ## Deferred or Reopen Items
 
@@ -161,6 +184,21 @@ records, `submit`, and the composed request).
   record for its commit; the review request asks for one. Hold it if
   reviewers converge without recording.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction.** PR #80's body was asked for. The skill says "Do not impose a
+  fixed word count", but the developer's standing preference is a body of
+  about 400 words. The first draft ran to 495 words. I cut it to 443 by
+  merging the validation bullets and dropping repeated detail, and left the
+  rest of the detail in this entry.
+- **Confirmation.** "Report validation at its actual strength" held. The
+  body says the Codex sandbox check used the records directory as the
+  working directory, not `--add-dir`, and that no test swaps a directory
+  while a run uses it. It does not claim a broader result.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — PR #80's body.
