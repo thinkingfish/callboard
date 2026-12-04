@@ -271,7 +271,10 @@ in their words. (`callboard@bacb8c3:src/core/advisor.ts:312`,
 `callboard@bacb8c3:test/advisor-memory.test.ts:114`)
 
 **Developer's shell** — once L21 has run `callboard advisor propose` and
-answered you in its session, hand the session back. Typing into it holds delivery, including questions about
+answered you in its session, hand the session back. If it answers without
+proposing, ask it in the session to propose the correction. Wait until
+you see it run the command, then release it. Typing into it holds delivery,
+including questions about
 demo-a.1 and checks of an edited PR body. Its status line can show
 `you typed into it at …; release it to hand it back`.
 
@@ -339,7 +342,7 @@ P number to the N number cited by its change.
 | Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
-| `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. |
+| `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. Leave the watcher running. It retries the launch on its next pass. |
 | Question says `waiting for a free advisor session: all … are busy` | Every pool session is busy. | Wait, or release a session you typed into when you finish. |
 | Session says `you typed into it at …; release it to hand it back` | Callboard holds deliveries to this participant. | Run the displayed `callboard release` with the participant name. |
 
@@ -378,10 +381,12 @@ ID is the participant name without `.advisor`. Run
 Look for “Your notes changed since you started” and N4. If the case lacks
 that text, compare the launch on the serving participant’s status line with
 the standby launch you recorded. If they differ, a replacement that started
-after N4 was applied received N4 in its first prompt. Compare its answer
-with N4 to see whether it used the note. If the launches match, check the
-order: the recorded standby needs to start before the change, and take
-the case after it. Start again with a fresh correction to observe that order.
+after N4 was applied received N4 in its first prompt. Its answer can show whether it
+used N4. If the launches match, the recorded standby was already running
+before the correction, so Callboard made the case before N4 was applied.
+Either way, to see the note arrive in a case prompt, start again with a
+fresh correction. Ask about a new idea only after the new note appears
+under `Changes`.
 
 ```text
 L21 proposes the developer's correction → P7 waits → the maker applies P7 → N4
