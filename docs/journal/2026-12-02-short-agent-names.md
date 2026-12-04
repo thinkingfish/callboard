@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-12-02
-updated: 2026-12-03
+updated: 2026-12-04
 prs: [64]
 beta_skills: [pr-guide]
 ---
@@ -47,42 +47,75 @@ a custom template (`callboard@4482f98:src/launch.ts:276`). For an external
 participant, `callboard assign` records the name supplied with `--agent`
 (`callboard@4482f98:src/cli.ts:2975`). To reproduce the collision, follow
 [Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
-Before starting the pair, assign the external author the planned reviewer’s
-name, `codex-reviewer`, on the same task. Start the reviewer. As the
-external author, commit the draft on `demo/a` and submit from that checkout:
+On a fresh demo, plan `demo-a.1`, then use the example’s `assign` command
+to give the external author the planned reviewer’s name, `codex-reviewer`.
+Now `callboard start demo-a.1` launches only the reviewer. Its checkout
+is detached, so this launch never creates the task branch
+(`callboard@4482f98:src/launch.ts:437`). As the external author, run
+these commands from the demo repository:
 
 ```sh
+git switch -c demo/a main
+# Write docs/demo/retry-policy.md using docs/demo/spec.md.
+git add docs/demo/retry-policy.md
+git commit -m "Draft the retry policy note"
 callboard submit --task demo-a.1 --revision HEAD --input docs/demo/spec.md
 ```
 
-After Callboard processes the submission, `callboard status` shows
-`codex-reviewer (reviewer)'s turn` in `Next`. The suffix is the underlying
-role. To see where the template’s label matters, repeat the example on a
-task planned with the built-in `docs` template. Give the external author
-the planned Claude reviewer’s name, `claude-reviewer`
-(`callboard@4482f98:src/launch.ts:78`). On the reviewer’s turn, `Next`
-shows `claude-reviewer (reviewer)`. Then run `callboard park <task>`.
-While the reviewer owes a handoff note, the `Parked` line and the
-`[parked]` item in Attention show `claude-reviewer (editor)`.
+After the watcher or `callboard tick` processes the submission,
+`callboard status` shows `codex-reviewer (reviewer)'s turn` in `Next`.
+The suffix is the underlying role.
+
+To see the template’s label, use a second task. The built-in `docs`
+template labels its Claude reviewer `editor`
+(`callboard@4482f98:src/launch.ts:78`). A docs task needs a reader and
+their goal before it can start (`callboard@4482f98:src/docs.ts:110`).
+
+```sh
+callboard task add demo-a --repo . --branch demo/a-docs --template docs \
+  --title "Retry policy note" --brief-file docs/demo/brief-a.md \
+  --reader "A client maintainer who wants to implement the retry policy"
+```
+
+Use the task ID printed by `task add` in place of `TASK_ID` below.
+Assign the external author the planned reviewer’s name, then reuse the
+first task’s draft on the new branch.
+
+```sh
+callboard plan TASK_ID
+callboard assign TASK_ID --role author --agent claude-reviewer \
+  --harness codex --profile ~/.codex
+callboard start TASK_ID
+git switch -c demo/a-docs main
+git cherry-pick demo/a
+callboard submit --task TASK_ID --revision HEAD --input docs/demo/spec.md
+```
+
+On the reviewer’s turn, `Next` shows `claude-reviewer (reviewer)'s turn`.
+Run `callboard park TASK_ID`, then immediately check `callboard status`
+and `callboard attention`. While the reviewer owes a handoff note, the
+`Parked` line and the `[parked]` item show `claude-reviewer (editor)`.
 
 Both regression tests create the collision directly in SQLite:
 
-- In `test/speakers.test.ts`, “task and attention text name a session by
+- In `test/speakers.test.ts`, the test whose name begins “task and attention text name a session by
   its agent name” starts with a Codex author. It checks that `Next` and
   `[stopped]` show `codex-author` alone. Its comment describes the
   `callboard assign` route. The test sets the reviewer’s name to
   `codex-author` and checks that `Next`, `[stopped]`, and `[typed]` show
   `codex-author (author)` (`callboard@4482f98:test/speakers.test.ts:238`).
-- In `test/park-shutdown.test.ts`, “two sessions of one name are told
+- In `test/park-shutdown.test.ts`, the test whose name begins “two sessions of one name are told
   apart by role in the park lines” names both participants `helper`. It
   checks that the `Parked` line and `[parked]` item list `helper (author),
   helper (reviewer)`. After the author’s note arrives, it checks that the
   `Parked` line names only `helper (reviewer)` as owing a note
   (`callboard@4482f98:test/park-shutdown.test.ts:169`).
 
-The shared-name tests cover `Next` on the author’s turn. The reviewer’s
-turn and the `docs` template’s `(editor)` suffix have no shared-name
-assertions. Run both files with the repository’s test runner:
+These tests cover `Next` on the author’s turn, `[stopped]`, `[typed]`,
+the `Parked` line, and the `[parked]` item. No test gives two sessions
+the same name and checks `Next` on the reviewer’s turn, the `docs`
+template’s `(editor)` suffix, the relay’s paste destination, the handoff
+items, `[session-ended]`, or `[close-left]`. To run both test files:
 
 ```sh
 npm test -- test/speakers.test.ts test/park-shutdown.test.ts
