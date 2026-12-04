@@ -29,8 +29,8 @@ const BIN = join(ROOT, 'bin', 'callboard');
 /**
  * Whether e.cb and its kin run a command as bin/callboard in a process of its
  * own, because what it does outlives the call or is the process's own:
- * watch and console serve and loop on the event loop; notify-run supervises
- * a child on it; lanes run hands the terminal to the command it runs; and a
+ * watch and console serve and loop on the event loop; notify-run and check
+ * supervise a child on it; lanes run hands the terminal to the command it runs; and a
  * simulated crash (CALLBOARD_CRASH_AT) ends the process where it stands, with
  * no cleanup run. Every other command runs in the test's process
  * (test/inprocess.ts), which spares each call Node's start-up and the
@@ -40,7 +40,7 @@ const BIN = join(ROOT, 'bin', 'callboard');
  * compare.
  */
 export function spawned(args: string[], env: NodeJS.ProcessEnv): boolean {
-  return SPAWN_ALL || Boolean(env['CALLBOARD_CRASH_AT']) || ['watch', 'console', 'notify-run'].includes(args[0] ?? '') || (args[0] === 'lanes' && args[1] === 'run');
+  return SPAWN_ALL || Boolean(env['CALLBOARD_CRASH_AT']) || ['watch', 'console', 'notify-run', 'check'].includes(args[0] ?? '') || (args[0] === 'lanes' && args[1] === 'run');
 }
 const SPAWN_ALL = process.env['CALLBOARD_TEST_SPAWN'] === '1';
 
