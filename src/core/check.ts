@@ -67,6 +67,29 @@ export function ruleTargets(makefile: string): Set<string> {
   return out;
 }
 
+/** The makefiles GNU make looks for when none is named, in its order: it reads the first that exists. */
+export const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
+
+/** A repository's check command and the file that declares it. */
+export interface CheckEntry {
+  command: string;
+  file: string;
+}
+
+/**
+ * The check command a repository declares and the file that declares it,
+ * from a reader of its files (null for a file that is absent): package.json's
+ * check script, else a check target in the makefile make would read.
+ */
+export function checkEntryOf(read: (file: string) => string | null): CheckEntry | null {
+  if (checkCommandOf({ packageJson: read('package.json'), makefile: null })) return { command: 'npm run check', file: 'package.json' };
+  for (const file of MAKEFILES) {
+    const text = read(file);
+    if (text !== null) return ruleTargets(text).has('check') ? { command: 'make check', file } : null;
+  }
+  return null;
+}
+
 /** What a repository must add for `callboard check` to have a command to run. */
 export const NO_CHECK_COMMAND = 'declares no check command: add a "check" script to its package.json, or a check target to its Makefile';
 
@@ -113,33 +136,57 @@ export function standingWords(s: CheckStanding): string {
   return 'no check recorded';
 }
 
+/** What a merge would take, as status knows it: the task's PR as last polled, or only the branch tip before there is a PR. */
+export type MergeTarget =
+  | { kind: 'no-pr'; tip: string }
+  | {
+    kind: 'pr';
+    number: number;
+    /** The PR's head and its base's commit as the last poll saw them; null until a poll reports them. */
+    head: string | null;
+    base: string | null;
+    baseRef: string;
+    polledAt: string | null;
+    /** Whether the head contains the base; null when the base commit is not in the repository. */
+    contained: boolean | null;
+  };
+
 /**
- * The status line for the head a merge would take (a PR's head, or the
- * branch tip): its standing, and whether the lead's check before merging can
- * reuse it. It can when a passing run on a clean tree is recorded for that
- * exact head and the head already contains the base as it is now, so the
- * merge adds nothing the run did not test.
+ * status's Check line: the recorded check of the head a merge would take,
+ * and whether the lead's check before merging may reuse it. It may only for
+ * a passing run on a clean tree of the PR's exact head as polled, when that
+ * head contains the PR's base as polled, and only if both still hold when
+ * the lead merges: the line gives the commands that confirm them. With no
+ * PR, or a PR not yet polled, nothing is reusable.
  */
-export function mergeCheckLine(head: { commit: string; what: string }, s: CheckStanding, base: { ref: string; commit: string; contained: boolean } | null): string {
-  const h = `${head.commit.slice(0, 12)} (${head.what})`;
-  if (s.kind !== 'passed') {
-    const why = s.kind === 'failed' ? `its check failed: ${describeRun(s.record)}` : s.kind === 'unclean' ? 'its only check ran on a tree that was not clean' : 'no check is recorded for it';
-    return `${h}: ${why}. The check before merging runs in full.`;
+export function mergeCheckLine(target: MergeTarget, s: CheckStanding): string {
+  const standing = s.kind === 'passed' ? describeRun(s.record)
+    : s.kind === 'failed' ? `its check failed: ${describeRun(s.record)}`
+    : s.kind === 'unclean' ? 'its only check ran on a tree that was not clean'
+    : 'no check is recorded for it';
+  if (target.kind === 'no-pr') {
+    return `${target.tip.slice(0, 12)} (branch tip): ${standing}. There is no PR yet; whether the check before merging may reuse a run is decided on the PR's head and base as polled.`;
   }
-  const run = describeRun(s.record);
-  if (!base) return `${h}: ${run}. Whether it contains the base could not be read, so the check before merging runs in full.`;
-  return base.contained
-    ? `${h}: ${run}. It contains ${base.ref} (${base.commit.slice(0, 12)}), so the check before merging can reuse this run.`
-    : `${h}: ${run}. It does not contain ${base.ref} (${base.commit.slice(0, 12)}), so the check before merging runs on the merged tree.`;
+  if (!target.head || !target.base) return `PR #${target.number}: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.`;
+  const h = `${target.head.slice(0, 12)} (PR #${target.number}'s head as polled${target.polledAt ? ` at ${target.polledAt}` : ''})`;
+  const base = `its base, ${target.baseRef} at ${target.base.slice(0, 12)}`;
+  if (s.kind !== 'passed') return `${h}: ${standing}. The check before merging runs in full.`;
+  if (target.contained === null) return `${h}: ${standing}. ${base[0]!.toUpperCase()}${base.slice(1)}, is not in this repository (git fetch), so the check before merging runs in full.`;
+  if (!target.contained) return `${h}: ${standing}. It does not contain ${base}, so the check before merging runs on the merged tree.`;
+  return `${h}: ${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
+    `gh pr view ${target.number} --json headRefOid,baseRefOid must show headRefOid ${target.head}, and git merge-base --is-ancestor <its baseRefOid> ${target.head.slice(0, 12)} must succeed.`;
 }
 
-/** What `callboard submit` tells the author about the submitted commit's check. */
-export function submitCheckLine(commit: string, s: CheckStanding, command: string | null, taskId: string): string {
+/**
+ * What `callboard submit` tells the author about the submitted commit's
+ * check: its standing, and what the reviewer does about it. When the author
+ * runs the full check is the repository's rule, so this says nothing of it.
+ */
+export function submitCheckLine(commit: string, s: CheckStanding, command: string | null): string {
   const short = commit.slice(0, 12);
-  const run = `callboard check --task ${taskId}`;
+  const converge = 'the reviewer records a passing full check on the commit before it converges';
   if (s.kind === 'passed') return `recorded check of ${short}: ${describeRun(s.record)}. The reviewer is told it need not run the full suite again.`;
-  if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. The review request says it failed, and the reviewer runs the suite itself.`;
-  const how = command ? `run ${run} in this worktree before you submit` : 'this repository declares no check command';
-  if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. The review request says so, and the reviewer runs the suite itself; next time, ${how}.`;
-  return `no recorded check of ${short}. The review request says so, and the reviewer runs the suite itself; next time, ${how}.`;
+  if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. The review request says it failed; ${converge}.`;
+  if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. The review request says so; ${converge}.`;
+  return command ? `no recorded check of ${short}; ${converge}.` : `no recorded check of ${short}; this repository declares no check command.`;
 }

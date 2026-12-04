@@ -124,18 +124,25 @@ and records it, so the reviewer of that commit does not run it again.
   than 14 days are removed when a new one is recorded. The command needs no
   database, so it works in a lane, and, like every task signal, a session
   runs it only for its own task.
-- **Sessions write the directory, so nothing in it is trusted.** Readers
-  open only real directories and regular files with the names Callboard
-  gives them (a commit's full object name; `<ms>-<pid>.json` and `.log`),
-  never follow a link, and read at most 64 KiB without blocking, so a FIFO
-  cannot stall the engine's pass. Pruning removes only such run files and
-  then a commit directory only while it is empty. A run refuses a link in
-  place of either directory and creates its files exclusively.
+- **Sessions write the directory, so nothing in it is trusted.** Callboard
+  opens only real directories and regular files with the names it gives
+  them (a commit's full object name; `<ms>-<pid>.json` and `.log`), never
+  follows a link, and reads at most 64 KiB without blocking, so a FIFO
+  cannot stall the engine's pass. Each directory is opened once with
+  `O_NOFOLLOW` and then used through `/proc/self/fd/<fd>`, so a link put
+  in its place after it was opened leads nowhere: reads, a run's writes,
+  and pruning's removals all go through the opened directory. Pruning
+  removes only run files, then a commit directory with `rmdir`, only
+  while it is empty. A run creates its files exclusively.
 - **The command is read at the commit.** A review request and `submit`
   read the check command at the commit they are about, which may not be
   the branch tip. A makefile is the first of `GNUmakefile`, `makefile`,
   and `Makefile`, as GNU make reads them, and `check` counts anywhere in a
-  rule's list of targets.
+  rule's list of targets. A run uses the command its checkout declares, and
+  counts for the commit only if the commit declares the same command in
+  the same file: an ignored `GNUmakefile` beside a committed `Makefile`
+  decides what `make check` runs while `git status` stays clean, so such a
+  run is recorded as not clean.
 - **Which run counts.** The latest run on a clean tree. A run with
   uncommitted changes never counts, since it did not test the commit.
 - **What each side is told.** `submit` prints the submitted commit's
@@ -154,16 +161,19 @@ and records it, so the reviewer of that commit does not run it again.
   the reviewer what ran and where the log is, and the reviewer reruns the
   suite when it doubts it. The request is written when the handoff is
   created, so a check that finishes after the submission is not in it.
-- **The merge reuses a run on its exact head.** On 2026-12-03 the
+- **The merge may reuse a run on the PR's exact head.** On 2026-12-03 the
   developer decided that rounds before convergence do not run the full
   suite: the reviewer runs it on the commit it converges on, and the lead
-  before merging. The lead's check can reuse the reviewer's (or anyone's)
-  recorded run when it passed on a clean tree, it is for the PR's exact
-  head, and that head already contains current main (`origin/<base>`
-  when the repository has it), so the merge adds nothing the run did not
-  test. `callboard status` shows this as the task's `Check` line, for the
-  open PR's head as last polled, or the branch tip before there is a PR.
-  Otherwise the check before merging runs as before.
+  before merging. The lead's check may reuse the reviewer's (or anyone's)
+  recorded run when it passed on a clean tree, it is for the PR's head,
+  and that head contains the PR's base, both as `gh` last reported them
+  (`headRefOid`, `baseRefOid`, which the PR watch stores), so the merge
+  adds nothing the run did not test. A poll can be stale, so `callboard
+  status`'s `Check` line gives the lead the two commands that confirm both
+  at merge time. Local refs are never taken for the PR's base. Before the
+  PR is polled, or with no PR, or when the base commit is not in the
+  repository, nothing is reusable, and the check before merging runs as
+  before.
 
 ## When Callboard types into a session
 

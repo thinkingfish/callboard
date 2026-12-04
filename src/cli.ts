@@ -2086,7 +2086,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit), a.values.task)}\n`);
+    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit))}\n`);
     return;
   }
   if (cmd === 'check') {

@@ -633,6 +633,8 @@ export interface PrState {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   /** A commit, or @<ref> resolved in the test's repository when gh is called. */
   head: string;
+  /** The base branch's commit (baseRefOid): a commit, or @<ref> resolved like head. Left out, gh reports none. */
+  base?: string;
   checks?: 'passing' | 'failing' | 'pending';
   /** The PR's body; kept from before when left out. */
   body?: string;
@@ -692,6 +694,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
         mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,
         headRefOid: s.head,
+        ...(s.base !== undefined ? { baseRefOid: s.base } : {}),
         mergeable: s.mergeable ?? 'MERGEABLE',
         reviewDecision: s.review ?? '',
         statusCheckRollup: [

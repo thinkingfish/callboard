@@ -11,15 +11,17 @@
 // an agent's session wrote, as a submission is: the reviewer is told to rerun
 // the suite when it doubts one.
 //
-// Sessions can write the directory, so its readers trust nothing in it: they
-// open only real directories and regular files with the names Callboard
-// gives them, never follow a link, and read a bounded amount without
-// blocking (the engine reads records inside its pass).
+// Sessions can write the directory, so nothing in it is trusted: Callboard
+// opens only real directories and regular files with the names it gives
+// them, never follows a link, and reads a bounded amount without blocking
+// (the engine reads records inside its pass). Each directory is opened once
+// (O_NOFOLLOW) and used through /proc/self/fd, so a link put in its place
+// after the check is not followed, by a read, a write, or a removal.
 import { spawn, execFileSync } from 'node:child_process';
 import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { NO_CHECK_COMMAND, checkCommandOf, checkStanding, mergeCheckLine, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { NO_CHECK_COMMAND, checkEntryOf, checkStanding, mergeCheckLine, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
 
@@ -87,27 +89,46 @@ export function commonGitDir(cwd: string): string | null {
   return git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
 }
 
+/**
+ * Runs fn with a path to the directory at p as it is when opened: the opened
+ * descriptor under /proc/self/fd, which later lookups go through instead of
+ * resolving p again. Null when p is not a real directory (a link, a file, or
+ * absent).
+ */
+function inDir<T>(p: string, fn: (at: string) => T): T | null {
+  let fd: number;
+  try {
+    fd = openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    return fn(`/proc/self/fd/${fd}`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The directory of a commit's runs. */
 function commitDir(common: string, commit: string): string {
   return join(common, CHECKS_DIR, commit);
 }
 
-/** The check command the checkout at cwd declares in its working tree, or null. */
-export function checkCommandIn(cwd: string): string | null {
-  const top = git(cwd, ['rev-parse', '--show-toplevel']);
-  if (!top) return null;
-  const read = (f: string) => {
+/** The check command the checkout at cwd declares in its working tree, and the file that declares it, or null. */
+function checkEntryIn(top: string): CheckEntry | null {
+  return checkEntryOf((f) => {
     try {
       return readFileSync(join(top, f), 'utf8');
     } catch {
       return null;
     }
-  };
-  return checkCommandOf({ packageJson: read('package.json'), makefile: MAKEFILES.map(read).find((x) => x !== null) ?? null });
+  });
 }
 
-/** The makefile GNU make reads when none is named: the first of these that exists. */
-const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
+/** The check command a repository declares at a revision, and its file, or null. */
+function checkEntryAt(repo: string, rev: string): CheckEntry | null {
+  return checkEntryOf((f) => git(repo, ['show', `${rev}:${f}`]));
+}
 
 /**
  * The check command a repository declares at a revision, or null: what
@@ -115,8 +136,7 @@ const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
  * commit read it at that commit.
  */
 export function checkCommandAt(repo: string, rev: string): string | null {
-  const show = (f: string) => git(repo, ['show', `${rev}:${f}`]);
-  return checkCommandOf({ packageJson: show('package.json'), makefile: MAKEFILES.map(show).find((x) => x !== null) ?? null });
+  return checkEntryAt(repo, rev)?.command ?? null;
 }
 
 /** The check command a task's repository declares on its branch, or at its base before the branch exists. */
@@ -125,27 +145,35 @@ export function taskCheckCommand(repo: string, branch: string, base: string): st
   return checkCommandAt(repo, onBranch ?? base);
 }
 
+/** The PR status reads for its Check line: its number, and its head and base's commit as last polled. */
+export interface PolledPr {
+  number: number;
+  head: string | null;
+  base: string | null;
+  polledAt: string | null;
+}
+
 /**
- * status's Check line for a pair task: the head a merge would take (the open
- * PR's head as last polled, else the branch tip) and whether the lead's check
- * before merging can reuse its recorded run. The base is origin's when the
- * repository has it, as a merge on GitHub takes it, else the local branch.
- * Null when there is no head, or the head declares no check command and has
- * no record.
+ * status's Check line for a pair task: the recorded check of the head a
+ * merge would take, judged against the open PR's head and base as last
+ * polled (mergeCheckLine), or the branch tip before there is a PR. Null when
+ * there is no head, or it declares no check command and has no record.
  */
-export function mergeCheck(repo: string, branch: string, base: string, prHead: { number: number; oid: string } | null): string | null {
+export function mergeCheck(repo: string, branch: string, base: string, pr: PolledPr | null): string | null {
+  if (pr) {
+    const head = pr.head && COMMIT_NAME.test(pr.head) ? pr.head : null;
+    const at = pr.base && COMMIT_NAME.test(pr.base) ? pr.base : null;
+    const standing = head ? standingOf(repo, head) : { kind: 'none' as const };
+    if (head && standing.kind === 'none' && !checkCommandAt(repo, head)) return null;
+    const known = at !== null && git(repo, ['cat-file', '-e', `${at}^{commit}`]) !== null;
+    const contained = head && at && known ? git(repo, ['merge-base', '--is-ancestor', at, head]) !== null : null;
+    return mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing);
+  }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
-  const head = prHead ? { commit: prHead.oid, what: `PR #${prHead.number}'s head` } : tip ? { commit: tip, what: 'branch tip' } : null;
-  if (!head || !COMMIT_NAME.test(head.commit)) return null;
-  const standing = standingOf(repo, head.commit);
-  if (standing.kind === 'none' && !checkCommandAt(repo, head.commit)) return null;
-  const remote = git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]);
-  const local = remote ? null : git(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
-  const baseCommit = remote ?? local;
-  const at = baseCommit
-    ? { ref: remote ? `origin/${base}` : base, commit: baseCommit, contained: git(repo, ['merge-base', '--is-ancestor', baseCommit, head.commit]) !== null }
-    : null;
-  return mergeCheckLine(head, standing, at);
+  if (!tip) return null;
+  const standing = standingOf(repo, tip);
+  if (standing.kind === 'none' && !checkCommandAt(repo, tip)) return null;
+  return mergeCheckLine({ kind: 'no-pr', tip }, standing);
 }
 
 /** Why the checkout's tree is not clean, or null: its uncommitted changes, tracked or not, ignored files aside. */
@@ -160,29 +188,29 @@ function uncommitted(cwd: string): string | null {
 
 /** Every recorded run of a commit in the repository whose common git directory is given. Anything else in the directory is skipped. */
 export function readChecks(common: string, commit: string): CheckRecord[] {
-  if (!COMMIT_NAME.test(commit) || !realDir(join(common, CHECKS_DIR))) return [];
-  const dir = commitDir(common, commit);
-  if (!realDir(dir)) return [];
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((n) => RUN_FILE.test(n) && n.endsWith('.json'));
-  } catch {
-    return [];
-  }
-  const out: CheckRecord[] = [];
-  for (const n of names) {
-    const text = readRegular(join(dir, n), RECORD_MAX);
-    if (text === null) continue;
+  if (!COMMIT_NAME.test(commit)) return [];
+  return inDir(join(common, CHECKS_DIR), (root) => inDir(join(root, commit), (dir) => {
+    let names: string[];
     try {
-      const r = JSON.parse(text) as CheckRecord;
-      // Only a record of this commit, with the fields a reader relies on.
-      if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
-      out.push(r);
+      names = readdirSync(dir).filter((n) => RUN_FILE.test(n) && n.endsWith('.json'));
     } catch {
-      /* not a record */
+      return [];
     }
-  }
-  return out;
+    const out: CheckRecord[] = [];
+    for (const n of names) {
+      const text = readRegular(join(dir, n), RECORD_MAX);
+      if (text === null) continue;
+      try {
+        const r = JSON.parse(text) as CheckRecord;
+        // Only a record of this commit, with the fields a reader relies on.
+        if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
+        out.push(r);
+      } catch {
+        /* not a record */
+      }
+    }
+    return out;
+  }) ?? []) ?? [];
 }
 
 /** A commit's standing in a repository, read where any of its checkouts is (repo); none outside a repository. */
@@ -193,35 +221,41 @@ export function standingOf(repo: string, commit: string): CheckStanding {
 
 /**
  * Removes runs and logs older than KEEP_MS, and commit directories left
- * empty. Only real commit directories and run files are touched: a link is
- * never followed, and a directory is removed only while it is empty, so a run
- * started meanwhile keeps its files.
+ * empty. Only real commit directories and run files are touched, each
+ * through the directory as opened (inDir), so a link never leads the removal
+ * elsewhere; a directory is removed only while it is empty, so a run started
+ * meanwhile keeps its files.
  */
 function prune(common: string): void {
-  const root = join(common, CHECKS_DIR);
-  if (!realDir(root)) return;
   const cutoff = nowMs() - KEEP_MS;
-  let commits: string[];
-  try {
-    commits = readdirSync(root).filter((c) => COMMIT_NAME.test(c));
-  } catch {
-    return;
-  }
-  for (const c of commits) {
-    const dir = join(root, c);
-    if (!realDir(dir)) continue;
+  inDir(join(common, CHECKS_DIR), (root) => {
+    let commits: string[];
     try {
-      for (const f of readdirSync(dir)) {
-        if (!RUN_FILE.test(f) && !RUN_TEMP.test(f)) continue;
-        const p = join(dir, f);
-        const st = lstatSync(p);
-        if (st.isFile() && st.mtimeMs < cutoff) rmSync(p);
-      }
-      rmdirSync(dir);
+      commits = readdirSync(root).filter((c) => COMMIT_NAME.test(c));
     } catch {
-      /* not empty, or removed meanwhile */
+      return;
     }
-  }
+    for (const c of commits) {
+      inDir(join(root, c), (dir) => {
+        try {
+          for (const f of readdirSync(dir)) {
+            if (!RUN_FILE.test(f) && !RUN_TEMP.test(f)) continue;
+            const p = join(dir, f);
+            const st = lstatSync(p);
+            if (st.isFile() && st.mtimeMs < cutoff) rmSync(p);
+          }
+        } catch {
+          /* removed meanwhile */
+        }
+      });
+      try {
+        // rmdir never follows a link in the last place: a link there fails, as a directory with files does.
+        rmdirSync(join(root, c));
+      } catch {
+        /* not empty, or not a directory */
+      }
+    }
+  });
 }
 
 /**
@@ -269,29 +303,56 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   const common = commonGitDir(cwd);
   const commit = git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   if (!common || !commit) throw new Error(`${cwd} is not inside a git repository with a commit checked out; run callboard check in your worktree`);
-  const command = checkCommandIn(cwd);
-  if (!command) throw new Error(`the repository at ${toplevel(cwd)} ${NO_CHECK_COMMAND}`);
   const top = toplevel(cwd);
+  // What runs is what the checkout declares; it counts for the commit only if the commit declares the same, in the same file.
+  const entry = checkEntryIn(top);
+  if (!entry) throw new Error(`the repository at ${top} ${NO_CHECK_COMMAND}`);
+  const declared = checkEntryAt(top, commit);
+  const differs = declared?.file === entry.file && declared.command === entry.command ? null
+    : `the command came from ${entry.file} in the checkout, ${declared ? `but commit ${commit.slice(0, 12)} declares \`${declared.command}\` in ${declared.file}` : `which commit ${commit.slice(0, 12)} does not declare`} (a file git ignores or does not track decides it)`;
+  const root = join(common, CHECKS_DIR);
   const dir = commitDir(common, commit);
   // Each level is made here and must be a real directory: a link in its place would put the files elsewhere.
-  for (const d of [join(common, CHECKS_DIR), dir]) {
+  for (const d of [root, dir]) {
     try {
       mkdirSync(d);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`cannot make ${d}: ${(e as Error).message}`);
     }
-    if (!realDir(d)) throw new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
   }
+  // The run's directory, held open for the run: its files are written through it (see inDir), never through a path that could have changed.
+  let dirFd: number;
+  try {
+    dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error(`${dir} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
+  }
+  const at = `/proc/self/fd/${dirFd}`;
   const startMs = nowMs();
   const startedAt = nowIso();
   const stem = `${startMs}-${process.pid}`;
   const log = join(dir, `${stem}.log`);
   const before = uncommitted(top);
-  // wx: a new file, never one already there (or a link someone left in its place).
-  const out = createWriteStream('', { fd: openSync(log, 'wx') });
-  started({ commit, command, log });
+  let out: ReturnType<typeof createWriteStream>;
+  try {
+    // wx: a new file, never one already there.
+    out = createWriteStream('', { fd: openSync(join(at, `${stem}.log`), 'wx') });
+  } catch (e) {
+    closeSync(dirFd);
+    throw e;
+  }
+  started({ commit, command: entry.command, log });
   return new Promise((done, fail) => {
-    const child = spawn('sh', ['-c', command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'] });
+    const finish = (e: unknown, r?: CheckRecord) => {
+      try {
+        closeSync(dirFd);
+      } catch {
+        /* closed */
+      }
+      if (r) done(r);
+      else fail(e);
+    };
+    const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'] });
     const take = (chunk: Buffer) => {
       out.write(chunk);
       o.echo(chunk);
@@ -300,25 +361,25 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     child.stderr.on('data', take);
     child.on('error', (e) => {
       out.end();
-      fail(e);
+      finish(e);
     });
     child.on('close', (code, signal) => {
       out.end(() => {
         const head = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
         const after = uncommitted(top);
-        const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : null;
+        const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : differs;
         const record: CheckRecord = {
-          commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command,
+          commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
           started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by,
         };
         try {
-          const tmp = join(dir, `.${stem}.json.tmp`);
+          const tmp = join(at, `.${stem}.json.tmp`);
           writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
-          renameSync(tmp, join(dir, `${stem}.json`));
+          renameSync(tmp, join(at, `${stem}.json`));
           prune(common);
-          done(record);
+          finish(null, record);
         } catch (e) {
-          fail(e);
+          finish(e);
         }
       });
     });

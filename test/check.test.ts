@@ -2,7 +2,7 @@
 // which run counts for a commit, and what the author and reviewer are told.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommandOf, checkStanding, mergeCheckLine, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
+import { checkCommandOf, checkEntryOf, checkStanding, mergeCheckLine, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
 import { briefing, catchUpPrompt, findingsPrompt, firstReviewPrompt, reReviewPrompt, reviewCheckLine, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 
@@ -77,21 +77,40 @@ test('the author is told to run its full check through callboard check, when the
   assert.match(findingsPrompt(t, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, then sign one round:/);
 });
 
-test('status says the check before merging can reuse a run only on the exact head, with the base in it', () => {
-  const head = { commit: C, what: "PR #4's head" };
-  const base = { ref: 'origin/main', commit: 'd'.repeat(40), contained: true };
+test('status says the check before merging may reuse a run only on the PR\'s polled head, containing its polled base, and to confirm both at merge', () => {
+  const D = 'd'.repeat(40);
+  const pr = { kind: 'pr' as const, number: 4, head: C, base: D, baseRef: 'main', polledAt: '2026-12-03T12:00:00Z', contained: true };
   const passed = checkStanding([run({ by: 'demo.1.reviewer' })]);
-  assert.match(mergeCheckLine(head, passed, base), /^a{12} \(PR #4's head\): `npm run check` passed on a clean tree \(exit 0, 9m 12s, finished [^,]+, run by demo\.1\.reviewer\); log: \S+\. It contains origin\/main \(d{12}\), so the check before merging can reuse this run\.$/);
-  assert.match(mergeCheckLine(head, passed, { ...base, contained: false }), /It does not contain origin\/main \(d{12}\), so the check before merging runs on the merged tree\.$/);
-  assert.match(mergeCheckLine(head, passed, null), /could not be read, so the check before merging runs in full\.$/);
-  assert.match(mergeCheckLine(head, { kind: 'none' }, base), /: no check is recorded for it\. The check before merging runs in full\.$/);
-  assert.match(mergeCheckLine(head, checkStanding([run({ clean: false, unclean: 'x' })]), base), /its only check ran on a tree that was not clean\. The check before merging runs in full\.$/);
-  assert.match(mergeCheckLine(head, checkStanding([run({ result: 'fail', exit: 1 })]), base), /its check failed: .*The check before merging runs in full\.$/);
+  assert.equal(mergeCheckLine(pr, passed),
+    "aaaaaaaaaaaa (PR #4's head as polled at 2026-12-03T12:00:00Z): `npm run check` passed on a clean tree (exit 0, 9m 12s, finished 2026-12-03T10:09:12.000Z, run by demo.1.reviewer); log: /r/.git/callboard-checks/a/1.log. " +
+    `It contains its base, main at dddddddddddd, so the check before merging may reuse this run if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefOid must show headRefOid ${C}, and git merge-base --is-ancestor <its baseRefOid> aaaaaaaaaaaa must succeed.`);
+  assert.match(mergeCheckLine({ ...pr, contained: false }, passed), /It does not contain its base, main at d{12}, so the check before merging runs on the merged tree\.$/);
+  assert.match(mergeCheckLine({ ...pr, contained: null }, passed), /Its base, main at d{12}, is not in this repository \(git fetch\), so the check before merging runs in full\.$/);
+  // Not polled yet: nothing is reusable, whatever is recorded.
+  for (const missing of [{ head: null }, { base: null }]) {
+    assert.equal(mergeCheckLine({ ...pr, ...missing }, passed), 'PR #4: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.');
+  }
+  assert.match(mergeCheckLine(pr, { kind: 'none' }), /: no check is recorded for it\. The check before merging runs in full\.$/);
+  assert.match(mergeCheckLine(pr, checkStanding([run({ clean: false, unclean: 'x' })])), /its only check ran on a tree that was not clean\. The check before merging runs in full\.$/);
+  assert.match(mergeCheckLine(pr, checkStanding([run({ result: 'fail', exit: 1 })])), /its check failed: .*The check before merging runs in full\.$/);
+  // Before there is a PR, a passing tip says what it is, and that reuse waits for the PR.
+  const tip = mergeCheckLine({ kind: 'no-pr', tip: C }, passed);
+  assert.match(tip, /^a{12} \(branch tip\): `npm run check` passed on a clean tree .*There is no PR yet; whether the check before merging may reuse a run is decided on the PR's head and base as polled\.$/);
+  assert.doesNotMatch(tip, /may reuse this run/);
 });
 
-test('submit tells the author what is recorded for the submitted commit', () => {
-  assert.match(submitCheckLine(C, checkStanding([run({})]), 'npm run check', 'demo.1'), /^recorded check of a{12}: `npm run check` passed on a clean tree .*The reviewer is told it need not run the full suite again\.$/);
-  assert.match(submitCheckLine(C, checkStanding([run({ result: 'fail', exit: 2 })]), 'npm run check', 'demo.1'), /failed on a clean tree \(exit 2,.*the reviewer runs the suite itself\.$/);
-  assert.match(submitCheckLine(C, { kind: 'none' }, 'npm run check', 'demo.1'), /^no recorded check of a{12}\..*next time, run callboard check --task demo\.1 in this worktree before you submit\.$/);
-  assert.match(submitCheckLine(C, { kind: 'none' }, null, 'demo.1'), /this repository declares no check command\.$/);
+test('submit tells the author what is recorded for the submitted commit, and what the reviewer does, not when to run it', () => {
+  assert.match(submitCheckLine(C, checkStanding([run({})]), 'npm run check'), /^recorded check of a{12}: `npm run check` passed on a clean tree .*The reviewer is told it need not run the full suite again\.$/);
+  assert.match(submitCheckLine(C, checkStanding([run({ result: 'fail', exit: 2 })]), 'npm run check'), /failed on a clean tree \(exit 2,.*The review request says it failed; the reviewer records a passing full check on the commit before it converges\.$/);
+  assert.equal(submitCheckLine(C, { kind: 'none' }, 'npm run check'), 'no recorded check of aaaaaaaaaaaa; the reviewer records a passing full check on the commit before it converges.');
+  assert.equal(submitCheckLine(C, { kind: 'none' }, null), 'no recorded check of aaaaaaaaaaaa; this repository declares no check command.');
+  for (const s of [checkStanding([run({})]), { kind: 'none' as const }]) assert.doesNotMatch(submitCheckLine(C, s, 'npm run check'), /before you submit|next time/);
+});
+
+test('the check command comes with the file that declares it, read the way make reads makefiles', () => {
+  const files = (m: Record<string, string>) => (f: string) => m[f] ?? null;
+  assert.deepEqual(checkEntryOf(files({ 'package.json': '{"scripts":{"check":"x"}}', Makefile: 'check:\n' })), { command: 'npm run check', file: 'package.json' });
+  assert.deepEqual(checkEntryOf(files({ Makefile: 'check:\n' })), { command: 'make check', file: 'Makefile' });
+  assert.deepEqual(checkEntryOf(files({ GNUmakefile: 'check:\n', Makefile: 'check:\n' })), { command: 'make check', file: 'GNUmakefile' });
+  assert.equal(checkEntryOf(files({ GNUmakefile: 'all:\n', Makefile: 'check:\n' })), null, 'make reads GNUmakefile only');
 });

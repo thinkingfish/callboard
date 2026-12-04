@@ -119,6 +119,19 @@ rewriting a handoff whose check finishes after the handoff was composed.
   ref). The round rules themselves are callboard.101's to write in
   AGENTS.md; this change states only how a check is recorded and when a
   merge can reuse it.
+- **Round 3.** The `Check` line had inferred the PR's base from the local
+  `origin/<base>` or `<base>`, which can lag GitHub. A PR not yet polled
+  also fell back to the branch tip. Now the PR watch stores `baseRefOid`
+  beside `headRefOid` (`prs.base_oid`). The line judges reuse only on
+  those, says they are as of the last poll, and gives the commands that
+  confirm them at merge. Without them it says nothing is reusable. A run
+  whose command came from a file the commit does not declare (an ignored
+  `GNUmakefile` beside a committed `Makefile`) is recorded as not clean.
+  `checkEntryOf` names the declaring file for both the checkout and the
+  commit. Pruning, reads, and a run's writes go through the directory as
+  opened (`O_NOFOLLOW`, then `/proc/self/fd/<fd>`) rather than resolving
+  its path again. `submit` no longer tells the author when to run the
+  check.
 - **Trust.** A record is what a session wrote, like a submission. The
   request shows what ran and where the log is, and tells the reviewer to
   rerun the full suite when it doubts the result and to say why.
