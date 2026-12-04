@@ -239,6 +239,10 @@ test('a PR-body question waits while a newer revision is under review, never hol
   await e.tickUntil('the question waiting', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'waiting'", first.id).length);
   assert.doesNotMatch(e.cb('attention'), /\[decision\]/);
   assert.match(e.cbRaw({}, 'answer', `Q${first.id}`, 'open it').out, /Q1 waits: the review of demo\.1's latest revision has not converged, so its PR body is not before you yet/);
+  // The review of the new revision goes to the reviewer, held only because no reviewer session runs here (seeded), not for the question.
+  const sub = rows<{ id: number }>(e, 'SELECT id FROM submissions WHERE task_id = ? AND commit_sha = ?', task, next)[0]!.id;
+  assert.deepEqual(rows<{ to_participant: string; status: string; hold_reason: string }>(e, 'SELECT to_participant, status, hold_reason FROM handoffs WHERE trigger_key = ?', `submission:${sub}`).map((h) => ({ ...h })),
+    [{ to_participant: `${task}.reviewer`, status: 'pending', hold_reason: 'waiting: fake-reviewer is planned' }], 'the review of the new revision is not held for the question');
   s.review('converged');
   await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');

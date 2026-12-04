@@ -246,7 +246,11 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
   // Advisor sessions are not counted toward resources.max-sessions: the author and reviewer fill it, and the advisor still starts.
   e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '2');
-  converged(e, task).start('reviewer');
+  const s = seededPair(e, task);
+  s.start();
+  await e.tickUntil('the author and reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length === 2);
+  s.converge();
+  assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length, 2, 'both slots taken when the briefing comes due');
   await e.tickUntil('the briefing in progress', () => briefing(e, task)?.status === 'briefing' && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
 
   e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');

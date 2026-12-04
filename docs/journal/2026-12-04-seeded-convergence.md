@@ -88,8 +88,9 @@ upper bound: not every turn is on a test's critical path).
 ## Design and Implementation
 
 - `seededPair(e, task)` makes the author's worktree where the plan puts
-  it, on the task's branch (`.callboard-worktrees/<branch>-author`, with
-  `ensureExclude` as a launch does), plans the task with the fakepair
+  it, on the task's branch made from the task's base, as a launch makes
+  it (`.callboard-worktrees/<branch>-author`, with `ensureExclude` as a
+  launch does), plans the task with the fakepair
   template, and turns delivery on. It returns a `Seeded` with the moves
   the test makes: `commit`, `submit`, `review` (the reviewer signs a round
   at the branch's head with `git review-note --branch` from the primary
@@ -131,7 +132,12 @@ upper bound: not every turn is on a test's critical path).
   - Where the reviewer's convergence raced the test's next step (publish's
     "a PR-body question waits while a newer revision is under review"),
     the test now signs the round when the step before it is checked, so
-    the waiting state is seen every time.
+    the waiting state is seen every time. Before it signs, it checks that
+    the new revision's review handoff went to the reviewer and waits only
+    because no reviewer session runs: once signed, the handoff is
+    cancelled and its reason overwritten, so the later "no review was
+    paused" check alone would pass even if the review had been held for
+    the question (review round 1).
   - advisor-pool's held-author test typed into the author after it
     submitted; it now types after the author's first turn, before the
     task converges, which is what the test needs (the advisor's question
@@ -139,6 +145,9 @@ upper bound: not every turn is on a test's critical path).
   - advisor's PR-open test and advisor-pool's busy-advisor test start the
     reviewer too: the first for its later convergences, the second
     because the author and reviewer must fill `resources.max-sessions`.
+    The busy-advisor test starts both from `seededPair` and waits for them
+    to run before the task converges, so both places are taken when the
+    briefing's advisor launches, as in the exchange (review round 1).
   - park's advisor tests keep a no-op rule for the author's briefing, so
     "the author took the question in" still means the question's turn.
 - `fakeGh` sets `GIT_ALLOW_PROTOCOL=file` (above). No test depends on the

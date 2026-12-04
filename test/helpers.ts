@@ -647,12 +647,13 @@ export function seededConverged(e: Env, opts: SeedOpts & { task?: string } = {})
 /** The task of seededConverged planned, its worktree made and delivery on, with nothing submitted: for a test that takes the steps itself. */
 export function seededPair(e: Env, taskId?: string): Seeded {
   const task = taskId ?? basicInitiative(e, { profileDir: e.profile('acme') });
-  const [t] = rows<{ initiative_id: string; branch: string }>(e, 'SELECT initiative_id, branch FROM tasks WHERE id = ?', task);
+  const [t] = rows<{ initiative_id: string; branch: string; base: string }>(e, 'SELECT initiative_id, branch, base FROM tasks WHERE id = ?', task);
   if (!t) throw new Error(`no task ${task}`);
   const branch = t.branch;
   const worktree = join(e.repo, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-author`);
   ensureExclude(e.repo);
-  e.git('worktree', 'add', '-q', '-b', branch, worktree);
+  // From the task's base, as a launch makes a new branch, whatever the primary checkout has checked out.
+  e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', t.initiative_id);
   const agent = (role: string) => rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.${role}`)[0]!.agent_name;
