@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
-beta_skills: [sharable-artifact, format-layout-diagram]
+prs: [74]
+beta_skills: [sharable-artifact, format-layout-diagram, pr-guide]
 ---
 
 # Follow a named session from Agents
@@ -44,7 +45,12 @@ why the standing sessions need their own destinations.
 
 ## Outcome
 
-The walkthrough and overview are ready for editorial review.
+The guide shows how to follow a named advisor to its case, open its task
+in Workstreams, or read it with the advisor. It also shows where the
+writer lists older tasks, including closed ones. Editorial review
+converged in round 9 at `51ef741`, where `npm run check` passed.
+[PR #74](https://github.com/thinkingfish/callboard/pull/74) carries the
+guide and this entry for merge from `agents-session-navigation`.
 
 ## Skill feedback
 
@@ -60,6 +66,11 @@ The ordered text figure follows the pane list in `agentsPanes`. Its fixed
 order shows where the optional pane goes. The byte-offset rules apply to
 binary layouts, so this console figure uses focus positions.
 
+### pr-guide (beta)
+
+Opening the PR body with the two reader lookups kept it short. The
+pinned revision fit on its own line beside the validation result.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the walkthrough and writer directions.
@@ -67,3 +78,4 @@ binary layouts, so this console figure uses focus positions.
 - `engineering-journal` for this entry.
 - `format-layout-diagram` (beta) for the focus-order figure.
 - `review-exchange` for editorial findings and their dispositions.
+- `pr-guide` (beta) for the PR body.
