@@ -142,7 +142,10 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   no file to every `node --test` process it starts, in its place, so an
   option keeps the value that follows it (review round 5); an argument
   after an option known to read one is that value, even when it names a
-  file. A run that names its own reporter
+  file. A path to no file or a glob that takes in nothing stops the run
+  before admission, naming it, rather than leaving node --test, or the
+  whole suite in its place, to run (review round 7); options alone still
+  run the whole suite under them. A run that names its own reporter
   (`npm test -- --test-reporter=...`) keeps node's reporters as it named
   them, and each tier then gets its process's status and time; one that
   names a report
@@ -164,7 +167,10 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   Namespace's tests that run bwrap without a session stay end-to-end, as
   the brief asked. `e2e-cleanup` starts tmux servers (a scratch default
   server), so it stayed. A script checked that every original test body
-  is in one of the two halves, unchanged.
+  is in one of the two halves, unchanged. Main's console worker (#82),
+  merged into this branch, added two console tests that start no session
+  (a held board build, and `GET /api/board` alone); they went to
+  `cli-console` with the helpers they use.
 - **The determinism test keeps seed 30.** The brief asked for a cheap seed
   that covers the same paths. Of 50 seeds from 0 to 54, run once each,
   no other had every kind of event seed 30's run has, and the nearest ran
