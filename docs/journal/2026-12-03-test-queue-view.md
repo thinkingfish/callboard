@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-04
+prs: [84]
+beta_skills: [pr-guide]
 ---
 
 # Show the test queue, and move a run to its head
@@ -106,15 +108,37 @@ rev-parse HEAD` at start) instead, and the view shows it for every run.
 
 ## Outcome
 
-Open. Verification so far: `test/testqueue.test.ts` (order, agreement,
-estimates, task mapping for author and reviewer worktrees, client
-scoping, moving and undoing) and two new tests in `test/runner.test.ts`
-with real runners (a waiting run listed with its place and reason, then
-running; a killed waiter gone; a run moved first admitted before an
-earlier waiter, and the earlier one following), a console-page test of
-the pane and `:tests first`, and an end-to-end test of the `tests`
-delegation and a session's scoped read (`test/e2e-delegation.test.ts`);
-`test/e2e-lanes.test.ts` exercises the new read and developer command.
+Shipped in #84 from branch `test-queue-view`, which merges this entry.
+The review converged in round 11 at `f2bcb97`, where the reviewer's full
+`npm run check` passed: typechecking, 570 unit tests, 200 end-to-end
+tests, and the leftovers check, with none skipped. Each decision
+criterion holds there:
+
+1. A waiting run is listed with its place and the reason it last gave,
+   moves to running once admitted, and is gone once killed
+   (`test/runner.test.ts`, with real runners).
+2. A run moved first is admitted before earlier waiters and still waits
+   for room on the machine. Every waiter counts ahead of it the runs
+   listed before it, so none deadlocks: a seeded test checks this over
+   500 queues, 223 of them reordered by a request, including queues with
+   older runners' waiters.
+3. A run maps to its task from an author's and a reviewer's worktree, or
+   from the session that started it (`test/testqueue.test.ts`).
+4. `judge` in `test/admission.ts` is unchanged. Only the order changes,
+   and only on a request.
+
+Verification: `test/testqueue.test.ts` (order, agreement, estimates,
+task mapping, client scoping, home identity, moving and undoing), three
+tests in `test/runner.test.ts` with real runners (a waiting run listed
+with its place and reason, then running, and a killed waiter gone; a run
+moved first admitted before an earlier waiter; a task's request spent by
+its earliest run only), a console-page test of the pane and `:tests
+first`, an end-to-end test of the `tests` delegation and a session's
+scoped read (`test/e2e-delegation.test.ts`), and
+`test/e2e-lanes.test.ts`, which exercises the new read and developer
+command. No test follows a real launched session that records
+`CALLBOARD_HOME_ID` in its run: `buildLaunch` and the runner are tested
+separately.
 Test homes read a queue of their own (`CALLBOARD_TEST_QUEUE`, set by
 `setup`), never the developer's.
 
@@ -248,6 +272,21 @@ Callboard session at all is attributed by its worktree.
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to report validation at its actual strength
+  held. The body for #84 reports the reviewer's full check at `f2bcb97` as
+  an observed check, and names the one path no test covers end to end, a
+  launched session recording `CALLBOARD_HOME_ID`, rather than calling the
+  change fully verified.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The context of this effort was compacted once, so this list is what the
+record shows, and may be incomplete.
+
+- `engineering-journal` — this entry, its review-round updates, and its
+  close.
+- `pr-guide` (beta) — the body of #84.
