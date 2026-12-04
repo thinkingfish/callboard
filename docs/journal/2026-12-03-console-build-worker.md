@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
+prs: [82]
+beta_skills: [pr-guide]
 ---
 
 # The console builds its board in a worker thread
@@ -124,24 +126,31 @@ build cheaper. callboard.88 does that.
 
 ## Outcome
 
-Open: the implementation is under review.
+Shipped on branch `console-build-worker` in PR #82. Review converged in
+round 8 at 41ab95c. The reviewer's `npm run check` on that commit exited 0
+(549 unit and 201 end-to-end tests).
 
-The end-to-end test in `test/e2e-console.test.ts` ("a board build that does
-not finish holds up no request") holds the board worker at its gate and
-covers criteria 1 to 6. For criterion 3 it holds a build after it has its
-answer, makes three changes, and checks that exactly one more build follows
-and shows the last of them. The first revision checked this across a worker
-restart, so it would have passed even if changes made during a build were
-dropped (found in review round 2). The test also checks that
-`GET /api/board` joins a build that covers the request, and answers 503
-when no build covers it in time. A second test ("a script that only asks
-GET /api/board") adds a git origin and moves the clock 11 s, then checks
-that a caller with no event stream sees the new origin.
-`test/consoleworker.test.ts` checks that a commit between two of a job's
-reads shows only after the job, and that the transaction ends whether the
-job returns or throws. `test/console-page.test.ts` checks the banner's wording, and that a board
-which is only an error renders for a viewer with saved open workstreams. The fix has not been measured on the loaded machine where the
-problem was reported.
+Criteria 1 to 6 are met as tested. The end-to-end test in
+`test/e2e-console.test.ts` ("a board build that does not finish holds up
+no request") holds the board worker at its gate and covers them all. For
+criterion 3 it holds a build after it has its answer, makes three changes,
+and checks that exactly one more build follows and shows the last of them.
+The first revision checked this across a worker restart, so it would have
+passed even if changes made during a build were dropped (found in review
+round 2). The test also checks that `GET /api/board` joins a build that
+covers the request, and answers 503 when no build covers it in time.
+
+A second test ("a script that only asks GET /api/board") adds a git origin
+and moves the clock 11 s, then checks that a caller with no event stream
+sees the new origin. `test/consoleworker.test.ts` checks that a commit
+between two of a job's reads shows only after the job, and that the
+transaction ends whether the job returns or throws.
+`test/console-page.test.ts` checks the banner's wording, and that a board
+which is only an error renders for a viewer with saved open workstreams.
+
+Not measured: the console on the loaded machine where the problem was
+reported. Neither before-and-after response times nor build times were
+taken, so this entry makes no claim about speed.
 
 ## Deferred or Reopen Items
 
@@ -151,6 +160,23 @@ problem was reported.
   console, so the console is unresponsive during each pass. This change does
   not affect that.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body for #82. The developer's
+  standing preference is under about 400 words, and the skill says "Do not
+  impose a fixed word count". The first draft was 468 words. I trimmed the
+  validation list to one paragraph, which brought it to 450, and left it
+  there instead of cutting the "Where to look closely" section.
+- **Confirmation**: "Report validation at its actual strength", with its
+  split between an author report and an observed check, led me to read the
+  reviewer's round-8 record before writing that the full check passed. I
+  did not infer it from the convergence notice. The record gave the exact
+  commit and counts the body cites.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — opened, updated across review rounds 2 to 6, and
+  closed this entry.
+- `pr-guide` (beta) — drafted the body of PR #82.
