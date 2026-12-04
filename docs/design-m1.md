@@ -3355,18 +3355,29 @@ moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
 while it runs: it still takes no place and waits for nothing.
 
 `callboard tests [--client C] [--json]` (`src/testqueue.ts`) reads these
-files and changes nothing: an entry whose pid is gone is left out, and
-the next admission check removes its file. It lists the runs in
-progress, those waiting in the order they will start, and the quick
-checks outside the queue, each with its task (when its directory is a
-participant's worktree, an author's or a reviewer's) or its directory,
-full suite or files named, its commit, how long it has waited or run,
-and why it waits. A run in progress shows about how long it has left:
+files and changes nothing. A run is alive while its file's flock is held,
+as admission judges it, not by its pid: a session in a sandbox with a pid
+namespace of its own cannot see the runner's pid, but it can test the
+lock. It tests the locks under the admission lock, which a run holds
+while it makes and locks its ticket or run lock, so it never meets a file
+between the two; without flock, or with that lock busy for 2 s, the pid
+stands in. It lists the runs in progress, those waiting in the order they
+will start, and the quick checks outside the queue, each with its task or
+its directory, full suite or files named, its commit, how long it has
+waited or run, and why it waits. A run's task is the one that owns its
+directory: of the tasks that used one worktree (reused on a later
+branch), an open one, then the latest. Each waiting run says where it
+stands as admission counts it (the same `placeOf`): next, once the
+machine has room; next, once an end-to-end place frees; or after how
+many runs; and a unit-only run that goes ahead of runs the end-to-end
+limit holds says so. A run in progress shows about how long it has left:
 the median `took=` of the last five finished runs of its cost, less the
 time it has run. The summary gives the load and about how long a new
 full run would wait, modeled on the end-to-end limit alone (the runs in
 progress free their places as they end, and each waiter with end-to-end
-files ahead takes the next place for its usual time). From a session
+files ahead takes the next place for its usual time), under the
+end-to-end limit the caller set (`CALLBOARD_TEST_E2E_RUNS`), else the one
+the latest run recorded in its ticket or run lock, else the default. From a session
 Callboard launched, and in a client's console, runs of other clients'
 tasks and runs of no task are counts only. The console shows the same
 in a test queue pane in the agents view.
@@ -3377,20 +3388,28 @@ the head of the test queue is valuable", 2026-12-03). It writes a
 request beside the tickets, `callboard-test-first-pid-<pid>.json` or
 `callboard-test-first-task-<task>.json` (with the task's worktrees),
 whole, with a rename; it never edits a ticket, whose arrival each waiter
-keeps in memory. Every waiter reads every request at each check, under
-the admission lock, and orders the waiters by one rule
-(`src/core/testqueue.ts`): a run moved first goes before every run that
-was not, of two the one moved later goes first, and otherwise arrival.
-So all waiters agree on the head, and `callboard tests` lists the order
-they start in. A run moved first still waits for room on the machine.
-The admitted run removes the requests that named it, so a task's
-request moves only its next run; one that no run took within a day is
-ignored and removed. A ticket without `format: 2`, from a runner that
-has not merged this, is never moved, so an older runner, which orders by
-arrival alone, and a new one never each count the other ahead. The
-admitted log line ends with `first=<who>` for a run a request moved. It
-is the developer's, or a delegate's under the `tests` kind for a task the
-delegation covers.
+keeps in memory. It reads the queue and writes the request under the
+admission lock, so no run is admitted between the two, and a check never
+removes a request on an older reading. A task names only the worktrees
+it owns now. Every waiter reads every request at each check, under the
+admission lock, and orders the waiters by one rule
+(`src/core/testqueue.ts`, `inOrder`): a run moved first goes before
+every run that was not, of two the one moved later goes first, and
+otherwise arrival. A ticket without `format: 2`, from a runner that has
+not merged this, is never moved, and that runner counts ahead of it
+exactly the runs that arrived before it. So no move crosses such a
+waiter: each one starts a segment of the queue, and a move reorders only
+the runs within its segment; `tests first` then says the run moved up
+to a place behind it rather than to the head. Every waiter, old or new,
+counts ahead of it the runs listed before it, so no two wait on each
+other. A run moved first still waits for room on the machine. The
+admitted run removes the requests that named it, so a task's request
+moves only its next run; one that no run took within a day, or a pid's
+whose run no longer waits, is ignored and removed. `--undo` with a pid
+takes back whatever moved that run, its task's request for its next run
+included. The admitted log line ends with `first=<who>` for a run a
+request moved. It is the developer's, or a delegate's under the `tests`
+kind for a task the delegation covers.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls

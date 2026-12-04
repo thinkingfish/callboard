@@ -12,6 +12,12 @@
 // all of them agree on the order. A request names a waiting run by pid, or
 // a task's next run by the task's worktrees. A run that goes first still
 // waits for room on the machine; it only goes ahead of earlier waiters.
+//
+// A runner from before this order (a ticket without ORDER_FORMAT) counts
+// as ahead of it exactly the waiters that arrived before it. So no move
+// crosses such a waiter: each one splits the queue into segments, and a
+// move reorders only the runs within its own segment. Every waiter, old or
+// new, then counts the same runs ahead of it.
 
 /** A request's file: callboard-test-first-pid-<pid>.json or callboard-test-first-task-<task>.json. */
 export const FIRST_FILE = /^callboard-test-first-(pid-\d+|task-[\w.-]+)\.json$/;
@@ -45,6 +51,10 @@ export interface Placed {
   format?: number;
   /** The directory the run tests (real path). */
   cwd?: string | null;
+  /** Whether it has end-to-end files; absent on a ticket of unknown kind, which no run passes. */
+  e2e?: boolean;
+  /** The end-to-end limit it waits under (CALLBOARD_TEST_E2E_RUNS); present with e2e. */
+  e2eRuns?: number;
 }
 
 /** Whether a request is still in force at `now`. A pid request lasts while its run waits. */
@@ -67,35 +77,61 @@ export function firstFor(w: Placed, requests: readonly FirstRequest[], now: numb
 /** Whether waiter a arrived before b; the pid breaks a tie. */
 export const arrivedBefore = (a: Placed, b: Placed) => a.arrived < b.arrived || (a.arrived === b.arrived && a.pid < b.pid);
 
+/** Whether a waiter's runner predates the order: it never reads a request. */
+export const older = (w: Placed) => (w.format ?? 0) < ORDER_FORMAT;
+
 /**
- * Whether waiter a goes before b. A waiter moved first goes before every
- * waiter that was not, and of two moved first, the one moved later goes
- * first; otherwise first come, first served. A total order every waiter
- * computes alike from the same tickets and requests. An older runner's
- * ticket is never moved, so where such a runner orders by arrival alone,
- * no two waiters each count the other ahead.
+ * The waiters in the order they go: a total order every waiter computes
+ * alike from the same tickets and requests. Within each segment that the
+ * older runners' waiters begin (see above), the older runner's waiter goes
+ * first, then those moved first, the one moved later ahead, then the rest
+ * by arrival.
  */
-export function goesBefore(a: Placed, b: Placed, requests: readonly FirstRequest[], now: number): boolean {
-  const fa = firstFor(a, requests, now);
-  const fb = firstFor(b, requests, now);
-  if (fa && fb) return fa.at > fb.at || (fa.at === fb.at && arrivedBefore(a, b));
-  if (fa || fb) return !!fa;
-  return arrivedBefore(a, b);
+export function inOrder<T extends Placed>(ws: readonly T[], requests: readonly FirstRequest[], now: number): T[] {
+  const olds = ws.filter(older);
+  const key = (w: T): number[] => {
+    const segment = olds.filter((o) => o.pid === w.pid || arrivedBefore(o, w)).length;
+    const f = firstFor(w, requests, now);
+    return [segment, older(w) ? 0 : 1, f ? 0 : 1, f ? -f.at : 0, w.arrived, w.pid];
+  };
+  const keys = new Map(ws.map((w) => [w, key(w)]));
+  return [...ws].sort((a, b) => {
+    const ka = keys.get(a)!;
+    const kb = keys.get(b)!;
+    for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i]! - kb[i]!;
+    return 0;
+  });
 }
 
-/** The waiters in the order they go. */
-export function inOrder<T extends Placed>(ws: readonly T[], requests: readonly FirstRequest[], now: number): T[] {
-  return [...ws].sort((a, b) => (goesBefore(a, b, requests, now) ? -1 : goesBefore(b, a, requests, now) ? 1 : 0));
+/**
+ * Of the waiters that go before `me` in the order, how many go first
+ * (`ahead`) and how many it goes ahead of (`passing`), given how many runs
+ * with end-to-end files are in progress. A run with end-to-end files, or
+ * of unknown kind, passes nobody. A run of unit files only passes an
+ * earlier run with end-to-end files that the end-to-end limit holds now:
+ * such a run cannot start before one in progress ends, whatever else holds
+ * it. It does not pass a unit run, a run of unknown kind, or a run with
+ * end-to-end files that the limit lets go, which waits on the machine alone
+ * (or not at all), so a stream of unit runs never starves it.
+ */
+export function placeOf(me: Placed, all: readonly Placed[], inE2e: number, requests: readonly FirstRequest[], now: number): { ahead: number; passing: number } {
+  const order = inOrder([...all.filter((w) => w.pid !== me.pid), me], requests, now);
+  const earlier = order.slice(0, order.indexOf(me));
+  if (me.e2e !== false) return { ahead: earlier.length, passing: 0 };
+  const passing = earlier.filter((w) => w.e2e === true && w.e2eRuns !== undefined && inE2e >= w.e2eRuns).length;
+  return { ahead: earlier.length - passing, passing };
 }
 
 /** A request as its file holds it; null when the file is not one. */
 export function parseRequest(key: string, text: string): FirstRequest | null {
-  let r: Partial<FirstRequest>;
+  let parsed: unknown;
   try {
-    r = JSON.parse(text) as Partial<FirstRequest>;
+    parsed = JSON.parse(text);
   } catch {
     return null;
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const r = parsed as Partial<FirstRequest>;
   if (!(Number(r.at) > 0) || typeof r.by !== 'string') return null;
   if (key.startsWith('pid-')) {
     const pid = Number(key.slice(4));

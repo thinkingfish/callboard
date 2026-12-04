@@ -4,13 +4,22 @@
 // admitted (callboard-test-wait-<pid>.ticket, with why it waits in
 // callboard-test-wait-<pid>.why), and each quick check, which runs outside
 // the queue (callboard-test-quick-<pid>.lock). A run maps to a task when it
-// tests one of the task's worktrees. Reading changes nothing: an entry whose
-// pid is gone is left out, and the next admission check removes its file.
+// tests a worktree the task owns. Reading changes nothing.
+//
+// A run is alive while its file's flock is held, as admission judges it,
+// never by its pid: a session in a sandbox of its own pid namespace cannot
+// see the runner's pid, but it can test the lock. The locks are tested under
+// the admission lock (callboard-test-admit.lock), which a run holds while it
+// registers a ticket or a run lock, so a test never meets a file between
+// its making and its locking. Without flock, or with the admission lock
+// busy, the pid stands in.
 //
 // callboard tests first moves a waiting run, or a task's next run, to the
 // head of the queue by writing a request the waiters read
-// (src/core/testqueue.ts).
-import { readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// (src/core/testqueue.ts). It reads the queue and writes the request under
+// the admission lock, so no admission check runs between the two.
+import { spawnSync } from 'node:child_process';
+import { closeSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type DB } from './db.ts';
@@ -18,7 +27,8 @@ import { nowMs } from './clock.ts';
 import { all } from './store.ts';
 import { taskName } from './core/names.ts';
 import {
-  DEFAULT_E2E_RUNS, FIRST_FILE, ORDER_FORMAT, type FirstRequest, type Took, firstFor, inOrder, live, parseRequest, spanText, usualTook, waitForNew,
+  DEFAULT_E2E_RUNS, FIRST_FILE, ORDER_FORMAT, type FirstRequest, type Placed, type Took, firstFor, inOrder, live, older, parseRequest, placeOf, spanText,
+  usualTook, waitForNew,
 } from './core/testqueue.ts';
 
 /**
@@ -29,6 +39,59 @@ import {
 export function queueDir(): string {
   return process.env['CALLBOARD_TEST_QUEUE'] || process.env['XDG_RUNTIME_DIR'] || tmpdir();
 }
+
+// ---------------------------------------------------------------- locks
+
+/**
+ * Runs fn holding the admission lock, waiting up to `waitS` seconds for it;
+ * null when flock is missing or the lock stayed busy. flock(1) locks the
+ * file through a descriptor this process opened and lends it, so the lock
+ * stays with the descriptor until it is closed here.
+ */
+function withAdmissionLock<T>(dir: string, waitS: number, fn: () => T): T | null {
+  let fd: number;
+  try {
+    fd = openSync(join(dir, 'callboard-test-admit.lock'), 'a');
+  } catch {
+    return null;
+  }
+  try {
+    const r = spawnSync('flock', ['-w', String(waitS), '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    if (r.error || r.status !== 0) return null;
+    return fn();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Whether someone holds the flock on a file: true or false, or null when flock is missing. Never makes the file. */
+function lockHeld(file: string): boolean | null {
+  let fd: number;
+  try {
+    fd = openSync(file, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const r = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    return r.error ? null : r.status === 75;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Whether no process has this pid: only ESRCH says so (see gone in test/admission.ts). */
+function processGone(pid: number): boolean {
+  if (!(pid > 0)) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+// ---------------------------------------------------------------- the files
 
 /** Who moved a run first, and when (ms since the epoch); the task when it was a task's next run. */
 export interface Moved {
@@ -67,21 +130,10 @@ export interface QueueFiles {
   history: Took[];
 }
 
-/** Whether no process has this pid: only ESRCH says so (see gone in test/admission.ts). */
-function processGone(pid: number): boolean {
-  if (!(pid > 0)) return true;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
-
 function readJson(file: string): Record<string, unknown> | null {
   try {
     const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
-    return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -94,6 +146,14 @@ const movedOf = (v: unknown): Moved | null => {
   const m = v as Record<string, unknown>;
   return typeof m['by'] === 'string' && typeof m['at'] === 'number' ? { by: m['by'], at: m['at'], ...(typeof m['task'] === 'string' ? { task: m['task'] } : {}) } : null;
 };
+
+/** What the order reads of a waiting run. */
+export function placed(r: QueueRun): Placed {
+  return {
+    pid: r.pid, arrived: r.arrived ?? 0, format: r.format, cwd: r.cwd,
+    ...(r.e2e !== null ? { e2e: r.e2e } : {}), ...(r.e2e !== null && r.e2eRuns !== null ? { e2eRuns: r.e2eRuns } : {}),
+  };
+}
 
 /** The finished runs the log records, oldest first: how long each took, and its cost. */
 export function tookHistory(dir: string): Took[] {
@@ -111,8 +171,8 @@ export function tookHistory(dir: string): Took[] {
   return out;
 }
 
-/** Every live run, every request in force, and the log's finished runs. */
-export function readQueueFiles(dir = queueDir(), now = nowMs()): QueueFiles {
+/** The queue's files, with `alive` judging each run's file. A pid request counts only while its run waits. */
+function scan(dir: string, now: number, alive: (file: string, pid: number) => boolean): QueueFiles {
   let names: string[] = [];
   try {
     names = readdirSync(dir);
@@ -128,37 +188,44 @@ export function readQueueFiles(dir = queueDir(), now = nowMs()): QueueFiles {
   });
   for (const name of names) {
     const m = /^callboard-test-(run|wait|quick)-(\d+)\.(lock|ticket)$/.exec(name);
-    if (m) {
-      const kind = m[1]!;
-      if ((kind === 'wait') !== (m[3] === 'ticket')) continue;
-      const pid = Number(m[2]);
-      if (processGone(pid)) continue;
-      const f = readJson(join(dir, name));
-      if (!f) continue; // being written, or not one of ours
-      if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null) });
-      else if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null) });
-      else {
-        const w = base(pid, 'waiting', f);
-        const why = readJson(join(dir, `callboard-test-wait-${pid}.why`));
-        runs.push({ ...w, why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) });
-      }
-      continue;
-    }
-    const r = FIRST_FILE.exec(name);
-    if (r) {
-      let text = '';
-      try {
-        text = readFileSync(join(dir, name), 'utf8');
-      } catch {
-        continue;
-      }
-      const req = parseRequest(r[1]!, text);
-      if (req && live(req, now) && !(req.pid !== undefined && processGone(req.pid))) requests.push(req);
+    if (!m) continue;
+    const kind = m[1]!;
+    if ((kind === 'wait') !== (m[3] === 'ticket')) continue;
+    const pid = Number(m[2]);
+    const f = readJson(join(dir, name));
+    if (!f || !alive(join(dir, name), pid)) continue; // being written, not one of ours, or its run is gone
+    if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null) });
+    else if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null) });
+    else {
+      const why = readJson(join(dir, `callboard-test-wait-${pid}.why`));
+      runs.push({ ...base(pid, 'waiting', f), why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) });
     }
   }
   // An admitted run holds its run lock before it gives up its ticket.
   const running = new Set(runs.filter((x) => x.state === 'running').map((x) => x.pid));
-  return { runs: runs.filter((x) => x.state !== 'waiting' || !running.has(x.pid)), requests, history: tookHistory(dir) };
+  const kept = runs.filter((x) => x.state !== 'waiting' || !running.has(x.pid));
+  const waiting = new Set(kept.filter((x) => x.state === 'waiting').map((x) => x.pid));
+  for (const name of names) {
+    const r = FIRST_FILE.exec(name);
+    if (!r) continue;
+    let text = '';
+    try {
+      text = readFileSync(join(dir, name), 'utf8');
+    } catch {
+      continue;
+    }
+    const req = parseRequest(r[1]!, text);
+    if (req && live(req, now) && (req.pid === undefined || waiting.has(req.pid))) requests.push(req);
+  }
+  return { runs: kept, requests, history: tookHistory(dir) };
+}
+
+const lockAlive = (file: string, pid: number) => lockHeld(file) ?? !processGone(pid);
+const pidAlive = (_file: string, pid: number) => !processGone(pid);
+
+/** Every live run, every request in force, and the log's finished runs. */
+export function readQueueFiles(dir = queueDir(), now = nowMs()): QueueFiles {
+  return withAdmissionLock(dir, 2, () => scan(dir, now, lockAlive)) ?? scan(dir, now, pidAlive);
 }
 
 // ---------------------------------------------------------------- tasks
@@ -180,12 +247,16 @@ const real = (p: string) => {
   }
 };
 
-/** Each participant's worktree, as a real path, to its task: an open task's first, then the latest. */
+/**
+ * Each participant's worktree, as a real path, to the task that owns it:
+ * of the tasks that used one directory (a worktree reused on another
+ * branch), an open one, then the latest.
+ */
 export function worktreeTasks(db: DB): Map<string, RunTask> {
   const rows = all<{ worktree: string; role: string; task: string; name: string | null; title: string; branch: string; client: string; closed_at: string | null }>(db,
     `SELECT p.worktree, p.role, t.id AS task, t.name, t.title, t.branch, i.client, t.closed_at
        FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-      ORDER BY (t.closed_at IS NULL) DESC, t.created_at DESC, p.id`);
+      ORDER BY (t.closed_at IS NULL) DESC, t.created_at DESC, t.rowid DESC, p.id`);
   const out = new Map<string, RunTask>();
   for (const r of rows) {
     if (!r.worktree) continue;
@@ -195,9 +266,9 @@ export function worktreeTasks(db: DB): Map<string, RunTask> {
   return out;
 }
 
-/** A task's worktrees, as real paths. */
-export function taskWorktrees(db: DB, taskId: string): string[] {
-  return [...new Set(all<{ worktree: string }>(db, 'SELECT worktree FROM participants WHERE task_id = ?', taskId).map((r) => r.worktree).filter(Boolean).map(real))];
+/** The worktrees a task owns now, as real paths: not one another task took over since. */
+export function taskWorktrees(db: DB, taskId: string, owners = worktreeTasks(db)): string[] {
+  return [...owners].filter(([, t]) => t.task === taskId).map(([dir]) => dir);
 }
 
 // ---------------------------------------------------------------- the view
@@ -209,6 +280,15 @@ export interface TestRunView {
   client: string | null;
   /** Its place among the waiting runs, from 1; null for the others. */
   position: number | null;
+  /** A waiting run: how many runs go before it, and how many earlier runs it goes ahead of (a unit-only run passing runs the end-to-end limit holds), as admission counts them. */
+  ahead: number | null;
+  passing: number;
+  /** A waiting run with end-to-end files that the end-to-end limit holds now. */
+  held: boolean;
+  /** Whether tests first can move it: a waiting run of a runner that reads the order, with a run before it. */
+  movable: boolean;
+  /** Where a waiting run stands (placeText); '' for the others. */
+  place: string;
   task: string | null;
   taskName: string | null;
   role: string | null;
@@ -252,43 +332,78 @@ function kindText(r: QueueRun): string {
 }
 
 /**
+ * The end-to-end limit a new run would wait under: CALLBOARD_TEST_E2E_RUNS
+ * as the caller set it, else the one the latest run recorded, else the
+ * default.
+ */
+function e2eLimitFor(runs: readonly QueueRun[]): number {
+  const set = Number(process.env['CALLBOARD_TEST_E2E_RUNS']);
+  if (Number.isInteger(set) && set >= 1) return set;
+  const latest = runs.filter((r) => r.state !== 'quick' && r.e2eRuns !== null).sort((a, b) => (b.arrived ?? b.started ?? 0) - (a.arrived ?? a.started ?? 0))[0];
+  return latest?.e2eRuns ?? DEFAULT_E2E_RUNS;
+}
+
+/** The waiting runs in the order they go, each with its place as admission counts it. */
+function waitingInOrder(files: QueueFiles, now: number): { run: QueueRun; ahead: number; passing: number }[] {
+  const waiting = files.runs.filter((r) => r.state === 'waiting');
+  const inE2e = files.runs.filter((r) => r.state === 'running' && r.e2e !== false).length;
+  const ps = waiting.map(placed);
+  const byPid = new Map(waiting.map((r) => [r.pid, r]));
+  return inOrder(ps, files.requests, now).map((p) => ({ run: byPid.get(p.pid)!, ...placeOf(p, ps, inE2e, files.requests, now) }));
+}
+
+/**
  * The queue as `callboard tests` and the console show it. With a client,
  * only runs of that client's tasks are listed; the rest are counted.
+ * `coarse` rounds the times to the minute and leaves the load out, for the
+ * console's board, which is pushed only when it changes.
  */
 export function testQueueView(db: DB, o: { client?: string | null; dir?: string; coarse?: boolean } = {}): TestQueueView {
   const now = nowMs();
   const files = readQueueFiles(o.dir ?? queueDir(), now);
   const tasks = worktreeTasks(db);
   const taskOf = (r: QueueRun) => (r.cwd ? tasks.get(r.cwd) ?? null : null);
-  const fullCost = files.history.length ? (files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8) : 8;
+  const fullCost = files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8;
   const usual = (r: QueueRun) => usualTook(files.history, r.cost ?? fullCost);
+  const inE2e = files.runs.filter((r) => r.state === 'running' && r.e2e !== false).length;
+  const limit = e2eLimitFor(files.runs);
 
   const running = files.runs.filter((r) => r.state === 'running').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
-  const waiting = inOrder(files.runs.filter((r) => r.state === 'waiting').map((r) => ({ ...r, arrived: r.arrived ?? 0 })), files.requests, now);
+  const waiting = waitingInOrder(files, now);
   const quick = files.runs.filter((r) => r.state === 'quick').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
 
-  const view = (r: QueueRun, position: number | null): TestRunView => {
+  const view = (r: QueueRun, place: { position: number; ahead: number; passing: number } | null): TestRunView => {
+    const v = draft(r, place);
+    return { ...v, place: placeText(v) };
+  };
+  const draft = (r: QueueRun, place: { position: number; ahead: number; passing: number } | null): TestRunView => {
     const t = taskOf(r);
     const u = r.state === 'running' ? usual(r) : null;
     const since = r.state === 'waiting' ? r.arrived : r.started;
-    const moved = r.state === 'waiting' ? firstFor({ ...r, arrived: r.arrived ?? 0 }, files.requests, now) : null;
+    const moved = r.state === 'waiting' ? firstFor(placed(r), files.requests, now) : null;
     return {
-      pid: r.pid, state: r.state, client: t?.client ?? null, position, task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
+      pid: r.pid, state: r.state, client: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
+      held: !!place && r.e2e !== false && inE2e >= (r.e2eRuns ?? limit),
+      movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
+      task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
       kind: kindText(r), forMs: since ? now - since : null, waitedMs: r.state === 'running' && r.arrived && r.started ? r.started - r.arrived : null,
       why: r.why, leftMs: u !== null && r.started ? u - (now - r.started) : null, usualMs: u,
       first: moved ? { by: moved.by, at: moved.at, ...(moved.task ? { task: moved.task } : {}) } : r.first,
     };
   };
-  const every = [...running.map((r) => view(r, null)), ...waiting.map((r, i) => view(r, i + 1)), ...quick.map((r) => view(r, null))];
+  const every = [
+    ...running.map((r) => view(r, null)),
+    ...waiting.map((w, i) => view(w.run, { position: i + 1, ahead: w.ahead, passing: w.passing })),
+    ...quick.map((r) => view(r, null)),
+  ];
 
   // A new full run waits on the end-to-end limit for the runs in progress with end-to-end files, and for each such waiter ahead of it.
-  const limit = waiting.find((w) => w.e2eRuns)?.e2eRuns ?? DEFAULT_E2E_RUNS;
   const left = running.filter((r) => r.e2e !== false).map((r) => {
     const u = usual(r);
     return u === null || !r.started ? null : Math.max(0, u - (now - r.started));
   });
   // A waiter of a size no finished run had yet counts as a full run.
-  const ahead = waiting.filter((w) => w.e2e !== false).map((w) => usual(w) ?? usualTook(files.history, fullCost));
+  const ahead = waiting.filter((w) => w.run.e2e !== false).map((w) => usual(w.run) ?? usualTook(files.history, fullCost));
   const newWaitMs = waitForNew(left, ahead, limit);
 
   const inView = (v: TestRunView) => !o.client || v.client === o.client;
@@ -297,12 +412,11 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const taskRow = (id: string) => all<{ name: string | null; title: string; branch: string; client: string }>(db,
     'SELECT t.name, t.title, t.branch, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)[0];
   const pending = files.requests
-    .filter((r) => r.task && !waiting.some((w) => firstFor(w, [r], now)))
+    .filter((r) => r.task && !waiting.some((w) => firstFor(placed(w.run), [r], now)))
     .map((r) => ({ r, t: taskRow(r.task!) }))
     .filter(({ t }) => !o.client || t?.client === o.client)
     .map(({ r, t }) => ({ task: r.task!, taskName: t ? taskName({ name: t.name ?? '', title: t.title, branch: t.branch }) : r.task!, by: r.by, at: r.at }));
   const [one] = loadavg();
-  // The console's board is pushed only when it changes: to the minute, and without the load, it changes only when the queue does.
   const min = (ms: number | null) => (ms === null || !o.coarse ? ms : Math.round(ms / 60_000) * 60_000);
   return {
     runs: o.coarse ? shown.map((v) => ({ ...v, forMs: min(v.forMs), waitedMs: min(v.waitedMs), leftMs: min(v.leftMs) })) : shown,
@@ -332,6 +446,18 @@ export function runTime(v: TestRunView): string {
   return `${run}${left}${v.waitedMs !== null && v.waitedMs >= 1000 ? `; waited ${spanText(v.waitedMs)}` : ''}`;
 }
 
+/**
+ * Where a waiting run stands, as admission counts it: "next, once an
+ * end-to-end place frees", "next, once the machine has room", or "after 2
+ * runs"; and, for a unit-only run, the runs held by the end-to-end limit it
+ * goes ahead of.
+ */
+export function placeText(v: TestRunView): string {
+  if (v.ahead === null) return '';
+  const when = v.ahead > 0 ? `after ${plural(v.ahead, 'run')}` : v.held ? 'next, once an end-to-end place frees' : 'next, once the machine has room';
+  return v.passing ? `${when}; ahead of ${plural(v.passing, 'earlier run')} the end-to-end limit holds (unit files only)` : when;
+}
+
 export function movedText(m: Moved): string {
   return `moved first by ${byText(m.by)} ${agoText(m.at)}`;
 }
@@ -345,7 +471,8 @@ export function queueSummary(q: TestQueueView): string {
   const wait = q.newWaitMs === null ? 'a new full run\'s wait is not known yet (no finished run of its size in the log)'
     : q.newWaitMs < 60_000 ? 'a new full run would start once the machine has room'
       : `a new full run would wait about ${spanText(q.newWaitMs)} for the end-to-end limit (CPU, disk, or memory can hold it longer)`;
-  return `${count('running')} running, ${count('waiting')} waiting, ${plural(count('quick'), 'quick check')} outside the queue${others}. ${q.load[0]!.toUpperCase()}${q.load.slice(1)}; ${wait}.`;
+  const load = q.load ? `${q.load[0]!.toUpperCase()}${q.load.slice(1)}; ` : '';
+  return `${count('running')} running, ${count('waiting')} waiting, ${plural(count('quick'), 'quick check')} outside the queue${others}. ${load}${wait}.`;
 }
 
 export function testsText(q: TestQueueView): string {
@@ -361,7 +488,7 @@ export function testsText(q: TestQueueView): string {
   if (waiting.length) {
     out.push('', 'Waiting, in the order they start:');
     for (const v of waiting) {
-      out.push(`  ${v.position}. pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
+      out.push(`  ${v.position}. pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}; ${placeText(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
       out.push(`       ${v.why ? `why: ${v.why}` : 'why: not said yet (its first check comes within seconds)'}`);
     }
   }
@@ -384,61 +511,86 @@ const requestFile = (dir: string, key: string) => join(dir, `callboard-test-firs
 
 function writeRequest(dir: string, key: string, body: Record<string, unknown>): void {
   const file = requestFile(dir, key);
-  writeFileSync(`${file}.tmp`, JSON.stringify(body));
-  renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(body));
+  renameSync(tmp, file);
 }
 
-/** What `tests first` names: a waiting run by pid, or a task. */
-export type FirstTarget = { pid: number; task: string | null } | { task: string };
-
-/** The task a pid's waiting run belongs to, for the delegation check; null when it maps to none. */
+/** The task a pid's waiting run belongs to, by the worktree's owner, for the delegation check; null when it maps to none. */
 export function waitingRunTask(db: DB, pid: number, dir = queueDir()): { found: boolean; task: string | null } {
   const r = readQueueFiles(dir).runs.find((x) => x.pid === pid && x.state === 'waiting');
   if (!r) return { found: false, task: null };
   return { found: true, task: r.cwd ? worktreeTasks(db).get(r.cwd)?.task ?? null : null };
 }
 
+/** Whether a request names a waiting run: by its pid, or as a task's next run, by its directory. */
+const names = (q: FirstRequest, r: QueueRun) => (q.pid !== undefined ? q.pid === r.pid : !!r.cwd && !!q.dirs?.includes(r.cwd));
+
 /**
  * Moves a waiting run (by pid), or a task's next run, to the head of the
- * queue, as `by` asked; with undo, takes the request back. A task with a
+ * queue, as `by` asked; with undo, takes back what moved it. A task with a
  * run waiting moves that run (its first, in the queue's order); a task with
- * none moves the next run in one of its worktrees. Returns what it did.
+ * none moves the next run in a worktree it owns. It reads the queue and
+ * writes under the admission lock, so no run is admitted in between.
+ * Returns what it did; throws when there is nothing it can do.
  */
-export function moveFirst(db: DB, ref: string, by: string, o: { undo?: boolean; dir?: string } = {}): string {
+export function moveFirst(db: DB, ref: string, by: string, o: { undo?: boolean; dir?: string; waitS?: number } = {}): string {
   const dir = o.dir ?? queueDir();
+  const waitS = o.waitS ?? 30;
+  const done = withAdmissionLock(dir, waitS, () => move(db, dir, ref, by, o.undo === true));
+  if (done === null) throw new Error(`the test queue is busy, or flock is missing: no admission check let go of it for ${waitS} s; nothing changed; try again`);
+  return done;
+}
+
+function move(db: DB, dir: string, ref: string, by: string, undo: boolean): string {
   const now = nowMs();
-  const files = readQueueFiles(dir, now);
-  const waiting = inOrder(files.runs.filter((r) => r.state === 'waiting').map((r) => ({ ...r, arrived: r.arrived ?? 0 })), files.requests, now);
-  const older = (r: QueueRun) => `pid ${r.pid} was started by an older test runner, which does not read the order; it waits in arrival order`;
+  const files = scan(dir, now, lockAlive);
+  const waiting = waitingInOrder(files, now).map((w) => w.run);
+  const oldRunner = (r: QueueRun) => `pid ${r.pid} was started by an older test runner, which does not read the order; it waits in arrival order`;
+  const drop = (qs: FirstRequest[]) => {
+    for (const x of qs) rmSync(requestFile(dir, x.key), { force: true });
+  };
+  /** Writes a request for a waiting run, and says where it now stands: an older runner's waiter that arrived before it keeps its place. */
+  const moveRun = (r: QueueRun, what: string) => {
+    const req: FirstRequest = { key: `pid-${r.pid}`, at: now, by, pid: r.pid };
+    writeRequest(dir, req.key, { at: now, by });
+    const order = waitingInOrder({ ...files, requests: [...files.requests.filter((x) => x.key !== req.key), req] }, now).map((w) => w.run);
+    const at = order.indexOf(r);
+    if (at === 0) return `${what} moved to the head of the test queue; it starts once the machine has room`;
+    const blocker = order.slice(0, at).reverse().find((x) => x.format < ORDER_FORMAT);
+    return `${what} moved up to place ${at + 1} of the test queue: ${blocker ? `pid ${blocker.pid}, an older test runner's run that arrived before it, keeps its place ahead of it` : 'runs moved first later go ahead of it'}`;
+  };
   if (/^\d+$/.test(ref)) {
     const pid = Number(ref);
     const r = waiting.find((x) => x.pid === pid);
-    if (o.undo) {
-      const had = files.requests.some((x) => x.pid === pid);
-      rmSync(requestFile(dir, `pid-${pid}`), { force: true });
-      return had ? `pid ${pid} goes back to its place by arrival` : `pid ${pid} was not moved first; nothing to undo`;
+    if (undo) {
+      // Whatever moved it: a request for it, or its task's request for the task's next run.
+      const mine = r ? files.requests.filter((q) => names(q, r)) : [];
+      drop(mine);
+      if (!mine.length) return `pid ${pid} was not moved first; nothing to undo`;
+      const tasks = mine.filter((q) => q.task).map((q) => q.task!);
+      return `pid ${pid} goes back to its place by arrival${tasks.length ? `; ${tasks.join(', ')}'s request for its next run is taken back with it` : ''}`;
     }
     if (!r) {
       const run = files.runs.find((x) => x.pid === pid);
       throw new Error(run ? `pid ${pid} is ${run.state === 'quick' ? 'a quick check, which never waits in the queue' : 'already running'}` : `no test run with pid ${pid} is waiting; callboard tests lists those that are`);
     }
-    if (r.format < ORDER_FORMAT) throw new Error(older(r));
-    writeRequest(dir, `pid-${pid}`, { at: now, by });
-    return `pid ${pid} moved to the head of the test queue; it starts once the machine has room`;
+    if (r.format < ORDER_FORMAT) throw new Error(oldRunner(r));
+    return moveRun(r, `pid ${pid}`);
   }
   const task = one(db, ref);
   const dirs = taskWorktrees(db, task);
-  if (o.undo) {
-    const mine = files.requests.filter((x) => x.task === task || (x.pid !== undefined && waiting.some((w) => w.pid === x.pid && w.cwd && dirs.includes(w.cwd))));
-    for (const x of mine) rmSync(requestFile(dir, x.key), { force: true });
+  const ofTask = waiting.filter((x) => x.cwd && dirs.includes(x.cwd));
+  if (undo) {
+    const mine = files.requests.filter((q) => q.task === task || (q.pid !== undefined && ofTask.some((w) => w.pid === q.pid)));
+    drop(mine);
     return mine.length ? `${task}'s runs go back to their places by arrival` : `${task} has no run moved first; nothing to undo`;
   }
-  if (!dirs.length) throw new Error(`${task} has no worktree yet, so no test run can be told apart as its own`);
-  const w = waiting.find((x) => x.cwd && dirs.includes(x.cwd));
+  if (!dirs.length) throw new Error(`${task} owns no worktree now, so no test run can be told apart as its own`);
+  const w = ofTask[0];
   if (w) {
-    if (w.format < ORDER_FORMAT) throw new Error(older(w));
-    writeRequest(dir, `pid-${w.pid}`, { at: now, by });
-    return `${task}'s waiting run (pid ${w.pid}) moved to the head of the test queue; it starts once the machine has room`;
+    if (w.format < ORDER_FORMAT) throw new Error(oldRunner(w));
+    return moveRun(w, `${task}'s waiting run (pid ${w.pid})`);
   }
   writeRequest(dir, `task-${task}`, { at: now, by, task, dirs });
   return `${task}'s next test run goes to the head of the queue when it starts waiting (within ${spanText(24 * 3600_000)}); it still waits for room on the machine`;

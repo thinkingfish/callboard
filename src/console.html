@@ -1981,8 +1981,8 @@ function testsPane() {
         : h('div', { class: 'dim' }, 'No run in progress.'),
       heading(`waiting, in the order they start (${waiting.length})`),
       waiting.length ? waiting.map((r) => h('div', null,
-        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, moved(r), ' ',
-          r.position > 1 ? h('button', {
+        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
+          r.movable ? h('button', {
             type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of the test queue (callboard tests first ${r.pid})`,
             onclick: (e) => { e.stopPropagation(); runAction('tests', ['first', String(r.pid)]); },
           }, 'first') : ''),

@@ -118,6 +118,40 @@ The console's board is pushed only when it changes, so its copy of the
 queue is rounded to the minute and leaves the load out (the status bar
 shows the machine); the CLI shows both exactly.
 
+### Review round 1
+
+The reviewer (round 1, at `786d856`) found eight problems, all fixed:
+
+1. A task's move or undo used every directory the task had ever had, so a
+   closed task could move the run of an open task (another client's) that
+   reused its worktree. A task now names only the worktrees it owns, by
+   the rule the view already used.
+2. A run's liveness came from its pid, which a sandboxed session with its
+   own pid namespace cannot see: the queue looked empty there. Liveness is
+   now the held flock, tested under the admission lock; the pid stands in
+   only without flock. Pid requests are swept when no held ticket names
+   the pid.
+3. Moving a run ahead of an earlier waiter of an older runner left both
+   counting nobody ahead. The first version's seeded test applied the new
+   rule to both. Older runners' waiters now start segments that no move
+   crosses, and the seeded test checks each waiter under its own runner's
+   rule: 500 queues, every waiter counting ahead of it exactly the runs
+   listed before it.
+4. The list did not show the unit-only bypass. The queue's place now comes
+   from one function (`placeOf`) that admission and the view share, and
+   each waiting run says where it stands; a run that already goes next has
+   no "first" button.
+5. A move read the queue outside the admission lock. It now reads and
+   writes under it, and temporary files carry the writer's pid.
+6. `--undo` with a pid missed a task's request that had moved it. It now
+   removes whatever moved the run.
+7. The new-run estimate assumed two end-to-end places with nobody waiting.
+   Run locks now record their limit; the estimate takes the caller's
+   setting, else the latest run's.
+8. A request file holding JSON `null` threw in every admission check and
+   board. It is now no request; tickets and run locks holding `null` are
+   treated as empty too.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

@@ -81,7 +81,7 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
-import { arrivedBefore, DEFAULT_E2E_RUNS, FIRST_FILE, firstFor, goesBefore, live, ORDER_FORMAT, parseRequest, type FirstRequest } from '../src/core/testqueue.ts';
+import { arrivedBefore, DEFAULT_E2E_RUNS, FIRST_FILE, firstFor, live, ORDER_FORMAT, parseRequest, placeOf, type FirstRequest } from '../src/core/testqueue.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
 
@@ -278,22 +278,13 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
 
 /**
  * Of the waiters that go before `me` (arrived earlier, or were moved to the
- * head of the queue: src/core/testqueue.ts), how many go first (`ahead`)
- * and how many it goes ahead of (`passing`). A run with end-to-end files, or of
- * unknown kind, passes nobody. A run of unit files only passes an earlier
- * run with end-to-end files that the end-to-end limit holds now, judged
- * from the runs in progress rather than from that run's last check: such a
- * run cannot start before one of them ends, whatever else holds it. It
- * does not pass a unit run, a run of unknown kind, or a run with end-to-end
- * files that the limit lets go, which waits on the machine alone (or not
- * at all), so a stream of unit runs never starves it.
+ * head of the queue), how many go first (`ahead`) and how many it goes
+ * ahead of (`passing`): placeOf in src/core/testqueue.ts, judged from the
+ * runs in progress rather than from another run's last check. callboard
+ * tests computes the same place.
  */
 export function queue(me: Waiter, all: readonly Waiter[], inProgress: readonly Run[], requests: readonly FirstRequest[] = [], now = 0): { ahead: number; passing: number } {
-  const earlier = all.filter((w) => w.pid !== me.pid && goesBefore(w, me, requests, now));
-  if (me.e2e !== false) return { ahead: earlier.length, passing: 0 };
-  const inE2e = inProgress.filter((x) => x.e2e !== false).length;
-  const passing = earlier.filter((w) => w.e2e === true && w.e2eRuns !== undefined && inE2e >= w.e2eRuns).length;
-  return { ahead: earlier.length - passing, passing };
+  return placeOf(me, all, inProgress.filter((x) => x.e2e !== false).length, requests, now);
 }
 
 /** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only)". */
@@ -467,7 +458,7 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
       }
       let r: Partial<Run> = {};
       try {
-        r = JSON.parse(readFileSync(file, 'utf8')) as Partial<Run>;
+        r = (JSON.parse(readFileSync(file, 'utf8')) as Partial<Run> | null) ?? {};
       } catch {
         r = {};
       }
@@ -583,7 +574,7 @@ export function waiters(lockDir: string, sweep: boolean): Waiter[] {
     }
     let w: Partial<Waiter> = {};
     try {
-      w = JSON.parse(readFileSync(file, 'utf8')) as Partial<Waiter>;
+      w = (JSON.parse(readFileSync(file, 'utf8')) as Partial<Waiter> | null) ?? {};
     } catch {
       w = {};
     }
@@ -601,11 +592,14 @@ export const before = arrivedBefore;
 
 /**
  * The requests to move a run first (callboard tests first), from their
- * files. With `sweep` (an admission check, holding the admission lock), a
- * request for a run that is gone, or for a task's next run that no run took
- * in time, is removed; a file that is not a request is left alone.
+ * files. A request for a run that no longer waits (no held ticket among
+ * `waiting`'s pids), or for a task's next run that no run took in time, is
+ * left out, and with `sweep` (an admission check, holding the admission
+ * lock) removed; a file that is not a request is left alone. Whether a run
+ * waits is judged from its held ticket, never from its pid, which a reader
+ * in another pid namespace cannot see.
  */
-export function firstRequests(lockDir: string, sweep: boolean, now: number): FirstRequest[] {
+export function firstRequests(lockDir: string, sweep: boolean, now: number, waiting: ReadonlySet<number>): FirstRequest[] {
   const out: FirstRequest[] = [];
   for (const name of readdirSync(lockDir)) {
     const m = FIRST_FILE.exec(name);
@@ -618,7 +612,7 @@ export function firstRequests(lockDir: string, sweep: boolean, now: number): Fir
     }
     const r = parseRequest(m[1]!, text);
     if (!r) continue;
-    if ((r.pid !== undefined && gone(r.pid)) || !live(r, now)) {
+    if ((r.pid !== undefined && !waiting.has(r.pid)) || !live(r, now)) {
       if (sweep) rmSync(join(lockDir, name), { force: true });
       continue;
     }
@@ -799,14 +793,15 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       const others = inProgress(o.lockDir, footprint, true);
       const clean = othersBefore === 0 && others.length === 0;
       othersBefore = others.length;
-      const requests = firstRequests(o.lockDir, true, now.at);
+      const ws = waiters(o.lockDir, true);
+      const requests = firstRequests(o.lockDir, true, now.at, new Set([...ws.map((w) => w.pid), process.pid]));
       first = firstFor(me, requests, now.at);
-      const line = queue(me, waiters(o.lockDir, true), others, requests, now.at);
+      const line = queue(me, ws, others, requests, now.at);
       v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, line.ahead, o.e2e, line.passing);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
         const moved = first ? { first: { by: first.by, at: first.at, ...(first.task ? { task: first.task } : {}) } } : {};
-        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, footprint, e2e: o.e2e, arrived: asked, ...(o.cwd ? { cwd: o.cwd } : {}), ...shown, ...moved }));
+        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, footprint, e2e: o.e2e, e2eRuns: o.e2eRuns, arrived: asked, ...(o.cwd ? { cwd: o.cwd } : {}), ...shown, ...moved }));
         let mine = await hold(file, false);
         const ours = new Set(others.filter((x) => x.e2e !== false && x.pid > 0).map((x) => x.pid));
         const slots = mine && o.e2e ? await holdSlots(o.lockDir, ours) : [];
