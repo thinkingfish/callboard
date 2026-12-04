@@ -1,13 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
+prs: [81]
+beta_skills: [pr-guide]
 ---
 
 # A session waiting on live work is waiting, not an idle turn
 
-Callboard task `callboard.97`. Single-PR lifecycle: this entry opens with
-the implementation and closes once the PR is open.
+Callboard task `callboard.97`. Single-PR lifecycle: this entry opened with
+the implementation and closes in PR #81.
 
 ## Goal
 
@@ -124,7 +126,23 @@ out by construction).
 
 ## Outcome
 
-Open until the PR. Implemented and tested:
+Shipped in PR #81, which merges branch `idle-waiting` with this entry. The
+implementation ends at d558663. The review converged at round 9 on that
+commit, after the reviewer's full `npm run check` passed there: typecheck,
+558 unit tests, 199 end-to-end tests, and the leftovers check. Each
+decision criterion holds:
+
+1. A session waiting on a command that uses CPU time is waiting, not an
+   idle turn: shown in `status`, `attention`, `callboard delegated`, and
+   the console.
+2. It is listed again when the work ends, when the work makes no progress
+   for longer than `idle-after`, or when it has waited past
+   `waiting-after` (default 120 minutes).
+3. A run in the test queue reads "waiting for a test run: N runs ahead,
+   … so far", counted by the runner's own code.
+
+The review found issues in rounds 1, 3, 5, and 7. Each was fixed on the
+branch: see Design and Implementation, and the list below. The tests:
 
 - `test/waiting.test.ts`: waiting on a command that makes progress (status,
   attention, `callboard delegated`); listed past `waiting-after`, and the
@@ -166,6 +184,21 @@ Open until the PR. Implemented and tested:
   turns out to be common, the queue's own log could tell a queue that
   admits nobody.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its default to open with the concrete change held. The
+  body for PR #81 opens with the queued author's before and after. It
+  gives the three ways back to idle with the `waiting-after` setting,
+  then the two design decisions and where to look. The advisor's
+  suggested opening fit that order without changes.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The session's context was compacted partway through, so this roster lists
+the skills the record still shows.
+
+- `engineering-journal`: this entry.
+- `review-exchange`: the review rounds on `idle-waiting`.
+- `pr-guide` (beta): the body of PR #81.
