@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [77]
+beta_skills: [pr-guide]
 ---
 
 # Hold the tick lock per pass, so say works while the watcher runs
@@ -217,7 +219,26 @@ kernel lock held and free; each restored fallback fails them.
 
 ## Outcome
 
-Open. Verification so far:
+Shipped; merges from branch `tick-lock-per-pass` in PR #77. The watcher
+holds the tick lock only while a pass runs, so `say`, `park`, `tick`, and
+the refresh before `close` take it between passes; a separate watcher
+lock keeps one watcher at a time; ownership is decided by SQLite's
+exclusive lock, which the kernel releases when its holder exits; and a
+holder is named, or offered to `kill`, only when it is shown to be the
+process instance that wrote its pid. The review converged in round 11 at
+`5fd270f`, after findings in rounds 1 (six), 3 (three), 5 (four), 7 (one),
+and 9 (one), each fixed in the round that followed.
+
+Decision criteria: 1 to 4 are met by the tests below. Criterion 5 is met
+in part: zero runtime dependencies holds; `npm run check` passed at
+`eab2307` (530 unit, 181 end-to-end), but from round 3 on, under the
+developer's interim rule, each round ran typecheck and the unit files
+only (538 passed at `5fd270f`). The end-to-end files have not run at
+`5fd270f`, including `test/e2e-tick-lock.test.ts` and
+`test/e2e-resources.test.ts`, which changed after `eab2307`; they run in
+the full `npm run check` before merge.
+
+Tests:
 
 - `test/ticklock.test.ts`: lock contents as older Callboards read them,
   takeover of an exited holder, an older Callboard's lock mid-write, file
@@ -248,7 +269,27 @@ Open. Verification so far:
   Evidence); proposed as an idea.
 - The lead's memory notes that `say` fails while the watcher runs; it
   should be updated once this merges.
+- On a system without `/proc`, no holder of this Callboard is named or
+  reported stuck (see Review round 9). Reopen if Callboard is to run
+  supervised on such a system.
+- An older and a newer Callboard that both find a dead holder's pid file
+  can race to replace it during an upgrade. Reopen if mixed versions are
+  expected to run against one home for long.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" and
+  "If a relevant check was skipped, say which and why" led the PR body to
+  state, in its own bolded line, that the end-to-end files had not run on
+  the converged commit, rather than folding it under "all tests pass".
 
 ## Appendix: Skills Invoked
 
+Context was compacted once during the effort; this list is from the
+record that remained.
+
 - `engineering-journal` — this entry.
+- `review-exchange` — answering review rounds 1 to 9.
+- `pr-guide` (beta) — the body of PR #77.
