@@ -62,6 +62,14 @@ build cheaper. callboard.88 does that.
   console's own `prSection` and `prs` functions, and both threads use them.
   A board job carries a copy of the cache, and its answer lists the sections
   that are missing or stale. The main thread then fetches them as before.
+- Each worker job runs in one read transaction (`inSnapshot`), so every
+  read in a build sees the database as it was at the first. Before, a pass
+  committing between the build's read of attention and its read of the
+  sessions could produce a board showing a session's typed hold without
+  its attention item (found in review round 6, in the full run). The
+  build did these reads the same way on the main thread before this
+  change. The snapshot holds back a WAL checkpoint for as long as a build
+  runs, which is no longer than the reads themselves took.
 - `src/console.ts` now has `build()`, `refresh()`, and `fresh()` instead of
   `current()`. The console counts the changes it has seen (`changes`): each
   move of `data_version`, and each action, typed message, pull request
@@ -129,7 +137,9 @@ dropped (found in review round 2). The test also checks that
 when no build covers it in time. A second test ("a script that only asks
 GET /api/board") adds a git origin and moves the clock 11 s, then checks
 that a caller with no event stream sees the new origin.
-`test/console-page.test.ts` checks the banner's wording, and that a board
+`test/consoleworker.test.ts` checks that a commit between two of a job's
+reads shows only after the job, and that the transaction ends whether the
+job returns or throws. `test/console-page.test.ts` checks the banner's wording, and that a board
 which is only an error renders for a viewer with saved open workstreams. The fix has not been measured on the loaded machine where the
 problem was reported.
 
