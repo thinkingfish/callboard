@@ -155,7 +155,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <div class="facts">
     <div class="fact"><b>Reads, never infers</b><span>Turns come from round headers and explicit signals, never from an agent's prose.</span></div>
-    <div class="fact go"><b>Types only when sure</b><span>Delivery is off per initiative until you turn it on, and then needs five checks to pass.</span></div>
+    <div class="fact go"><b>Types only when sure</b><span>Delivery is set per initiative, on by default, and each prompt needs five checks to pass.</span></div>
     <div class="fact hold"><b>Holds when unsure</b><span>Questions, missing verdicts, wrong signatures, and the round cap wait for you.</span></div>
   </div>
   <nav class="toc" aria-label="Sections">
@@ -360,7 +360,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 <section id="delivery">
   <div class="col">
     <h2>Shadow mode and delivery</h2>
-    <p>Every initiative starts in shadow mode. Callboard predicts, records the prediction, and sends nothing. You relay each prompt by hand. Delivery replaces exactly one step: the paste.</p>
+    <p>A new initiative starts with delivery on, unless you add it with <code>callboard initiative add --delivery off</code> or set <code>callboard pref set [--client C] delivery.default shadow</code>. In shadow mode, Callboard predicts, records the prediction, and sends nothing; you relay each prompt by hand. <code>callboard delivery on|off &lt;initiative&gt;</code> switches an initiative later. Delivery replaces exactly one step: the paste.</p>
   </div>
   <figure>
     <div class="diagram">
