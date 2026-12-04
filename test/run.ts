@@ -157,8 +157,8 @@ function reportBusy(root: string): () => void {
   return () => clearInterval(timer);
 }
 
-// npm test passes its arguments to node --test: paths, globs (which it expands first, to run each file in its own
-// tier), and options such as --test-name-pattern, which go to every node --test process it starts.
+// npm test passes its arguments to node --test, in their order: paths, globs (which it expands first, to run each
+// file in its own tier), and options such as --test-name-pattern, which go to every node --test process it starts.
 // A quick check takes file paths only, named as test/x.test.ts whether given as ./test/x.test.ts or an absolute
 // path, and each must exist: node --test skips a path that matches nothing when another does, and the summary
 // would list a typo as run.
@@ -173,35 +173,58 @@ type Tier = 'unit' | 'cli' | 'e2e';
 const tierOf = (f: string): Tier => (basename(f).startsWith('e2e-') ? 'e2e' : basename(f).startsWith('cli-') ? 'cli' : 'unit');
 const isE2e = (f: string) => tierOf(f) === 'e2e';
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
-const { options, paths } = QUICK ? { options: [], paths: named } : passThrough(named);
+const given = QUICK ? named.map((text) => ({ text, files: [text] })) : passThrough(named);
+const paths = [...new Set(given.flatMap((a) => a.files ?? []))];
 // A quick check runs every unit and CLI file, and the files named besides.
 const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
 
+/** One of npm test's arguments: its text, and the test files it names when it is a path or a glob. */
+interface Arg {
+  text: string;
+  files?: string[];
+}
+
 /**
- * npm test's arguments, apart: the options, which go to every node --test
- * process (an option node --test reads a value from keeps the value that
- * follows it), and the paths, each glob among them expanded here, so each
- * file it takes in runs in its own tier, under the end-to-end limit when
- * it is one. A glob that takes in nothing stays, for node --test to say so.
+ * npm test's arguments, each a path, a glob, an option, or an option's
+ * value, in the order given. A path names a file that exists and a glob
+ * names the files it takes in, so each runs in its own tier, an end-to-end
+ * file under the end-to-end limit; a glob that takes in nothing stays as
+ * text, for node --test to say so. An argument that follows an option
+ * known to read a value (--require x, --test-name-pattern x) is that value;
+ * any other option takes its value with =.
  */
-function passThrough(list: string[]): { options: string[]; paths: string[] } {
-  const takesValue = /^--test-(name-pattern|skip-pattern|reporter|reporter-destination|concurrency|timeout|shard|isolation|coverage-include|coverage-exclude)$/;
-  const options: string[] = [];
-  const paths: string[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const a = list[i]!;
-    if (a.startsWith('-')) {
-      options.push(a);
-      if (takesValue.test(a) && i + 1 < list.length) options.push(list[++i]!);
-    } else if (/[*?[\]{}]/.test(a)) {
-      const found = globSync(a, { cwd: PROJECT }).sort();
-      paths.push(...(found.length ? found : [a]));
-    } else paths.push(a);
-  }
-  return { options, paths: [...new Set(paths)] };
+function passThrough(list: string[]): Arg[] {
+  const takesValue = /^(-r|-C|--require|--import|--loader|--experimental-loader|--env-file|--conditions|--input-type|--test-(name-pattern|skip-pattern|reporter|reporter-destination|concurrency|timeout|shard|isolation|coverage-include|coverage-exclude|global-setup))$/;
+  return list.map((text, i): Arg => {
+    if (text.startsWith('-') || (i > 0 && takesValue.test(list[i - 1]!))) return { text };
+    if (/[*?[\]{}]/.test(text)) {
+      const found = globSync(text, { cwd: PROJECT }).sort();
+      return found.length ? { text, files: found } : { text };
+    }
+    return existsSync(resolve(PROJECT, text)) ? { text, files: [text] } : { text };
+  });
+}
+
+/**
+ * The arguments for the node --test process that runs these files: every
+ * argument that names no file, in its place, and each path or glob as the
+ * files of its among these. With no file named, the files go last.
+ */
+function argsFor(files: string[]): string[] {
+  const these = new Set(files);
+  const out = given.flatMap((a) => (a.files ? a.files.filter((f) => these.has(f)) : [a.text]));
+  return given.some((a) => a.files) ? out : [...out, ...files];
+}
+
+/** Where the run's arguments send node --test's reports: the destinations they name. */
+function destinations(): string[] {
+  return given.flatMap((a, i) => {
+    if (a.text.startsWith('--test-reporter-destination=')) return [a.text.slice('--test-reporter-destination='.length)];
+    return given[i - 1]?.text === '--test-reporter-destination' ? [a.text] : [];
+  });
 }
 
 /**
@@ -219,6 +242,12 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
+// Unit and CLI files run in one node --test process and end-to-end files in another: a report file each writes would hold the second's alone.
+const reportFiles = destinations().filter((d) => d !== 'stdout' && d !== 'stderr');
+if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length) {
+  process.stderr.write(`--test-reporter-destination=${reportFiles[0]} with end-to-end files and others: they run in two node --test processes, and the second would write over the first's report. Run the end-to-end files apart from the rest, or report to stdout.\n`);
+  process.exit(2);
+}
 const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
@@ -297,11 +326,11 @@ process.exit(failed || check);
 async function files(list: string[], n: number): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
   if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
   const out = join(root, `tier-times-${list.length}.json`);
-  const own = options.some((a) => a.startsWith('--test-reporter'));
+  const own = given.some((a) => !a.files && a.text.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
   const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
   const begin = Date.now();
-  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...options, ...list], env);
+  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], env);
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {

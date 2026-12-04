@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { alive, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
@@ -80,7 +80,7 @@ test('a quick check that names a file that does not exist fails at once, naming 
   assert.doesNotMatch(q.out, /Quick check passed/);
 });
 
-test('npm test passes its arguments on to node --test: a glob, each file it takes in run in its own tier, a test name filter, and a reporter', async (t) => {
+test('npm test passes its arguments on to node --test in their order: a glob, each file it takes in run in its own tier, a test name filter, an option and its value, and a reporter', async (t) => {
   const dir = testDir(t);
   const env = machine(t, dir).env;
   const glob = await quick(t, dir, ['test/e2e-pas*.test.ts'], env, 'full');
@@ -104,6 +104,21 @@ test('npm test passes its arguments on to node --test: a glob, each file it take
   assert.equal(reporter.code, 0, reporter.out);
   assert.deepEqual(reporter.ran, ['unit']);
   assert.match(reporter.out, /\n    unit files: 1, passed in \d+s\n/);
+  // An option that reads its value from the next argument keeps it, ahead of the options after it.
+  const valued = await quick(t, dir, ['--require', 'node:assert', '--test-name-pattern', 'a unit', 'test/unit.test.ts'], env, 'full');
+  assert.equal(valued.code, 0, valued.out);
+  assert.deepEqual(valued.ran, ['unit']);
+  // A report file holds the whole run when one node --test process writes it, and a run that would need two is refused before either starts.
+  const one = join(dir, 'one.tap');
+  const written = await quick(t, dir, ['--test-reporter=tap', `--test-reporter-destination=${one}`, 'test/cli-pass.test.ts', 'test/unit.test.ts'], { ...env, RUNNER_FAIL_CLI: '1' }, 'full');
+  assert.equal(written.code, 1, written.out);
+  assert.match(readFileSync(one, 'utf8'), /^# pass 1\n# fail 1$/m);
+  const two = join(dir, 'two.tap');
+  const refused = await quick(t, dir, ['--test-reporter=tap', '--test-reporter-destination', two, 'test/cli-pass.test.ts', 'test/e2e-pass.test.ts'], env, 'full');
+  assert.equal(refused.code, 2, refused.out);
+  assert.match(refused.out, /^--test-reporter-destination=\S+two\.tap with end-to-end files and others: they run in two node --test processes, and the second would write over the first's report\. Run the end-to-end files apart from the rest, or report to stdout\.$/m);
+  assert.deepEqual(refused.ran, []);
+  assert.ok(!existsSync(two), 'no report file was written');
 });
 
 test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {

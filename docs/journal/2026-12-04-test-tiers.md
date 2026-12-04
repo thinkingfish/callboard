@@ -138,11 +138,16 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   say: before review round 1, a glob that took in a failing file passed
   the run. `npm test` expands a glob itself (`fs.globSync`), so each file
   it takes in runs in its own tier, an end-to-end one under the
-  end-to-end limit (review round 3), and passes options such as
-  `--test-name-pattern` to every `node --test` process it starts. A run
-  that names its own reporter (`npm test -- --test-reporter=...`) keeps
-  node's reporters as it named them, and each tier then gets its
-  process's status and time.
+  end-to-end limit (review round 3). It passes every argument that names
+  no file to every `node --test` process it starts, in its place, so an
+  option keeps the value that follows it (review round 5); an argument
+  after an option known to read one is that value, even when it names a
+  file. A run that names its own reporter
+  (`npm test -- --test-reporter=...`) keeps node's reporters as it named
+  them, and each tier then gets its process's status and time; one that
+  names a report
+  file is refused when it has both end-to-end files and others, as the
+  second process would write over the first's report.
 - **Which tests moved.** Each candidate file ran once as a `cli-` copy
   under the guard. 64 of 89 tests passed it and moved: all of queued,
   delegated-tab, and ideas (renamed); six of task-create, five of
