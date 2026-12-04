@@ -159,7 +159,8 @@ and records it, so the reviewer of that commit does not run it again.
   instructions keep a full check for converging on that revision, to record
   it on the commit with `callboard check` before it signs `--verdict
   converged`, converging only if it passes. Which revisions need it is the
-  repository's rule: here, a docs-only commit needs only the quick check.
+  repository's rule: here, what the change's scope gives (Check scope,
+  below).
   `submit` says the same. The author's
   briefing says to run the full check through `callboard check` so it is
   recorded; when an author runs it is AGENTS.md's rule.
@@ -180,6 +181,49 @@ and records it, so the reviewer of that commit does not run it again.
   PR is polled, or with no PR, or when the base commit is not in the
   repository, nothing is reusable, and the check before merging runs as
   before.
+
+### Check scope (callboard.109, requested by Yao on 2026-12-04)
+
+Which check a change needs follows from what it can break, by one rule
+over the paths it touches against its merge base with the base branch
+(`src/core/scope.ts`; git is read in `src/scope.ts`). The journal entry
+`2026-12-04-check-by-blast-radius.md` has the measurements and the
+decisions.
+
+- **The declaration.** `check-scope.json` names the quick command, which
+  takes end-to-end files as arguments, and ordered path classes, each a
+  list of globs with a check: `full` (the test runner and its helpers, the
+  engine, the tmux adapter, the schema), `quick` (docs, the console page,
+  unit and CLI tests: no end-to-end file), `self` (an end-to-end file,
+  which runs itself), or `map` (code: the coverage map decides). A path
+  falls in its first class; a path in none needs the full check. It is
+  read at the merge base, so no change declares itself a smaller scope.
+  A repository without one keeps its check as before.
+- **The need.** The full check if any path needs it, or if the paths run
+  every end-to-end file; otherwise the quick check with the union of
+  their end-to-end files. Each path's class and what it asked is the
+  reason shown.
+- **The coverage map.** A full `callboard check` of a commit whose code has
+  no map records one: `test/coverage-preload.ts` in every process of the
+  end-to-end tier writes the functions that ran (V8's binary function
+  coverage, through the inspector, after start-up, every 250 ms, and at
+  exit; it installs no signal handler, which would change how a session
+  dies), and `test/coverage.ts` merges them. A process a signal ends
+  counts with what it wrote last; one that wrote nothing counts as a
+  process of its test file that ran the same command and exited, and
+  without one its test file is incomplete and runs for every mapped
+  change. The map is kept under `.git/callboard-checks/coverage/` by a
+  fingerprint of every file the declaration does not class `quick`, and
+  used only for a merge base with the same fingerprint. A change runs the
+  end-to-end files that ran a function it changes; top-level code, every
+  file that loaded the module; a new file needs the full check.
+- **Where it shows.** `npm run check:quick` with no files runs the scope's
+  files and says why in its summary. `callboard check --quick` runs and
+  records the scope, and refuses when the change needs the full check;
+  `callboard check` alone is the full check. Each record holds the scope
+  it ran; a full run covers any scope. `submit`, the review request, and
+  `status`'s `Check` line say what the change needs, why, and which
+  recorded run covers it, counting only runs that do.
 
 ## When Callboard types into a session
 

@@ -1,0 +1,313 @@
+---
+status: open
+opened: 2026-12-04
+updated: 2026-12-04
+---
+
+# Size each check to the change's blast radius
+
+The tests a change runs follow from what it can break: a rule over the
+paths it touches against its merge base gives the quick check with no
+end-to-end file, the quick check with the end-to-end files that ran the
+changed code, or the full check. Callboard task `callboard.109`.
+Single-PR lifecycle.
+
+## Goal
+
+Which tests a change needed was decided by hand, by four participants:
+AGENTS.md said a docs-only commit needs only `npm run check:quick`; the
+developer ruled on 2026-12-04 that a console-page change needs no
+end-to-end file and no full check; an author named "the end-to-end files
+that cover the change" from memory; the lead read the diff to decide the
+merge check. They disagreed, and a full check costs about 5–25 minutes of
+run time plus the test queue. The developer wants the rule systematized.
+
+## Decision Criteria
+
+From the task's brief, written before the implementation started:
+
+1. One pure rule gives the need from the changed paths, with each path's
+   class as its reason. Docs and the console page give the quick check
+   with no end-to-end file; code whose coverage is known gives the quick
+   check with its end-to-end files; anything unrecognized gives the full
+   check.
+2. A coverage map that is missing or older than the code it covers yields
+   the full check, never a smaller set.
+3. `check:quick` with no files runs the scope's files and says why;
+   naming files adds to them.
+4. `callboard check` records the scope it ran; `submit`, the review
+   request, and `status`'s `Check` line say what the commit's change
+   needs and whether a recorded run covers it. A full run covers any
+   scope.
+5. Nobody can ask for less than the rule gives; anyone can ask for the
+   full check.
+6. Validation: #92 and #94 give quick with no files, #95 quick with no
+   files, #84 and #97 full, #93 full or its covering files.
+
+## Scope
+
+In scope: the rule, the map and its recording, `check:quick`,
+`callboard check --quick`, the lines in `submit`, the review request, and
+`status`, AGENTS.md, and the design notes. Out of scope, per the brief:
+which tests exist and how fast each runs (flaky tests are I143, I148,
+I154, I155; file order is I145), and other repositories' check commands.
+
+## Evidence
+
+From the records under `.git/callboard-checks/` and the test-run log
+(`$XDG_RUNTIME_DIR/callboard-test-runs.log`) for 2026-12-04:
+
+- Five docs-only PRs ran full checks on their heads, two of them twice
+  after a failure: #86 (25 and 20 minutes), #87 (19 and 28), #88 (23),
+  #90 (21 and 25), #92 (12). That is 172 minutes of full-check run time
+  for changes no end-to-end file can notice.
+- End-to-end runs admitted that day waited 16 minutes in the queue on
+  average (133 runs, the longest 92 minutes); runs took 5.4 minutes at
+  the median.
+
+## Design and Implementation
+
+### The rule
+
+`src/core/scope.ts` holds it, pure. A repository declares it in
+`check-scope.json`: its quick command, which takes end-to-end files as
+arguments, and an ordered list of path classes, each a list of globs
+(`*`, `**`, `?`, and `!` to leave paths out) with one of four checks:
+
+- `full`: the path always needs the full check (the test runner and its
+  helpers; the engine, the tmux adapter, the database schema);
+- `quick`: no end-to-end file can notice it (docs; the console page,
+  `src/console.html` and `src/board.ts`; unit and CLI tests, which the
+  quick check always runs);
+- `self`: an end-to-end file, which runs itself;
+- `map`: code; the coverage map says which end-to-end files ran it.
+
+A path falls in its first class; a path in no class needs the full check
+(`package.json`, `tsconfig.json`, `check-scope.json`, `bin/`, `bridge/`,
+fixtures that are not code). The need is the full check when any path
+needs it, or when the files the paths give are every end-to-end file;
+otherwise the quick check with their union. Each path's reason is its
+class and what the class asked, which `reasonLines` groups a line per
+class for the summary, `submit`, and the prompts.
+
+The declaration is read at the merge base, not at the change, so a change
+cannot shrink its own scope; and `check-scope.json` is in no class, so a
+change to it needs the full check.
+
+**The console-page rule.** The developer's "the board fields only it
+reads" is `src/board.ts` as a whole: only the console server and its
+worker import it, and it builds the JSON only the page reads. A path rule
+cannot see which fields a hunk touches. The cost is that `e2e-console`,
+which reads the board over HTTP, does not run for a board change; the
+developer's ruling accepted that for console changes.
+
+### Which end-to-end files exercise which source files
+
+Two candidates, from the brief:
+
+- **The import graph** of what each end-to-end file drives. Every
+  end-to-end file drives Callboard through `src/cli.ts` (in process, or
+  spawned), which imports 77 of the repository's files. The graph would
+  say every end-to-end file covers nearly every source file: true, and
+  no smaller than the full check.
+- **Recorded coverage** from a full run. Chosen. It is the only source
+  that tells the end-to-end files apart, and it stays true by
+  construction: a map is used only for code identical to the code it was
+  recorded on (below).
+
+Measured: in the recorded map, all 36 end-to-end files load every source
+file, so file-level coverage would select every end-to-end file for any
+change too. The map is per function: a change
+runs the end-to-end files that ran a function it changes.
+
+**Recording.** `test/coverage-preload.ts`, loaded by `NODE_OPTIONS` into
+every Node process and worker thread of the end-to-end tier, starts V8's
+binary function coverage through the inspector and writes the
+repository's functions that ran, with the test file it ran for (the test
+file's process names itself in the environment, which its children
+inherit). `NODE_V8_COVERAGE` was tried first: it covers spawned commands,
+but writes about 0.8 MB per process for every script, Node's own
+included, and nothing for a process a signal ends. The inspector answers
+synchronously in-process, so the preload writes small files: once at
+start, once the process's synchronous start-up work is done, every 250 ms
+after, each time with all that ran so far, and at exit. `test/coverage.ts`
+merges them into the map after the tier. A bubblewrap lane starts its
+processes with an empty environment, so `inLane` passes the preload's
+variables and binds its directory, only inside a test run's temp
+directory, as the test clock is passed (`lanes show` and status leave it
+out).
+
+**No signal handlers.** The first version wrote the coverage on SIGTERM,
+SIGINT, and SIGHUP, then re-raised the signal. That changed behavior: a
+handler runs on the event loop's next turn, not at once, and the fake
+agent relies on dying the moment tmux hangs up. In
+`e2e-advisor-pool`'s restart test the old session saw the test open its
+gate before the deferred SIGHUP ran, and answered the question its
+restart was meant to take away; the test failed under coverage every time
+and passed without. The preload now installs no handler, so a process
+ends exactly as it would without coverage, and the periodic writes stand
+in for the write at death.
+
+**Completeness.** A process a signal ends counts with what it wrote last,
+and its test file is listed as cut. One that wrote nothing but its start
+(SIGKILL, or a hook killed with its session in its first moments) is taken
+to have run what a process of the same test file ran that started the
+same command (script and first argument) and exited; with none, its test
+file is incomplete, and the map runs that file for every mapped change.
+Both are approximations, and they are where the map can be smaller than
+the truth: code a process ran in its last 250 ms before a signal, and the
+path a killed hook took if its completed siblings took another. In a
+sample of three session-heavy files, the cut processes were fake agents
+(whose own code is in the full class) and hooks killed with their
+sessions; four other files end the console or the watcher with SIGKILL.
+
+**Staleness.** A map is keyed by a fingerprint: a SHA-256 over the path
+and blob of every file at the commit that the declaration does not class
+`quick`. It is used only for a merge base with the same fingerprint, so
+the function offsets and the code that called them are byte for byte what
+the run saw, and a docs, console-page, or unit-test merge to main keeps
+the map valid. Any other merge base has no map, and its mapped paths need
+the full check. A per-file blob check was rejected: it would miss a call
+added elsewhere that newly reaches an unchanged function.
+
+**Offsets.** Node's type stripping keeps every character offset of a
+`.ts` file (checked with non-ASCII text inside a type annotation) and
+appends a `sourceURL` comment, so the top level's span runs past the
+file's end. A hunk of `git diff -U0` becomes a span of whole lines of the
+base text; a function a span changes is the innermost one holding it, and
+a span in no function but the top level changes the top level, which runs
+every file that loaded the module. A new file needs the full check; a
+deleted one runs every file that loaded it.
+
+**Where it is kept.** A full `callboard check` sets
+`CALLBOARD_COVERAGE_MAP` to a temp file in the commit's record directory
+when the commit's code has no map yet; `test/run.ts` records coverage only
+for a run of the whole suite with that variable, and hides it from the
+tests. A passing run on a clean tree keeps the map as
+`<common>/callboard-checks/coverage/<fingerprint>.json`, pruned after 14
+days with the records. The map is what a session's run wrote, trusted as
+the records are.
+
+### Where the rule is used
+
+- `npm run check:quick` with no files reads the working tree's changes,
+  untracked files included, against the merge base with the base branch
+  (`CALLBOARD_CHECK_BASE`, else origin's HEAD, else `main`), runs the
+  scope's end-to-end files, and adds a `scope:` part to its summary with
+  the need and why. When the change needs the full check, the summary
+  says so and names `callboard check --task <task>`. A repository with no
+  declaration at the merge base gets the summary it had.
+- `callboard check --quick` runs the quick command with the scope's files
+  and records `scope: {kind: 'quick', e2e}` and the merge base; it refuses
+  when the change needs the full check. `callboard check` alone is the
+  full check, recorded with `scope: {kind: 'full'}`; records from before
+  scopes read as full.
+- `submit`, the review request, and `status`'s `Check` line compute the
+  commit's need (the engine against the task's base) and count only the
+  latest clean run whose scope covers it (`standingFor`). With no
+  declaration, every line reads as before.
+
+### A second repository
+
+It would add a `check-scope.json` naming its quick command (one that
+takes end-to-end test paths as arguments) and its classes. Without a
+`map` class it needs no coverage: code then needs the full check, and
+docs and tests still get the quick check. With one, its full check writes
+the map to `CALLBOARD_COVERAGE_MAP` in the format `CoverageMap` in
+`src/core/scope.ts` documents (its tests, its incomplete files, and per
+file each function's span with the tests that ran it).
+
+## Outcome
+
+### What the rule would have chosen on 2026-12-04
+
+No map existed that day, so every code change needs the full check. All
+of the code PRs but #82 also touched a path that always needs it (the
+runner or its helpers, the engine, the schema, or the tmux adapter); what
+a map would have given #82 is not computed here, since a map is valid only
+for its own base.
+
+| PR | Paths | The rule | Recorded on its head | Saved |
+|---|---|---|---|---|
+| #80 | engine, schema, check code | full | full, 14 min | none |
+| #82 | console server, clock | full (no map) | — | none |
+| #85 | test helpers | full | — | none |
+| #86 | docs | quick, no files | full twice, 45 min | ~45 min run, 2 queue waits |
+| #87 | docs | quick, no files | full twice, 46 min | ~46 min run, 2 queue waits |
+| #88 | docs | quick, no files | full, 23 min | ~23 min run, 1 queue wait |
+| #89 | runner, tiers | full | — | none |
+| #90 | docs | quick, no files | full twice, 46 min | ~46 min run, 2 queue waits |
+| #91 | test helpers, e2e files | full | — | none |
+| #92 | docs | quick, no files | full, 12 min | ~12 min run, 1 queue wait |
+| #93 | tmux adapter, console | full | — | none |
+| #84 | runner, schema | full | full, 5 min | none |
+| #94 | docs | quick, no files | — | — |
+| #97 | runner, CPU gate | full | — | none |
+| #95 | console page, board field | quick, no files | — (merged 14:25) | — |
+
+The recorded full runs of the five docs PRs took 172 minutes; the quick
+checks in their place take one to two minutes each, outside the queue. At
+the day's mean wait, their eight queue waits were about 130 minutes more.
+Merge checks the lead ran without recording them are not counted.
+
+### The first map
+
+Recorded by the full `callboard check` of 93d315f, which passed on a clean
+tree in 6m 49s (the suite 352 s, the end-to-end tier 213 s, on a machine
+whose CPU gate held files back for 131 s). The map is 157 KB and covers
+117 files. Three end-to-end files are incomplete (`e2e-delegation`,
+`e2e-derive`, `e2e-task-create`) and run for every mapped change; 29 had
+a process a signal ended after its last write.
+
+How selective it is, per source file: the median number of end-to-end
+files that ran a function of the file, among functions any ran.
+
+| End-to-end files per function (median) | Files |
+|---|---|
+| none ran (`codediff.ts`, `core/layout.ts`, `core/views.ts`) | 3 |
+| 1 (`board.ts`, `console.ts`, `check.ts`, `lanes.ts`, `usage.ts`, …) | 19 |
+| 2–6 (`cli.ts`, `writer.ts`, `docs.ts`, `advisor.ts`, `gate.ts`, `publish.ts`, …) | 27 |
+| 8–25 (`close.ts`, `view.ts`, `core/predict.ts`, `engine.ts`, …) | 9 |
+| 32–35 (`launch.ts`, `store.ts`, `clock.ts`, `tmux.ts`, `db.ts`, …) | 14 |
+
+So a change to one function of `cli.ts` typically runs two end-to-end
+files plus the three incomplete ones, instead of all 36.
+
+The coverage run's cost against a run without it is in the second full
+check below, of the same code (a docs-only commit keeps the fingerprint,
+so it records no new map).
+
+### Validation
+
+- `test/scope.test.ts` runs the rule over the real file lists of #92 and
+  #94 (quick, no files), #95 (quick, no files), #84 and #97 (full), and
+  #93 (full: the tmux adapter, with a map or without), and over a map's
+  function spans: the innermost function, top-level code, insertions,
+  deleted and new files, incomplete files, and every file as the full
+  check.
+- `test/coverage.test.ts` runs real processes under the preload: what
+  ran, at exit and when a signal ends a process after a write; and the
+  merger's incomplete and cut files.
+- `test/cli-check-scope.test.ts`: `check:quick` with no files on a
+  docs-only commit runs no end-to-end file and says why; on a commit
+  touching `src/engine.ts` it says the change needs the full check; a full
+  `callboard check` keeps the map its run writes, `--quick` runs and
+  records the one end-to-end file a later change needs, `submit` says it
+  covers the change, and `--quick` refuses the engine change.
+- `test/e2e-check.test.ts`: with a declared scope, the review request says
+  what the change needs and that a recorded quick run covers it.
+- Under coverage the whole suite passed (above), after the signal-handler
+  failure described in Design.
+
+## Deferred or Reopen Items
+
+- The map's two approximations (code run in a process's last 250 ms
+  before a signal; a killed hook taken to run what its siblings ran)
+  could be closed by tests that end their sessions and commands without
+  a signal, which changes the tests and was out of scope here.
+- The three incomplete end-to-end files run for every mapped change;
+  finding which of their processes ends unwritten would let them drop
+  out.
+- A map exists only for code a full check has passed on. Until the first
+  full check of main after this merges records one, every code change
+  needs the full check, as before.
