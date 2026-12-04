@@ -1003,7 +1003,9 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
         });
         continue;
       }
-      if (waitedMs < limitMs) continue;
+      // Work still making progress past waiting-after is listed then, even when idle-after is the longer of the two.
+      const live = !!bg && !bg.stale;
+      if (!live && waitedMs < limitMs) continue;
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet, section: 'wrong',
         text: bg && bg.stale

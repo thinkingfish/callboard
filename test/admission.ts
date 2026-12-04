@@ -73,7 +73,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
-import { TICKET, type Waiter, before, parseTicket, queue, ticketName } from '../src/testqueue.ts';
+import { type Waiter, before, flockHeld, queue, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
 
 const GiB = 1024 ** 3;
 /** The share of the cores that busy CPU, with a starting run projected, may reach. */
@@ -407,10 +407,7 @@ function owner(file: string): number {
   }
 }
 
-/** Whether someone holds the flock on a file. */
-function held(file: string): boolean {
-  return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
-}
+const held = flockHeld;
 
 /**
  * The runs in progress: run files whose lock is held. With `sweep`, a run
@@ -419,35 +416,11 @@ function held(file: string): boolean {
  * run being registered has its file before its lock. A held slot lock of the
  * runner before this one (callboard-test-slot-<n>.lock) counts as a run of
  * unknown start with the given footprint, until every branch has this runner.
+ * src/testqueue.ts reads them (runsIn), for Callboard's view of the queue too.
  */
 export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean): Run[] {
-  const out: Run[] = [];
-  const names = readdirSync(lockDir);
-  for (const name of names) {
-    const file = join(lockDir, name);
-    if (/^callboard-test-run-\d+\.lock$/.test(name)) {
-      if (!held(file)) {
-        if (sweep) rmSync(file, { force: true });
-        continue;
-      }
-      let r: Partial<Run> = {};
-      try {
-        r = JSON.parse(readFileSync(file, 'utf8')) as Partial<Run>;
-      } catch {
-        r = {};
-      }
-      out.push({ pid: Number(r.pid) || 0, started: Number(r.started) || 0, footprint: r.footprint ?? fallback, e2e: r.e2e !== false });
-    }
-  }
-  // A held slot is an older runner's run, unless it names one of the runs above (see holdSlots).
-  const ours = new Set(out.map((r) => r.pid).filter((p) => p > 0));
-  for (const name of names) {
-    if (!/^callboard-test-slot-\d+\.lock$/.test(name)) continue;
-    const file = join(lockDir, name);
-    if (!held(file)) continue;
-    if (!ours.has(owner(file))) out.push({ pid: 0, started: 0, footprint: fallback, e2e: true });
-  }
-  return out;
+  return runsIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined)
+    .map((r) => ({ pid: r.pid, started: r.started, footprint: (r.footprint as Footprint | undefined) ?? fallback, e2e: r.e2e }));
 }
 
 /**
@@ -487,24 +460,7 @@ export type { Waiter } from '../src/testqueue.ts';
  * `sweep` (an admission check, holding the admission lock) removed.
  */
 export function waiters(lockDir: string, sweep: boolean): Waiter[] {
-  const out: Waiter[] = [];
-  for (const name of readdirSync(lockDir)) {
-    if (!TICKET.test(name)) continue;
-    const file = join(lockDir, name);
-    if (!held(file)) {
-      if (sweep) rmSync(file, { force: true });
-      continue;
-    }
-    let w: Waiter | null = null;
-    try {
-      w = parseTicket(readFileSync(file, 'utf8'));
-    } catch {
-      w = null;
-    }
-    // A locked ticket without a pid and an arrival is no place in line: never let it hold anyone.
-    if (w) out.push(w);
-  }
-  return out;
+  return waitersIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined);
 }
 
 export { before };

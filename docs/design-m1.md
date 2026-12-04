@@ -1722,8 +1722,9 @@ It becomes an idle turn, under "Something looks wrong", once:
   may be hung;
 - or the session has waited longer than `waiting-after` (default 120
   minutes, `callboard config set waiting-after <minutes>`), however the
-  work goes, so a session that waits forever still reaches you; its item
-  says it has waited that long on work that still makes progress.
+  work goes and even when `idle-after` is the longer of the two, so a
+  session that waits forever still reaches you; its item says it has
+  waited that long on work that still makes progress.
 
 A test run in the queue polls the machine every few seconds, so it always
 uses some CPU time: `waiting-after` is what bounds its wait. How Callboard
@@ -3058,11 +3059,17 @@ CPU time for longer than `idle-after` is stale, like quiet in-harness
 work. A command waits for a test run when a process under it holds a
 ticket in the test runner's queue (`test/admission.ts`): the `flock` that
 holds `callboard-test-wait-<pid>.ticket` names it in its arguments. The
-ticket's JSON gives the run's arrival; the runs ahead are the other
-tickets that arrived earlier and whose runner lives. A session in a lane
-runs its tests in a pid namespace and a `/tmp` of its own, so the ticket
-and the pids in it are read through that `flock` process's
-`/proc/<pid>/root` (src/testqueue.ts).
+ticket's JSON gives the run's arrival. The runs ahead are counted as the
+runner counts them, by the same code (src/testqueue.ts, which
+`test/admission.ts` uses): waiters are tickets whose lock is held, runs in
+progress are run files whose lock is held and held slot locks of an older
+runner that name none of those runs, and a run of unit files only passes
+earlier runs the end-to-end limit holds. A session in a lane runs its
+tests in a pid namespace and a `/tmp` of its own, so the queue is read
+through that `flock` process's `/proc/<pid>/root`. A background task or
+monitor that the harness records and the process tree also shows counts
+once, as the command, with the later of its last CPU time and its last
+event as its progress.
 
 ## Memory and cleanup (decided with Yao)
 

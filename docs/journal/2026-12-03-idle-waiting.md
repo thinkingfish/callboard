@@ -73,12 +73,16 @@ out by construction).
   the session is no longer idle.
 - **The test queue** (`src/testqueue.ts`). Under the command, the process
   whose arguments name a ticket is the queue's `flock`. The ticket and its
-  directory are read through that process's `/proc/<pid>/root`, and a
-  runner's liveness from `<root>/proc/<pid>`, so a lane's queue reads
-  right. Runs ahead follow the runner's own rule, `queue()`, now in
-  `src/testqueue.ts` and imported by `test/admission.ts`, so a unit-only
-  run that passes runs held by the end-to-end limit says so. The ticket's
-  name and parsing moved there too.
+  directory are read through that process's `/proc/<pid>/root`, so a
+  lane's queue reads right. The runs ahead are counted by the runner's own
+  code, now in `src/testqueue.ts` and used by `test/admission.ts`: the
+  waiters (`waitersIn`) and runs in progress (`runsIn`), each counted
+  while its flock is held, with an older runner's held slot lock as a run
+  unless it names one of those runs; and `queue()`, under which a
+  unit-only run passes runs held by the end-to-end limit. Round 1 found
+  the first revision judged a runner's liveness by its pid and left the
+  slot locks out, so its count could differ from the runner's; sharing
+  the code removes that class of difference.
 - **Waiting.** `quietTurns` (`src/view.ts`) splits quiet turns into idle
   items and waiting sessions: idle on its turn, with background work that
   is not stale, for no longer than `waiting-after`. A waiting session is
@@ -90,7 +94,14 @@ out by construction).
   console as dimmed panes under that heading, in the delegated view for
   delegated tasks, with the task state `waiting` (`◔`, dim) and a count in
   the status bar. The attention tab's count leaves them out.
-- **Listed again.** A stale command or in-harness work: "That work may be
+- **One piece of work, two records.** A task or monitor the harness
+  records whose command the process tree shows counts once, as the
+  command, and its progress is the later of its CPU time and its last
+  event (round 1: the first revision dropped the event, so an I/O-bound
+  monitor that had just reported could read as stale).
+- **Listed again.** Past `waiting-after` it is listed even when
+  `idle-after` is longer (round 1: the first revision waited for
+  `idle-after` too). A stale command or in-harness work: "That work may be
   hung". Past `waiting-after` with work still moving: "the session has
   waited on it longer than 120 min, so look whether it should still be
   waiting". Work that ended: the session has been idle on its turn since
@@ -108,9 +119,12 @@ Open until the PR. Implemented and tested:
   setting moves the limit; a command with no CPU time for longer than
   `idle-after` is listed and waits again once it moves; ended work is
   listed and its row forgotten; a command not yet sampled counts as
-  making progress; the queue, with runs ahead, a dead runner's ticket
-  skipped, a unit run passing runs the end-to-end limit holds, and the
-  run once admitted.
+  making progress; the queue, with runs ahead (tickets and runs held by
+  real flocks), a dead runner's ticket skipped, a unit run passing runs
+  the end-to-end limit holds, and the run once admitted; the same count
+  as the runner's own with an older runner's slot and with a run that
+  holds both its lock and a slot; `waiting-after` shorter than
+  `idle-after`; a monitor counted once with its latest event.
 - `test/console-page.test.ts`: the waiting panes, last and dimmed under
   their heading, in the delegated view for a delegated task, and the
   task glyph.

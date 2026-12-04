@@ -219,10 +219,19 @@ export function idleBackground(procs: () => Procs, part: ParticipantRow): Backgr
     return { command: c.command, ageS: c.ageS, stale: staleS !== null && quietS !== null && quietS > staleS, quietS, ...queue };
   });
   if (p.db) {
-    const seen = new Set(commands.map((c) => oneLine(c.command)));
     for (const w of pendingWork(p.db, part)) {
-      if (w.command && seen.has(w.command)) continue;
       const quietS = secondsSince(w.progress ?? w.since);
+      // A task or monitor whose command the tree shows counts once, as the command, with the latest progress either shows:
+      // its CPU time, or the harness's record (a monitor's event).
+      const same = w.command ? pieces.filter((x, i) => i < commands.length && oneLine(commands[i]!.command) === w.command) : [];
+      if (same.length) {
+        for (const x of same) {
+          if (x.quietS === null || quietS === null) continue; // the command not sampled yet: making progress
+          x.quietS = Math.min(x.quietS, quietS);
+          x.stale = x.quietS > staleS!;
+        }
+        continue;
+      }
       pieces.push({ command: workLabel(w), ageS: secondsSince(w.since), stale: quietS !== null && quietS > staleS!, quietS });
     }
   }

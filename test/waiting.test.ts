@@ -4,7 +4,7 @@
 // or stops making progress, or once it has waited longer than waiting-after.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, setSetting, type DB } from '../src/db.ts';
@@ -17,8 +17,9 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { queuePlace, ticketName } from '../src/testqueue.ts';
-import { tempDir, type Cleanup } from './helpers.ts';
+import { flockHeld, queue, queuePlace, ticketName } from '../src/testqueue.ts';
+import { DEFAULT, inProgress, waiters } from './admission.ts';
+import { tempDir, waitFor, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 const HARNESS = 1000;
@@ -195,22 +196,38 @@ test('a command the watcher has not read yet counts as making progress', (t) => 
   assert.deepEqual(listed(w), []);
 });
 
-test('a session in the test queue is waiting for a test run, with the runs still waiting ahead of it', (t) => {
+/** Holds a file's flock, as a test run holds its ticket or lock file, until the test ends; resolves once it is held. */
+async function holdFlock(t: Cleanup, file: string): Promise<void> {
+  const child = spawn('flock', [file, 'sleep', '600'], { stdio: 'ignore' });
+  t.after(() => { child.kill(); });
+  await waitFor(`the flock on ${file}`, () => flockHeld(file));
+}
+
+/** A ticket in the queue: its file, written, and held by a live runner unless `dead`. */
+async function ticket(t: Cleanup, dir: string, pid: number, w: object, dead = false): Promise<void> {
+  const file = join(dir, ticketName(pid));
+  writeFileSync(file, JSON.stringify({ pid, ...w }));
+  if (!dead) await holdFlock(t, file);
+}
+
+/** The flock that holds a waiting run's ticket, under npm run check and node test/run.ts, in the fake /proc. */
+const queuedTree = (lock: string, cpu: number): Proc[] => [harness, check(cpu),
+  { pid: 1002, ppid: COMMAND, args: ['node', 'test/run.ts'], stdin: '/dev/null', startTicks: 900_010, cpu: 30 },
+  { pid: 1004, ppid: 1002, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1003)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_020, cpu: 0 }];
+
+test('a session in the test queue is waiting for a test run, with the runs still waiting ahead of it', async (t) => {
   const w = world(t);
   const lock = tempDir(t);
   const arrived = nowMs() - 42 * 60_000;
-  // Three earlier runs that still wait (this process stands for their runners), one whose runner is gone, and one later.
-  const dead = 2 ** 30;
-  const tickets: [number, number][] = [[process.pid, arrived - 3000], [process.pid, arrived - 2000], [process.pid, arrived - 1000], [dead, arrived - 500], [process.pid, arrived + 1000]];
-  tickets.forEach(([pid, at], n) => writeFileSync(join(lock, ticketName(5000 + n)), JSON.stringify({ pid, arrived: at, e2e: true, e2eRuns: 2 })));
-  writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: true, e2eRuns: 2 }));
-  // npm run check → node test/run.ts → the flock that holds its ticket. The runner checks the machine every few seconds: it uses CPU time.
-  const queued = (cpu: number) => writeProc(w.proc, [harness, check(cpu),
-    { pid: 1002, ppid: COMMAND, args: ['node', 'test/run.ts'], stdin: '/dev/null', startTicks: 900_010, cpu: 30 },
-    { pid: 1004, ppid: 1002, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1003)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_020, cpu: 0 }]);
+  // Three earlier runs that still wait, one whose runner is gone (its ticket's lock is free), and one later.
+  for (const [n, at] of [arrived - 3000, arrived - 2000, arrived - 1000].entries()) await ticket(t, lock, 5000 + n, { arrived: at, e2e: true, e2eRuns: 2 });
+  await ticket(t, lock, 5003, { arrived: arrived - 500, e2e: true, e2eRuns: 2 }, true);
+  await ticket(t, lock, 5004, { arrived: arrived + 1000, e2e: true, e2eRuns: 2 });
+  await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 });
+  // The runner checks the machine every few seconds: it uses CPU time.
+  const queued = (cpu: number) => writeProc(w.proc, queuedTree(lock, cpu));
   queued(100);
-  const place = queuePlace(processTable(w.proc)!, COMMAND);
-  assert.deepEqual(place, { ahead: 3, arrived });
+  assert.deepEqual(queuePlace(processTable(w.proc)!, COMMAND), { ahead: 3, arrived });
   watch(w);
   minutes(w, 20);
   queued(110);
@@ -224,7 +241,11 @@ test('a session in the test queue is waiting for a test run, with the runs still
   assert.match(attentionText(w.c), /\n {3}waiting for a test run: 3 runs ahead, 1h 22m so far\n/);
   // A run of unit files only passes the earlier runs that the end-to-end limit holds: two runs with end-to-end files are in progress.
   writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: false, e2eRuns: 2 }));
-  for (const n of [1, 2]) writeFileSync(join(lock, `callboard-test-run-${6000 + n}.lock`), JSON.stringify({ pid: process.pid, started: arrived, e2e: true }));
+  for (const n of [1, 2]) {
+    const file = join(lock, `callboard-test-run-${6000 + n}.lock`);
+    writeFileSync(file, JSON.stringify({ pid: 6000 + n, started: arrived, e2e: true }));
+    await holdFlock(t, file);
+  }
   assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
   writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: true, e2eRuns: 2 }));
   assert.match(waiting(w)[0]!.text, /^waiting for a test run: 3 runs ahead, /, 'a run with end-to-end files passes nobody');
@@ -235,4 +256,85 @@ test('a session in the test queue is waiting for a test run, with the runs still
   writeProc(w.proc, [harness, check(400)]);
   watch(w);
   assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /);
+});
+
+test('the runs ahead are counted as the runner counts them: an older runner\'s slot is a run, a slot a run of this runner holds is not another', async (t) => {
+  const lock = tempDir(t);
+  const proc = join(tempDir(t), 'proc');
+  writeProc(proc, queuedTree(lock, 100));
+  const arrived = nowMs();
+  /** Callboard's count, and the runner's own (test/admission.ts), for the run waiting with ticket 1003. */
+  const counts = () => {
+    const me = { pid: 1003, arrived, e2e: false, e2eRuns: 1 };
+    return [queuePlace(processTable(proc)!, COMMAND)!.ahead, queue(me, waiters(lock, false), inProgress(lock, DEFAULT, false)).ahead];
+  };
+  await ticket(t, lock, 1003, { arrived, e2e: false, e2eRuns: 1 });
+  // An earlier run with end-to-end files, limited to one such run at once.
+  await ticket(t, lock, 5000, { arrived: arrived - 1000, e2e: true, e2eRuns: 1 });
+  assert.deepEqual(counts(), [1, 1], 'nothing runs: it goes first');
+  // An older runner holds slot 1 (it writes no pid): a run with end-to-end files, so the limit holds the earlier run, and this unit run passes it.
+  const slot = join(lock, 'callboard-test-slot-1.lock');
+  writeFileSync(slot, '');
+  await holdFlock(t, slot);
+  assert.deepEqual(counts(), [0, 0]);
+  // With a limit of two, one run is not enough to hold it.
+  writeFileSync(join(lock, ticketName(5000)), JSON.stringify({ pid: 5000, arrived: arrived - 1000, e2e: true, e2eRuns: 2 }));
+  assert.deepEqual(counts(), [1, 1]);
+  // A run of this runner that also holds slot 2, with its pid written in it, counts once: two runs, and the limit holds the earlier one.
+  const runFile = join(lock, 'callboard-test-run-7000.lock');
+  writeFileSync(runFile, JSON.stringify({ pid: 7000, started: arrived, e2e: true }));
+  await holdFlock(t, runFile);
+  const slot2 = join(lock, 'callboard-test-slot-2.lock');
+  writeFileSync(slot2, '7000');
+  await holdFlock(t, slot2);
+  assert.deepEqual(counts(), [0, 0]);
+  writeFileSync(slot, '7000');
+  assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
+  const w = world(t);
+  setSetting(w.db, 'waiting_after_min', '5');
+  let cpu = 100;
+  writeProc(w.proc, [harness, check(cpu)]);
+  watch(w);
+  for (let n = 0; n < 3; n++) {
+    minutes(w, 2);
+    cpu += 10;
+    writeProc(w.proc, [harness, check(cpu)]);
+    watch(w);
+  }
+  // 6 minutes: past waiting-after (5), well short of idle-after (30).
+  assert.deepEqual(waiting(w), []);
+  const [item] = listed(w);
+  assert.equal(item?.kind, 'idle');
+  assert.match(item!.text, /the session has waited on it longer than 5 min/);
+});
+
+test('a monitor whose command the tree shows counts once, with the latest progress of either: its event, or the command\'s CPU time', (t) => {
+  const w = world(t);
+  writeProc(w.proc, [harness, check(100)]);
+  watch(w);
+  // The harness started the command as a monitor; the watcher read its events from the session's records.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const start = nowMs();
+  const record = (progress: number) => {
+    const work = { asked: {}, work: { 'mon-1': { kind: 'monitor', what: 'watch the check', command: 'npm run check', since: at(start), progress: at(progress), open: true } } };
+    run(w.db, "INSERT OR REPLACE INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/p/codex/sessions/rollout-thread-1.jsonl', 1, 0, ?, ?)", JSON.stringify({ work }), at(progress));
+  };
+  record(start);
+  // 31 minutes with no CPU time, but an event a minute ago: making progress.
+  minutes(w, 30);
+  record(nowMs());
+  minutes(w, 1);
+  watch(w);
+  const bg = idleBackground(procs(w), author(w.db))!;
+  assert.equal(bg.stale, undefined);
+  assert.equal(backgroundText(bg), 'waiting on background work: npm run check, 16m 40s', 'once, as the command');
+  assert.equal(waiting(w).length, 1);
+  // No event either for longer than idle-after: stale, quiet since that event.
+  minutes(w, 31);
+  watch(w);
+  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /, no progress for 32m 00s$/);
+  assert.deepEqual(waiting(w), []);
 });
