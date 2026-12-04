@@ -2514,9 +2514,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Six views, each tab led by the command that opens
+**Modes and levels.** Seven views, each tab led by the command that opens
 it, set as a key (`:1 workstreams`, `:2 attention`, `:3 delegated`,
-`:4 repositories`, `:5 ideas`, `:6 agents`), opened with `:1` to `:6`
+`:4 repositories`, `:5 ideas`, `:6 agents`, `:7 console health`), opened with `:1` to `:7`
 or a click on the tab, and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
@@ -2562,6 +2562,21 @@ move focus between panes:
   none. The console never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams. Quiet repositories fold; `n` starts a new
   task and `/` searches ("Adding tasks" above).
+- *Console health* (`:health`): the console itself, from `GET
+  /api/health`, read every 2 s while the view is open. One pane for the
+  server: since when it runs, which Callboard (its commit, and the hash
+  of its page), whether this page came from it, the pages connected, and
+  the board's last build. One for the actions the developer did there,
+  newest first, each with when the console received it, when its command
+  started and ended, how it ended, and what it waited on. One for the
+  requests in flight and the slow ones, and the times the event loop was
+  held up a second or more, with the requests that ran then. One for the
+  watcher's last pass and the tick lock's holder. The record is in memory
+  only, the last 300 of each kind (`src/consolelog.ts`); the event stream
+  pushes each change to an action, so the view and the dialog that sent
+  it hear at once. When the event stream's `hello` names another
+  Callboard than the one that served the page (the console restarted
+  with a new one), a banner says to reload and the tab shows ⚠.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -2582,7 +2597,7 @@ dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
 leaves `o` or a conversation as `-` does, but where there is neither it
 stays quiet instead of saying so.
-Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
+Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
@@ -2775,6 +2790,20 @@ empty file, and one over 64 KiB.
   version in the same transaction that records the answer. `answer` is in
   the developer's lane (Agent lanes, above), with all its flags, so a
   session Callboard launched cannot approve or comment.
+- *While it goes.* The page names each action, and the console logs it
+  by that id and tells the page of each change. Until it ends, the dialog
+  says what it waits on, with the seconds so far: sending, until the
+  console says it has it (after a few seconds, that it may be busy or the
+  browser may be holding the request); queued behind an action sent
+  before on the same question (the console runs one action per item at a
+  time); waiting for the tick lock, naming its holder; running. Cancel
+  then cancels it: the console drops a queued action, stops a running
+  command, and refuses an id it has not received yet if it comes later.
+  The console stops a command that has run 5 minutes. The dialog closes
+  once the console says the command succeeded, even if the reply is lost;
+  with the reply lost, it closes once the board shows the question
+  answered; a failure or a timeout says what failed and how to send it
+  again.
 - *The conversation afterwards.* Once the dialog submits, the question's
   pane becomes the asker's session pane: the screen mirror and the input
   box, as in the workstreams view, and `a` focuses the input. It keeps

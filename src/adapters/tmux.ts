@@ -1,7 +1,7 @@
 // tmux runtime adapter. Each participant runs in its own tmux session, so
 // harness processes survive a Callboard restart and the developer can attach
 // and answer in the native TUI.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
 
@@ -151,6 +151,52 @@ export function adapterNow(setting: () => string): () => TmuxAdapter {
   };
 }
 
+/** How long the console waits for tmux to describe a session before it says tmux does not answer. */
+export const INSPECT_TIMEOUT_MS = 10_000;
+
+/** tmux did not answer in time: a server that is stuck, not a session that is gone. */
+export class TmuxTimeout extends Error {}
+
+const INSPECT_FORMAT = '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}';
+
+interface InspectHead {
+  created: string;
+  launch: string | undefined;
+  dead: string | undefined;
+  status: string | undefined;
+  width: string | undefined;
+  settle: number | null;
+  paste: number | null;
+}
+
+/** display-message's answer for INSPECT_FORMAT, or null when it names no session. */
+function inspectHead(out: string): InspectHead | null {
+  const [created, launch, dead, status, width, settleMs, pasteMs] = out.trim().split('\t');
+  // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
+  // a session has a creation time, so without one there is no session.
+  if (!created) return null;
+  return { created, launch, dead, status, width, settle: paceMs(settleMs), paste: paceMs(pasteMs) };
+}
+
+/** The screen's capture: -e keeps colours, which tell a dim placeholder from typed text; a dead pane's last output may already be in history, so it is included. */
+function captureArgs(ref: string, dead: string | undefined): string[] {
+  return ['capture-pane', '-p', '-e', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`];
+}
+
+function sessionInfo(head: InspectHead, raw: string): SessionInfo {
+  const { created, launch, dead, status, width, settle, paste } = head;
+  return {
+    tag: created,
+    launchId: launch ? Number(launch) : null,
+    alive: dead !== '1',
+    exitStatus: dead === '1' && status ? Number(status) : null,
+    screen: stripSgr(raw),
+    rawScreen: raw,
+    ...(width && Number(width) > 0 ? { width: Number(width) } : {}),
+    ...(settle !== null && paste !== null ? { pace: { settleMs: settle, pasteMs: paste } } : {}),
+  };
+}
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
   /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
@@ -234,38 +280,51 @@ export class TmuxAdapter implements RuntimeAdapter {
   inspect(ref: string): SessionInfo | null {
     let line: string;
     try {
-      line = this.tmux([
-        'display-message', '-p', '-t', `=${ref}:`,
-        '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}',
-      ]).trim();
+      line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]);
     } catch {
       return null;
     }
-    const [created, launch, dead, status, width, settleMs, pasteMs] = line.split('\t');
-    const settle = paceMs(settleMs);
-    const paste = paceMs(pasteMs);
-    // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
-    // a session has a creation time, so without one there is no session.
-    if (!created) return null;
+    const head = inspectHead(line);
+    if (!head) return null;
     let raw = '';
     try {
-      // -e keeps colours, which tell a dim placeholder from typed text.
-      // A dead pane's last output may already be in history; include it.
-      raw = this.tmux(['capture-pane', '-p', '-e', ...(dead === '1' ? ['-S', '-200'] : []), '-t', `=${ref}:`]);
+      raw = this.tmux(captureArgs(ref, head.dead));
     } catch {
       raw = '';
     }
-    const screen = stripSgr(raw);
-    return {
-      tag: created ?? '',
-      launchId: launch ? Number(launch) : null,
-      alive: dead !== '1',
-      exitStatus: dead === '1' && status ? Number(status) : null,
-      screen,
-      rawScreen: raw,
-      ...(width && Number(width) > 0 ? { width: Number(width) } : {}),
-      ...(settle !== null && paste !== null ? { pace: { settleMs: settle, pasteMs: paste } } : {}),
-    };
+    return sessionInfo(head, raw);
+  }
+
+  /**
+   * inspect, without blocking the event loop: for the console, which serves
+   * every page from one loop. A tmux that does not answer within timeoutMs
+   * is an error, never a session that is not there.
+   */
+  async inspectAsync(ref: string, timeoutMs = INSPECT_TIMEOUT_MS): Promise<SessionInfo | null> {
+    const run = (args: string[]) => new Promise<string>((ok, fail) => {
+      execFile('tmux', [...serverArgs(this.server), ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+        if (!err) return ok(stdout);
+        if ((err as { killed?: boolean }).killed) return fail(new TmuxTimeout(`tmux did not answer within ${timeoutMs / 1000}s`));
+        fail(new Error(`tmux ${args[0]}: ${String(stderr).trim() || err.message.split('\n')[0]}`));
+      });
+    });
+    let line: string;
+    try {
+      line = await run(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]);
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e;
+      return null;
+    }
+    const head = inspectHead(line);
+    if (!head) return null;
+    let raw = '';
+    try {
+      raw = await run(captureArgs(ref, head.dead));
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e;
+      raw = '';
+    }
+    return sessionInfo(head, raw);
   }
 
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {

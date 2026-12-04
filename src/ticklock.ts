@@ -451,6 +451,26 @@ export function waitersQueued(): boolean {
   return queued;
 }
 
+/**
+ * The processes that wait for the tick lock now, by their tickets: live
+ * ones whose deadline has not passed. Reads only, so the console can ask
+ * whether a command it runs is waiting for the lock.
+ */
+export function tickWaiters(): Set<number> {
+  const out = new Set<number>();
+  let names: string[];
+  try {
+    names = readdirSync(lockPath(WAITERS));
+  } catch {
+    return out;
+  }
+  for (const n of names) {
+    const [pid, deadline] = n.split('-').map(Number) as [number, number];
+    if (alive(pid) && nowMs() < deadline) out.add(pid);
+  }
+  return out;
+}
+
 export interface WaitHooks {
   /** Called once, when the lock is first found held. */
   onWait?: (h: Holder) => void;
