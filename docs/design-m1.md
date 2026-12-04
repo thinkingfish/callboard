@@ -1758,7 +1758,7 @@ it. Any other hold stays the developer's to release. Callboard keeps
 when each hold began (`participants.hold_since`), since `typed_at` moves
 to the latest prompt typed.
 
-**The console** has a `delegated` view (`:3`): one pane per item a
+**The console** has a `delegated` view (`:6`): one pane per item a
 delegate holds, grouped by delegate, with its kind, task, delegate, the
 delegate's latest status and its age, and the minutes until it comes
 back to the developer. The tab's title counts the items, with ⚠ while one
@@ -2585,10 +2585,10 @@ line that `status` or `attention` also prints comes from their code
 test checks that it does not.
 
 **Modes and levels.** Seven views, each tab led by the command that opens
-it, set as a key (`:1 workstreams`, `:2 attention`, `:3 delegated`,
-`:4 repositories`, `:5 ideas`, `:6 agents`, `:7 console health`), opened with `:1` to `:7`
-or a click on the tab, and cycled with `Tab`. Delegated sits next to attention, the
-list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
+it, set as a key (`:1 workstreams`, `:2 attention`, `:3 agents`,
+`:4 repositories`, `:5 ideas`, `:6 delegated`, `:7 console health`), opened with `:1` to `:7`
+or a click on the tab, and cycled with `Tab`. Agents sits next to attention,
+and delegated last before console health. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
 page or in the CLI's usage, names the view through `viewKey`, so a
@@ -2998,7 +2998,7 @@ the same as one for a task that does not exist.
 
 ## Agents (callboard.22, requested by Yao on 2026-11-29)
 
-The console's agents view (`:6`, `:agents`) and `callboard agents
+The console's agents view (`:3`, `:agents`) and `callboard agents
 [--workspace W] [--all] [--task T] [--state S] [--profile P] [--sort
 task|state|profile|context|age]` show what each session Callboard launched
 is using, and each profile's quota. The data comes from `src/agents.ts`;
@@ -3018,7 +3018,7 @@ first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
 
 **Follow a named advisor.** Suppose you know the session name
-`claude-advisor`. Open Agents with `:6` or `:agents` and press `1` to
+`claude-advisor`. Open Agents with `:3` or `:agents` and press `1` to
 focus **sessions**. In the first column, look for the session name at the
 end of the dim second line. If several workspaces have a `claude-advisor`,
 use the first line to tell them apart. For example, in
@@ -3071,7 +3071,7 @@ Run the command as shown in a terminal to hand the session back.
 - **Follow the open task in Workstreams.** From the same pane, press
   `a` or click the task link under **serves** to open its sessions and
   thread. Press `b` from any of the task's panes to read it with the
-  advisor. Use `:6` to return to Agents.
+  advisor. Use `:3` to return to Agents.
 - **Return to the session list.** Press Esc from the advisor's pane to
   close it and focus **sessions**.
 

@@ -1367,35 +1367,35 @@ test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare d
   p.run("runCommand(':2');");
   assert.equal(p.run('S.mode'), 'attention');
   p.run("runCommand(':3');");
-  assert.equal(p.run('S.mode'), 'delegated');
+  assert.equal(p.run('S.mode'), 'agents');
   p.run("runCommand(':4');");
   assert.equal(p.run('S.mode'), 'repos');
   p.run("runCommand(':5');");
   assert.equal(p.run('S.mode'), 'ideas');
   p.run("runCommand(':6');");
-  assert.equal(p.run('S.mode'), 'agents');
+  assert.equal(p.run('S.mode'), 'delegated');
   p.run("runCommand(':7');");
   assert.equal(p.run('S.mode'), 'health');
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
   p.run("runCommand(':8');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :7 open a view: :1 workstreams, :2 attention, :3 delegated, :4 repositories, :5 ideas, :6 agents, :7 console health/);
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :7 open a view: :1 workstreams, :2 attention, :3 agents, :4 repositories, :5 ideas, :6 delegated, :7 console health/);
   // The shadow view is gone, and so is its command.
   p.run("runCommand(':shadow');");
   assert.equal(p.run('S.msg'), 'E492: Not a console command: shadow');
-  // Tab: workstreams → attention → delegated → repositories → ideas → agents → console health → workstreams.
+  // Tab: workstreams → attention → agents → repositories → ideas → delegated → console health → workstreams.
   const seen = [];
   for (let i = 0; i < 7; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'agents', 'health', 'streams']);
+  assert.deepEqual(seen, ['attention', 'agents', 'repos', 'ideas', 'delegated', 'health', 'streams']);
   // The tabs are in the same order, each led by the command that opens it, set as a key; the help names each view the same way.
   const tabs = p.byId('tabs').children.slice(0, 7);
-  assert.deepEqual(tabs.map((t) => t.text), [':1 workstreams', ':2 attention (3)', ':3 delegated', ':4 repositories', ':5 ideas', ':6 agents', ':7 console health']);
+  assert.deepEqual(tabs.map((t) => t.text), [':1 workstreams', ':2 attention (3)', ':3 agents', ':4 repositories', ':5 ideas', ':6 delegated', ':7 console health']);
   assert.deepEqual(tabs.map((t) => [t.children[0]!.className, t.children[0]!.text]), [1, 2, 3, 4, 5, 6, 7].map((n) => ['key', `:${n}`]));
   // A click on a tab still opens its view.
   tabs[3]!.fire('click');
   assert.equal(p.run('S.mode'), 'repos');
   p.run("runCommand(':1'); render();");
-  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → agents → console health');
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → agents → repositories → ideas → delegated → console health');
   assert.equal(p.byId('help-jump').textContent, ':1 to :7');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
@@ -1512,14 +1512,14 @@ test('attention shows delegated items in a banner below its panes, not a pane, w
   const bar = p.byId('delegated-bar');
   assert.equal(bar.hidden, false);
   const btn = bar.children[0]!;
-  assert.equal(btn.text, '⚠ 2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :3');
+  assert.equal(btn.text, '⚠ 2 delegated to codex-lead, 1 to lead (1 comes back to you within 3 min): see :6');
   assert.equal(btn.className, 'hold');
   // j and k stay on your items.
   p.run("key('j');");
   assert.equal(p.run('S.focus'), 0);
   // With none coming back soon, no ⚠.
   p.run("B.attention.forEach((i) => { if (i.delegated) i.delegated.near = false; }); B.delegatedSummary = '2 delegated to codex-lead, 1 to lead'; render();");
-  assert.equal(p.byId('delegated-bar').children[0]!.text, '2 delegated to codex-lead, 1 to lead: see :3');
+  assert.equal(p.byId('delegated-bar').children[0]!.text, '2 delegated to codex-lead, 1 to lead: see :6');
   // A click opens the delegated view, where the banner is gone.
   p.byId('delegated-bar').children[0]!.fire('click');
   assert.equal(p.run('S.mode'), 'delegated');
@@ -1531,7 +1531,7 @@ test('attention shows delegated items in a banner below its panes, not a pane, w
 
 test('the delegated view lists each held item grouped by delegate, and its tab counts them with a sign when one comes back soon', () => {
   const p = withDelegated();
-  p.run("runCommand(':3'); render();");
+  p.run("runCommand(':6'); render();");
   assert.equal(p.run('S.mode'), 'delegated');
   assert.match(String(p.run('S.msg')), /^3 items your delegates hold, 1 coming back to you soon/);
   assert.equal(String(p.run('panesNow().map((x) => x.title + " " + x.tag).join("|")')),
@@ -1540,9 +1540,9 @@ test('the delegated view lists each held item grouped by delegate, and its tab c
   assert.match(text, /drafting the PR body/);
   assert.match(text, /codex-lead has posted no status yet/);
   assert.match(text, /in 3 min, unless codex-lead posts a status \(soon\)/);
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':3', text: 'delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':6', text: 'delegated (3 ⚠)', title: '1 delegated item comes back to you soon, unless the delegate posts a status' });
   p.run('B.counts.nearStale = 0;');
-  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':3', text: 'delegated (3)', title: '' });
+  assert.deepEqual(JSON.parse(String(p.run('JSON.stringify(tabLabel("delegated"))'))), { key: ':6', text: 'delegated (3)', title: '' });
 });
 
 test('a on a delegated item shows its notes and the command it would run; :take takes it back', () => {
@@ -1562,7 +1562,7 @@ test('a on a delegated item shows its notes and the command it would run; :take 
   p.run("runCommand(':attention'); S.focus = 0; runCommand(':take');");
   assert.equal(p.sent.length, 3);
   assert.equal(p.run('S.cmd'), 'take ');
-  assert.match(String(p.run('S.cmdHint')), /^name the item, or focus one in the delegated view \(:3\) \(Tab completes\)$/);
+  assert.match(String(p.run('S.cmdHint')), /^name the item, or focus one in the delegated view \(:6\) \(Tab completes\)$/);
 });
 
 test('a on a [round-changed] item puts :ack for its task on the command line', () => {
@@ -1956,7 +1956,7 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(panes[2]!.text, /measured by Callboard, not the provider's quota/);
   assert.match(panes[2]!.text, /Callboard: 74k tokens · demo\.1 74k/);
   assert.match(panes[3]!.text, /weekly32% used · resets in 3d/);
-  assert.equal(p.byId('tabs').children[5]!.text, ':6 agents (2)');
+  assert.equal(p.byId('tabs').children[2]!.text, ':3 agents (2)');
 
   p.run("runCommand(':agents all'); render();");
   assert.match(p.panes()[0]!.text, /demo\.2 author/);
