@@ -210,13 +210,16 @@ function passThrough(list: string[]): Arg[] {
 
 /**
  * The arguments for the node --test process that runs these files: every
- * argument that names no file, in its place, and each path or glob as the
- * files of its among these. With no file named, the files go last.
+ * argument that names no file, in its place; each path or glob as the files
+ * of its among these; and last, the files no argument named (a quick
+ * check's unit and CLI files, or the whole suite). Each file is named, as
+ * node --test given none would run its own default set.
  */
 function argsFor(files: string[]): string[] {
   const these = new Set(files);
+  const named = new Set(given.flatMap((a) => a.files ?? []));
   const out = given.flatMap((a) => (a.files ? a.files.filter((f) => these.has(f)) : [a.text]));
-  return given.some((a) => a.files) ? out : [...out, ...files];
+  return [...out, ...files.filter((f) => !named.has(f))];
 }
 
 /** Where the run's arguments send node --test's reports: the destinations they name. */
