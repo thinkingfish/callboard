@@ -182,7 +182,7 @@ test('status and attention say when the watcher has stopped while sessions run; 
   // A holder of the tick lock past the pass threshold, not a stopped watcher, is why no pass runs:
   // status, attention, and resources name it, and none says to start a watcher, which may be running.
   const stuck = await tickLockHolder(e, "a watcher's pass", clockNow(e) - 5 * 60_000);
-  for (const [cmd, first] of [['status', /^! The tick lock has been held for 5m \d\ds/], ['attention', /^1\. \[lock\] - · - · 5m ago/], ['resources', /\nTick lock {2}The tick lock has been held for 5m \d\ds/]] as const) {
+  for (const [cmd, first] of [['status', /^! The tick lock has been held for 5m \d\ds/], ['attention', /^Something looks wrong \(\d+\)\n1\. \[lock\] - · - · 5m ago/], ['resources', /\nTick lock {2}The tick lock has been held for 5m \d\ds/]] as const) {
     const out = e.cb(cmd);
     assert.match(out, first, cmd);
     assert.match(out, new RegExp(`callboard process ${stuck.pid} \\(a watcher's pass\\)`), cmd);

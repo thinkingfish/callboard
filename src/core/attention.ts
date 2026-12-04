@@ -16,9 +16,9 @@ export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
 /** Work that ended and waits for you to read it, then acknowledge it or close the task. */
 const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged']);
 
-/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher. */
+/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock. */
 const WRONG = new Set([
-  'watcher', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
+  'watcher', 'lock', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
   'close-left', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
 ]);
 

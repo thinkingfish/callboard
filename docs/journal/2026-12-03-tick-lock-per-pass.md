@@ -115,8 +115,8 @@ the visibility of refused signals in a client's narrowed view (below).
   A waiter says so at once with the holder's pid, what it holds the lock
   for, and how long, and gives up after 30 s with the same words. The
   watcher prints it once and logs a `tick-lock` event. Attention lists
-  `[lock]` first, in place of `[watcher]`, since the watcher may be alive
-  and waiting. `status` opens with it, and the console's status bar
+  `[lock]` in place of `[watcher]`, first under "Something looks wrong",
+  since the watcher may be alive and waiting. `status` opens with it, and the console's status bar
   shows it.
 - `freshenSessions` waits for a running pass; if it still cannot take
   the lock, it says so and goes on with what the last pass recorded.
@@ -237,10 +237,15 @@ Decision criteria: 1 to 4 are met by the tests below. Criterion 5 is met
 in part: zero runtime dependencies holds; `npm run check` passed at
 `eab2307` (530 unit, 181 end-to-end), but from round 3 on, under the
 developer's interim rule, each round ran typecheck and the unit files
-only (538 passed at `5fd270f`). The end-to-end files have not run at
-`5fd270f`, including `test/e2e-tick-lock.test.ts` and
-`test/e2e-resources.test.ts`, which changed after `eab2307`; they run in
-the full `npm run check` before merge.
+only (538 passed at `5fd270f`). After main (`2a447ba`) was merged in,
+`npm run check:quick` passed with typecheck, every unit file, and the
+nine end-to-end files that cover the change (`e2e-tick-lock`,
+`e2e-resources`, `e2e-console`, `e2e-close`, `e2e-park`, `e2e-say`,
+`e2e-namespace`, `e2e-publish`, `e2e-lanes`). Its first run there found
+three unit tests (`board`, `queue`, `delegate`) that built attention from
+a database of their own while reading the tick lock in the developer's
+real home, where a running watcher was taken for a stuck one; they now
+set a home of their own. The full `npm run check` runs before merge.
 
 Tests:
 

@@ -3268,8 +3268,9 @@ watcher's hold is its whole life, and its passes run all the while, every
 pid, what it holds the lock for, and how long (for an older Callboard's,
 how long no pass has run), and gives up after its wait with the same
 words; the watcher prints it once and logs a `tick-lock`
-event; attention lists `[lock]` first, in place of `[watcher]`, since the
-watcher may be running and waiting for it; `status` opens with it;
+event; attention lists `[lock]` in place of `[watcher]`, first under
+"Something looks wrong", since the watcher may be running and waiting
+for it; `status` opens with it;
 `resources` shows it in place of its `Watcher` line; and the console's
 status bar shows it. Each says how to free it: `kill <pid>`.
 

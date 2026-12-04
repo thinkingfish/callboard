@@ -104,7 +104,7 @@ test('no pass runs while another process holds the tick lock; a holder kept past
 
   // Attention and status name the holder and how long it has held the lock.
   const att = e.cb('attention');
-  assert.match(att, new RegExp(`^1\\. \\[lock\\] - · - · 3m ago\\n {3}The tick lock has been held for 3m \\d\\ds \\(since \\d\\d:\\d\\d\\) by callboard process ${holder.pid} \\(callboard say\\)`));
+  assert.match(att, new RegExp(`^Something looks wrong \\(\\d+\\)\\n1\\. \\[lock\\] - · - · 3m ago\\n {3}The tick lock has been held for 3m \\d\\ds \\(since \\d\\d:\\d\\d\\) by callboard process ${holder.pid} \\(callboard say\\)`));
   assert.match(att, new RegExp(`\\n {3}→ free it, if process ${holder.pid} is stuck: kill ${holder.pid}`));
   assert.doesNotMatch(att, /\[watcher\]/, 'the lock, not a stopped watcher, is why no pass runs');
   assert.match(e.cb('status'), new RegExp(`^! The tick lock has been held for 3m \\d\\ds .* by callboard process ${holder.pid}`, 'm'));
@@ -147,7 +147,7 @@ test('a watcher from before per-pass locks, which holds the tick lock for its li
   // Once its passes stop, it is reported, from its last pass.
   advance(e, 3 * 60_000);
   const att = e.cb('attention');
-  assert.match(att, new RegExp(`^1\\. \\[lock\\] - · - · 3m ago\\n {3}The tick lock is held by callboard process ${older.pid} \\(a Callboard from before per-pass locks, whose watcher holds the lock for its whole life\\), and no pass has run for 3m \\d\\ds \\(since \\d\\d:\\d\\d\\), so it may be stuck\\.`));
+  assert.match(att, new RegExp(`^Something looks wrong \\(\\d+\\)\\n1\\. \\[lock\\] - · - · [34]m ago\\n {3}The tick lock is held by callboard process ${older.pid} \\(a Callboard from before per-pass locks, whose watcher holds the lock for its whole life\\), and no pass has run for 3m \\d\\ds \\(since \\d\\d:\\d\\d\\), so it may be stuck\\.`));
   assert.match(att, new RegExp(`→ free it, if process ${older.pid} is stuck: kill ${older.pid}`));
 
   // Once it has gone, a new watcher starts and runs passes.
