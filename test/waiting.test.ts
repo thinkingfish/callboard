@@ -12,7 +12,7 @@ import { all, run, q } from '../src/store.ts';
 import { tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
-import { TEST_CLOCK, nowMs } from '../src/clock.ts';
+import { nowMs } from '../src/clock.ts';
 import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts';
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
@@ -20,7 +20,7 @@ import { processTable } from '../src/resources.ts';
 import { LOCK_READINGS, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
 import { ORDER_FORMAT } from '../src/core/testqueue.ts';
-import { tempDir, waitFor, type Cleanup } from './helpers.ts';
+import { frozenClock, tempDir, waitFor, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 const HARNESS = 1000;
@@ -50,7 +50,7 @@ function writeProc(dir: string, procs: Proc[]): void {
 const harness: Proc = { pid: HARNESS, ppid: 1, args: ['codex'], stdin: '/dev/pts/0', startTicks: 100, cpu: 5000 };
 const check = (cpu: number): Proc => ({ pid: COMMAND, ppid: HARNESS, args: ['/bin/sh', '-c', 'npm run check'], stdin: '/dev/null', startTicks: 900_000, cpu });
 
-interface World { c: Ctx; db: DB; off: { ms: number; file: string }; proc: string }
+interface World { c: Ctx; db: DB; clock: { advance: (ms: number) => void }; proc: string }
 
 /**
  * A delivery-on task whose author, a confirmed Codex session in tmux session
@@ -62,10 +62,8 @@ function world(tc: Cleanup): World {
   process.env['CALLBOARD_HOME'] = home;
   process.env['TMPDIR'] = home;
   for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
-  const off = { ms: 0, file: join(home, 'clock') };
-  writeFileSync(off.file, '0');
-  process.env[TEST_CLOCK] = off.file;
-  tc.after(() => { delete process.env[TEST_CLOCK]; });
+  // Frozen, and shared with the hook command: a duration reads exactly the minutes() that moved it.
+  const clock = frozenClock(tc, home);
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const db = openDb(join(home, 'callboard.db'));
@@ -98,13 +96,10 @@ function world(tc: Cleanup): World {
   assert.equal(r.status, 0);
   const c = { db, adapter, out: () => {} };
   tick(c);
-  return { c, db, off, proc };
+  return { c, db, clock, proc };
 }
 
-const minutes = (w: World, n: number) => {
-  w.off.ms += n * 60_000;
-  writeFileSync(w.off.file, String(w.off.ms));
-};
+const minutes = (w: World, n: number) => w.clock.advance(n * 60_000);
 /** A pass of the watcher, which reads the sessions' background work from the fake /proc. */
 const watch = (w: World) => tick(w.c);
 const procs = (w: World) => lazyProcs(w.c, w.proc);
@@ -119,19 +114,6 @@ const listed = (w: World): { kind: string; text: string }[] => {
   return [...(stop ? [{ kind: 'stopped', text: '' }] : []), ...idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author')];
 };
 const waiting = (w: World) => quietTurns(w.c, undefined, procs(w)).waiting;
-/**
- * Asserts that background work's text says it made no progress for `min`
- * minutes, and the seconds this test took since `realStart` (Date.now()
- * when its last progress was recorded): the test clock is the real clock
- * plus the minutes added, so those seconds count too.
- */
-function quietFor(text: string, min: number, realStart: number): void {
-  const quiet = /, no progress for (\d+)m (\d\d)s$/.exec(text);
-  assert.ok(quiet, `it says how long it made no progress: ${text}`);
-  const s = Number(quiet[1]) * 60 + Number(quiet[2]);
-  assert.ok(s >= min * 60 && s <= min * 60 + Math.ceil((Date.now() - realStart) / 1000), `no progress for ${min} minutes, and the seconds this test took: ${quiet[0]}`);
-}
-
 test('a session waiting on a command that makes progress is waiting, not an idle turn, until it has waited past waiting-after', (t) => {
   const w = world(t);
   assert.equal(author(w.db).state, 'idle');
@@ -177,8 +159,6 @@ test('a session waiting on a command that makes progress is waiting, not an idle
 test('a command that makes no progress for longer than idle-after no longer holds the session back, and nor does work that ended', (t) => {
   const w = world(t);
   writeProc(w.proc, [harness, check(100)]);
-  // The test clock is the real clock plus the minutes added: the seconds this test takes count too.
-  const realStart = Date.now();
   watch(w);
   minutes(w, 20);
   watch(w);
@@ -190,7 +170,7 @@ test('a command that makes no progress for longer than idle-after no longer hold
   assert.deepEqual(waiting(w), []);
   const text = backgroundText(idleBackground(procs(w), author(w.db))!);
   assert.match(text, /^waiting on background work: npm run check, /);
-  quietFor(text, 31, realStart);
+  assert.match(text, /, no progress for 31m 00s$/);
   assert.equal(listed(w).length, 1, 'listed for the developer');
   // It moves again: waiting again.
   writeProc(w.proc, [harness, check(150)]);
@@ -525,7 +505,6 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   record(start);
   // 31 minutes with no CPU time, but an event a minute ago: making progress.
   minutes(w, 30);
-  const realStart = Date.now();
   record(nowMs());
   minutes(w, 1);
   watch(w);
@@ -536,6 +515,6 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   // No event either for longer than idle-after: stale, quiet since that event.
   minutes(w, 31);
   watch(w);
-  quietFor(backgroundText(idleBackground(procs(w), author(w.db))!), 32, realStart);
+  assert.equal(backgroundText(idleBackground(procs(w), author(w.db))!), 'waiting on background work: npm run check, 16m 40s, no progress for 32m 00s');
   assert.deepEqual(waiting(w), []);
 });

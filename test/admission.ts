@@ -588,10 +588,93 @@ function put(file: string, text: string): void {
   }
 }
 
+// ---------------------------------------------------------------- run roots
+
+/**
+ * The file whose kernel lock a runner holds for as long as it runs, in the
+ * root it made for its tests' files (<root>/runner.lock).
+ */
+export const ROOT_LOCK = 'runner.lock';
+/** How long a root an older runner made, which has no lock, must lie untouched before its pid alone may call it orphaned. */
+export const OLD_ROOT_IDLE_MS = 30 * 60_000;
+
+const SQLITE_BUSY = 5;
+
+/**
+ * Takes the kernel lock behind a file: SQLite's exclusive lock on it, a
+ * POSIX record lock that the kernel lets go of when the holder exits,
+ * however it exits. Every process that opens the file sees it, whatever pid
+ * namespace it runs in. Null when another process holds it.
+ */
+function kernelLock(file: string): DatabaseSync | null {
+  if (!existsSync(file)) closeSync(openSync(file, 'a'));
+  const db = new DatabaseSync(file, { timeout: 0 });
+  try {
+    // Nothing is ever written to it: the journal stays in memory, not beside the file.
+    db.exec('PRAGMA journal_mode = MEMORY');
+    db.exec('BEGIN EXCLUSIVE');
+    return db;
+  } catch (e) {
+    db.close();
+    if ((e as { errcode?: number }).errcode === SQLITE_BUSY) return null;
+    throw e;
+  }
+}
+
+/**
+ * Holds a root's lock until this process exits: keep the returned handle
+ * referenced, as a collected one would let go. Taken before the runner
+ * writes runner.pid, so a root with a pid on file has its lock held while
+ * its runner lives.
+ */
+export function holdRoot(root: string): DatabaseSync {
+  const db = kernelLock(join(root, ROOT_LOCK));
+  if (!db) throw new Error(`another process holds ${join(root, ROOT_LOCK)}`);
+  return db;
+}
+
+/**
+ * Whether the run that made a root is gone: killed (kill -9 runs no
+ * cleanup), or finished without removing it. Runs overlap, so this must
+ * never take a live run for a dead one, and a runner may run in a pid
+ * namespace of its own (a sandboxed agent's shell has one) while it shares
+ * the temp directory: there a live runner's pid reads as no process, so its
+ * pid is no proof. The root's lock is: a root is orphaned once nothing holds
+ * it. A root an older runner made has no lock; its pid counts only once the
+ * root has lain untouched for OLD_ROOT_IDLE_MS (a runner writes its busy
+ * file every second).
+ */
+export function orphaned(root: string, now = Date.now()): boolean {
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(join(root, 'runner.pid'), 'utf8')) || 0;
+  } catch {
+    return false; // Not a root a runner made, or one still being made.
+  }
+  const lock = join(root, ROOT_LOCK);
+  if (existsSync(lock)) {
+    const probe = kernelLock(lock);
+    if (!probe) return false;
+    probe.exec('ROLLBACK');
+    probe.close();
+    return true;
+  }
+  const touched = Math.max(...[root, join(root, 'busy')].map((p) => {
+    try {
+      return statSync(p).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }));
+  return gone(pid) && now - touched >= OLD_ROOT_IDLE_MS;
+}
+
 /**
  * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
  * may get EPERM for a live process outside its sandbox, and taking that for
- * a dead run would remove a running suite's directory under it.
+ * a dead run would remove a running suite's directory under it. In a pid
+ * namespace of its own, it gets ESRCH for every process outside it: a run
+ * root's liveness is its lock (orphaned), never this.
  */
 export function gone(pid: number): boolean {
   if (!(pid > 0)) return true;

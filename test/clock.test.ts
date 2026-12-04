@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { nowIso, nowMs, sleep, sleepSync, testClock } from '../src/clock.ts';
+import { clockText, nowIso, nowMs, parseClock, sleep, sleepSync, testClock } from '../src/clock.ts';
 import { clock } from '../src/view.ts';
 import { ROOT, tempDir } from './helpers.ts';
 
@@ -149,4 +149,26 @@ test("a recorded time is shown with its date once Callboard's clock has crossed 
   assert.equal(clock(recorded.toISOString()), '23:45', 'the same day: the time alone');
   writeFileSync(file, String(recorded.getTime() + 31 * 60_000 - Date.now()));
   assert.equal(clock(recorded.toISOString()), '2026-11-29 23:45', 'the next day on the test clock: with its date');
+});
+
+test('a frozen test clock reads the same time however much real time passes, moves only by its offset and by waits, and survives an advance', async (t) => {
+  const { root, home, clock } = testHome(t);
+  withEnv(t, { CALLBOARD_TEST_TMP: root, CALLBOARD_HOME: home, CALLBOARD_TEST_CLOCK: clock });
+  const at = Date.parse('2026-12-04T10:00:00Z');
+  writeFileSync(clock, clockText({ offset: 0, frozenAt: at }));
+  assert.equal(nowMs(), at);
+  // Real time passes: the frozen clock does not.
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30) { /* spin */ }
+  assert.equal(nowMs(), at);
+  // A wait moves it by its own length and returns at once, sync or async.
+  sleepSync(60_000);
+  assert.equal(nowMs(), at + 60_000);
+  await sleep(1000);
+  assert.equal(nowMs(), at + 61_000);
+  assert.deepEqual(parseClock(readFileSync(clock, 'utf8')), { offset: 61_000, frozenAt: at }, 'still frozen');
+  // The text of a running clock is the offset alone; anything unreadable is no offset.
+  assert.deepEqual(parseClock('5000'), { offset: 5000, frozenAt: null });
+  assert.equal(clockText({ offset: 5000, frozenAt: null }), '5000');
+  assert.deepEqual(parseClock('garbage'), { offset: 0, frozenAt: null });
 });

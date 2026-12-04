@@ -10,10 +10,17 @@
 // variable is ignored, with a warning, unless CALLBOARD_HOME is inside a test
 // run's temp root, so it can never move a real home's clock.
 //
+// A test that pins a duration freezes the clock: the file then holds the
+// offset and, after a space, the real time to read in place of the real
+// clock (clockText). Time then moves only when the test advances the
+// offset, or a wait passes: as in the simulator, a wait moves the clock by
+// its own length and returns at once. No real second, however busy the
+// machine, reaches what the test asserts.
+//
 // The deterministic simulator (test/sim/) runs Callboard in its own process
 // and replaces the clock outright with useClockSource: time then moves only
 // when the simulator moves it, and a wait hands control to the simulator.
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 export const TEST_CLOCK = 'CALLBOARD_TEST_CLOCK';
@@ -58,22 +65,41 @@ export function testClock(): string | null {
   return active;
 }
 
-/** The test clock's offset in milliseconds: 0 without one, or when its file is missing or unreadable. */
-export function offsetMs(): number {
+/** What a test clock's file says: the offset, and the real time the clock is frozen at, or null while it runs. */
+export interface ClockFile {
+  offset: number;
+  frozenAt: number | null;
+}
+
+/** Reads a test clock file's text: "<offset>", or "<offset> <frozen at>"; anything unreadable is no offset. */
+export function parseClock(text: string): ClockFile {
+  const [a = '', b] = text.trim().split(/\s+/);
+  const offset = Number(a);
+  const at = b === undefined ? NaN : Number(b);
+  return { offset: Number.isFinite(offset) ? offset : 0, frozenAt: Number.isFinite(at) ? at : null };
+}
+
+/** A test clock file's text, as parseClock reads it. */
+export function clockText(c: ClockFile): string {
+  return c.frozenAt === null ? String(c.offset) : `${c.offset} ${c.frozenAt}`;
+}
+
+/** The test clock file in effect, as read now: no offset, and running, without one or when its file is missing or unreadable. */
+function clockFile(): ClockFile {
   const path = testClock();
-  if (!path) return 0;
+  if (!path) return { offset: 0, frozenAt: null };
   try {
-    const n = Number(readFileSync(path, 'utf8').trim());
-    return Number.isFinite(n) ? n : 0;
+    return parseClock(readFileSync(path, 'utf8'));
   } catch {
-    return 0;
+    return { offset: 0, frozenAt: null };
   }
 }
 
 /** Milliseconds since the epoch, on Callboard's clock. */
 export function nowMs(): number {
   if (source) return source.nowMs();
-  return Date.now() + offsetMs();
+  const c = clockFile();
+  return (c.frozenAt ?? Date.now()) + c.offset;
 }
 
 /**
@@ -96,9 +122,25 @@ const block = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
 const STEP_MS = 50;
 
 /**
+ * A wait on a frozen test clock: moves it on by ms, as the simulator's
+ * clock moves, and says so; false when the clock in effect is not frozen.
+ */
+function passFrozen(ms: number): boolean {
+  const path = testClock();
+  if (!path) return false;
+  const c = clockFile();
+  if (c.frozenAt === null) return false;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, clockText({ ...c, offset: c.offset + Math.max(0, ms) }));
+  renameSync(tmp, path);
+  return true;
+}
+
+/**
  * Blocks until ms have passed on Callboard's clock. Without a test clock it
  * is a plain sleep; with one, it sleeps in short real steps and ends as soon
- * as the clock has been advanced past the end.
+ * as the clock has been advanced past the end; with a frozen one, it moves
+ * the clock on by ms and returns.
  */
 export function sleepSync(ms: number): void {
   if (source) return source.sleep(ms);
@@ -106,6 +148,7 @@ export function sleepSync(ms: number): void {
     block(ms);
     return;
   }
+  if (passFrozen(ms)) return;
   const end = nowMs() + ms;
   for (let left = ms; left > 0; left = end - nowMs()) block(Math.min(left, STEP_MS));
 }
@@ -114,6 +157,7 @@ export function sleepSync(ms: number): void {
 export async function sleep(ms: number): Promise<void> {
   if (source) return source.sleep(ms);
   if (!testClock()) return new Promise((r) => setTimeout(r, ms));
+  if (passFrozen(ms)) return;
   const end = nowMs() + ms;
   for (let left = ms; left > 0; left = end - nowMs()) await new Promise((r) => setTimeout(r, Math.min(left, STEP_MS)));
 }

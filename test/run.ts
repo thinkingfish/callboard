@@ -61,7 +61,7 @@ import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, announce, E2E_RUNS, gone, quickWhy, runCost, runSession } from './admission.ts';
+import { admit, announce, E2E_RUNS, holdRoot, orphaned, quickWhy, runCost, runSession } from './admission.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
@@ -260,21 +260,6 @@ function destinations(): string[] {
   });
 }
 
-/**
- * Whether the run that made a root is gone: killed (kill -9 runs no cleanup),
- * or finished without removing it. Runs overlap now, so this must never
- * take a live run for a dead one.
- */
-function orphaned(root: string): boolean {
-  let pid = 0;
-  try {
-    pid = Number(readFileSync(join(root, 'runner.pid'), 'utf8')) || 0;
-  } catch {
-    return false; // Not a root this runner made, or one still being made.
-  }
-  return gone(pid);
-}
-
 // Unit and CLI files run in one node --test process and end-to-end files in another: a report file each writes would hold the second's alone.
 const reportFiles = destinations().filter((d) => d !== 'stdout' && d !== 'stderr');
 if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length) {
@@ -300,6 +285,8 @@ const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.len
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
+// Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan; then the pid.
+const rootLock = holdRoot(root);
 writeFileSync(join(root, 'runner.pid'), String(process.pid));
 const stopBusy = reportBusy(root);
 /** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
@@ -311,6 +298,7 @@ const finish = () => {
   stopBusy();
   gate?.close();
   sweepRun(root);
+  rootLock.close();
   admission?.release();
   unannounce();
 };
