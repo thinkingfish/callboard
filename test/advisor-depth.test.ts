@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  briefingEvidence, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, lastLooked, showBriefing,
+  briefingEvidence, briefingLine, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, lastLooked, latestBriefing, noteOf, showBriefing, skipBriefing,
 } from '../src/advisor.ts';
-import { DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS } from '../src/core/advisor.ts';
+import { DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS, briefingLines } from '../src/core/advisor.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
@@ -160,8 +160,9 @@ test("at close, the note for the docs becomes the developer's proposed idea, lab
   const lines = briefingsOnClose(c, q.task(db, 'demo.1')!);
   assert.equal(lines[0], 'for the docs: the advisor proposed I1 "Explain lanes to new operators", labeled docs; accept, drop, or queue it (queued, it is a docs task): callboard idea show I1');
   assert.equal(lines[1], 'briefing: deleted (1 briefing)');
-  const idea = db.prepare('SELECT client, initiative, title, brief, status, proposed_by FROM ideas WHERE id = 1').get() as Record<string, string>;
-  assert.deepEqual({ ...idea }, { client: 'acme', initiative: 'demo', title: 'Explain lanes to new operators', brief: NOTE.replace(/^# .*\n\n/, ''), status: 'proposed', proposed_by: 'fake-advisor' });
+  const idea = db.prepare('SELECT client, initiative, title, brief, status, proposed_by, source FROM ideas WHERE id = 1').get() as Record<string, string>;
+  assert.deepEqual({ ...idea }, { client: 'acme', initiative: 'demo', title: 'Explain lanes to new operators', brief: NOTE.replace(/^# .*\n\n/, ''), status: 'proposed', proposed_by: 'fake-advisor',
+    source: 'proposed by fake-advisor (advisor, from its briefing on demo.1, round 1)' });
   assert.deepEqual(db.prepare('SELECT label FROM idea_labels WHERE idea_id = 1').all().map((r) => (r as { label: string }).label), ['docs']);
   // The note goes with the briefing; the idea keeps what it said.
   assert.equal((db.prepare("SELECT docs_note FROM briefings WHERE task_id = 'demo.1'").get() as { docs_note: string | null }).docs_note, null);
@@ -233,4 +234,26 @@ test('the evidence per client: each briefing read and questioned how often, and 
   assert.match(text, /^Briefings for client acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you read 1 of them, 2 times in all; questioned 2, with 3 questions; they took 2 questions to authors\.\n\nTask +Round/);
   assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +short +2 +2 +0 +none\n/);
   assert.match(text, /callboard pref set \[--client acme \| --initiative <id>\] advisor off$/);
+});
+
+test('briefing skip lets the PR-body prompt go without the briefing, whether it is being written or only due; the evidence counts it; nothing left to skip is refused', (t) => {
+  const { db } = world(t);
+  inProgress(db, 'demo.1');
+  assert.match(briefingLine(db, latestBriefing(db, 'demo.1')!), /To go on without it: callboard briefing skip demo\.1$/);
+  assert.equal(skipBriefing(db, 'demo.1'), 'demo.1: the PR-body prompt goes out without a briefing on the next pass');
+  const b = latestBriefing(db, 'demo.1')!;
+  assert.deepEqual([b.status, b.reason], ['failed', 'the developer went on without it']);
+  // What the gate hands the author's prompt, and what the developer sees.
+  const note = noteOf(b);
+  assert.deepEqual(note, { kind: 'none', reason: 'the developer went on without it' });
+  assert.equal(briefingLines(note as Exclude<typeof note, 'wait'>), 'The advisor did not brief the developer on this change (the developer went on without it), so draft the body without its suggestions.\n');
+  assert.equal(briefingLine(db, b), 'no briefing: the developer went on without it');
+  assert.throws(() => skipBriefing(db, 'demo.1'), /demo\.1 has no briefing waiting to be written/);
+  assert.throws(() => skipBriefing(db, 'demo.2'), /demo\.2 has no briefing waiting to be written/);
+
+  // A briefing only queued is skipped the same way.
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at) VALUES ('demo.2', 1, 'c1', 'acme', 'queued', ?)", AT);
+  skipBriefing(db, 'demo.2');
+  assert.equal(latestBriefing(db, 'demo.2')!.status, 'failed');
+  assert.deepEqual(briefingEvidence(db, 'acme').notWritten.map((r) => ({ ...r })), [{ why: 'you went on without it', n: 2 }]);
 });

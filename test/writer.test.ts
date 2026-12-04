@@ -2,7 +2,8 @@
 // tmux: its queue (docs ideas oldest first, then the developer's requests,
 // and what leaves it when the developer took an idea elsewhere), the drift
 // check over the repositories it tracks, a docs task started from an idea,
-// and the lane it is held to.
+// the lane it is held to, an input that fails and its retry, an input that
+// stalls, and writer restart.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -15,8 +16,9 @@ import { all, q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
-  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
+  inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
+import { TEST_CLOCK, nowIso } from '../src/clock.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
@@ -712,4 +714,197 @@ test('a writer session that exited by itself frees its place: a hold typed into 
   const launches = rows(db, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', p.id);
   assert.deepEqual(launches, [{ id: 1, status: 'superseded' }, { id: 2, status: 'started' }]);
   assert.deepEqual({ status: inputOf(db, 2)!.status, launch: inputOf(db, 2)!.launch_id, reason: inputOf(db, 2)!.reason }, { status: 'working', launch: 2, reason: null });
+});
+
+/** An adapter that starts what it is given, as tag-2, and records the sessions it kills; L1's session is r1. */
+function starting(w: World, killed: string[] = []): Ctx {
+  const adapter = {
+    ...w.c.adapter, commandProblem: () => null, launch: () => 'tag-2',
+    inspect: (ref: string) => (ref === 'r1' ? { launchId: 1 } : null), kill: (ref: string) => void killed.push(ref),
+  } as unknown as Ctx['adapter'];
+  return { ...w.c, adapter };
+}
+
+/** Moves Callboard's clock forward in this test, by a test clock file in the world's directory. */
+function clockOf(t: { after: (fn: () => void) => void }, w: World): (ms: number) => void {
+  const file = join(w.dir, 'clock');
+  let off = 0;
+  writeFileSync(file, '0');
+  process.env[TEST_CLOCK] = file;
+  t.after(() => { delete process.env[TEST_CLOCK]; });
+  return (ms) => writeFileSync(file, String((off += ms)));
+}
+
+test('an input fails, saying why, when the writer cannot start, its launch is refused, or its session is gone before it decided', (t) => {
+  /** A world with the writer on and one request, W1, set up by how; returns W1 after one pass. */
+  const after = (how: (w: World) => void) => {
+    const w = world(t);
+    setPref(w.db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+    requestDocs(w.db, 'acme', 'first');
+    how(w);
+    driveWriter(w.c, 'acme');
+    return inputOf(w.db, 1)!;
+  };
+  const working = (w: World) => run(w.db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", nowIso());
+
+  // Its launch refused at the adapter's first check.
+  const refused = after(() => {});
+  assert.deepEqual([refused.status, !!refused.decided_at], ['failed', true]);
+  assert.match(refused.reason!, /^the writer's launch was blocked: no tmux in this test\b/);
+  // Its initiative's name taken by work that is not the writer's.
+  const blocked = after((w) => run(w.db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('writer-acme', 'Other', 'acme', ?)", AT));
+  assert.equal(blocked.status, 'failed');
+  assert.match(blocked.reason!, /^the writer cannot start: initiative writer-acme exists and is not the writer's; rename it to give client acme a writer$/);
+  // Its session failed, was ended, or was abandoned (superseded) before it decided; the launch's cause is named.
+  const ended = (status: string, cause: string | null) => after((w) => {
+    serving(w, 1);
+    run(w.db, 'UPDATE launches SET status = ?, cause = ? WHERE id = 1', status, cause);
+  }).reason;
+  assert.equal(ended('failed', 'the harness crashed'), "the writer's session L1 failed before it decided: the harness crashed");
+  assert.equal(ended('ended', null), "the writer's session L1 was ended before it decided");
+  assert.equal(ended('superseded', null), "the writer's session L1 was abandoned before it decided");
+  // Its session exited by itself: the launch confirmed, the writer found offline.
+  const exited = after((w) => {
+    serving(w, 1);
+    run(w.db, "UPDATE participants SET status = 'offline' WHERE id = 'writer-acme.writer'");
+  });
+  assert.deepEqual([exited.status, exited.reason], ['failed', "the writer's session L1 exited before it decided"]);
+  // Its session never started, and no launch waits for memory; one that waits stays in progress.
+  const never = after((w) => {
+    ensureWriter(w.db, 'acme');
+    working(w);
+  });
+  assert.deepEqual([never.status, never.reason], ['failed', "the writer's session never started (it is planned)"]);
+  const waits = after((w) => {
+    ensureWriter(w.db, 'acme');
+    working(w);
+    run(w.db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('writer-acme.writer', ?, 'start', 'memory', ?)", AT, AT);
+  });
+  assert.deepEqual([waits.status, waits.reason], ['working', null]);
+  // The writer is gone altogether.
+  const gone = after(working);
+  assert.deepEqual([gone.status, gone.reason], ['failed', 'the writer is gone']);
+});
+
+test('a failed input is an attention item that names it and why, and says to retry it; status says so too', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'Say how to restart the watcher.');
+  driveWriter(w.c, 'acme');
+  const items = writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-failed');
+  assert.equal(items.length, 1);
+  const [item] = items;
+  assert.equal(item!.key, 'writer-failed:W1');
+  assert.equal(item!.task, 'writer-acme');
+  assert.equal(item!.initiative, 'Writer for acme');
+  assert.match(item!.text, /^The writer of acme could not decide W1 your request "Say how to restart the watcher\.", [^:]+(:\d\d)*: the writer's launch was blocked: no tmux in this test\b.*\.$/);
+  assert.doesNotMatch(item!.text, /To try again/, 'the action says how, once');
+  assert.match(item!.action, /^callboard writer retry W1; or leave it: callboard writer status --client acme lists it$/);
+  assert.deepEqual(writerItems(w.c, 'zeta'), [], "another client's attention is its own");
+  assert.match(writerStatusLines(w.c, 'acme').join('\n'), /decided \(the last 1 of 1\):\n {4}W1 your request .*: failed: the writer's launch was blocked: no tmux in this test\b.*\. To try again: callboard writer retry W1$/m);
+});
+
+test('writer retry puts a failed input back to wait, and the next pass works it in a fresh session; only a failed input is retried', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  driveWriter(w.c, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'failed');
+  assert.throws(() => retryInput(db, 'W9'), /^Error: no writer input W9; callboard writer status lists them$/);
+  assert.throws(() => retryInput(db, 'nine'), /no writer input nine/);
+
+  assert.match(retryInput(db, 'W1'), /^W1 waits for the writer again; it starts on the next pass when no other input is in progress$/);
+  const i = inputOf(db, 1)!;
+  assert.deepEqual([i.status, i.reason, i.launch_id, i.started_at, i.decided_at, i.done_at], ['waiting', null, null, null, null, null]);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-failed'), [], 'its attention item goes');
+  assert.throws(() => retryInput(db, 'W1'), /W1 is waiting; only a failed input is retried/);
+
+  driveWriter(starting(w), 'acme');
+  const again = inputOf(db, 1)!;
+  const launch = rows(db, "SELECT id, status FROM launches WHERE participant_id = 'writer-acme.writer' ORDER BY id DESC LIMIT 1")[0]!;
+  assert.deepEqual([again.status, again.reason, again.launch_id, launch.status], ['working', null, launch.id, 'started']);
+  assert.match(w.said.join('\n'), /^the writer of acme takes W1 \(started/m);
+});
+
+test('an input the writer has worked on past half an hour is an attention item, unless the writer waits on the developer\'s answer', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  requestDocs(db, 'acme', 'first');
+  serving(w, 1);
+  run(db, 'UPDATE writer_inputs SET started_at = ? WHERE id = 1', nowIso());
+  const waiting = () => writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-waiting');
+  assert.deepEqual(waiting(), [], 'just started');
+  advance(29 * 60_000);
+  assert.deepEqual(waiting(), [], 'not yet half an hour');
+  advance(2 * 60_000);
+  const [item] = waiting();
+  assert.equal(item?.key, 'writer-waiting:W1');
+  assert.match(item!.text, /^The writer of acme has worked on W1 since 31m ago\.$/);
+  assert.match(item!.action, /^see it: callboard writer status --client acme; to start it over: callboard writer restart --client acme$/);
+
+  // A question of the writer's that the developer has not answered is the item instead.
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', 'writer-acme.writer', 'Cover the flag?', 'open', ?)", nowIso());
+  assert.deepEqual(waiting(), []);
+  assert.deepEqual(writerItems(w.c, 'acme').map((x) => x.kind), ['decision']);
+  run(db, "UPDATE questions SET status = 'answered', answer = 'No.', answered_at = ? WHERE id = 7", nowIso());
+  assert.equal(waiting().length, 1, 'answered, the stall shows again');
+});
+
+test('an input whose session ended its turn without deciding is an attention item at once, saying to tell it to decide or restart it', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  requestDocs(db, 'acme', 'first');
+  serving(w, 1);
+  run(db, 'UPDATE writer_inputs SET started_at = ? WHERE id = 1', nowIso());
+  advance(60_000);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', ?, 1, 'writer-acme.writer', 'codex', 'agent-turn-complete', NULL, '{}')", nowIso());
+  driveWriter(w.c, 'acme');
+  const i = inputOf(db, 1)!;
+  const why = 'it ended its turn without deciding; read it (attach) and tell it to decide, or start it over: callboard writer restart --client acme';
+  assert.deepEqual([i.status, i.reason], ['working', why]);
+  const [item] = writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-waiting');
+  assert.match(item!.text, /^The writer of acme has worked on W1 since 60s ago: it ended its turn without deciding; read it \(attach\) and tell it to decide, or start it over: callboard writer restart --client acme\.$/);
+  assert.match(writerStatusLines(w.c, 'acme').join('\n'), /W1 your request "first", .*: the writer is on it; it ended its turn without deciding/);
+
+  // Told to decide, it works again: the reason goes, and with it the item.
+  advance(60_000);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h2', ?, 1, 'writer-acme.writer', 'codex', 'said', NULL, '{}')", nowIso());
+  driveWriter(w.c, 'acme');
+  assert.equal(inputOf(db, 1)!.reason, null);
+  assert.deepEqual(writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-waiting'), []);
+});
+
+test('writer restart ends the session, puts the input it was on back to wait, and a fresh session takes it; off, none starts', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  serving(w, 1);
+  const killed: string[] = [];
+  assert.match(restartWriter(starting(w, killed), 'acme'), /^the writer's session L1 ended; W1 went back to wait; a fresh session takes W1$/);
+  assert.deepEqual(killed, ['r1'], "L1's session is killed");
+  assert.deepEqual(rows(db, "SELECT id, status, cause FROM launches WHERE participant_id = 'writer-acme.writer' ORDER BY id"),
+    [{ id: 1, status: 'ended', cause: 'restarted by the developer' }, { id: 2, status: 'started', cause: null }]);
+  assert.deepEqual([inputOf(db, 1)!.status, inputOf(db, 1)!.launch_id, inputOf(db, 1)!.reason], ['working', 2, null]);
+  assert.deepEqual([inputOf(db, 2)!.status, inputOf(db, 2)!.launch_id], ['waiting', null], 'the next input still waits its turn');
+
+  // Off: the input waits, saying why, and no session starts. A decided input whose notes were still coming is done.
+  const off = world(t);
+  requestDocs(off.db, 'acme', 'first');
+  requestDocs(off.db, 'acme', 'second');
+  serving(off, 2);
+  run(off.db, "UPDATE writer_inputs SET status = 'closed', reason = 'nothing to change', started_at = ?, decided_at = ? WHERE id = 1", AT, AT);
+  assert.match(restartWriter(off.c, 'acme'), /^the writer's session L1 ended; W2 went back to wait; the writer is off for acme, so no session starts$/);
+  assert.deepEqual(statusOf(off.db, 2), { status: 'waiting', reason: 'you restarted the writer; it starts again in a fresh session' });
+  assert.ok(inputOf(off.db, 1)!.done_at, 'W1 is done: the session that would add its notes is gone');
+  assert.equal(rows(off.db, 'SELECT COUNT(*) AS n FROM launches')[0]!.n, 1);
+  assert.match(restartWriter(off.c, 'acme'), /^the writer had no session; the writer is off for acme, so no session starts$/);
+  assert.match(restartWriter(off.c, 'zeta'), /^the writer had no session; the writer is off for zeta, so no session starts$/);
+  setPref(off.db, { layer: 'client', scope: 'zeta' }, 'writer', 'on');
+  assert.match(restartWriter(off.c, 'zeta'), /^the writer had no session; no input waits, so no session starts$/);
 });

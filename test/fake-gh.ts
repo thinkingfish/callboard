@@ -19,6 +19,10 @@
 //   fail             if present, its text goes to stderr and gh exits 1
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
+//   fail-ref         if present, gh api's read of a branch head fails with its text
+//                    (an error other than 404, so not "no such branch")
+//   create-prints    if present, gh pr create succeeds but prints its text, and
+//                    opens no PR
 //   create-number    the number gh pr create gives the PR it opens (default 7).
 //                    It writes pr-<n>.json: open, its head <--head> where GitHub
 //                    stands in (@github:<branch>, below), and its title and body from the call
@@ -58,6 +62,7 @@ if (a === 'repo' && b === 'view') {
 } else if (a === 'api' && b === 'user') {
   process.stdout.write('{"login":"dev"}\n');
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
+  failIf('fail-ref');
   const head = onGithub(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, ''));
   if (!head) {
     process.stderr.write('gh: Not Found (HTTP 404)\n');
@@ -97,6 +102,10 @@ if (a === 'repo' && b === 'view') {
   prList();
 } else if (a === 'pr' && b === 'create') {
   failIf('fail-create');
+  if (existsSync(join(dir, 'create-prints'))) {
+    process.stdout.write(readFileSync(join(dir, 'create-prints'), 'utf8'));
+    process.exit(0);
+  }
   const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
   writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
     state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',

@@ -95,8 +95,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.equal(qn!.answered_by, `${task}.author`);
   const hs = rows<{ kind: string; to_participant: string; status: string; prompt: string }>(e, "SELECT * FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id");
   assert.deepEqual(hs.map((h) => `${h.kind}>${h.to_participant}:${h.status}`), [`advisor-question>${task}.author:sent`, 'advisor-answer>advisor-acme.advisor:sent']);
-  assert.match(hs[0]!.prompt, /The developer's advisor, fake-advisor, is writing the developer's briefing on task demo\.1 before you draft the PR body, and asks you \(question A1, for the briefing's section "Judgment calls"\):\nWhy three tries and not five\?/);
-  assert.match(hs[1]!.prompt, /fake-author, the author of task demo\.1, answered your question A1\.\nQuestion: Why three tries and not five\?\nAnswer: Three tries matched the old client\./);
+  // Their text is advisor.test.ts's (advisorQuestionPrompt, advisorAnswerPrompt).
   // The advisor reads the converged commit in a checkout of its own, with the case Callboard wrote.
   const b0 = briefing(e, task)!;
   assert.equal(b0.status, 'briefing');
@@ -119,7 +118,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const b = briefing(e, task)!;
   assert.equal(b.status, 'written');
   assert.ok(prBody(e, task)!.created_at >= b.written_at!, 'the PR-body prompt came after the briefing');
-  assert.match(prBody(e, task)!.prompt, /The advisor briefed the developer on this change\. Its suggestion for what collaborators need to know, which you may use for the body's opening and its decisions:\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n\nNext: draft the PR body/);
+  // The written briefing's suggestion reaches the prompt; how it reads is advisor.test.ts's.
+  assert.match(prBody(e, task)!.prompt, /\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n/);
 
   // The briefing is the developer's: attention says it is ready, show records the first read, and no session may read it.
   assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question: callboard briefing show demo\.1\./);
@@ -153,13 +153,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   // Close: the briefing text goes (its record stays), the advisor's session in this task's checkout ends, and the checkout goes.
   const closed = e.cb('close', task, '--force');
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
-  // Before it went, its note for the docs became the developer's idea to take or leave, labeled docs, in the task's client and initiative.
-  assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs; accept, drop, or queue it \(queued, it is a docs task\): callboard idea show I1/);
-  const [idea] = rows<{ client: string; initiative: string; status: string; proposed_by: string; brief: string; source: string }>(e, 'SELECT * FROM ideas');
-  assert.deepEqual([idea!.client, idea!.initiative, idea!.status, idea!.proposed_by], ['acme', 'demo', 'proposed', 'fake-advisor']);
-  assert.equal(idea!.brief, FOR_DOCS.split('\n').slice(1).join('\n'));
-  assert.equal(idea!.source, 'proposed by fake-advisor (advisor, from its briefing on demo.1, round 1)');
-  assert.deepEqual(rows<{ label: string }>(e, 'SELECT label FROM idea_labels WHERE idea_id = 1').map((r) => r.label), ['docs']);
+  // Before it went, its note for the docs became the developer's idea; the idea itself is advisor-depth.test.ts's.
+  assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs/);
   assert.match(e.cb('advisor', 'briefings', '--client', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
