@@ -117,8 +117,12 @@ the leftovers check. Against the criteria:
    note prints once.
 3. Met: a preference and a delegation saved under the `client` layer
    apply and read as the workspace's (`test/cli-workspace.test.ts`), and
-   every other saved value is in a table and column the change did not
-   rename.
+   every other value saved in the database is in a table and column the
+   change did not rename. The one value saved outside it, the workspace a
+   new-task draft chose for a new initiative, is kept in the browser's
+   `localStorage` under `newClient`; the console page still reads that
+   field when no `newWorkspace` is saved (`src/console.html:3662`,
+   `test/console-page.test.ts`).
 4. Met: the change touches no session tag, adapter ref, or stored
    workspace name.
 
