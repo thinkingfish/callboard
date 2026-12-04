@@ -49,7 +49,8 @@ In: the two locks, the watcher loop, every caller of the old lock
 (`say`, `park`, `tick`, `watch`, `freshenSessions`), the `[lock]`
 attention item, status and the console's status bar, docs.
 
-Out: a kernel lock (Node has no portable `flock`; the pid file stays);
+Out: a dependency for a kernel lock (Node has no `flock`; SQLite's lock,
+already built in, serves, and the pid file stays for older Callboards);
 the visibility of refused signals in a client's narrowed view (below).
 
 ## Evidence
@@ -78,17 +79,22 @@ the visibility of refused signals in a client's narrowed view (below).
 - `tick.lock`: one process at a time reconciling or typing. The watcher
   takes it at the start of each pass (`acquireForPass`) and releases it at
   the end, sleeping without it.
+- Who holds a lock is decided by a kernel lock: SQLite's exclusive lock
+  on `<lock>.db` (`BEGIN EXCLUSIVE` through `node:sqlite`), which the
+  kernel releases when its process exits, however it exits. A take of a
+  lock the process already holds counts.
 - Lock files hold the pid alone, which every older Callboard reads as the
   whole file (`Number(readFileSync(lock))`). The file's mtime is when it
   was taken, set on Callboard's clock so tests can advance past the
   threshold, and a sidecar `<lock>.<pid>` says what for. A holder without
   a sidecar is an older Callboard's.
-- Acquisition writes the file whole under a temporary name and
-  `linkSync`s it into place, which fails with `EEXIST` if a lock is
-  there. A stale lock (holder exited) is removed only under a guard,
-  `<lock>.break`, after a second look; an empty lock file under a second
-  old is an older Callboard's mid-write and is waited for. Any other file
-  system error is thrown.
+- Only the kernel lock's holder writes or removes the pid file: it clears
+  an exited holder's and links its own into place, written whole under a
+  temporary name. A live pid on file (an older Callboard's) is honoured;
+  an empty lock file under a second old is an older Callboard's mid-write
+  and is waited for. A process with the kernel lock and no pid on file yet
+  is contention, waited out like any other. Any other file system error
+  is thrown.
 - A new watcher waits 30 s for a holder of the tick lock that has no
   sidecar (an older Callboard's, most likely its watcher), then refuses.
 - Waiters get a turn: `acquireWaiting` on the tick lock writes a ticket
@@ -97,6 +103,8 @@ the visibility of refused signals in a client's narrowed view (below).
   removes tickets of exited or expired waiters. A waiter polls every
   100 ms, so it takes the lock within one pass.
 - Stuck holders: `STUCK_AFTER_MS` is two minutes (a pass takes seconds).
+  An older Callboard's holder counts only once no pass has run for as long
+  either, since its watcher holds the lock for its whole life.
   A waiter says so at once with the holder's pid, what it holds the lock
   for, and how long, and gives up after 30 s with the same words. The
   watcher prints it once and logs a `tick-lock` event. Attention lists
@@ -131,7 +139,26 @@ file after creating it with `openSync(path, 'wx')`. Review found:
 - `resources` still said to start a watcher when a stuck holder was the
   reason no pass ran.
 
-All six are fixed as described above.
+All six were fixed in eab2307, the last with the guard described below.
+
+### Review round 3
+
+eab2307 removed a dead holder's lock under a guard file, `<lock>.break`.
+Review found:
+
+- a guard left by a process that died while breaking a lock was itself
+  removed by check-then-unlink, so the round-1 race came back one level
+  up: whoever removes a dead guard can be overtaken. No file-only scheme
+  avoids this. The guard is gone; a kernel lock that the kernel releases
+  on exit decides who may touch the pid file. A contention test whose
+  holders leave an exited process's pid behind each time, beside
+  processes killed while they hold the lock, overlapped 2 times in 572
+  takes with the kernel lock disabled, and never with it;
+- a live process holding the guard used up acquisition's tries in
+  milliseconds, and the exception ended the watcher. Such a holder is now
+  contention, waited out to the caller's deadline;
+- an older Callboard's watcher, healthy, was reported as stuck by its
+  hold's age. It is now judged by its passes.
 
 ## Outcome
 
@@ -140,14 +167,18 @@ Open. Verification so far:
 - `test/ticklock.test.ts`: lock contents as older Callboards read them,
   takeover of an exited holder, an older Callboard's lock mid-write, file
   system errors, six independent processes contending
-  (`test/lock-contender.ts`), the stuck threshold, waiter tickets, the
-  watcher yielding to a waiter, the watcher waiting for and reporting a
-  holder.
+  (`test/lock-contender.ts`) while others are killed holding the lock
+  (`test/lock-holder.ts`), a holder killed while it holds the lock, a
+  live kernel holder with no pid on file yet, a nested take in one
+  process, the stuck threshold and an older Callboard's watcher told by
+  its passes, waiter tickets, the watcher yielding to a waiter, the
+  watcher waiting for and reporting a holder.
 - `test/e2e-tick-lock.test.ts`: `say` while a watcher runs at 0.5 s
   intervals; `close` between passes; a second watcher refused; a pass
   that waits for a holder; a holder past the threshold reported by the
   watcher, attention, status, and a waiting `tick`; a new watcher refused
-  beside an older Callboard's watcher.
+  beside an older Callboard's watcher, which is not reported while its
+  passes run and is reported once they stop.
 - `test/e2e-resources.test.ts`: a stuck holder in status, attention, and
   `resources`, none of which then says to start a watcher.
 - `test/e2e-resources.test.ts` and `test/e2e-console.test.ts` updated for

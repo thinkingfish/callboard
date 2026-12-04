@@ -17,8 +17,7 @@ import { type AttentionItem, ago, attention, clock, reportState, delegateLines, 
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
-import { holderText, resourceSummary, stuckAction, viewOf, watchCommand, watcherHealth } from './gate.ts';
-import { stuckTickHolder } from './ticklock.ts';
+import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth } from './gate.ts';
 import { bridgeVersion, OBSERVER } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
@@ -1114,9 +1113,10 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     advice: adviceView(c, o.client),
     health: (() => {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
-      const stuck = stuckTickHolder();
+      const stuck = stuckHolder(c.db);
       // A stuck holder of the tick lock stops the passes whether or not a watcher runs.
-      const watcher = stuck ? `no pass runs: ${holderText(stuck)} has held the tick lock for ${ago(new Date(stuck.since).toISOString()).replace(/ ago$/, '')}; ${stuckAction(stuck)}`
+      const howLong = stuck && ago(new Date(stuck.stuckSince).toISOString()).replace(/ ago$/, '');
+      const watcher = stuck ? `no pass runs: ${holderText(stuck)} ${stuck.what === null ? `holds the tick lock, and no pass has run for ${howLong}` : `has held the tick lock for ${howLong}`}; ${stuckAction(stuck)}`
         : h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null;
       return { resources: resourceSummary(c, o.client), watcher };
     })(),

@@ -11,19 +11,25 @@
 // The watcher lock lets one watcher run at a time. Its holder keeps it for
 // its whole life.
 //
-// Each lock is a file in the Callboard home holding its holder's pid alone,
-// as every Callboard before this one writes and reads it, so an older
-// command run against the same home still sees a lock that is held. The
-// file's modification time is when it was taken, on Callboard's clock, and
-// a sidecar, <lock>.<pid>, says what for; a holder without one is an older
-// Callboard's. A lock is held while its pid is alive. Node has no portable
-// kernel lock, and Callboard takes no dependency for one. The file is
-// written whole under a temporary name and linked into place, which fails
-// if a lock is there, so no one ever reads it half-written; a lock whose
-// holder has exited is removed only under a guard, after a second look.
-import { closeSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+// Who holds a lock is decided by a kernel lock: SQLite's exclusive lock on
+// <lock>.db (node:sqlite, so no dependency), a POSIX record lock that the
+// kernel lets go of when its holder exits, however it exits. A process that
+// crashes holding it therefore leaves nothing another must break.
+//
+// Each lock is also a file in the Callboard home holding its holder's pid
+// alone, as every Callboard before this one writes and reads it, so an
+// older command run against the same home still sees a lock that is held,
+// and every command can name the holder. Only the holder of the kernel lock
+// writes or removes it. The file's modification time is when it was taken,
+// on Callboard's clock, and a sidecar, <lock>.<pid>, says what for; a holder
+// without one is an older Callboard's, which takes the pid file alone and
+// is honoured while its pid is alive. The file is written whole under a
+// temporary name and linked into place, so no one ever reads it
+// half-written.
+import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome } from './paths.ts';
 
@@ -115,15 +121,28 @@ export function heldMs(h: Holder): number {
   return Math.max(0, nowMs() - h.since);
 }
 
-/** Whether the holder has held the lock much longer than a pass takes. */
-export function isStuck(h: Holder): boolean {
-  return heldMs(h) >= STUCK_AFTER_MS;
+/** A holder of the tick lock that keeps passes from running, and since when it has. */
+export interface Stuck extends Holder {
+  stuckSince: number;
 }
 
-/** The tick lock's holder when it has held it much longer than a pass takes, or null. */
-export function stuckTickHolder(): Holder | null {
+/**
+ * The holder as stuck, or null when it is not. A holder of this Callboard
+ * is stuck once it has held the lock much longer than a pass takes. An
+ * older Callboard's watcher holds the lock for its whole life and runs its
+ * passes all the while, so an older holder is stuck only once no pass has
+ * run (lastPass, on Callboard's clock; null for never) for as long either.
+ */
+export function stuck(h: Holder, lastPass: number | null): Stuck | null {
+  if (!(h.pid > 0)) return null;
+  const since = h.what === null && lastPass !== null ? Math.max(h.since, lastPass) : h.since;
+  return nowMs() - since >= STUCK_AFTER_MS ? { ...h, stuckSince: since } : null;
+}
+
+/** The tick lock's holder when it keeps passes from running, or null. */
+export function stuckTickHolder(lastPass: number | null): Stuck | null {
   const h = holderOf(TICK_LOCK);
-  return h && isStuck(h) ? h : null;
+  return h && stuck(h, lastPass);
 }
 
 /**
@@ -149,81 +168,128 @@ function publish(path: string, text: string): void {
 }
 
 /**
- * Removes a lock whose holder has exited, or this process's own, under a
- * guard (<lock>.break), and only if a second look under it agrees: two
- * processes that both saw the same exited holder do not both remove a
- * lock, the second removing the lock the first just took. Returns without
- * removing anything when another process has the guard.
+ * Takes the kernel lock behind the named lock: SQLite's exclusive lock on
+ * <lock>.db, a POSIX record lock the kernel lets go of when its process
+ * exits, however it exits. Returns null when another process has it. The
+ * file is never removed, so every process locks the same one.
  */
-function breakStale(path: string): void {
-  const guard = `${path}.break`;
+function kernelLock(path: string): DatabaseSync | null {
+  const file = `${path}.db`;
+  // Created here, so a file system error is reported as one, not as SQLite's
+  // "unable to open". (This process holds no lock on it: closing a file drops
+  // the closing process's record locks on it.)
+  if (!existsSync(file)) closeSync(openSync(file, 'a'));
+  const db = new DatabaseSync(file, { timeout: 0 });
   try {
-    publish(guard, String(process.pid));
+    db.exec('BEGIN EXCLUSIVE');
+    return db;
   } catch (e) {
-    if (code(e) !== 'EEXIST') throw e;
-    // A guard is held for an instant; one whose holder died there is removed.
-    const g = readLockFile(guard);
-    if (g && !alive(g.pid) && g.pid !== process.pid) rmSync(guard, { force: true });
-    return;
-  }
-  try {
-    const h = readLockFile(path);
-    if (!h || (alive(h.pid) && h.pid !== process.pid)) return;
-    if (h.pid === 0 && nowMs() - h.since < WRITING_MS) return;
-    rmSync(path, { force: true });
-    if (h.pid > 0 && h.pid !== process.pid) rmSync(sidecar(path, h.pid), { force: true });
-  } finally {
-    rmSync(guard, { force: true });
+    db.close();
+    if ((e as { errcode?: number }).errcode === SQLITE_BUSY) return null;
+    throw e;
   }
 }
 
-/** How many times acquire looks again after finding a lock that is being broken or written. */
-const ATTEMPTS = 200;
+function kernelUnlock(db: DatabaseSync): void {
+  db.exec('ROLLBACK');
+  db.close();
+}
+
+const SQLITE_BUSY = 5;
+
+/** How many times acquire looks again after finding a lock that is being taken, let go, or written. */
+const ATTEMPTS = 50;
+
+/** The locks this process holds, and how many of its takes hold each. */
+const mine = new Map<string, { takes: number; release: () => void }>();
+
+/**
+ * Holds the lock for one take: a take of a lock this process already holds
+ * (the simulator runs commands in its own process) counts, and the lock goes
+ * when the last take lets go.
+ */
+function take(name: string): { release: () => void } {
+  const m = mine.get(name)!;
+  m.takes++;
+  let done = false;
+  return {
+    release: () => {
+      if (done) return;
+      done = true;
+      if (--m.takes === 0) m.release();
+    },
+  };
+}
 
 /**
  * Takes the lock, or reports the live process that holds it. A file
  * system error (no space, no permission) is thrown, never taken for a
  * lock.
+ *
+ * Only a process holding the kernel lock touches the pid file, so two
+ * processes of this Callboard never both find a holder exited and both
+ * replace it. An older Callboard takes the pid file alone; it is honoured
+ * while its holder lives.
  */
 export function acquire(name: string, what: string): Lock {
+  if (mine.has(name)) return take(name);
   mkdirSync(callboardHome(), { recursive: true });
   const path = lockPath(name);
-  const mine = sidecar(path, process.pid);
-  writeFileSync(mine, `${what}\n`);
-  let taken = false;
-  try {
-    for (let i = 0; i < ATTEMPTS; i++) {
+  const side = sidecar(path, process.pid);
+  for (let i = 0; i < ATTEMPTS; i++) {
+    const k = kernelLock(path);
+    const h = readLockFile(path);
+    if (h && alive(h.pid) && h.pid !== process.pid) {
+      if (k) kernelUnlock(k);
+      return { heldBy: h };
+    }
+    if (!k) {
+      // Its holder is between taking the kernel lock and writing its pid, or
+      // between removing its pid and letting go: a moment.
+      sleepSync(5);
+      continue;
+    }
+    let taken = false;
+    try {
+      // An older Callboard creates the file, then writes its pid.
+      if (h && h.pid === 0 && nowMs() - h.since < WRITING_MS) {
+        sleepSync(5);
+        continue;
+      }
+      if (h) {
+        rmSync(path, { force: true });
+        if (h.pid > 0 && h.pid !== process.pid) rmSync(sidecar(path, h.pid), { force: true });
+      }
+      writeFileSync(side, `${what}\n`);
       try {
         publish(path, String(process.pid));
-        taken = true;
-        break;
       } catch (e) {
-        if (code(e) !== 'EEXIST') throw e;
+        // An older Callboard took it in between.
+        if (code(e) === 'EEXIST') continue;
+        throw e;
       }
-      const h = readLockFile(path);
-      if (!h) continue;
-      // A lock this process holds (the simulator runs commands in its own
-      // process) or one whose holder has exited is taken over.
-      if (alive(h.pid) && h.pid !== process.pid) return { heldBy: h };
-      if (h.pid === 0 && nowMs() - h.since < WRITING_MS) sleepSync(5);
-      else breakStale(path);
+      taken = true;
+    } finally {
+      if (!taken) {
+        rmSync(side, { force: true });
+        kernelUnlock(k);
+      }
     }
-    if (!taken) throw new Error(`could not take ${path}: it was being written or removed throughout ${ATTEMPTS} tries`);
-  } finally {
-    if (!taken) rmSync(mine, { force: true });
+    // Removes the pid file while it is still ours, then lets go of the kernel lock.
+    const release = () => {
+      mine.delete(name);
+      process.removeListener('exit', release);
+      if (readLockFile(path)?.pid === process.pid) rmSync(path, { force: true });
+      rmSync(side, { force: true });
+      kernelUnlock(k);
+    };
+    process.once('exit', release);
+    mine.set(name, { takes: 0, release });
+    return take(name);
   }
-  // Removes the lock once, and only while it is still ours: another process
-  // may take it once a short hold lets it go.
-  let held = true;
-  const release = () => {
-    if (!held) return;
-    held = false;
-    process.removeListener('exit', release);
-    if (readLockFile(path)?.pid === process.pid) rmSync(path, { force: true });
-    rmSync(mine, { force: true });
-  };
-  process.once('exit', release);
-  return { release };
+  // Still being taken or let go after every look: contention, which the
+  // caller waits out like any other. Its holder has not written its pid.
+  return { heldBy: { pid: 0, since: nowMs(), what: null } };
 }
 
 /**
@@ -269,8 +335,10 @@ export function waitersQueued(): boolean {
 export interface WaitHooks {
   /** Called once, when the lock is first found held. */
   onWait?: (h: Holder) => void;
-  /** Called once, when a holder is found to have held it much longer than a pass takes. */
-  onStuck?: (h: Holder) => void;
+  /** Called once, when a holder is found to keep passes from running. */
+  onStuck?: (s: Stuck) => void;
+  /** When the last pass ran, on Callboard's clock, or null for never: how an older Callboard's watcher is told from a stuck one. */
+  lastPass?: () => number | null;
 }
 
 /**
@@ -290,8 +358,9 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
       if (name === TICK_LOCK && !withdraw) withdraw = announce(end);
       if (!told) hooks.onWait?.(lock.heldBy);
       told = true;
-      if (!toldStuck && isStuck(lock.heldBy)) {
-        hooks.onStuck?.(lock.heldBy);
+      const s: Stuck | null = toldStuck ? null : stuck(lock.heldBy, hooks.lastPass?.() ?? null);
+      if (s) {
+        hooks.onStuck?.(s);
         toldStuck = true;
       }
       sleepSync(RETRY_MS);
@@ -314,9 +383,10 @@ export async function acquireForPass(hooks: WaitHooks = {}): Promise<() => void>
     if (!waitersQueued()) {
       const lock = acquire(TICK_LOCK, "a watcher's pass");
       if (!('heldBy' in lock)) return lock.release;
-      if (toldStuck !== lock.heldBy.pid && isStuck(lock.heldBy)) {
-        hooks.onStuck?.(lock.heldBy);
-        toldStuck = lock.heldBy.pid;
+      const s: Stuck | null = toldStuck === lock.heldBy.pid ? null : stuck(lock.heldBy, hooks.lastPass?.() ?? null);
+      if (s) {
+        hooks.onStuck?.(s);
+        toldStuck = s.pid;
       }
     }
     await sleep(RETRY_MS);

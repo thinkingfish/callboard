@@ -41,8 +41,8 @@ import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEAS
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
-import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, heldMs, isStuck, olderHolder } from './ticklock.ts';
+import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, lastPassMs, liveTempDirs, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
@@ -588,13 +588,14 @@ const LOCK_WAIT_S = 30;
  * let it go, and saying so when its holder has held it much longer than a
  * pass takes.
  */
-function tickLock(what: string, say: (s: string) => void, onWait?: (h: Holder) => void): Lock {
-  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`) });
+function tickLock(db: DB, what: string, say: (s: string) => void, onWait?: (h: Holder) => void): Lock {
+  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), lastPass: () => lastPassMs(db) });
 }
 
 /** Why a command that needs the tick lock did not get it. */
-function notTaken(h: Holder): string {
-  return isStuck(h) ? `${stuckLine(h)} To ${stuckAction(h)}` : `${holderText(h)} still holds the tick lock after ${LOCK_WAIT_S}s; try again`;
+function notTaken(db: DB, h: Holder): string {
+  const s = stuck(h, lastPassMs(db));
+  return s ? `${stuckLine(s)} To ${stuckAction(s)}` : `${holderText(h)} still holds the tick lock after ${LOCK_WAIT_S}s; try again`;
 }
 
 /**
@@ -604,7 +605,7 @@ function notTaken(h: Holder): string {
  * recorded.
  */
 function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
-  const lock = tickLock('bringing sessions up to date', say);
+  const lock = tickLock(c.db, 'bringing sessions up to date', say);
   if ('heldBy' in lock) {
     say(`sessions not brought up to date first: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s; going on with what the last pass recorded`);
     return;
@@ -3195,7 +3196,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       for (const l of attempt(() => parkTask(c, t, { reason: a.values.reason, now: a.values.now, by: acting?.agent }))) say(l);
       if (acting) logDelegated(db, acting, `park of ${t.id}`, t.id);
       // Typed in now when the session is free, rather than on the watcher's next pass.
-      const lock = tickLock('park', say);
+      const lock = tickLock(db, 'park', say);
       if ('heldBy' in lock) {
         say(`the park requests go in on the watcher's next pass: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s`);
         return;
@@ -3633,8 +3634,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!text.trim()) die(`usage: say <participant> --as ${acting!.agent} "<text>" | --file F`);
       // Under the tick lock: no pass types into the session while say does.
       // A pass that is running finishes first; the watcher lets say in before its next one.
-      const lock = tickLock('callboard say', say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
-      if ('heldBy' in lock) die(`say: nothing was typed. ${notTaken(lock.heldBy)}`);
+      const lock = tickLock(db, 'callboard say', say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
+      if ('heldBy' in lock) die(`say: nothing was typed. ${notTaken(db, lock.heldBy)}`);
       let r: ReturnType<typeof sayInto>;
       try {
         ingestSpool(c);
@@ -3661,8 +3662,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'tick': {
-      const lock = tickLock('callboard tick', say);
-      if ('heldBy' in lock) die(`no pass ran. ${notTaken(lock.heldBy)}`);
+      const lock = tickLock(db, 'callboard tick', say);
+      if ('heldBy' in lock) die(`no pass ran. ${notTaken(db, lock.heldBy)}`);
       try {
         tick(c);
         notifyPass(c);
@@ -3728,8 +3729,9 @@ export function main(argv: string[], given: CliIo = {}): void {
           const release = await acquireForPass({
             onStuck: (h) => {
               say(`${stuckLine(h)} To ${stuckAction(h)}`);
-              logEvent(db, 'tick-lock', `held by ${holderText(h)} for ${Math.round(heldMs(h) / 1000)}s; the watcher's passes wait`);
+              logEvent(db, 'tick-lock', `held by ${holderText(h)}; no pass has run for ${Math.round((nowMs() - h.stuckSince) / 1000)}s; the watcher's passes wait`);
             },
+            lastPass: () => lastPassMs(db),
           });
           try {
             tick(c);

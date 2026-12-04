@@ -1,0 +1,25 @@
+// A process that holds the tick lock and dies, or holds only the kernel lock
+// behind it, for test/ticklock.test.ts.
+// Usage: node test/lock-holder.ts crash <marker> <violations>
+//   takes the tick lock (trying until it has it), records a violation if a
+//   contender's marker is there, and kills itself with SIGKILL, holding it.
+// Usage: node test/lock-holder.ts kernel
+//   takes the kernel lock alone, as a holder does before writing its pid,
+//   says "ready", and keeps it until it is killed.
+import { appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { TICK_LOCK, acquire } from '../src/ticklock.ts';
+import { callboardHome } from '../src/paths.ts';
+
+const [mode, marker, violations] = process.argv.slice(2) as [string, string, string];
+if (mode === 'crash') {
+  while ('heldBy' in acquire(TICK_LOCK, 'a crasher'));
+  if (existsSync(marker)) appendFileSync(violations, `${process.pid} (a crasher) found a contender's marker\n`);
+  process.kill(process.pid, 'SIGKILL');
+} else if (mode === 'kernel') {
+  const db = new DatabaseSync(join(callboardHome(), `${TICK_LOCK}.db`), { timeout: 0 });
+  db.exec('BEGIN EXCLUSIVE');
+  process.stdout.write('ready\n');
+  setInterval(() => {}, 60_000);
+}

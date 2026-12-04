@@ -126,13 +126,18 @@ test('no pass runs while another process holds the tick lock; a holder kept past
   w.proc.kill();
 });
 
-test('a watcher from before per-pass locks, which holds the tick lock for its life, keeps a new watcher from starting', async (t) => {
+test('a watcher from before per-pass locks, which holds the tick lock for its life, keeps a new watcher from starting, and is reported only once its passes stop', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  // An older watcher: the tick lock holds its pid alone, and there is no watcher lock.
+  // An older watcher: the tick lock holds its pid alone, and there is no watcher lock. It has just run a pass.
+  e.cb('tick');
   const older = spawn('sleep', ['600']);
   t.after(() => older.kill());
   hold(e, older.pid!, clockNow(e) - 60 * 60_000, null);
+  // An hour's hold is its life, not a stuck pass: nothing reports it while its passes run.
+  assert.doesNotMatch(e.cb('attention'), /\[lock\]/);
+  assert.doesNotMatch(e.cb('status'), /^! /m);
+  assert.doesNotMatch(e.cb('resources'), /Tick lock/);
   const w = background(e, 'watch', '--interval', '1');
   await waitFor('the new watcher to wait for the older one', () => /waiting up to 30s/.test(w.out()), { env: e });
   assert.match(w.out(), new RegExp(`^waiting up to 30s for callboard process ${older.pid}, a Callboard from before per-pass locks that holds the tick lock \\(its watcher holds it for its whole life\\), to exit\\n`));
@@ -141,6 +146,12 @@ test('a watcher from before per-pass locks, which holds the tick lock for its li
   assert.match(w.out(), new RegExp(`callboard process ${older.pid}, a Callboard from before per-pass locks, still holds the tick lock after 30s; it is most likely a watcher, which holds it for its whole life\\. If it is a watcher you meant to replace, stop it \\(kill ${older.pid}\\)`));
   assert.doesNotMatch(w.out(), /watching every/);
   assert.equal(existsSync(join(e.home, 'watch.lock')), false, 'the refused watcher let go of the watcher lock');
+
+  // Once its passes stop, it is reported, from its last pass.
+  advance(e, 3 * 60_000);
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`^1\\. \\[lock\\] - · - · 3m ago\\n {3}The tick lock is held by callboard process ${older.pid} \\(a Callboard from before per-pass locks, whose watcher holds the lock for its whole life\\), and no pass has run for 3m \\d\\ds \\(since \\d\\d:\\d\\d\\), so it may be stuck\\.`));
+  assert.match(att, new RegExp(`→ free it, if process ${older.pid} is stuck: kill ${older.pid}`));
 
   // Once it has gone, a new watcher starts and runs passes.
   const gone = new Promise((r) => older.once('exit', r));
