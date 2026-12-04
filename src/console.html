@@ -318,7 +318,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you. When a client has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: open this view to see the proposed ones and those that need you. When a client has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
@@ -2807,14 +2807,13 @@ function renderPanes() {
   return ps;
 }
 
-/** A tab's title: the command that opens it (:1), its name, and a count; the delegated tab adds ⚠ while an item comes back to you soon. */
+/** A tab's title: the command that opens it (:1), its name, and, on the attention, delegated, and agents tabs, a count; the delegated tab adds ⚠ while an item comes back to you soon. */
 function tabLabel(mode) {
   const n = VIEWS.findIndex((v) => v.mode === mode);
   const c = B && B.counts;
   const count = !c ? '' : mode === 'attention' ? ` (${c.attention + c.idle})`
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
-    : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
-    : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
+    : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})` : '';
   if (mode === 'health') {
     const warn = pageStale() || !!(B && B.health && B.health.watcher);
     return { key: viewKey(mode), text: `${VIEWS[n].label}${warn ? ' ⚠' : ''}`, title: pageStale() ? 'This page is older than the console: reload it' : warn ? B.health.watcher : '' };

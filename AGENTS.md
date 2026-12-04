@@ -257,6 +257,11 @@ Which check a round needs:
 - A docs-only commit (only `docs/`, or a journal entry, like the close
   Callboard asks for once the PR is open) needs only `npm run check:quick`,
   from either side.
+- A change to the console page only (`src/console.html`, the board fields
+  only it reads, and their unit tests) needs only `npm run check:quick`,
+  from either side, with no end-to-end files named. The reviewer converges
+  on it without the full check, and the lead merges it on a quick check
+  of the PR merged with current main, not the full check below.
 - Before merging, the lead runs the full check of the PR merged with
   current main, unless `callboard status`'s `Check` line says the PR's
   head, as last polled, has a passing recorded check on a clean tree and

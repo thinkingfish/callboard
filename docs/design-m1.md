@@ -4380,8 +4380,8 @@ and its stages. Its keys queue a task (the new-task form, prefilled), edit,
 label, split, mark done, drop with a reason, accept a proposal, and
 reopen; each runs `callboard idea` or `task add --idea`. Ideas are not in
 attention: they are a list to choose from, not something waiting on the
-developer. The tab counts the proposed ones and the open ones that need
-the developer.
+developer. The tab's title carries no count: the proposed ones and the
+open ones that need the developer show in the Ideas view.
 
 An open idea whose blocker is a decision of the developer's takes an
 answer (callboard.50): `callboard idea answer I<n> "<text>"` (or

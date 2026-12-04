@@ -30,11 +30,12 @@ test('every review request says the full check comes before a converged verdict,
   for (const [name, text] of Object.entries(prompts)) assert.doesNotMatch(text, /npm run/, `${name}: no repository's command`);
 });
 
-test("AGENTS.md: an author round passes the quick check, the reviewer runs the full check before converging, and check:quick is a script", () => {
+test("AGENTS.md: an author round passes the quick check, the reviewer runs the full check before converging (not on a docs-only or console-page-only change), and check:quick is a script", () => {
   const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(agents, /An author round needs `npm run check:quick` to pass, naming the end-to-end files that cover the change/);
   assert.match(agents, /Before signing `--verdict converged`, it runs the full `npm run check` on that exact commit\. A failure there is a finding, not a convergence\./);
   assert.match(agents, /A docs-only commit .* needs only `npm run check:quick`, from either side\./);
+  assert.match(agents, /A change to the console page only .* needs only `npm run check:quick`, from either side, with no end-to-end files named\. The reviewer converges on it without the full check, and the lead merges it on a quick check of the PR merged with current main/);
   assert.match(agents, /Before merging, the lead runs the full check of the PR merged with current main/);
   assert.doesNotMatch(agents, /must pass before you sign an author round/);
   const scripts = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
