@@ -41,10 +41,13 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
   'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
+  'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a client: callboard pref set [--client <client>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
+/** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
+export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
 /** The harnesses an advisor may run on; the client's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
 
@@ -273,6 +276,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     },
   },
   {
+    key: 'delivery.default',
+    help: "on: an initiative you add starts with automatic delivery; shadow: Callboard only predicts and you paste its prompts (callboard relay show). Read when the initiative is added; initiative add --delivery on|off overrides it, and callboard delivery on|off changes it later",
+    default: 'on',
+    check: (v) => {
+      const s = v.trim();
+      if (!(DELIVERY_DEFAULTS as readonly string[]).includes(s)) throw new Error(`delivery.default is on or shadow, not "${v}"`);
+      return s;
+    },
+  },
+  {
     key: 'repos.roots',
     help: 'directories, comma-separated, where the console\'s repository search (/) also finds git repositories, at most two levels down',
     default: null,
@@ -425,7 +438,7 @@ const indent = (text: string, by: string) => text.split('\n').map((l) => `${by}$
  * policy is always in effect. A repository that keeps no engineering
  * journal gets no skills.journal line, so its sessions never read about one.
  */
-export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean }): string {
+export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean }): string {
   const lines: string[] = [];
   for (const work of Object.keys(SKILL_WORK) as SkillWork[]) {
     if (work === 'journal' && !repo.journal) continue;
@@ -436,11 +449,22 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean 
   if (trailer) lines.push(`- End every commit message with:\n${indent(trailer, '    ')}`);
   const footer = valueOf(eff, 'pr.footer');
   if (footer) lines.push(`- End every PR body with:\n    ${footer}`);
-  lines.push(pushPolicy(eff) === 'allowed'
-    ? '- You may push without asking the developer first.'
-    : '- Ask the developer with callboard ask before every push, and wait for the answer.');
+  // A pair task's branch is pushed by Callboard (src/publish.ts); the policy covers any other push.
+  if (repo.pair) {
+    lines.push(pushPolicy(eff) === 'allowed'
+      ? "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Any other push you may make without asking."
+      : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
+  } else {
+    lines.push(pushPolicy(eff) === 'allowed'
+      ? '- You may push without asking the developer first.'
+      : '- Ask the developer with callboard ask before every push, and wait for the answer.');
+  }
   // The names themselves never reach a session: it checks with a command that does not print them.
-  if (privateNames(eff).length) lines.push('- The developer marked some names private; they must not appear in a public repository. Before every push, run callboard private-check --task <this task> [--file <PR body>], and remove whatever it reports.');
+  if (privateNames(eff).length) {
+    lines.push(repo.pair
+      ? '- The developer marked some names private; they must not appear in a public repository. Before you ask for a PR body\'s approval, run callboard private-check --task <this task> --file <PR body>, and remove whatever it reports; Callboard checks the branch itself before it pushes.'
+      : '- The developer marked some names private; they must not appear in a public repository. Before every push, run callboard private-check --task <this task> [--file <PR body>], and remove whatever it reports.');
+  }
   const notes = valueOf(eff, 'notes');
   if (notes) lines.push(`- Notes:\n${indent(notes, '    ')}`);
   return `Developer preferences (set by the developer for this task):\n${lines.join('\n')}`;

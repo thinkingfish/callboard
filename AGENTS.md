@@ -25,9 +25,10 @@ text. Change it here, not in a harness-specific copy.
   take one more run, starts in the order runs arrived, and starts at once
   when no other run is in progress or waiting. At most two runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs of unit files only start beside anything
-  (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
-  at once; admissions and what each run added are logged to
+  at a time); runs of unit files only start beside anything, and ahead
+  of earlier runs that wait on that limit (`test/admission.ts`;
+  `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
+  and what each run added are logged to
   `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
   (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
   (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
@@ -49,7 +50,16 @@ text. Change it here, not in a harness-specific copy.
   fake-agent marker (`agentDid`) or a database row where one exists;
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
-- `npm run check`: runs both. It must pass before you sign an author round.
+- `npm run check`: runs both, the full check. The reviewer runs it before
+  converging, and the lead before merging (see Review exchange).
+- `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
+  `tsc --noEmit`, every unit file, and only the end-to-end files named
+  (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
+  enters the test queue: it starts at once, takes no place, and writes no
+  admission log line, whatever else runs. Everything else is as in
+  `npm test`: its own temp root, a tmux server per test home, and the
+  leftovers check. It ends with a summary of what it ran and how each part
+  ended; quote it in your round.
 
 ## Layout
 
@@ -62,12 +72,14 @@ text. Change it here, not in a harness-specific copy.
   so replacing the adapter does not invalidate it.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
-  and attention. `src/cli.ts` holds the commands.
+  and attention; `src/core/attention.ts` the sections attention lists its
+  items under, in the console and the CLI. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
-  `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
-  names, kills, and checks each test environment's tmux server, and says
-  which tags a test home may take and which sessions a run may kill.
+  `test/run.ts` is the runner behind `npm test` and
+  `npm run check:quick`; `test/tmux-server.ts` names, kills, and checks
+  each test environment's tmux server, and says which tags a test home may
+  take and which sessions a run may kill.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
@@ -83,7 +95,10 @@ text. Change it here, not in a harness-specific copy.
   passes, and the watcher lock, which keeps one watcher at a time.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
-- `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
+- `src/publish.ts` is what Callboard publishes once the developer approves
+  a PR body: each converged commit pushed (never forced), the PR opened, a
+  newly approved body set on it, failures and an edited body raised to the
+  developer. `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
@@ -174,6 +189,22 @@ agent that authors a change does not review it.
 - Read threads with `--peek` whenever you are not the participant whose
   position should move.
 
+Which check a round needs:
+
+- An author round needs `npm run check:quick` to pass, naming the
+  end-to-end files that cover the change: the ones it touches, and the
+  ones that exercise the code it changed. The round quotes the summary,
+  which says which files ran.
+- The reviewer reviews with the quick check, and may ask for more
+  end-to-end files as a finding. Before signing `--verdict converged`, it
+  runs the full `npm run check` on that exact commit. A failure there is a
+  finding, not a convergence.
+- A docs-only commit (only `docs/`, or a journal entry, like the close
+  Callboard asks for once the PR is open) needs only `npm run check:quick`,
+  from either side.
+- Before merging, the lead runs the full check of the PR merged with
+  current main, as before.
+
 ## Engineering journal
 
 `docs/journal/` keeps one entry per non-trivial effort, written with the
@@ -187,14 +218,20 @@ convention.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
 - Close the entry (`shipped` or `no-go`) in the revision that merges,
-  naming the branch. Once the PR is open, add its number to the entry's
-  `prs:` frontmatter in one docs-only commit, which the reviewer gets as a
-  catch-up.
+  naming the branch and the PR's number in its `prs:` frontmatter. The PR
+  opens first: Callboard opens it once the developer approves its body,
+  and then asks for the close, in one docs-only commit that the reviewer
+  gets as a catch-up. There is no separate commit for the PR number.
 
 ## Signals to Callboard
 
 - `callboard submit --task <task> --revision <rev> [--input <path>]...`:
   the author submits a revision for review with the named inputs.
+- `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
+  the author asks the developer to approve a PR's title and body. On
+  approval Callboard pushes the branch and opens the PR with them, and
+  pushes each later converged revision. Authors never push a pair task's
+  branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.
   Do not move your session there. The note and the named files are all

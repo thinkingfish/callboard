@@ -172,9 +172,41 @@ and it never contains keystrokes that could answer a dialog. Callboard
 never sends to sessions recorded with `callboard assign`; those exist for
 shadow mode only.
 
-Delivery is off for every initiative until you run
-`callboard delivery on <initiative>`. While off, Callboard only records
-predictions.
+An initiative's delivery is set when it is added, and changes only with
+`callboard delivery on|off <initiative>`. While off (shadow), Callboard
+only records predictions, and you paste its prompts (`relay show`).
+
+### Delivery for a new initiative (callboard.86, requested by Yao on 2026-12-03)
+
+Until 2026-12-03 every initiative started in shadow, and the developer
+turned delivery on for each. Two new initiatives sat in shadow that day
+until the developer noticed, and a docs task's writer and editor could not
+exchange rounds until delivery was turned on. New initiatives are now
+delivered by default.
+
+- **The preference.** `delivery.default` is `on` (the default) or
+  `shadow`, set globally or per client (`callboard pref set [--client C]
+  delivery.default shadow`). It is read once, when `initiative add` runs,
+  so it has no initiative or repository layer. No briefing carries it.
+- **The flag.** `initiative add --delivery on|off` decides for that
+  initiative over either layer. The console's new-task form passes none,
+  so an initiative added there follows the preference.
+- **What `initiative add` says.** It names the delivery it chose, why
+  (the default, `delivery.default` on which layer, or `--delivery`), and
+  the command that changes it: "delivery on (the default; callboard
+  delivery off <initiative> keeps prompts for you to paste)". The event
+  log records the same, as a `delivery` event beside later `delivery
+  on|off` changes.
+- **Nothing migrates.** Initiatives that existed before keep their
+  delivery, and changing `delivery.default` later never changes an
+  initiative already added.
+- **Callboard's own initiatives.** The advisor's (`advisor-<client>`) and
+  the writer's (`writer-<client>`) are created by Callboard with delivery
+  on, as they always were, whatever `delivery.default` says: their
+  sessions take Callboard's prompts and have no one to relay for them.
+- **Tests.** The end-to-end helper `basicInitiative`, and the two-client
+  setups of the lane tests, add their initiatives with `--delivery off`,
+  so tests that turn delivery on at a chosen step keep doing so.
 
 ### Who is talking to a session (callboard.41)
 
@@ -229,7 +261,8 @@ may have asked something in its chat. After `stopped-after` minutes
 it as `[stopped]`, with the command that prints its screen without
 attaching (`tmux capture-pane`) and the one to attach and answer. Asking
 for a signal: the author's and the worker's briefings, every handoff but
-`push` and `pr-merged` (which end with "stop"), and a relay; the
+`pr-merged`, the answer approving a PR body, and the `push` prompt of
+tasks from before Callboard pushed (which end with "stop"), and a relay; the
 reviewer's briefing asks only for "ready". Not listed while background
 work it waits on runs (a command, or a subagent or task inside its harness
 that still makes progress; see Idle, but waiting on background work), nor
@@ -778,12 +811,18 @@ briefing carries the values in effect for its task.
   no briefing carries them. `repos.roots` (global or per client) names
   the directories the console's repository search looks under, and
   `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
-  (default 10); no briefing carries either.
+  (default 10); no briefing carries either. `delivery.default` (global or
+  per client) is the delivery a new initiative starts with (see [Delivery
+  for a new initiative](#delivery-for-a-new-initiative-callboard86-requested-by-yao-on-2026-12-03)).
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
   The section always states the push policy, so it is never empty. With
   `push.policy allowed`, the worker's guardrail stops listing a push among
-  the things that need `callboard ask`.
+  the things that need `callboard ask`. A pair task's sessions read first
+  that Callboard pushes the task's branch and that they never do; the
+  policy then covers any other push. With private names set, they run
+  `private-check --file` on a PR body before asking for its approval;
+  Callboard checks the branch itself before each push.
 - **Changes after launch.** A session gets preferences in its briefing and
   never again unless they change. Callboard records the section each
   launch's briefing carried (`launches.prefs`). When it sends a handoff,
@@ -1214,19 +1253,6 @@ carries what they would read instead:
   complete for neither kind; one written for the wrong kind then still
   reaches ingest, which refuses it for the developer.
 
-**No standby in a lane.** A standby session starts with the advisor's
-home and the client's repositories as they are then, and takes its work
-later. A lane is fixed when its session starts, so a standby session's
-lane would not hold the checkout of that work: not at all when the task
-is in a repository that became the client's after it started, and only
-read-only otherwise, where a fresh session's lane binds the checkout
-read-write like a worktree. A client with its lane on therefore keeps no
-standby: `advisor.standby` counts as 0, a standby session left from
-before the lane was turned on is ended before any work is placed, work
-with a task always starts a fresh session, and `advisor start` with
-nothing in progress starts nothing. `advisor status` says so. Each
-briefing or question then waits for a session to start.
-
 The memory needs nothing more. Advisors propose changes with `advisor
 propose`, a signal, and the client's memory-maker, which runs in the
 client's lane like every advisor session, applies or declines them. Its
@@ -1239,6 +1265,64 @@ A later build may add the socket: the watcher serves
 `$CALLBOARD_HOME/lanes/<C>.sock`, bound into C's lane, runs only commands
 in the read lane, scoped to the socket's client (taken from the socket,
 never from the request), and returns the text.
+
+**Reading the advisor pool after enabling a lane.** Suppose your client
+has two standby sessions, you have typed into one, and you enable the lane.
+Follow the sessions in `callboard advisor status --client <client>`.
+
+1. **Find your conversation.** On the next `callboard tick`, Callboard treats
+   `advisor.standby` as 0 and ends the untouched session before assigning work.
+   The pool line can still read `0 serving, 1 on standby`. That one is the
+   session you typed into. While you hold it, Callboard neither ends it nor
+   gives it work, and it takes up one of the slots counted in step 2.
+   Its session line contains `you typed into it` and ends with the command
+   that attaches to it. You can detach and attach again. It started before
+   the lane, so it runs outside the lane, as you, until it ends. Ignore the
+   two standby hints on this line, `the next briefing or question takes it`
+   and `release it to put it back on standby`. If you run the
+   `callboard release` command that the line prints, the next `callboard tick`
+   ends the session and your conversation with it.
+2. **Expect a launch for the first briefing.** When a task's review
+   converges and no advisor serves the task (step 3), its briefing starts
+   a fresh session with the task's checkout mounted read-write.
+   A lane's mounts are fixed at launch, so a standby
+   session started in a lane could not write a later task's checkout, and
+   could not see it at all if the repository became the client's later.
+   The client runs at most `advisor.max-sessions`
+   advisor sessions, one per slot. While fewer are live, the briefing's
+   session starts in an empty slot. At the limit, it replaces the idle
+   session that took its work longest ago. A session that is writing,
+   answering, checking, or held by you is busy and is never replaced. If
+   every session is busy, the briefing waits, and its line under
+   `briefings on open tasks` says what it waits for.
+3. **Follow your task question.** The header reads `none kept on standby
+   in its lane, so each briefing or question starts a session`. The
+   question half has an exception. An advisor started for the task's briefing
+   shows `serving the briefing on <task>`. An advisor started for a question
+   about one of the task's items also serves the task. Its line can read
+   `serving <item>`. A later question about the same task goes to the
+   serving advisor and is typed into its session when it is idle.
+   No additional session starts. While the
+   question is pending, the name after `with` in `your question C<n> on
+   <item>: with <agent>` matches the start of that advisor's line. If that
+   session has exited, been freed with `callboard advisor free`, or been
+   replaced, and no live advisor serves the task, the question starts a fresh
+   session under step 2's rules.
+4. **Expect a launch in the serving advisor's slot.** When a briefing is
+   due on a task that an advisor already serves, that advisor's slot takes
+   precedence over the empty or idle slots in step 2. This covers a new
+   review round, and a first briefing after a question started an advisor
+   for the task. The briefing waits for that advisor to finish any pending
+   question and become idle. Its line under `briefings on open tasks` names
+   the advisor it waits for. Callboard then replaces the old session with a
+   fresh one in the same slot. The fresh session does not continue the old
+   one's conversation.
+
+[Lane at launch](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/launch.ts#L561)
+· [Standby retirement](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L849-L860)
+· [Task routing](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L961-L974)
+· [Free slot](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L677-L710)
+· [Status output](https://github.com/thinkingfish/callboard/blob/bacb8c3/src/advisor.ts#L2066-L2103)
 
 ### Inside the lane: tmux, hooks, and the harnesses' own sandboxes
 
@@ -1602,8 +1686,8 @@ removed and names `relay show`.
 
 ## Idle turns
 
-`callboard attention` ends with a separate list of turns that have gone
-quiet: a launched session idle on its turn for more than `idle-after`
+`callboard attention` lists turns that have gone quiet under "Something
+looks wrong", after that section's other items: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
 Callboard cannot see an external session, so for those it reports only
@@ -1727,43 +1811,174 @@ this order:
 1. **A private name in the converged commit** (`private`). Do not push.
    The prompt lists where the name is, without the name, and asks the
    author to rewrite those commits and submit again.
-2. **A PR is open** (`push`). Push the reviewed commits, with
-   `--force-with-lease` when the commit does not descend from the PR's
-   head, and update the PR body if the change affects it. Then stop.
-3. **The branch changes a journal entry that is not closed** (`journal`).
-   Close it (`shipped`, naming the branch) in one docs-only commit and
-   submit it. The reviewer gets it as a catch-up, and the next
-   convergence brings the next prompt. Callboard reads the entry's
-   `status` from its frontmatter in the converged commit.
-4. **Otherwise** (`pr-body`). Draft the PR body with `skills.pr-body`
-   (default `pr-guide`) into `pr-bodies/<branch>.md` next to the
-   worktree, run `callboard private-check --task T --file <path>`, make
+2. **A PR is open.** Callboard pushes the converged commit itself (below).
+   If the branch changes a journal entry that is not closed with the PR's
+   number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
+   the author closes it: `shipped` (or `no-go`), naming the branch, with
+   `prs: [N]`, in one docs-only commit, and submits it. The reviewer gets it
+   as a catch-up, and Callboard pushes it when it converges. Callboard reads
+   the entry's `status` and `prs:` from its frontmatter in the converged
+   commit.
+3. **The branch has no commits beyond its base** (`no-pr`, callboard.70,
+   asked by the developer on 2026-12-03): nothing to push, so no PR body.
+   Callboard asks the developer one question itself, on the author's behalf:
+   answer `close it` alone and the task closes with no PR (its close reason
+   says so); any other answer ("close it after the artifacts are delivered"
+   too) goes to the author as the task sent back, with what the developer
+   expected. The decision stands for one converged review round
+   (`questions.round`): a newer submission, a later convergence (a revision
+   sent back and reviewed again at the same commit gets a fresh decision),
+   commits on the branch, or a PR withdraws it, and an answer to it is
+   checked against the task once more before anything closes. Like a PR body, the decision is about publishing,
+   so it does not hold the exchange. A branch that gains commits returns to
+   the steps here at its next convergence. The briefing is still offered
+   when the advisor is on.
+4. **Otherwise** (`pr-body`), unless a PR-body question is already before
+   the developer, waiting, or approved. Draft the PR body with
+   `skills.pr-body` (default `pr-guide`) into `pr-bodies/<branch>.md` next to
+   the worktree, run `callboard private-check --task T --file <path>`, make
    sure nothing names a client the work is for, and ask with the decision
-   dialog's question kind:
-   `callboard ask --task T --kind pr-body --file <path> "PR body for <branch> is ready for your approval. …"`.
+   dialog's question kind, with the PR's title:
+   `callboard ask --task T --kind pr-body --title "<title>" --file <path> "PR body for <branch> is ready for your approval. …"`.
    For a docs task, the prompt also says that the PR body states what
    the docs were checked against, in one line (`Checked against
-   <repo>@<rev>`). Then stop and wait. Under `push.policy ask`, the question also says
-   that approving it approves pushing after each converged review of the
-   PR, so the PR-number commit needs no second question.
+   <repo>@<rev>`). Then stop and wait. The question says that approving it
+   lets Callboard push the branch, open the PR with that title and body
+   exactly, and push again after each review of it converges.
+
+The journal step comes after the PR opens, so the entry's close names the
+PR: that one commit replaces both the close before the PR and the `prs:`
+catch-up commit after it. Filling `prs:` at merge instead was rejected:
+Callboard would have to commit to the base branch, outside any review.
+Until the entry closes, `callboard journal` run in the developer's own shell
+shows the PR number Callboard recorded for the task whose branch changes
+the entry (read-only from the database; a session's `journal` reads the
+files alone).
+
+**When a PR-body question is before the developer.** A PR body is about
+publishing, not about the review, so its question never holds the exchange
+(`predict` counts only plain questions). On a pair task it waits
+(`waiting`), out of attention, until the latest submission's review has
+converged, before the first submission too: a newer submission sends an
+unanswered one back to waiting, and when that review converges it is
+raised again, for the newly converged commit. So no body is approved
+before a review converged. A convergence with no commits beyond the base
+withdraws it (`withdrawn`): that branch gets the no-PR decision instead. A
+task with no review (no author and reviewer) has nothing to wait for, so
+its question is open; nothing is ever published for it. A newer PR-body
+question from the task withdraws an unanswered one. When the task's review
+thread cannot be read, a pair task's question waits rather than opening.
+`callboard answer` on a waiting or withdrawn question says so, with the
+reason, and records nothing (idea I54).
 
 **The answer.** A PR-body question is one asked with `--kind pr-body`
-(see the decision dialog below), whose answer names Callboard's copy of
-the body the developer approved. The answer prompt (`answerPrompt`) is
-the one place with the steps after it: if the answer starts with
-`open it`, check that copy with `private-check`, push, open the PR with
-that copy's text exactly (`gh pr create --body-file <copy>`), record it with
-`callboard pr --task T --url <url>`, add the PR number to the journal
-entry in one docs-only commit, submit, and stop. If the answer asks for
-changes, revise and ask again. Callboard never interprets the answer
-itself. From convergence to an open PR with its number in the journal,
-the developer answers one question.
+(see the decision dialog below). The developer approves it with the
+console's Approve, `callboard answer Q<n> --approve`, or the answer `open
+it` alone (a full stop or `!` allowed). Since Callboard acts on an approval at
+once, it must be unconditional: "open it once CI is green" is a comment.
+Only typed text is read this way; the console's Approve and `--approve`
+are recorded from the flag, never from the answer text they write.
+Before the approval is recorded, the title and the body approved are
+checked for names marked private (when the repository may be public); a
+hit refuses the approval and names the places, never the names. The
+question records the document version approved
+(`questions.approved_doc`): the developer's edit when they made one, else
+the asker's copy. Callboard tells the author it needs to do nothing. Any
+other answer is a comment: the author revises the body and asks again.
+From convergence to an open PR with its number in the journal, the
+developer answers one question.
+
+**Callboard publishes** (callboard.70, `src/publish.ts`). The developer
+asked on 2026-12-02 that the GitHub steps not depend on the author's
+session: an author in a lane has no credential, and a parked or ended one
+cannot push. Each pass, for each open pair task with an approved PR body,
+with delivery on or off and whether or not its sessions run:
+
+- **Where origin pushes.** Callboard pushes only to a GitHub repository it
+  can name from origin's fetch URL: the one it checks for private names
+  and opens the PR in. An ssh host alias or another host is refused before
+  any transfer, though git could push there. Once a PR is recorded, that
+  repository must be the PR's, and the PR's head (as the watcher reads it:
+  `headRepositoryOwner`, `headRepository`, `headRefName`) must be the
+  task's branch in it, so a later commit never goes where the PR does not
+  follow: a PR from a fork, or from another branch, recorded with
+  `callboard pr`, gets no push, and the item says why. A PR whose head the
+  watcher has not read yet waits for it; one Callboard opened records its
+  head at once. Before every push, the one before opening the PR included, each of
+  origin's push URLs (`git remote get-url --push --all origin`: git pushes
+  to all of them, after `pushurl` and `pushInsteadOf`) must name that
+  repository or be a path on this machine. A push to a path counts only
+  once GitHub's branch head is the commit (`gh api
+  repos/<owner/name>/git/ref/heads/<branch>`); until then the push is a
+  failure. git moves `origin/<branch>` on such a push, by Callboard or by
+  hand, so with a path among the push URLs Callboard does not take it as
+  GitHub's branch. Callboard never writes `origin/<branch>`: after its own
+  push it asks the watcher to poll the PR at once instead.
+- **What counts as pushed.** With a PR recorded, only the PR says so: its
+  head as the watcher last read it from GitHub, or a push Callboard made
+  to the PR's head branch since the PR was recorded. `origin/<branch>`
+  does not, since it may be where an earlier push URL went. Without a PR,
+  Callboard's own push counts, and so does `origin/<branch>` (a push by
+  hand) when every push URL is on GitHub.
+  Otherwise the step is a failure that says what to change in origin's
+  configuration. A URL's user and password are never shown or stored,
+  there or in git's errors.
+- **Push.** With the latest submission's review converged, Callboard runs
+  `git push origin <commit>:refs/heads/<branch>` in the task's repository,
+  with the developer's own git credentials, no terminal (a credential
+  prompt fails at once), and a two-minute limit. Never `--force`: a commit
+  that does not descend from `origin/<branch>` (a rebase, or someone else's
+  push) is refused before trying, and the item gives the
+  `--force-with-lease` command for the developer to run. A push that git
+  rejects is the same. The commit is pushed once `origin/<branch>` is it,
+  by Callboard or by hand.
+- **Open.** With no PR recorded and the commit on origin, Callboard pushes
+  the converged commit again (a no-op while origin has it; git refuses when
+  someone moved the branch since, which is raised instead), asks GitHub
+  for the branch's head (`gh api repos/<owner/name>/git/ref/heads/<branch>`)
+  and refuses unless it is the converged commit, then runs `gh
+  pr create --repo <owner/name> --base <base> --head <branch> --title
+  <approved title> --body-file <approved copy>`, recorded as `callboard pr`
+  records one (`recorded_by` callboard). A PR so never opens on commits
+  whose review did not converge, whatever this machine's `origin/<branch>`
+  last showed. Approvals from before this version
+  (`publishes_since`) were pushed and opened by their authors: Callboard
+  opens no PR for them, and pushes their later convergences.
+- **A new body.** With a PR open and a newer approved PR-body question,
+  `gh pr edit <url> --title … --body-file …`. Callboard never edits a body
+  otherwise.
+- **Private names.** Before opening the PR or setting a body, the approved
+  title and body are checked again, for names marked private since the
+  approval: a hit is a failure, shown with the places only. A body for a
+  PR already open, at approval, when set, and on `pr restore`, is checked
+  against the PR's repository, wherever origin points now; `pr restore`
+  refuses on a hit. The branch's commits are checked as
+  before, and a hit holds the push.
+- **No commits.** A converged commit with no commits beyond the base is
+  never pushed and gets no PR, whatever was approved.
+- **Failures.** Every attempt is a `publishes` row. A failed one raises
+  `[publish]` with git's or gh's error and the command to run by hand, and
+  is not tried again until `callboard pr retry <task>`. It clears when the
+  work is done by hand: `origin/<branch>` at the commit, or a PR recorded
+  with `callboard pr --task T --url <url>`, or when a newer approval
+  replaces it, or a later push of Callboard's succeeded. Origin moving
+  ahead of a failed push does not clear it: that is someone else's
+  commit, not the converged one. Each operation (a push of one commit, opening
+  the PR or setting a body for one question) is judged by its own latest
+  attempt, so a later success at another (a newer commit pushed) never
+  hides a failure still outstanding.
+- **An edited body.** The watcher reads the PR's `body`. When it differs
+  from the approved body Callboard last set (line ends and trailing space
+  aside), `[pr-body-edited]` shows the lines that differ. `callboard pr
+  restore <task>` puts the approved body back; `callboard pr keep <task>`
+  saves GitHub's as the developer's version of that question and approves
+  it. Neither is delegated.
 
 **The PR watcher.** A task with a recorded PR is polled with `gh pr view
-<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments`,
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body`,
 read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
-push, which shows as a move of the local `origin/<branch>`. A poll that
+push: a move of the local `origin/<branch>`, or a push Callboard made. A poll that
 returns the same thing as the last only reschedules. A `gh` that fails is
 logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer
@@ -1777,11 +1992,13 @@ polled; a closed one is polled every 10 minutes.
   converged commit, the author is told to rebase, rerun the checks, and
   `callboard submit … --rebase-of <old head>` (`rebase:<head>`). That
   submission's review prompt says it is a rebase and gives
-  `git range-diff <fork>..<old> <base>..<new>`.
+  `git range-diff <fork>..<old> <base>..<new>`. Its convergence needs a
+  force push, which Callboard leaves to the developer (`[publish]`).
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
   author gets the failing check names and `gh run view <run> --log-failed`,
-  to fix and submit as a normal round (`checks:<head>`, once per head).
+  to fix and submit as a normal round (`checks:<head>`, once per head);
+  Callboard pushes the fix once its review converges.
 - **Closed without merging.** `[pr-closed]` for the developer; the author
   is told nothing.
 - **Review activity.** Changes requested, or a review or comment by a
@@ -1805,7 +2022,9 @@ already had. git skips that for an octopus merge, and still exits 0, so
 an octopus merge, and any merge on a git older than 2.36, counts for its
 whole diff against its first parent: it may report more, never less. The check applies when the origin is
 public according to `gh repo view`, cached for an hour, or when
-Callboard cannot tell. A hit raises `[private-name]` and turns the
+Callboard cannot tell. A commit's result is kept for the repository it
+was checked for: it is checked again when origin names another, or when
+a repository that was private is public now. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 says the name is fine to publish there. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
@@ -2067,9 +2286,14 @@ resume does, and that session's briefing carries the resume section.
 notes that came in, since when, what it waits on (its open PR, the
 developer's open questions, else the turn), and `callboard resume`. While
 the notes are being written the line says whose are missing and until
-when; it is not pushed. A parked task's line is pushed only when its
-sessions were lost or a PR review arrived. Events while parked are handled
-by kind:
+when. Callboard shows the line without pushing it during note collection. During shutdown, the
+line is eligible for a push if a session stays open because you typed into it.
+Once the sessions have ended, the parked line is eligible for a push if
+the sessions were lost, the task's open PR has unseen review activity, or
+an advisor still needs the author's answer to a question asked before or
+after parking. A configured `notify-command` runs at most once per item.
+Events while parked are
+handled by kind:
 
 - *Deferred to resume.* Every handoff to its participants (review rounds,
   answers, PR-body asks, follow-ups) is created as usual and held with the
@@ -2155,8 +2379,13 @@ move focus between panes:
   pane carries status's `Start` line. Its `[ready]` item shows in the
   attention view; the task stays dimmed until it starts.
 - *Attention*: one pane per item of the developer's, idle turns
-  included, then one pane for the items delegates hold, which opens the
-  delegated view. `Enter` opens the item's task.
+  included, under a heading for what each asks of the developer (PR
+  bodies to approve, questions, finished work to read, something that
+  looks wrong, housekeeping; `src/core/attention.ts`), each with its
+  count; `}` and `{` go to the next and previous section, and
+  `callboard attention` groups the same way. Then one pane for the items
+  delegates hold, which opens the delegated view. `Enter` opens the
+  item's task.
 - *Delegated*: one pane per item a delegate holds, grouped by delegate
   ("Delegations" above). `Enter` opens the item's task, `a` shows the
   delegate's notes and the command it would run, and `:take` takes the
@@ -2278,7 +2507,9 @@ grid, thirteen form a scrolling 2×7 grid, and one pane is 120 wide.
   pane area keeps its own scroll position.
 - *Rules and sizes.* `:layout auto` is the default. `columns` puts every
   pane side by side across the full width, and scrolls sideways rather
-  than go under 60 characters; `rows` stacks them; `grid` is auto with
+  than go under 60 characters; in attention it makes a row of columns for
+  each section, and those rows keep the minimum height, scrolling down
+  (and sideways too) when they do not fit; `rows` stacks them; `grid` is auto with
   no more panes in a row than the square root of their count. `=` makes
   every pane the same size, ignoring session and document widths, and
   `=` again gives them back. The choice is per viewer, kept in the
@@ -2507,6 +2738,95 @@ measures it). Ended, exited, and failed sessions are left out unless asked
 for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
+
+**Follow a named advisor.** Suppose you know the session name
+`claude-advisor`. Open Agents with `:6` or `:agents` and press `1` to
+focus **sessions**. In the first column, look for the session name at the
+end of the dim second line. If several clients have a `claude-advisor`,
+use the first line to tell them apart. For example, in
+`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of client
+`acme`'s advisor. The task it serves is `demo.1`. A second advisor
+for that client is named `claude-advisor-2` on task `advisor-acme-2`.
+A row labeled `advisor · standby` has its notes loaded and no assigned case.
+
+Use `j` or Down for the next row and `k` or Up for the previous one.
+Past the last or first row, these keys move focus to the pane below or
+above if there is one. Press Enter to open the picked row. A click also
+picks and opens a row. Hovering over it shows its destination.
+
+```text
+1  sessions
+2  advisor or memory-maker pane     while open
+   usage (or skill coverage)
+   profile panes                    one per profile shown
+   writer · <client>                one per client with a writer
+```
+
+*Agents panes in focus order. Use `h` and `l` for the previous and next
+panes, or press a pane's number to focus it. Opening an advisor or
+memory-maker pane inserts it second. Closing it moves each later pane
+one place earlier.*
+
+**Read the advisor's pane.** Opening the serving advisor's row focuses
+`claude-advisor · advisor · acme` beside **sessions**. The **serves**
+field identifies its case, and **since** tells you how long it has had
+that assignment. Read **state** (the session's state now) alongside
+**doing** (its work on the case). For example, **doing** can say the
+advisor is writing a briefing or answering a question. When **doing** reads
+`idle, serving the briefing on demo.1: it keeps the case for your questions about it`,
+the advisor has finished its work on that briefing and is waiting for
+follow-up questions.
+
+To attach in a terminal, copy the tmux command under **attach** and run
+it. If no command is available, the field reads `no session to attach to`.
+Watching does not hold the session. Sending a prompt from that terminal
+holds it until you release it. To leave the session running, detach with
+tmux's prefix key, then `d` (by default Ctrl-b, then `d`). If **doing**
+reports that you typed into the session, it shows when and gives a
+complete release command, such as `callboard release advisor-acme.advisor`.
+Run the command as shown in a terminal to hand the session back.
+
+- **Read the open task with the advisor.** From the advisor's pane,
+  press `b`. The reading dialog shows the briefing, or the task brief
+  before a briefing is written, with a box beside it for your question.
+  The question goes to the advisor that serves the case.
+- **Follow the open task in Workstreams.** From the same pane, press
+  `a` or click the task link under **serves** to open its sessions and
+  thread. Press `b` from any of the task's panes to read it with the
+  advisor. Use `:6` to return to Agents.
+- **Return to the session list.** Press Esc from the advisor's pane to
+  close it and focus **sessions**.
+
+These task actions require an open task under **serves**. A closed task
+appears as text, for example `demo.1 (closed)`. A case can also be an
+item such as `idea:I2`. To read that idea with the advisor, open Ideas
+(`:5`), move to `I2` with `j` and `k`, and press `b`. Your question goes
+to the advisor that serves `idea:I2`. For an item without an open task,
+`a` in the advisor's pane gives the command for the client's advisor pool.
+
+**Standby and ended advisors.** A standby advisor's pane shows
+**standby** and **since**. If you typed into that session, **typed**
+shows when and gives the complete `callboard release` command. Run it
+as shown to put the advisor back on standby. To include ended sessions in the list, use
+`:agents all`. Opening an ended advisor's row points you to
+`callboard advisor status --client <client>` for its pool.
+
+**Memory-maker.** Look for `<harness>-memory-maker` on task
+`advisor-<client>-memory`. Its row opens a pane titled
+`<harness>-memory-maker · memory-maker · <client>`. It shows the
+changes the client's advisors have proposed and are waiting for it to
+review, plus up to five latest changes and the total change count. Press
+`a` or click **memory** to open that client's advisor memory in a
+dialog with its notes, changes, and the proposals behind each change.
+Copy the **attach** command into a terminal when available. Esc from the
+memory-maker's pane closes it and returns focus to **sessions**.
+
+**Writer and ordinary tasks.** The writer's row focuses the existing
+[writer pane for its client](#the-writer-callboard66). Press `1` there to
+return to **sessions**. An ordinary task's session row opens its task
+directly in Workstreams if open, or reports that the task is closed.
+The [journal entry](journal/2026-12-03-agents-session-navigation.md#evidence)
+cites the source of each key and destination.
 
 The model and effort are the ones in effect: what the session's own log
 last reported (Claude Code writes the effort on each assistant message, and
@@ -3055,8 +3375,8 @@ day). `test/admission.ts` decides:
   one (`callboard-test-slot-<n>.lock`), with its pid written in them, so a
   runner on a branch without this change waits for it, and this runner
   does not count it twice; a slot another run of this runner holds is
-  left to it. Waiting is still first come, first served, so a unit-only
-  run that arrives after a waiting full suite waits behind it.
+  left to it. A unit-only run goes ahead of a waiting run that this
+  limit holds (below).
 - **First come, first served.** A waiting run holds a ticket,
   `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
   arrival time, locked with flock(1) like a run's lock file. Only the
@@ -3069,6 +3389,21 @@ day). `test/admission.ts` decides:
   2026-11-29 after a run waited 31 minutes on the old single slot while
   later runs took it first. Runners from before this change take their
   slot without a ticket, so they can still go out of turn.
+- **Unit-only runs pass runs held by the end-to-end limit.** The ticket
+  also says whether the run has end-to-end files and the limit it waits
+  under. A run of unit files only goes ahead of an earlier run with
+  end-to-end files when, at this check, that many runs with end-to-end
+  files are in progress: that run cannot start before one of them ends,
+  whatever else holds it. It still waits for its own room on the machine,
+  and behind earlier unit-only runs, tickets of unknown kind, and runs
+  with end-to-end files that the limit lets go. Those wait on CPU, disk,
+  memory, or pressure alone, which a unit run would take, so a stream of
+  unit runs cannot starve them: once the limit lets a full run go, no
+  new run passes it. Such a run says so, waiting or starting ("starting
+  ahead of 2 earlier runs that wait on the end-to-end limit (this run
+  has unit files only): …"), and its admission logs `passed=<n>`. Asked
+  on 2026-12-03 after a one-file unit rerun waited over 40 minutes
+  behind three full runs at 12 of 16 cores busy.
 
 The two preferences are read from the global layer of the developer's
 Callboard database, read-only (a runner on another branch must not
@@ -3094,6 +3429,28 @@ wait, and whether the run started on room or because it was alone) and a
 `finished` line per run that ends (what it added, and how many windows it
 measured alone or shared); the projection reads the `finished` lines.
 Without flock, runs go one at a time with a pid lock file.
+
+**Quick check (decided with Yao, 2026-12-03).** Every author round used
+to pass `npm run check`, and the reviewer reran it each round: a
+three-round task cost about seven full runs of 16 to 21 minutes, each
+through admission, and on 2026-12-03 full runs waited 30 to 80 minutes.
+Only the converged commit's full run matters for the merge. So
+`npm run check:quick` (`test/run.ts --quick`) runs `tsc --noEmit`, every
+unit file, and only the end-to-end files named after `--`, two at once
+(`CALLBOARD_TEST_CONCURRENCY` overrides). It never enters admission: no
+ticket, no lock, no log line, whatever else runs ("quick check doesnt
+enter the test queue and is allowed to run freely", the developer's
+words). It keeps the rest: its own `cb-run-*` root, a tmux server per test
+home, and the leftovers check. It ends with a summary of what ran and how
+each part ended, for a round to quote. An author round passes it, naming
+the end-to-end files that cover the change; the reviewer reviews with it
+and runs the full `npm run check` on the exact commit before
+`--verdict converged`; a docs-only commit needs only the quick check; the
+lead's full check before a merge is unchanged (`AGENTS.md`, Review
+exchange). Callboard's prompts point at the repository's rule rather
+than name a command, since they serve every repository. Admission does
+not see quick runs, so a full run's `finished` line may count a quick
+run's use as its own.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
@@ -3280,7 +3637,13 @@ read is the final judgment.
   `[converged]` item. The author's briefing carries the PR-body steps
   every author gets (`ask --kind pr-body`, #17), and for a docs task adds
   that the PR body states, in one line, what the docs were checked
-  against: "Checked against callboard@e6732e2".
+  against: "Checked against callboard@e6732e2". A docs task is a pair
+  task, its writer the author and its editor the reviewer, so it is
+  published like any other: its body question waits for a converged
+  review, Callboard pushes and opens the PR on approval, and a branch with
+  no commits gets the no-PR decision instead (After convergence, above).
+  The client's writer session, which queues docs tasks, never pushes or
+  opens a PR.
 - **Lanes.** `task add --track` and `--template`, `plan`, `verdict`,
   `docs readers`, and `docs helped` are the developer's actions; a skill
   reaches Callboard from a session only as a hook event, a signal. `docs
@@ -3351,8 +3714,61 @@ turn it on: `callboard pref set --client C writer on`.
   the writer is on it is done at once when its session has ended its turn
   or never started (its launch is called off), and otherwise when the turn
   ends. A decision the writer sent before you changed the idea, read after,
-  counts for nothing: your reason and the way back stand. Drift (below). Your request: `callboard writer ask
-  [--client C] "<request>"` (or `--file`), at most 4000 characters.
+  counts for nothing: your reason and the way back stand. The other inputs
+  are drift (below) and your request, `callboard writer ask [--client C]
+  "<request>"` (or `--file`), at most 4000 characters.
+
+  **An idea whose brief is a document.** Suppose your design file is
+  `~/design/setup.md`, outside the repository. Begin the file with the
+  reader goal and acceptance criteria. For example, "Walk a first-time
+  user through setup. By the last step, they can confirm setup succeeded
+  by seeing 'Ready'." The writer reads the document as a proposal and
+  uses the goal and criteria when it drafts the docs task's own brief
+  and names its readers.
+
+  ```sh
+  callboard idea add "Write a first-time setup guide" --client acme --brief-path ~/design/setup.md
+  callboard idea label I12 docs
+  ```
+
+  Use the idea ID printed by `idea add` in place of `I12`. For an existing
+  idea, `callboard idea edit I12 --brief-path ~/design/setup.md` attaches
+  the document and replaces any text brief. To find the attached file,
+  run `callboard idea show I12` and look for `brief: <path>`.
+  The new idea in this example is open and has no blocker. Attach the
+  document first because adding the `docs` label makes the idea eligible
+  for the writer. In the console,
+  enter the path in the idea dialog's **Brief document** field. The file
+  must exist when you attach it. Callboard reads it each time it prepares
+  a writer session for this idea. Edits reach the next session. To find
+  the writer's question and its ID, run `callboard attention`.
+
+  - **Readable file.** The prompt names the path and includes up to the
+    first 64 KiB (65,536 bytes), ending before any UTF-8 character the
+    limit would split. For a longer file it says "this is its beginning
+    only". When the reader goal and criteria fit in that excerpt, the
+    writer can use them. If a criterion falls beyond the excerpt and the
+    writer needs it, it can ask
+    `callboard ask --task writer-acme "What counts as successful setup?"`.
+    Answer with the question ID, for example
+    `callboard answer Q7 "Setup succeeds when the user sees 'Ready'."`.
+  - **Unreadable file.** The prompt names the path, says Callboard could
+    not read it, and gives the error. For a missing file this can be
+    `ENOENT: no such file or directory, open '/home/you/design/setup.md'`.
+    If permissions prevent the read, the error can be `EACCES: permission
+    denied, open '/home/you/design/setup.md'`. In either case the prompt
+    tells the writer, "Do not decide without it: ask the developer for it
+    with callboard ask." Reply with the brief text, for example
+    `callboard answer Q8 "Walk a first-time user through setup. End with a
+    check that they see 'Ready'."`
+
+    For a brief too long to send this way, make the file readable again.
+    Restore the file or its read permissions. If it moved, update the path
+    with `callboard idea edit I12 --brief-path ~/design/new-setup.md`.
+    Run `callboard writer restart --client acme` so a fresh session reads
+    the file. The question stays open after restart. Answer it with the
+    same ID, for example `callboard answer Q8 "I restored access to the
+    setup brief. Please use the excerpt in your new prompt."`[^writer-brief]
 - **Drift, with no list to keep.** The writer tracks each repository of
   its client where a task's PR merged, from the first such merge on,
   checked from that merge's first parent (or the default branch's tip when
@@ -3430,15 +3846,36 @@ turn it on: `callboard pref set --client C writer on`.
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a
   fresh one. The writer's questions are decisions in attention.
-- **In the console.** The agents view lists the writer's session like any
-  other, and after the profiles a pane per client shows its session, its
-  queue, what it decided, and what it tracks. The ideas view shows the
-  same pane after the ideas, and a docs idea the writer took in shows its
-  input.
+- **In the console.** In Agents, click the writer's row
+  (`<harness>-writer`), or pick it and press Enter. Focus moves to
+  `writer · <client>`, after the profile panes. You can reach that pane
+  with `l` even when the writer has no session row. Press `1` to return to
+  **sessions**. The **session** field gives the writer's status and,
+  while it runs, its terminal attach command. Its **queue** lists inputs,
+  and **decided** shows up to ten recent decisions. For an older task,
+  look under **docs tasks it started**. It lists every input that
+  produced a docs task, closed tasks included, with the input ID beside
+  the task. Click an open task's link to follow it in Workstreams. The
+  writer pane has no keyboard shortcut for these links. A closed task
+  remains as text marked `(closed)`. The console does not open it.
+  The **tracks for drift** section lists the repositories
+  the writer watches. The ideas view shows the same pane after the ideas,
+  and a docs idea the writer took in shows its input.
 - **Known limit.** A docs task that changes only comments in a source file
   a doc names, once merged into a tracked repository, reads as drift: the
   check sees a code path change and does not read the change itself. The
   writer reads it and closes it when nothing needs to change.
+
+[^writer-brief]: The path check is at `callboard@bacb8c3:src/ideas.ts:155`.
+    `idea show` prints the path at `callboard@bacb8c3:src/ideas.ts:534`.
+    The writer takes in eligible labeled ideas at `callboard@bacb8c3:src/writer.ts:494`.
+    Each launch builds the prompt at `callboard@bacb8c3:src/launch.ts:594`,
+    reads the selected path at `callboard@bacb8c3:src/writer.ts:1200`, and
+    limits the excerpt at `callboard@bacb8c3:src/writer.ts:1219`. The prompt
+    messages are at `callboard@bacb8c3:src/core/writer.ts:229`. Restart
+    queues the input again at `callboard@bacb8c3:src/writer.ts:1355`. The
+    fresh prompt lists the open question at `callboard@bacb8c3:src/core/writer.ts:286`.
+    Callboard captures read errors at `callboard@bacb8c3:src/writer.ts:1235`.
 
 ## Stored data
 
@@ -3448,9 +3885,9 @@ SQLite holds:
 - each round's number, agent, role, verdict, commit, and sha256 hash
 - handoffs: trigger, round, commit, round hash, exact prompt, and the
   sent, read, and acted-on times
-- questions, with their kind, and the versions of a document a question
-  carries: the asker's copy and your edit, each also a read-only file
-  under `<home>/documents/`
+- questions, with their kind, a PR body's title and the version you
+  approved, and the versions of a document a question carries: the asker's
+  copy and your edit, each also a read-only file under `<home>/documents/`
 - predictions and your marks, and timestamped events
 - which tasks each task waits for (`task_after`); a task's earlier briefs
   and titles, in its `brief` and `title` events
@@ -3474,8 +3911,11 @@ SQLite holds:
   repositories it tracks with why and the last check of each
   (`writer_repos`), and its notes and their log (`writer_notes`,
   `writer_memory_log`)
-- each task's PR as last polled (`prs`), and each private-name check by
-  commit (`private_checks`), whose names only the unscoped views show
+- each task's PR as last polled (`prs`), its body included, and each
+  private-name check by commit (`private_checks`), whose names only the
+  unscoped views show
+- each push, PR, and body Callboard published, or failed to, with the error
+  and the command to run by hand (`publishes`)
 - the developer's delegations, each delegate's status lines
   (`delegate_notes`), its announcements that it is about to type into a
   session (`typing_claims`), when each typed hold began, the items

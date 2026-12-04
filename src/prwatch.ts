@@ -1,6 +1,6 @@
 // Watches each open task's pull request with gh, read-only: its state, the
 // checks on its head, whether it conflicts with its base, and review
-// activity by humans. The watcher stores what it saw in the prs table; the
+// activity by humans, and its body. The watcher stores what it saw in the prs table; the
 // engine decides from that what to tell the author, and the views what to
 // show the developer. A poll runs at most once per interval per PR, plus
 // once right after the task's own push; a failing gh is reported once and
@@ -12,7 +12,7 @@ import { nowMs } from './clock.ts';
 import { gh } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
 
-const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,mergeable,latestReviews,comments';
+const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
 const UNKNOWN_RETRY_S = 15;
 /** A closed PR may be reopened, but rarely is. */
@@ -40,12 +40,17 @@ export interface Polled {
   mergedAt: string | null;
   mergeCommit: string | null;
   head: string | null;
+  /** The repository (owner/name) and branch the PR's head is in: a fork's for a PR from one. */
+  headRepo: string | null;
+  headRef: string | null;
   mergeable: string | null;
   checks: 'passing' | 'failing' | 'pending' | 'none';
   failing: FailingCheck[];
   reviewDecision: string | null;
   /** The latest review or comment by a human other than the developer's own gh account. */
   humanAt: string | null;
+  /** The PR's body as GitHub has it: compared with the body the developer approved. */
+  body: string | null;
 }
 
 const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'];
@@ -80,16 +85,21 @@ export function readPoll(json: string, viewer: string | null): Polled {
     if (at && (!humanAt || at > humanAt)) humanAt = at;
   }
   const mc = r['mergeCommit'] as { oid?: string } | null | undefined;
+  const owner = (r['headRepositoryOwner'] as { login?: string } | null | undefined)?.login;
+  const name = (r['headRepository'] as { name?: string } | null | undefined)?.name;
   return {
     state: String(r['state'] ?? '').toUpperCase(),
     mergedAt: (r['mergedAt'] as string | null) || null,
     mergeCommit: mc?.oid ?? null,
     head: (r['headRefOid'] as string | null) ?? null,
+    headRepo: owner && name ? `${owner}/${name}` : null,
+    headRef: (r['headRefName'] as string | null) || null,
     mergeable: (r['mergeable'] as string | null) ?? null,
     checks: failing.length ? 'failing' : pending ? 'pending' : rollup.length ? 'passing' : 'none',
     failing,
     reviewDecision: (r['reviewDecision'] as string | null) || null,
     humanAt,
+    body: typeof r['body'] === 'string' ? r['body'] : null,
   };
 }
 
@@ -167,11 +177,11 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
-    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, mergeable = ?, checks = ?, failing_json = ?,
-       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL
+    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, head_repo = ?, head_ref = ?, mergeable = ?, checks = ?, failing_json = ?,
+       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?
      WHERE task_id = ?`,
-    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.mergeable, polled.checks, JSON.stringify(polled.failing),
-    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, row.task_id);
+    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.headRepo, polled.headRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing),
+    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, polled.body, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
     logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });

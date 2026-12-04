@@ -5,7 +5,7 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
@@ -489,11 +489,16 @@ export const REVIEWER_STD = [
   { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
 ];
 
-export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string }): string {
+/**
+ * A client, an initiative, and one queued task. The initiative starts with
+ * delivery off unless opts.delivery says on: the tests turn delivery on at
+ * the step they mean to, as they did when every initiative started in shadow.
+ */
+export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string; delivery?: 'on' | 'off' }): string {
   const id = opts.id ?? 'demo';
   const client = opts.client ?? 'acme';
   e.cb('client', 'set', client, '--fake', opts.profileDir);
-  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo);
+  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
   e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   return `${id}.1`;
@@ -614,8 +619,22 @@ export interface FakeGh {
   list: (prs: ListedPr[]) => void;
   /** Make the gh pr list calls whose arguments contain match fail with message, or work again with null. */
   failList: (match: string | null, message?: string) => void;
-  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL') => void;
+  /** What gh repo view answers for visibility: for every repository, or for one (owner/name). */
+  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL', slug?: string) => void;
   calls: () => string[];
+  /** The number gh pr create gives the next PR it opens. */
+  createNumber: (n: number) => void;
+  /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
+  failCreate: (msg: string | null) => void;
+  failEdit: (msg: string | null) => void;
+  /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
+  view: (n: number) => Record<string, unknown> & { title?: string; body?: string };
+  /** Someone edits PR #n's body on GitHub. */
+  editBody: (n: number, body: string) => void;
+  /** The bare repository pushes to origin go to: git -C <it> rev-parse refs/heads/<branch> is what was pushed. */
+  remote: string;
+  /** Make the repository at this path stand in for GitHub's branch heads, whatever origin's push URL is; null: where origin pushes. */
+  githubAt: (path: string | null) => void;
 }
 
 /** An open pull request as gh pr list finds it; the developer is dev. */
@@ -635,16 +654,23 @@ export interface PrState {
   /** A commit, or @<ref> resolved in the test's repository when gh is called. */
   head: string;
   checks?: 'passing' | 'failing' | 'pending';
+  /** The PR's body; kept from before when left out. */
+  body?: string;
   /** With checks failing: they fail on this head only, as when a fix pushed after it passes. */
   failingOn?: string;
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   review?: 'CHANGES_REQUESTED' | 'APPROVED';
   mergeCommit?: string;
+  /** The PR's head branch, and the repository (owner/name) it is in: by default the URL's repository, and the branch head names. */
+  headRef?: string;
+  headRepo?: string;
 }
 
 /**
  * A fake gh first on Callboard's PATH, and an origin on github.com for the
- * test's repository, so Callboard treats it as a GitHub repository.
+ * test's repository, so Callboard treats it as a GitHub repository. A push
+ * to origin goes to a bare repository in the test's directory
+ * (pushInsteadOf), so the origin's URL still reads as GitHub's.
  */
 export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): FakeGh {
   const dir = join(e.dir, 'gh');
@@ -657,10 +683,31 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   e.env['FAKE_GH_DIR'] = dir;
   e.env['FAKE_GH_REPO'] = e.repo;
   e.git('remote', 'add', 'origin', origin);
+  const remote = join(e.dir, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote], { stdio: 'ignore' });
+  e.git('config', `url.${remote}.pushInsteadOf`, origin);
+  const prFile = (n: number) => join(dir, `pr-${n}.json`);
+  const read = (n: number) => (existsSync(prFile(n)) ? JSON.parse(readFileSync(prFile(n), 'utf8')) : {}) as Record<string, unknown> & { title?: string; body?: string };
+  const toggle = (name: string, msg: string | null) => {
+    if (msg === null) rmSync(join(dir, name), { force: true });
+    else writeFileSync(join(dir, name), `${msg}\n`);
+  };
   return {
+    remote,
+    githubAt: (path) => toggle('github', path),
+    createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
+    failCreate: (msg) => toggle('fail-create', msg),
+    failEdit: (msg) => toggle('fail-edit', msg),
+    view: read,
+    editBody(n, body) {
+      writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));
+    },
     pr(n, s) {
       const failing = s.checks === 'failing';
+      const had = read(n);
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
+        ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
+        ...(had.title !== undefined ? { title: had.title } : {}),
         state: s.state ?? 'OPEN',
         mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
         mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,
@@ -675,6 +722,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
+        ...(s.headRef ? { headRefName: s.headRef } : {}),
+        ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
         comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
       }));
     },
@@ -693,8 +742,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       if (match === null) rmSync(join(dir, 'fail-list'), { force: true });
       else writeFileSync(join(dir, 'fail-list'), `${match}\n${message}\n`);
     },
-    visibility(v) {
-      writeFileSync(join(dir, 'visibility'), v);
+    visibility(v, slug) {
+      writeFileSync(join(dir, slug ? `visibility-${slug.replace('/', '-')}` : 'visibility'), v);
     },
     calls: () => readFileSync(join(dir, 'calls.log'), 'utf8').split('\n').filter(Boolean),
   };

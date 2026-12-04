@@ -39,7 +39,7 @@ test('with four items delegated to lead, attention keeps your items and one line
   for (const [k, id] of four.entries()) e.cb('note', id, `writing the PR body for ${String.fromCharCode(97 + k)}`, '--as', 'lead');
 
   let att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[decision\] Initiative demo · demo\.6 [^·\n]+ · /, 'the question is yours');
+  assert.match(yours(att), /^Questions for you \(1\)\n1\. \[decision\] Initiative demo · demo\.6 [^·\n]+ · /, 'the question is yours');
   assert.doesNotMatch(att, /\[converged\]/, 'no delegated item is listed in attention');
   assert.match(att, /\n\n4 delegated to lead: see callboard delegated\n?$/);
 
@@ -85,7 +85,7 @@ test('you can take a delegated item back: it is yours until the delegate posts a
   assert.match(e.cb('delegated', 'take', a), /\[converged\] demo\.2: taken back from lead; attention lists it as yours, until lead posts a status on demo\.2 again/);
   assert.match(e.cb('log', a), /take-back\s+developer took back \[converged\] from lead/);
   let att = e.cb('attention');
-  assert.match(yours(att), /^1\. \[converged\] Initiative demo · demo\.2 [^·\n]+ · .* · you took it back from lead\n/);
+  assert.match(yours(att), /^Finished work to read \(1\)\n1\. \[converged\] Initiative demo · demo\.2 [^·\n]+ · .* · you took it back from lead\n/);
   assert.match(att, /\n\n1 delegated to lead: see/);
   assert.match(e.cbRaw({}, 'delegated', 'take', a).out, /demo\.2: already yours; you took it back/);
 

@@ -81,10 +81,15 @@ export function readJournal(dir: string): JournalEntry[] {
     .map((f) => parseEntry(f, readFileSync(join(dir, f), 'utf8')));
 }
 
-/** The table callboard journal prints: date, status, PR, and title, one entry per line. */
-export function journalTable(entries: JournalEntry[]): string {
+/**
+ * The table callboard journal prints: date, status, PR, and title, one entry
+ * per line. An entry whose frontmatter names no PR yet shows the PR Callboard
+ * recorded for the task whose branch changes it, if `known` has one.
+ */
+export function journalTable(entries: JournalEntry[], known: ReadonlyMap<string, number> = new Map()): string {
   if (!entries.length) return 'no entries';
-  const rows = entries.map((e) => [e.opened, e.status ?? '?', e.prs.length ? e.prs.map((n) => `#${n}`).join(' ') : '-', e.title]);
+  const pr = (e: JournalEntry) => (e.prs.length ? e.prs.map((n) => `#${n}`).join(' ') : known.has(e.file) ? `#${known.get(e.file)}` : '-');
+  const rows = entries.map((e) => [e.opened, e.status ?? '?', pr(e), e.title]);
   const head = ['OPENED', 'STATUS', 'PR', 'TITLE'];
   const widths = head.slice(0, -1).map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
   const line = (r: string[]) => r.map((c, i) => (i < widths.length ? c.padEnd(widths[i]!) : c)).join('  ');
@@ -92,7 +97,7 @@ export function journalTable(entries: JournalEntry[]): string {
 }
 
 /** callboard journal's output and exit code: 1 when an entry's frontmatter has a problem. */
-export function journalCommand(repo: string, status?: string): { out: string; err: string; code: number } {
+export function journalCommand(repo: string, status?: string, known?: ReadonlyMap<string, number>): { out: string; err: string; code: number } {
   const dir = journalDir(repo);
   if (!existsSync(dir)) return { out: '', err: `no journal at ${dir}`, code: 1 };
   if (status !== undefined && !(ENTRY_STATUSES as readonly string[]).includes(status)) {
@@ -101,5 +106,5 @@ export function journalCommand(repo: string, status?: string): { out: string; er
   const all = readJournal(dir);
   const shown = status === undefined ? all : all.filter((e) => e.status === status);
   const err = all.flatMap((e) => e.problems.map((p) => `${JOURNAL_DIR}/${e.file}: ${p}`)).join('\n');
-  return { out: journalTable(shown), err, code: err ? 1 : 0 };
+  return { out: journalTable(shown, known), err, code: err ? 1 : 0 };
 }

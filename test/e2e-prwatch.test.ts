@@ -2,7 +2,8 @@
 // author once per head, review activity and a closed PR go to the developer
 // only, a merge tells the author to stop and asks the developer to close, and
 // another task's PR that now conflicts gets a rebase, which its reviewer
-// compares with git range-diff.
+// compares with git range-diff. Callboard itself pushed each branch and
+// opened each PR when the developer approved its body.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { advance, basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
@@ -15,17 +16,16 @@ function followUps(e: Env, task: string): { kind: string; trigger_key: string; s
 
 const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((h) => h.kind === kind && h.status === 'sent');
 
-/** Two tasks in one repository, each converged with a PR body approved and its PR open and pushed. */
+/** Two tasks in one repository, each converged with a PR body approved and its PR opened and pushed by Callboard. */
 async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one: string; two: string }> {
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
     author: [
       { match: 'You are the author', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}\n', message: 'Draft {taskn}' } }, { submit: { inputs: [] } }] },
       { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
-      { match: 'answered your PR-body question', do: [{ push: true }, { pr: 'https://github.com/acme/demo/pull/{taskn}' }] },
+      { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
       { match: 'Checks failed on PR', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}, fixed\n', message: 'Fix the test' } }, { submit: { inputs: [] } }] },
       { match: 'now conflicts with main', do: [{ rebaseOnto: 'main' }, { submit: { inputs: [], rebaseOf: '{rebase-of}' } }] },
-      { match: 'is open, and the reviewed commits now go to it', do: [{ push: true }] },
       { match: 'merged as', do: [{ say: 'stopping' }] },
     ],
     reviewer: [
@@ -37,15 +37,21 @@ async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one:
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task');
   const two = 'demo.2';
   e.cb('config', 'set', 'pr-poll', '0');
-  for (const n of [1, 2]) gh.pr(n, { head: `@refs/remotes/origin/feat/${n === 1 ? 'demo' : 'two'}` });
   e.cb('delivery', 'on', 'demo');
   for (const t of [one, two]) {
     e.cb('plan', t, '--template', 'fakepair');
     e.cb('start', t);
   }
   await e.tickUntil('both PR-body questions', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 2);
-  for (const q of rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")) e.cb('answer', `Q${q.id}`, 'open it');
+  // Approved one at a time, so that demo.1's PR is #1 and demo.2's is #2.
+  for (const t of [one, two]) {
+    const q = rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open' AND task_id = ?", t)[0]!;
+    gh.createNumber(t === one ? 1 : 2);
+    e.cb('answer', `Q${q.id}`, 'open it');
+    await e.tickUntil(`${t}'s PR opened`, () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', t).length === 1);
+  }
   await e.tickUntil('both PRs polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 2);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'push'").length, 0, 'no author is asked to push');
   return { gh, one, two };
 }
 
@@ -56,15 +62,15 @@ test('failing checks prompt once per head; review activity goes to the developer
   gh.pr(1, { head: '@refs/remotes/origin/feat/demo', checks: 'failing', failingOn: head });
   await e.tickUntil('the checks prompt sent', () => sent(e, one, 'checks').length === 1);
   assert.match(e.cb('status'), /PR\s+PR #1 open · checks failing/);
-  // GitHub reports the same failing head on every poll until the author pushes its fix: one prompt.
+  // GitHub reports the same failing head on every poll until the fix is pushed: one prompt.
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(followUps(e, one).filter((h) => h.trigger_key === `checks:${head}`).length, 1, 'one prompt for the head');
   const checks = sent(e, one, 'checks')[0]!.prompt;
   assert.match(checks, new RegExp(`Checks failed on PR #1 \\(https://github\\.com/acme/demo/pull/1\\) at ${head}: test\\.`));
   assert.match(checks, /gh run view 4242 --repo acme\/demo --log-failed/);
   assert.match(checks, /callboard submit --task demo\.1 --revision HEAD/);
-  // The fix is reviewed and pushed: the push is noticed at once, and the new head passes.
-  await e.tickUntil('the push prompt sent and the push seen', () => sent(e, one, 'push').length === 1 && e.git('rev-parse', 'refs/remotes/origin/feat/demo') !== head
+  // The fix is reviewed, and Callboard pushes it: the push is noticed at once, and the new head passes.
+  await e.tickUntil('the fix pushed and seen', () => e.git('rev-parse', 'refs/remotes/origin/feat/demo') !== head
     && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid != ?', one, head).length === 1);
   assert.match(e.cb('status'), /PR\s+PR #1 open · checks passing/);
   assert.deepEqual(followUps(e, one).filter((h) => h.kind === 'checks').map((h) => h.trigger_key), [`checks:${head}`], 'the fixed head passes, so no second prompt');
@@ -91,7 +97,7 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   gh.pr(1, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: e.git('rev-parse', 'main') });
   gh.pr(2, { head: '@refs/remotes/origin/feat/two', mergeable: 'CONFLICTING' });
   await e.tickUntil('the pr-merged and rebase prompts sent', () => sent(e, one, 'pr-merged').length === 1 && sent(e, two, 'rebase').length === 1);
-  // The author is rebasing; GitHub reports the conflict until its push.
+  // The author is rebasing; GitHub reports the conflict until the rebased branch is pushed.
   gh.pr(2, { head: '@refs/remotes/origin/feat/two' });
   const merged = sent(e, one, 'pr-merged')[0]!.prompt;
   assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
@@ -104,12 +110,13 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   assert.match(rebase, new RegExp(`PR #2 \\(https://github\\.com/acme/demo/pull/2\\) now conflicts with main: .* The PR's head is ${old}\\.`));
   assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
 
-  // The rebased branch is reviewed as a rebase, then pushed with --force-with-lease.
-  await e.tickUntil('the push prompt for demo.2 sent', () => sent(e, two, 'push').length === 1);
+  // The rebased branch is reviewed as a rebase; it would need a force push, so Callboard gives the developer the command.
+  await e.tickUntil('the [publish] item for demo.2', () => /\[publish\][^\n]*demo\.2/.test(e.cb('attention')));
   const review = rows<{ prompt: string }>(e, "SELECT h.prompt FROM handoffs h JOIN submissions s ON h.trigger_key = 'submission:' || s.id WHERE s.rebase_of = ?", old)[0]!.prompt;
   assert.match(review, new RegExp(`This revision is a rebase: the author rebased the branch, which was at ${old}, onto main`));
   assert.match(review, /git range-diff [0-9a-f]{12}\.\.[0-9a-f]{12} [0-9a-f]{12}\.\.[0-9a-f]{12}/);
-  assert.match(sent(e, two, 'push')[0]!.prompt, /git push --force-with-lease origin feat\/two/);
+  assert.match(e.cb('attention'), new RegExp(`push --force-with-lease=refs/heads/feat/two:${old} origin [0-9a-f]{40}:refs/heads/feat/two`));
+  assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/two'), old, 'nothing is forced');
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(followUps(e, one).filter((h) => h.kind === 'pr-merged').length, 1, 'the merge is told once');
   assert.equal(followUps(e, two).filter((h) => h.kind === 'rebase').length, 1);
