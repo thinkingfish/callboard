@@ -51,6 +51,17 @@ body {
 .panes > .empty { background: var(--bg); grid-column: 1 / -1; }
 .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane); cursor: pointer; }
 .pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
+/* Attention: real space between panes and inside them, and its sections' headings as rows of the grid.
+   Each pane's margin is its share of the space between panes, so the grid's tracks stay as layoutPanes set them. */
+.panes.spaced { gap: 0; background: var(--bg); border-color: transparent; padding: 0 2px 6px; }
+.panes.spaced .pane { margin: 6px; border: 1px solid var(--line); }
+.panes.spaced .pane.focus { border-color: var(--focus); box-shadow: none; }
+.panes.spaced .pane-title { padding: 6px 14px; }
+.panes.spaced .pane-body { padding: 12px 14px; }
+.panes.spaced .pane-body > * + * { margin-top: 6px; }
+.panes.spaced .pane-body .sep { margin: 12px 0; }
+.section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
+.section-head .n { color: var(--dim); font-weight: 400; }
 .probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
 .banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
 .banner b { color: var(--fg); font-weight: 600; }
@@ -235,6 +246,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 }
 @media (max-width: 700px) {
   .crumbs { margin-left: 0; width: 100%; }
+  .panes.spaced .pane { margin: 4px 2px; }
+  .panes.spaced .pane-title { padding: 5px 10px; }
+  .panes.spaced .pane-body { padding: 10px; }
 }
 </style>
 </head>
@@ -269,6 +283,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
+      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count.</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
       <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
@@ -351,7 +366,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
-/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */
+/* @layout: the console puts layoutPanes, SESSION_COLS, VIEWS, and ATTENTION_SECTIONS here */
 
 let B = null;
 const S = {
@@ -950,6 +965,23 @@ function heldPane(i) {
     enter: t ? () => openTask(i.task, 'streams') : null,
     act: () => { say(`${d.agent} would run: ${d.command} · to take it back: :take ${i.takeRef}`, 'fx'); S.out = notesText(i); },
   };
+}
+
+/** Where a section comes in attention's order (src/core/attention.ts). */
+const sectionAt = (key) => ATTENTION_SECTIONS.findIndex((s) => s.key === key);
+
+/** } and {: focus the first pane of the next (1) or previous (-1) section of attention. */
+function jumpSection(d, ps) {
+  if (S.mode !== 'attention') return say('} and { move between the sections of attention (:2)', 'dim');
+  const f = ps[S.focus];
+  if (!f) return say('nothing needs your attention', 'dim');
+  const firsts = ps.map((p, i) => i).filter((i) => i === 0 || ps[i].group !== ps[i - 1].group);
+  const cur = firsts.filter((i) => i <= S.focus).length - 1;
+  const to = firsts[cur + d];
+  if (to === undefined) return say(d > 0 ? 'this is the last section' : 'this is the first section', 'dim');
+  S.focus = to;
+  const sec = ATTENTION_SECTIONS.find((s) => s.key === ps[to].group);
+  say(sec ? `${sec.heading}: ${plural(ps.filter((p) => p.group === sec.key).length, 'item')}` : '', 'dim');
 }
 
 function attentionPane(i) {
@@ -2233,12 +2265,16 @@ function panesNow() {
   if (S.mode === 'attention') {
     // Your items; delegated ones are in the banner below. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
+    // Each pane goes under its item's section, in attention's order within it. A kept
+    // conversation's place is a place on the screen, so it goes back once the rest are in
+    // screen order; the last sort only moves one whose place now falls in another section.
+    const bySection = (a, b) => sectionAt(a.group) - sectionAt(b.group);
     const ps = B.attention.filter(yours).map((i) => {
       const c = convos.find((x) => x.key === i.key);
-      return c ? convoPane(c) : attentionPane(i);
-    });
-    for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, convoPane(c));
-    return ps;
+      return Object.assign(c ? convoPane(c) : attentionPane(i), { group: i.section });
+    }).sort(bySection);
+    for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, Object.assign(convoPane(c), { group: c.section }));
+    return ps.sort(bySection);
   }
   if (S.level === 2) {
     const t = task(S.task);
@@ -2337,28 +2373,62 @@ function viewport() {
   return { width: Math.floor(w / m.ch), height: Math.floor(ht / m.line) };
 }
 
+// Attention spaces its panes out (.panes.spaced) and lists them under its
+// sections' headings. The layout is told the lines each heading takes from
+// the height, and a taller shortest pane, so a long list scrolls rather than
+// squeezes its panes. The widths stay the other views': a pane's margin takes
+// under two characters, and a laptop keeps three panes side by side.
+const HEAD_LINES = 2;
+const SPACED_MIN_ROW = 18;
+const spaced = () => S.mode === 'attention';
+/** Whether the panes go under section headings: attention, unless only one pane is shown. */
+const grouped = () => spaced() && !S.only;
+
 function computeLayout(ps) {
   const v = viewport();
+  const heads = grouped() ? new Set(ps.map((p) => p.group)).size : 0;
   return layoutPanes({
-    width: v.width, height: v.height, focus: S.focus, only: S.only, rule: P.rule, equal: P.equal,
+    width: v.width, height: Math.max(1, v.height - heads * HEAD_LINES), focus: S.focus, only: S.only, rule: P.rule, equal: P.equal,
     scrollbar: Math.ceil(metrics().bar / metrics().ch),
-    panes: ps.map((p) => ({ kind: p.kind || 'item', minCol: p.minCol })),
+    minRow: spaced() ? SPACED_MIN_ROW : undefined,
+    panes: ps.map((p) => ({ kind: p.kind || 'item', minCol: p.minCol, group: grouped() ? p.group : undefined })),
   });
 }
 
-function styleGrid(root, l) {
+/** The rows of layout l that start a section, each with the section's key: a heading goes above each. */
+function headRows(ps, l) {
+  const heads = new Map();
+  if (!l || !grouped()) return heads;
+  let last;
+  ps.forEach((p, i) => {
+    const c = l.cells[i];
+    if (c && p.group !== last) { heads.set(c.row, p.group); last = p.group; }
+  });
+  return heads;
+}
+
+/** The grid row (from 1) of layout row r, below the headings at or above it. */
+const gridRowOf = (heads, r) => r + 1 + [...heads.keys()].filter((x) => x <= r).length;
+
+function styleGrid(root, l, heads = new Map()) {
   const st = root.style;
+  root.className = `panes${spaced() ? ' spaced' : ''}`;
   if (!l) {
     Object.assign(st, { gridTemplateColumns: '', gridTemplateRows: '', width: '', alignSelf: '' });
     return;
   }
   const m = metrics();
   // Sideways scrolling: tracks no narrower than the layout's width over them. Otherwise they share what there is.
-  const track = l.scroll === 'x' ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
+  const sideways = l.scroll === 'x' || l.scroll === 'both';
+  const track = sideways ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
   st.gridTemplateColumns = `repeat(${l.cols}, ${track})`;
-  st.gridTemplateRows = l.rowHeight ? `repeat(${l.rows}, ${(l.rowHeight * m.line).toFixed(1)}px)` : `repeat(${l.rows}, minmax(0, 1fr))`;
+  const row = l.rowHeight ? `${(l.rowHeight * m.line).toFixed(1)}px` : 'minmax(0, 1fr)';
+  // A heading's row above each section's first row of panes.
+  st.gridTemplateRows = heads.size
+    ? Array.from({ length: l.rows }, (_, r) => (heads.has(r) ? `${(HEAD_LINES * m.line).toFixed(1)}px ${row}` : row)).join(' ')
+    : `repeat(${l.rows}, ${row})`;
   // Narrower than the room: centred, so lines stay a readable length.
-  const capped = l.width !== null && l.scroll !== 'x';
+  const capped = l.width !== null && !sideways;
   st.width = capped ? `${(l.width * m.ch + 2).toFixed(1)}px` : '';
   st.alignSelf = capped ? 'center' : '';
 }
@@ -2432,18 +2502,28 @@ function renderPanes() {
     return ps;
   }
   L = computeLayout(ps);
-  styleGrid(root, L);
+  const heads = headRows(ps, L);
+  styleGrid(root, L, heads);
   const bodies = [];
+  const headEls = new Map();
   ps.forEach((p, i) => {
     const c = L.cells[i];
     if (!c) return;
+    // A section's heading, with its count, before the first of its panes.
+    if (heads.has(c.row) && !headEls.has(c.row)) {
+      const sec = ATTENTION_SECTIONS.find((x) => x.key === p.group);
+      const el = h('div', { class: 'section-head', role: 'heading', 'aria-level': '2' }, sec ? sec.heading : String(p.group), h('span', { class: 'n' }, `(${ps.filter((x) => x.group === p.group).length})`));
+      el.style.gridRow = String(gridRowOf(heads, c.row) - 1);
+      root.append(el);
+      headEls.set(c.row, el);
+    }
     const body = h('div', { class: 'pane-body' }, p.body());
     const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.sub ? `${p.title} ${p.sub}` : p.title },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.title),
         p.sub ? h('span', { class: 'sub', title: p.sub }, p.sub) : '', h('span', { class: 'tag' }, p.tag || '')),
       body);
     el.style.gridColumn = `${c.col + 1} / span ${c.span}`;
-    el.style.gridRow = String(c.row + 1);
+    el.style.gridRow = String(gridRowOf(heads, c.row));
     root.append(el);
     bodies.push([p.key, body]);
   });
@@ -2460,6 +2540,9 @@ function renderPanes() {
   if (fk !== shownFocus) {
     shownFocus = fk;
     const el = root.querySelector('.pane.focus');
+    // The first row of a section brings its heading into view too.
+    const head = el && L.cells[S.focus] ? headEls.get(L.cells[S.focus].row) : null;
+    if (head && (L.scroll === 'y' || L.scroll === 'both') && head.scrollIntoView) head.scrollIntoView({ block: 'nearest' });
     if (el && L.scroll !== 'none' && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   if (active) {
@@ -3882,7 +3965,7 @@ function startConvo(item, at, did) {
   if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
-  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
+  convos.push({ qid: qn.id, key: item.key, task: item.task, section: item.section, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
   say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
@@ -4492,6 +4575,7 @@ function key(k) {
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
   else if (k === 'k' || k === 'ArrowUp') moveRow(-1);
+  else if (k === '}' || k === '{') jumpSection(k === '}' ? 1 : -1, ps);
   else if (k === '=') equalize();
   else if (k === 'z') { S.pending = 'z'; say('z: zo opens a fold, zc closes it, za toggles it, zR opens all, zM closes all', 'dim'); }
   else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);

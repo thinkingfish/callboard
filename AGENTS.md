@@ -63,7 +63,8 @@ text. Change it here, not in a harness-specific copy.
   so replacing the adapter does not invalidate it.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
-  and attention. `src/cli.ts` holds the commands.
+  and attention; `src/core/attention.ts` the sections attention lists its
+  items under, in the console and the CLI. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
   `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
