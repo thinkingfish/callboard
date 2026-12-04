@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
+import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
@@ -335,7 +335,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     const cmd = buildLaunch({
       launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
       worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
-      briefing: '<briefing>', briefingFile: null, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmpdir(),
+      briefing: '<briefing>', briefingFile: null, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmpdir(),
       // The check records it may write, as the launch names them.
       writableDirs: [checksDirFor(repoRoot(task.repo), { make: false })].filter((d): d is string => d !== null),
       // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
@@ -624,7 +624,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         const c = buildLaunch({
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
           worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
-          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
+          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
         });
         return laned ? inLane(laneFor(db, client, { briefingFile: f, ...extra }), c, bwrap) : c;
       };

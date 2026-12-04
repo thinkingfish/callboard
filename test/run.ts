@@ -52,10 +52,10 @@
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
+import { admit, announce, E2E_RUNS, gone, runCost, runSession } from './admission.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -269,7 +269,22 @@ if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length)
   process.stderr.write(`--test-reporter-destination=${reportFiles[0]} with end-to-end files and others: they run in two node --test processes, and the second would write over the first's report. Run the end-to-end files apart from the rest, or report to stdout.\n`);
   process.exit(2);
 }
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
+// What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree; the Callboard session it was
+// started from, which a request for a task's next run matches; its commit; and how many files it names, once each, with each glob
+// as the files it takes in (none: the whole suite).
+const shown = (() => {
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT, encoding: 'utf8' });
+  let cwd = PROJECT;
+  try {
+    cwd = realpathSync(PROJECT);
+  } catch {
+    /* as given */
+  }
+  return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
+})();
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
+// A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
+const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
@@ -282,6 +297,7 @@ const finish = () => {
   stopBusy();
   sweepRun(root);
   admission?.release();
+  unannounce();
 };
 process.once('exit', finish);
 let stopping = false;

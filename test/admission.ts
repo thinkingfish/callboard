@@ -42,10 +42,24 @@
 //   has end-to-end files, locked like a run's lock file, and only the
 //   earliest live waiter may be admitted. A dead waiter's ticket is skipped
 //   and removed. Runners from before this one take their slot without a
-//   ticket. Callboard reads the tickets to tell the developer that a
-//   session waits for a test run, and how many runs are ahead of it
-//   (src/testqueue.ts, which holds the ticket's name and format): the flock
-//   that holds a ticket names it in its arguments.
+//   ticket.
+//   The developer, or a delegate, moves a run to the head of the queue with
+//   callboard tests first, which writes a request beside the tickets
+//   (callboard-test-first-<key>.json; src/core/testqueue.ts holds the
+//   order). Every waiter reads every request, its own included, under the
+//   admission lock, so all of them agree on who is first; a run moved first
+//   still waits for room on the machine. A request moves one run: a pid's,
+//   or a task's earliest waiting run started from one of its sessions (the
+//   ticket's session: CALLBOARD_TASK and CALLBOARD_HOME_ID). The run takes away
+//   the requests that moved it when it is admitted. A ticket carries
+//   ORDER_FORMAT, its directory, session, commit, cost, and how many files
+//   it names, for callboard tests, and the
+//   waiter writes why it waits to callboard-test-wait-<pid>.why at each
+//   check. A ticket without ORDER_FORMAT, an older runner's, is never moved.
+//   Callboard reads the tickets to tell the developer that a session waits
+//   for a test run, and how many runs are ahead of it (src/testqueue.ts,
+//   which holds the ticket's name and format, and reads the files for this
+//   runner too): the flock that holds a ticket names it in its arguments.
 //   One exception: a run of unit files only goes ahead of an earlier run
 //   with end-to-end files that the end-to-end limit holds at this check,
 //   since that run cannot start before one in progress ends whatever else
@@ -61,19 +75,23 @@
 //   callboard-test-admit.lock while they read the runs and register one.
 // - $XDG_RUNTIME_DIR/callboard-test-runs.log gets a line per admission and
 //   one per run that ends, with what it added; the projection reads it.
+// - A quick check (npm run check:quick) never waits here, but holds
+//   callboard-test-quick-<pid>.lock while it runs (announce), so
+//   callboard tests lists it, outside the queue.
 //
 // Tests point the figures at fake files (CALLBOARD_STAT,
 // CALLBOARD_DISKSTATS, CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten
 // the windows with CALLBOARD_TEST_CHECK_MS.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
+import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
-import { type Waiter, before, flockHeld, queue, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
 
 const GiB = 1024 ** 3;
 /** The share of the cores that busy CPU, with a starting run projected, may reach. */
@@ -89,7 +107,7 @@ export const HISTORY = 5;
 /** Windows a run must measure alone before what it added is learned from. */
 export const MIN_WINDOWS = 3;
 /** The most runs with end-to-end files at once when CALLBOARD_TEST_E2E_RUNS is unset. */
-export const E2E_RUNS = 2;
+export const E2E_RUNS = DEFAULT_E2E_RUNS;
 /** A run's footprint per unit of cost before there is history: a full suite (cost 8) as 8 cores, 1.5 GiB, and a fifth of the disk's time. */
 export const DEFAULT: Footprint = { cpu: 1, memory: (1.5 * GiB) / 8, disk: 20 / 8 };
 
@@ -268,9 +286,9 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
 
 export { queue };
 
-/** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only)". */
+/** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files)". */
 export function passingNote(n: number): string {
-  return `ahead of ${n} earlier run${n === 1 ? ' that waits' : 's that wait'} on the end-to-end limit (this run has unit files only)`;
+  return `ahead of ${n} earlier run${n === 1 ? ' that waits' : 's that wait'} on the end-to-end limit (this run has no end-to-end files)`;
 }
 
 /** "1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)". */
@@ -284,9 +302,16 @@ export const OLDER_RUNNER = 'a run of an older test runner is in progress, and t
 
 /** "waiting for the machine: CPU 11.2 of 16 cores busy (…), 2 runs in progress; next check in 10 s". */
 export function waitingLine(v: Verdict, checkMs: number): string {
-  const passing = v.passing ? `; ${passingNote(v.passing)}` : '';
-  return `waiting for the machine: ${[v.summary, ...v.reasons].join(', ')}${passing}; next check in ${fmtWait(checkMs)}`;
+  return `waiting for the machine: ${whyText(v)}; next check in ${fmtWait(checkMs)}`;
 }
+
+/** What holds a waiting run: "CPU 11.2 of 16 cores busy (…), 2 runs in progress, 1 earlier run waiting first". */
+export function whyText(v: Verdict): string {
+  return `${[v.summary, ...v.reasons].join(', ')}${v.passing ? `; ${passingNote(v.passing)}` : ''}`;
+}
+
+/** "the developer", or a delegate's agent name. */
+export const byText = (by: string) => (by === 'developer' ? 'the developer' : by);
 
 /**
  * What a run says when it is admitted: how long it waited, if it said it
@@ -372,13 +397,25 @@ interface Holder {
 }
 
 /**
+ * How a run takes the lock of a file it has just made (its ticket, its run
+ * lock, a quick check's file): waiting up to BRIEFLY_S seconds, since a
+ * reader of the queue outside the admission lock (callboard tests, when an
+ * admission check holds it too long) tries each lock it reads for a
+ * moment, and must not make a registration fail.
+ */
+const BRIEFLY = 'briefly';
+const BRIEFLY_S = 2;
+
+/**
  * Takes a flock(1) lock and keeps it while `cat` reads our end of a pipe.
  * The pipe closes when this process exits, however it exits, and the lock
- * goes with it. With wait false, resolves null when the lock is taken.
+ * goes with it. With wait false, resolves null when the lock is taken;
+ * with BRIEFLY, when it stays taken that long.
  */
-function hold(file: string, wait: boolean): Promise<Holder | null> {
+function hold(file: string, wait: boolean | typeof BRIEFLY): Promise<Holder | null> {
   return new Promise((ok) => {
-    const args = wait ? [file, '-c', 'echo held; exec cat'] : ['-n', '-E', '75', file, '-c', 'echo held; exec cat'];
+    const args = wait === true ? [file, '-c', 'echo held; exec cat']
+      : [...(wait === BRIEFLY ? ['-w', String(BRIEFLY_S)] : ['-n']), '-E', '75', file, '-c', 'echo held; exec cat'];
     const child: ChildProcess = spawn('flock', args, { stdio: ['pipe', 'pipe', 'ignore'] });
     let done = false;
     child.stdout!.on('data', (d: Buffer) => {
@@ -419,8 +456,44 @@ const held = flockHeld;
  * src/testqueue.ts reads them (runsIn), for Callboard's view of the queue too.
  */
 export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean): Run[] {
-  return runsIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined)
+  const runs = runsIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined)
     .map((r) => ({ pid: r.pid, started: r.started, footprint: (r.footprint as Footprint | undefined) ?? fallback, e2e: r.e2e }));
+  // A quick check's file whose lock is free is a dead one's. It is made by flock before it is locked, outside the
+  // admission lock, so only one older than a minute is removed.
+  if (sweep) {
+    for (const name of readdirSync(lockDir)) {
+      if (!/^callboard-test-quick-\d+\.lock$/.test(name)) continue;
+      const file = join(lockDir, name);
+      try {
+        if (Date.now() - statSync(file).mtimeMs > 60_000 && !held(file)) rmSync(file, { force: true });
+      } catch {
+        /* gone already */
+      }
+    }
+  }
+  return runs;
+}
+
+/**
+ * A quick check's presence: it never waits for admission, but holds
+ * callboard-test-quick-<pid>.lock while it runs, with its directory,
+ * commit, and files, so callboard tests lists it, outside the queue.
+ * Returns what removes it.
+ */
+export async function announce(lockDir: string, what: { cwd: string; commit: string | null; named: number; e2e: boolean; session?: RunSession | null }): Promise<() => void> {
+  if (!hasFlock()) return () => {};
+  const file = join(lockDir, `callboard-test-quick-${process.pid}.lock`);
+  const h = await hold(file, BRIEFLY);
+  if (!h) return () => {};
+  try {
+    writeFileSync(file, JSON.stringify({ pid: process.pid, started: Date.now(), ...what }));
+  } catch {
+    /* it runs unlisted */
+  }
+  return () => {
+    h.release();
+    rmSync(file, { force: true });
+  };
 }
 
 /**
@@ -455,15 +528,55 @@ async function holdSlots(lockDir: string, ours: ReadonlySet<number>): Promise<Ho
 export type { Waiter } from '../src/testqueue.ts';
 
 /**
+ * The Callboard session this run was started from: a session Callboard
+ * launched carries its task, its home's identity (CALLBOARD_HOME_ID, never a
+ * path), and its participant in the environment. A session launched
+ * before homes had an identity carries its task but no CALLBOARD_HOME_ID:
+ * its home is then null, unknown, which is not a run started by hand. Null
+ * only for a run started by hand. A request for a task's next run moves
+ * only a run whose session is the task's, of the request's home.
+ */
+export function runSession(env: NodeJS.ProcessEnv = process.env): RunSession | null {
+  const task = env['CALLBOARD_TASK'];
+  return task ? { task, home: env['CALLBOARD_HOME_ID'] || null, participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
+}
+
+/**
  * The runs waiting to be admitted: ticket files whose lock is held. A
  * ticket whose lock is free is a dead waiter's: it is skipped, and with
  * `sweep` (an admission check, holding the admission lock) removed.
  */
 export function waiters(lockDir: string, sweep: boolean): Waiter[] {
-  return waitersIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined);
+  return waitersIn(lockDir, held, sweep ? (f) => {
+    rmSync(f, { force: true });
+    rmSync(f.replace(/\.ticket$/, '.why'), { force: true });
+    rmSync(f.replace(/\.ticket$/, '.why.tmp'), { force: true });
+  } : undefined);
 }
 
 export { before };
+
+/**
+ * The requests to move a run first (callboard tests first) in force, read
+ * as src/testqueue.ts reads them (requestsIn); with `sweep` (an admission
+ * check, holding the admission lock), those no longer in force are removed.
+ */
+export function firstRequests(lockDir: string, sweep: boolean, now: number, waiting: ReadonlySet<number>): FirstRequest[] {
+  return requestsIn(lockDir, waiting, now, sweep ? (f) => rmSync(f, { force: true }) : undefined);
+}
+
+/** Why a waiter waits, as callboard tests shows it: callboard-test-wait-<pid>.why. */
+export const whyFile = (lockDir: string, pid: number) => join(lockDir, `callboard-test-wait-${pid}.why`);
+
+/** Writes a file whole, so a reader never sees half of it. */
+function put(file: string, text: string): void {
+  try {
+    writeFileSync(`${file}.tmp`, text);
+    renameSync(`${file}.tmp`, file);
+  } catch {
+    /* what callboard tests shows never holds a run */
+  }
+}
 
 /**
  * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
@@ -557,6 +670,12 @@ export interface AdmitOptions {
   /** CALLBOARD_TEST_E2E_RUNS, or E2E_RUNS when unset. */
   e2eRuns: number;
   say: (line: string) => void;
+  /** What callboard tests shows of the run: the directory it tests (a real path), its commit, and how many files it names (0: the whole suite). */
+  cwd?: string;
+  commit?: string | null;
+  named?: number;
+  /** The Callboard session it was started from (runSession), which a request for a task's next run matches. */
+  session?: RunSession | null;
 }
 
 export interface Admission {
@@ -575,7 +694,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const asked = Date.now();
   // A ticket marks this run's place in line until it is admitted, held like
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
-  const me: Waiter = { pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns };
+  const me: Waiter = { pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns, format: ORDER_FORMAT, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.session ? { session: o.session } : {}) };
+  const shown = { commit: o.commit ?? null, cost: o.cost, named: o.named ?? 0 };
   const ticketFile = join(o.lockDir, ticketName(process.pid));
   // Registered under the admission lock, as a run's lock file is: a check
   // sweeps tickets whose lock is free, and this one has its file before its lock.
@@ -583,8 +703,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   if (!registering) return pidLock(o.lockDir, o.say);
   let ticket: Holder | null;
   try {
-    writeFileSync(ticketFile, JSON.stringify(me));
-    ticket = await hold(ticketFile, false);
+    writeFileSync(ticketFile, JSON.stringify({ ...me, ...shown }));
+    ticket = await hold(ticketFile, BRIEFLY);
   } finally {
     registering.release();
   }
@@ -595,6 +715,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const leaveLine = () => {
     ticket!.release();
     rmSync(ticketFile, { force: true });
+    rmSync(whyFile(o.lockDir, process.pid), { force: true });
   };
   let said = '';
   let saidAt = 0;
@@ -610,6 +731,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       return pidLock(o.lockDir, o.say);
     }
     let v: Verdict;
+    let first: FirstRequest | null = null;
+    let spent: FirstRequest[] = [];
     try {
       const now = takeSample();
       const u = usage(sampled, now);
@@ -617,12 +740,17 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       const others = inProgress(o.lockDir, footprint, true);
       const clean = othersBefore === 0 && others.length === 0;
       othersBefore = others.length;
-      const line = queue(me, waiters(o.lockDir, true), others);
+      const ws = waiters(o.lockDir, true);
+      const requests = firstRequests(o.lockDir, true, now.at, new Set([...ws.map((w) => w.pid), process.pid]));
+      spent = requestsFor(me, ws, requests, now.at);
+      first = spent[0] ?? null;
+      const line = queue(me, ws, others, requests, now.at);
       v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, line.ahead, o.e2e, line.passing);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
-        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, cost: o.cost, footprint, e2e: o.e2e }));
-        let mine = await hold(file, false);
+        const moved = first ? { first: { by: first.by, at: first.at, ...(first.task ? { task: first.task } : {}) } } : {};
+        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, footprint, e2e: o.e2e, e2eRuns: o.e2eRuns, arrived: asked, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.session ? { session: o.session } : {}), ...shown, ...moved }));
+        let mine = await hold(file, BRIEFLY);
         const ours = new Set(others.filter((x) => x.e2e !== false && x.pid > 0).map((x) => x.pid));
         const slots = mine && o.e2e ? await holdSlots(o.lockDir, ours) : [];
         if (mine && !slots) {
@@ -634,15 +762,19 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
         }
         if (mine) {
           leaveLine(); // its run lock is held, so it is never in neither
+          // The requests that moved it are spent: a task's moves its next run only. Another run of the task keeps its own.
+          for (const r of spent) rmSync(join(o.lockDir, `callboard-test-first-${r.key}.json`), { force: true });
           const waited = now.at - asked;
           append(o.lockDir, [
             'admitted', `pid=${process.pid}`, `cpu=${known(u.cpu, (n) => n.toFixed(1))}/${u.cores}`, `disk=${known(u.disk, (n) => `${u.device}:${n.toFixed(0)}%`)}`,
             `available=${known(u.available, gib)}`, `pressure=${known(u.pressure, (n) => n.toFixed(2))}`, `in-progress=${others.length}`, `cost=${num(o.cost)}`, `e2e=${o.e2e ? 'yes' : 'no'}`,
             `projected-cpu=${footprint.cpu.toFixed(1)}`, `projected-memory=${gib(footprint.memory)}`, `projected-disk=${footprint.disk.toFixed(0)}%`,
             `projected-from=${learnedFrom ? `${learnedFrom}-runs` : 'default'}`, `waited=${Math.round(waited / 1000)}s`, `by=${v.alone ? 'alone' : 'room'}`, `passed=${v.passing}`,
+            ...(first ? [`first=${first.by}`] : []),
           ]);
           const told = admittedLine(v, waited, said !== '');
-          if (told) o.say(told);
+          if (told) o.say(first ? `${told}; moved to the head of the queue by ${byText(first.by)}` : told);
+          else if (first) o.say(`starting at the head of the queue, where ${byText(first.by)} moved it: ${v.summary}`);
           const stop = measureRun(o.lockDir, footprint, every, others.length === 0);
           let freed = false;
           return {
@@ -671,10 +803,12 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
     } finally {
       gate.release();
     }
+    const moved = first ? `; moved to the head of the queue by ${byText(first.by)}` : '';
+    put(whyFile(o.lockDir, process.pid), JSON.stringify({ at: Date.now(), why: `${whyText(v)}${moved}` }));
     // Say why at the first check, when what holds the run changes, and once a minute.
-    const why = `${v.cpuHolds}|${v.passing > 0}|${v.reasons.map((x) => x.replace(/[\d.]+/g, '#')).join('|')}`;
+    const why = `${v.cpuHolds}|${v.passing > 0}|${!!first}|${v.reasons.map((x) => x.replace(/[\d.]+/g, '#')).join('|')}`;
     if (why !== said || Date.now() - saidAt >= 60_000) {
-      o.say(waitingLine(v, every));
+      o.say(`${waitingLine(v, every)}${moved}`);
       said = why;
       saidAt = Date.now();
     }

@@ -1887,6 +1887,44 @@ const AGENTS = {
   ],
 };
 
+const testRun = (o: Record<string, unknown>) => ({
+  pid: 100, state: 'waiting', client: 'acme', position: null, ahead: null, passing: 0, held: false, movable: false, place: '', task: null, taskName: null, role: null, dir: null, commit: null, kind: 'full suite',
+  forMs: 120_000, waitedMs: null, why: null, leftMs: null, usualMs: null, first: null, ...o,
+});
+const TESTS = {
+  runs: [
+    testRun({ pid: 101, state: 'running', task: 'demo.1', taskName: 'demo.1', role: 'reviewer', commit: 'abcdef1234567', forMs: 300_000, leftMs: 600_000, usualMs: 900_000 }),
+    testRun({ pid: 102, position: 1, ahead: 0, place: 'next, once the machine has room', task: 'demo.2', taskName: 'demo.2', role: 'author', why: 'at most 1 at once (CALLBOARD_TEST_SLOTS)', first: { by: 'claude-lead', at: 1 } }),
+    testRun({ pid: 103, position: 2, ahead: 1, movable: true, place: 'after 1 run', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: '2 files named', why: '1 earlier run waiting first' }),
+    testRun({ pid: 104, state: 'quick', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: 'quick check' }),
+  ],
+  others: { running: 1, waiting: 2, quick: 0 }, load: '', newWaitMs: 1_800_000, pending: [],
+};
+
+test('the agents view lists the test queue, and a waiting run\'s first button, or :tests first, moves it to the head', () => {
+  const p = withBoard();
+  p.run(`B.agents = ${JSON.stringify(AGENTS)}; B.tests = ${JSON.stringify(TESTS)};`);
+  p.run("runCommand(':agents'); render();");
+  const pane = p.panes().find((e) => e.dataset['key'] === 'agents:tests')!;
+  assert.ok(pane, 'a test queue pane');
+  assert.match(pane.text, /test queue1 running · 2 waiting · 1 quick/);
+  assert.match(pane.text, /running \(1\)demo\.1 reviewer: full suite at abcdef12, running 5m, about 10m left/);
+  assert.match(pane.text, /1\. demo\.2 author: full suite, waiting 2m · next, once the machine has room · moved first by claude-lead/);
+  assert.match(pane.text, /pid 102 · why: at most 1 at once/);
+  assert.match(pane.text, /2\. demo\.1 author: 2 files named, waiting 2m · after 1 run first/);
+  assert.match(pane.text, /outside the queue \(1\)demo\.1 author: quick check/);
+  assert.match(pane.text, /Other clients' runs, or runs of no task: 1 running, 2 waiting\./);
+  assert.match(pane.text, /A new full run's wait: about 30m\./);
+  const buttons = pane.all().filter((e) => e.tagName === 'BUTTON' && e.text === 'first');
+  assert.equal(buttons.length, 1, 'only a run that a run goes before has one');
+  buttons[0]!.fire('click', { stopPropagation: () => {} });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'tests', args: ['first', '103'] });
+  p.run("runCommand(':tests first demo.2 --undo');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'tests', args: ['first', 'demo.2', '--undo'] });
+  p.run("runCommand(':tests last demo.2');");
+  assert.match(String(p.run('S.msg')), /^E471: :tests first TASK\|PID \[--undo\]/);
+});
+
 test('the agents view: a row per running session, the ended left out until :agents all, and a pane per profile', () => {
   const p = withBoard();
   p.run(`B.agents = ${JSON.stringify(AGENTS)};`);
