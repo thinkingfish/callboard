@@ -76,7 +76,8 @@ export interface Layout {
   width: number | null;
   /** Each row's height, in lines, when the rows do not share the height: the pane area then scrolls down. */
   rowHeight: number | null;
-  scroll: 'none' | 'x' | 'y';
+  /** both: grouped columns too wide for the area and with more rows than fit its height. */
+  scroll: 'none' | 'x' | 'y' | 'both';
   /** The focused pane's row, to keep in view when the pane area scrolls. */
   focusRow: number;
   /** For the status line: "columns 3", "grid 3×2", "rows 4", "one pane", or "only". */
@@ -87,7 +88,7 @@ export function layoutPanes(input: LayoutInput): Layout {
   const first = arrange(input);
   // Scrolling down, the scrollbar takes its width from the panes: lay them out in what is left.
   const bar = Math.max(0, Math.ceil(input.scrollbar ?? 0));
-  return first.scroll === 'y' && bar > 0 && input.width - bar >= 1 ? arrange({ ...input, width: input.width - bar }) : first;
+  return (first.scroll === 'y' || first.scroll === 'both') && bar > 0 && input.width - bar >= 1 ? arrange({ ...input, width: input.width - bar }) : first;
 
   function arrange(input: LayoutInput): Layout {
     const MIN_COL = 60;
@@ -251,9 +252,10 @@ export function layoutPanes(input: LayoutInput): Layout {
       });
     });
 
-    if (rule !== 'columns' && H / R < minRow) {
+    // Plain columns are one row and fill the height; grouped columns are a row for each group.
+    if ((rule !== 'columns' || R > 1) && H / R < minRow) {
       rowHeight = minRow;
-      scroll = 'y';
+      scroll = scroll === 'x' ? 'both' : 'y';
     }
 
     const focusRow = cells[focus]?.row ?? 0;
@@ -265,6 +267,7 @@ export function layoutPanes(input: LayoutInput): Layout {
     else label = `grid ${perRow}×${R}`;
     if (scroll === 'y') label += ', scrolls down';
     else if (scroll === 'x') label += ', scrolls sideways';
+    else if (scroll === 'both') label += ', scrolls down and sideways';
     return { rule, cols: tracks, rows: R, perRow, cells, width, rowHeight, scroll, focusRow, label };
   }
 }

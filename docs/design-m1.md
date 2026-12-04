@@ -2280,7 +2280,9 @@ grid, thirteen form a scrolling 2×7 grid, and one pane is 120 wide.
   pane area keeps its own scroll position.
 - *Rules and sizes.* `:layout auto` is the default. `columns` puts every
   pane side by side across the full width, and scrolls sideways rather
-  than go under 60 characters; `rows` stacks them; `grid` is auto with
+  than go under 60 characters; in attention it makes a row of columns for
+  each section, and those rows keep the minimum height, scrolling down
+  (and sideways too) when they do not fit; `rows` stacks them; `grid` is auto with
   no more panes in a row than the square root of their count. `=` makes
   every pane the same size, ignoring session and document widths, and
   `=` again gives them back. The choice is per viewer, kept in the

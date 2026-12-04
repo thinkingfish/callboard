@@ -1245,6 +1245,22 @@ test('focus stays on the pane you were on when the same board closes a conversat
   assert.equal(r.run('S.focus'), 1);
 });
 
+test('a kept conversation stays in its place among sections when its question leaves the board', async () => {
+  // Made in the order Q1 (a plain question), Q2, Q3 (PR bodies): shown Q2, Q3, then Q1.
+  const qs = [{ ...prItem(1, 'plain'), section: 'question' }, { ...prItem(2, 'pr-body'), section: 'pr-body' }, { ...prItem(3, 'pr-body'), section: 'pr-body' }];
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: qs })}; runCommand(':attention'); S.focus = 1; render();`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'att:decision:Q3', 'att:decision:Q1']);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'convo:Q3', 'att:decision:Q1']);
+  // Q3 answered and its session typed into: the conversation keeps its place, and focus stays on it.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true, [qs[0], qs[1]]))});`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'convo:Q3', 'att:decision:Q1']);
+  assert.equal(p.run('S.focus'), 1);
+});
+
 test('a conversation that closes by itself leaves focus on the pane you are on', async () => {
   const p = await answerQ7();
   p.run("S.focus = 2; render();");

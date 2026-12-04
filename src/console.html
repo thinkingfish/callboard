@@ -2265,13 +2265,16 @@ function panesNow() {
   if (S.mode === 'attention') {
     // Your items; delegated ones are in the banner below. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
-    // Each pane goes under its item's section, in attention's order within it.
+    // Each pane goes under its item's section, in attention's order within it. A kept
+    // conversation's place is a place on the screen, so it goes back once the rest are in
+    // screen order; the last sort only moves one whose place now falls in another section.
+    const bySection = (a, b) => sectionAt(a.group) - sectionAt(b.group);
     const ps = B.attention.filter(yours).map((i) => {
       const c = convos.find((x) => x.key === i.key);
       return Object.assign(c ? convoPane(c) : attentionPane(i), { group: i.section });
-    });
+    }).sort(bySection);
     for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, Object.assign(convoPane(c), { group: c.section }));
-    return ps.sort((a, b) => sectionAt(a.group) - sectionAt(b.group));
+    return ps.sort(bySection);
   }
   if (S.level === 2) {
     const t = task(S.task);
@@ -2416,7 +2419,8 @@ function styleGrid(root, l, heads = new Map()) {
   }
   const m = metrics();
   // Sideways scrolling: tracks no narrower than the layout's width over them. Otherwise they share what there is.
-  const track = l.scroll === 'x' ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
+  const sideways = l.scroll === 'x' || l.scroll === 'both';
+  const track = sideways ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
   st.gridTemplateColumns = `repeat(${l.cols}, ${track})`;
   const row = l.rowHeight ? `${(l.rowHeight * m.line).toFixed(1)}px` : 'minmax(0, 1fr)';
   // A heading's row above each section's first row of panes.
@@ -2424,7 +2428,7 @@ function styleGrid(root, l, heads = new Map()) {
     ? Array.from({ length: l.rows }, (_, r) => (heads.has(r) ? `${(HEAD_LINES * m.line).toFixed(1)}px ${row}` : row)).join(' ')
     : `repeat(${l.rows}, ${row})`;
   // Narrower than the room: centred, so lines stay a readable length.
-  const capped = l.width !== null && l.scroll !== 'x';
+  const capped = l.width !== null && !sideways;
   st.width = capped ? `${(l.width * m.ch + 2).toFixed(1)}px` : '';
   st.alignSelf = capped ? 'center' : '';
 }
@@ -2538,7 +2542,7 @@ function renderPanes() {
     const el = root.querySelector('.pane.focus');
     // The first row of a section brings its heading into view too.
     const head = el && L.cells[S.focus] ? headEls.get(L.cells[S.focus].row) : null;
-    if (head && L.scroll === 'y' && head.scrollIntoView) head.scrollIntoView({ block: 'nearest' });
+    if (head && (L.scroll === 'y' || L.scroll === 'both') && head.scrollIntoView) head.scrollIntoView({ block: 'nearest' });
     if (el && L.scroll !== 'none' && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   if (active) {

@@ -60,7 +60,9 @@ a full row's instead of stretching them across, so every section's panes
 line up. Without groups nothing changes. The page puts a heading row in
 the grid above each section's first row ("PR BODIES TO APPROVE (2)"), takes
 two lines per heading from the height the layout gets, and asks for 18
-lines at the shortest instead of 16.
+lines at the shortest instead of 16. Under `:layout columns` each section
+is a row of columns, so those rows keep the minimum too, and scroll down
+as well as sideways when a section is also too wide (`scroll: 'both'`).
 
 ### Spacing
 
@@ -81,7 +83,8 @@ brings its heading into view too. `o` shows one pane without a heading.
 ## Evidence
 
 - `node test/layout.chromium.ts`: every check passes, with pane widths
-  measured including their margin (laptop: three across at 60.4, six as
+  measured including their margin and the items under their section's
+  heading, which each check asserts (laptop: three across at 60.4, six as
   3×2; 4K: thirteen fit without scrolling).
 - Screenshots in headless Chromium of thirteen items in four sections at
   1440×900, 390×844, and 3840×2160, read by eye: headings, gaps, the

@@ -266,6 +266,17 @@ test('groups: under columns, each group is a row of columns; under rows, a pane 
   assert.deepEqual(rows.cells.map((c) => c!.row), [0, 1, 2, 3, 4]);
 });
 
+test('groups under columns keep the minimum row height: five rows in 30 lines scroll down, and sideways too when a row is too wide', () => {
+  // 40 lines less five headings of two: 30 lines for five rows.
+  const tall = layoutPanes({ width: 200, height: 30, minRow: 18, rule: 'columns', panes: groups(1, 1, 1, 1, 1) });
+  assert.deepEqual({ rows: tall.rows, scroll: tall.scroll, rowHeight: tall.rowHeight, label: tall.label }, { rows: 5, scroll: 'y', rowHeight: 18, label: 'rows 5, scrolls down' });
+  const both = layoutPanes({ width: 100, height: 30, minRow: 18, rule: 'columns', panes: groups(3, 1) });
+  assert.deepEqual({ scroll: both.scroll, rowHeight: both.rowHeight, width: both.width, label: both.label }, { scroll: 'both', rowHeight: 18, width: 180, label: 'grid 3×2, scrolls down and sideways' });
+  // Plain columns are one row and still take whatever height there is.
+  const plain = layoutPanes({ width: 200, height: 10, rule: 'columns', panes: items(3) });
+  assert.deepEqual({ scroll: plain.scroll, rowHeight: plain.rowHeight }, { scroll: 'none', rowHeight: null });
+});
+
 test('a taller minimum row: a long list scrolls rather than squeezes', () => {
   const l = layoutPanes({ ...LAPTOP, minRow: 18, panes: groups(3, 3) });
   assert.equal(l.rows, 2);
