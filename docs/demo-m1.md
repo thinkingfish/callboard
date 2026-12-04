@@ -284,10 +284,13 @@ Look for `running` while the author and editor work.
 When the author or editor asks for your judgment, **Attention** lists the
 question on `setup.4`. Answer by its Q number.
 Read each docs check in **Attention** to see what needs a decision or a fix.
+An open `[behavior-change]` or `[skills]` item holds convergence. The
+`[converged]` item and the PR-body question wait until the check is settled.
 
 - **[behavior-change]** The item names the commit and the changes flagged as
-  code or configuration. Find the repository name beside `setup.4` in
-  `callboard status`, then run `git show <commit>` in that repository. To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
+  code or configuration. Run `git show <commit>` in the local checkout Callboard
+  uses for the repository named beside `setup.4` in `callboard status`.
+  To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
   Once the editor converges, `callboard verdict setup.4 behavior-change reject`
   asks the author to revert them.
 - **[skills]** The item names the session and the required skill missing
@@ -334,6 +337,7 @@ If your launch prompt includes **Your lane**, use the readers and goals in
 that prompt. The views below are unavailable inside the lane. Ask the
 developer for the originating request with
 `callboard ask --task setup.4 "What request led to this edit?"`.
+Callboard types the developer's answer into your session.
 
 Outside a lane, start with your task ID. Callboard scopes these reads to
 your task's client automatically:
@@ -352,16 +356,19 @@ the writer's account of the need. An `idea I<n>` input gives you the idea
 ID directly. For `drift in <repo>`, match the W number to the filed idea's
 source as you would for a request.
 
-A task can be absent from writer status if it has aged out of recent
-decisions or was created independently. An idea the writer filed has the task's
-title. An idea that existed first keeps its own title. Check each candidate
-with `callboard idea show` for `setup.4` under `tasks`. If there's no matching idea,
-use the task brief and ask the developer for any missing context.
+While a writer-started task is open and its PR has yet to merge, its input
+stays under `queue`. If your task is at that stage and no line names it,
+it started independently of the writer. Look among the docs ideas marked
+`in progress` for an open idea linked to your task. Use
+`callboard idea show I9` with each candidate's ID and check for `setup.4`
+under `tasks`. After closure or merge, a writer input can age out of
+`decided`. An idea the writer filed has the task's title, while an earlier
+idea keeps its own. If you find no linked idea, use the task brief.
 
 Check the edit against each goal under `Readers`. Here the reader needs to
-connect on port 3000 on a first local install. If the writer asked a question
-like `Q12` before deciding, only the writer receives the answer. You cannot
-read that answer from the docs task. If the task brief leaves the audience
+connect on port 3000 on a first local install. If the writer asked a
+question like `Q12`, the brief is where it passes on what it learned.
+Your docs task cannot read that answer. If the brief leaves the audience
 unclear, use `callboard ask --task setup.4 "Should the guide cover container installs too?"`.
 The developer handles the `answer`, `verdict`, `docs helped`, and `ack`
 commands described above.
