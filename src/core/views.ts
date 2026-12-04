@@ -6,10 +6,10 @@
 export const CONSOLE_VIEWS = [
   { mode: 'streams', label: 'workstreams' },
   { mode: 'attention', label: 'attention' },
-  { mode: 'delegated', label: 'delegated' },
+  { mode: 'agents', label: 'agents' },
   { mode: 'repos', label: 'repositories' },
   { mode: 'ideas', label: 'ideas' },
-  { mode: 'agents', label: 'agents' },
+  { mode: 'delegated', label: 'delegated' },
   { mode: 'health', label: 'console health' },
 ] as const;
 
