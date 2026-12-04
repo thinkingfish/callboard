@@ -671,6 +671,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const build = () => {
     if (building || nowMs() < notBefore) return;
     const since = nowMs();
+    // Each build covers a count of its own, so a request can tell the build that runs from the one that made the board.
+    touch();
     const covers = seen();
     lastStart = since;
     started = covers;
@@ -716,10 +718,16 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   /**
    * Waits, without blocking, for a board that covers every change seen
    * before now, joining the build that runs if it covers them: null once
-   * there is one, or why there is not, after at most BOARD_WAIT_MS.
+   * there is one, or why there is not, after at most BOARD_WAIT_MS. A
+   * board, or a failed build, at least SLOW_MS old answers no request: the
+   * same interval rebuilds the board for a page, and retries a failed build.
    */
   const fresh = (): Promise<string | null> => {
-    const need = seen();
+    // A board shows more than the database (git, tmux, gh, ages): one SLOW_MS old, as the page's would be rebuilt, answers no request.
+    // With no build running, the request needs a new one; with one running, that one, which started after this board's.
+    const old = nowMs() - (building ? boardAt : lastStart) >= SLOW_MS;
+    if (old && !building) touch();
+    const need = old && building ? Math.max(seen(), started) : seen();
     if (board && covered >= need) return Promise.resolve(null);
     // The last build covered them, and failed: the next is tried on the usual terms.
     if (!building && started >= need && buildError) return Promise.resolve(`cannot build the board: ${buildError}`);

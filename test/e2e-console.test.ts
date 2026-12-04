@@ -306,6 +306,23 @@ test('a board build that does not finish holds up no request: the page, the usag
   sse.close();
 });
 
+test('a script that only asks GET /api/board sees a change outside the database once its board is 10 s old', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // No event stream: nothing but these requests asks the console for a board.
+  const c = await startConsole(e, 'console');
+  const remotes = async () => {
+    const r = await http(c, 'GET', '/api/board');
+    assert.equal(r.status, 200, r.body);
+    return (JSON.parse(r.body) as { repos: { path: string; remote: string | null }[] }).repos.find((x) => x.path === e.repo)?.remote;
+  };
+  assert.equal(await remotes(), null);
+  // git changes, and the database does not: the board takes it in once it is as old as the page's would be rebuilt.
+  e.git('remote', 'add', 'origin', 'https://example.org/new.git');
+  advance(e, 11_000);
+  assert.equal(await remotes(), 'example.org/new');
+});
+
 test('with --client, nothing about another client reaches the page', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });

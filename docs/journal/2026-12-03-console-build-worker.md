@@ -98,7 +98,14 @@ build cheaper. callboard.88 does that.
   which read the board right after an action, correct. The first revision
   compared against the version a build saw when it started. A request made
   while that build ran then got the board from before the action (found in
-  review round 2).
+  review round 2). A board, or a failed build, at least 10 s old answers no
+  request. The request then needs a newer build, which is the one already
+  running if there is one; each build covers a change count of its own, so
+  the two can be told apart. The second revision answered from a board of
+  any age when the database had not changed. A caller with no event stream
+  then never caused a rebuild, so it kept seeing a board that missed
+  changes outside the database, such as a new git origin (found in review
+  round 4).
 - Test hook: with `CALLBOARD_TEST_WORKER_GATE=<dir>` set, and only for a
   home inside a test run, each job waits until `<dir>/<role>` exists, then
   appends a line to `<role>.passed`. The file `<role>.waiting` is present
@@ -119,8 +126,11 @@ and shows the last of them. The first revision checked this across a worker
 restart, so it would have passed even if changes made during a build were
 dropped (found in review round 2). The test also checks that
 `GET /api/board` joins a build that covers the request, and answers 503
-when no build covers it in time. `test/console-page.test.ts` checks the banner's
-wording. The fix has not been measured on the loaded machine where the
+when no build covers it in time. A second test ("a script that only asks
+GET /api/board") adds a git origin and moves the clock 11 s, then checks
+that a caller with no event stream sees the new origin.
+`test/console-page.test.ts` checks the banner's wording, and that a board
+which is only an error renders for a viewer with saved open workstreams. The fix has not been measured on the loaded machine where the
 problem was reported.
 
 ## Deferred or Reopen Items

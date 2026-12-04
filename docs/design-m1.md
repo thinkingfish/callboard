@@ -2700,8 +2700,11 @@ in a second worker, so it waits on no build; a read that takes over 20 s
 answers with an error, and its worker is replaced. `GET /api/board`, for
 scripts and tests, answers with a board that covers every change the
 console had seen when the request came, joining the build that runs if it
-covers them. If the build that covers them fails, or none finishes within
-15 s, it answers 503 and says why, rather than with an older board.
+covers them. A board 10 s old answers no request, since a board shows
+more than the database (`git`, `tmux`, `gh`, ages): the request waits for
+the next build, as a page's board would be rebuilt by then. If the build
+that covers the request fails, or none finishes within 15 s, it answers
+503 and says why, rather than with an older board.
 
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
