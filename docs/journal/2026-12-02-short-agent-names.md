@@ -42,10 +42,42 @@ profile or binding at fault.
 
 ## Design and Implementation
 
+The task and attention views show the agent name alone when it identifies
+one session on the task. If two sessions share the name, the text adds
+the role in parentheses, as in `codex-author (author)`.
+
 Callboard names each planned session after its harness and role, even with
-a custom template (`callboard@4482f98:src/launch.ts:276`). For an external
-participant, `callboard assign` records the name supplied with `--agent`
-(`callboard@4482f98:src/cli.ts:2975`). To reproduce the collision, follow
+a custom template. This gives the planned author and reviewer distinct
+names (`callboard@4482f98:src/launch.ts:276`). For an external participant,
+`callboard assign` records the name supplied with `--agent`. Assigning the
+external author the planned reviewer’s name creates a collision on that
+task (`callboard@4482f98:src/cli.ts:2975`).
+
+- `Assigned` (`src/core/predict.ts`) gains an optional `shared` flag, set
+  by `assigned()` in `src/engine.ts` when another participant of the task
+  has the same agent name. `describePrediction` reads it
+  (`callboard@4482f98:src/engine.ts:1232`). The prediction key omits it,
+  so recorded predictions are unaffected.
+- `sessionName()` in `src/view.ts` does the same check for attention items,
+  naming the role by the template's label (`callboard@4482f98:src/view.ts:632`).
+- Review round 1 found sentences the first revision missed: the relay's
+  paste destination and the handoff items kept the bare name when two
+  sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
+  kept the role prefix or the harness and tmux session. All now use the
+  same name.
+- Review round 3 found the park text in `status` and attention
+  (`parkLine`, `parkedItem`, the lost sessions' times, and the `status`
+  note lines) still listing bare names, so two sessions named `helper`
+  read `helper, helper`, and once one note was in, the line did not say
+  which role still owed one. These use `sessionName` too. The event log
+  and the `park` command's own output are not views and keep their text.
+- Left as is: the console's attach note (`author fake-author's session`,
+  `attachOf` in `src/board.ts`) and the `park` command's output, which
+  name the role before the agent but no harness or profile.
+
+### Reproducing a shared name
+
+To reproduce the collision, follow
 [Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
 On a fresh demo, plan `demo-a.1`, then use the example’s `assign` command
 to give the external author the planned reviewer’s name, `codex-reviewer`.
@@ -102,10 +134,21 @@ git worktree add -b demo/a-docs ../demo-a-docs-author main
 )
 ```
 
-On the reviewer’s turn, `Next` shows `claude-reviewer (reviewer)'s turn`.
+Once the watcher or `callboard tick` processes this submission,
+`callboard status` shows `claude-reviewer (reviewer)'s turn` in `Next`.
 Run `callboard park TASK_ID`, then immediately check `callboard status`
 and `callboard attention`. While the reviewer owes a handoff note, the
 `Parked` line and the `[parked]` item show `claude-reviewer (editor)`.
+
+When you finish the demo, remove the two external author worktrees from
+the Callboard repository root.
+
+```sh
+git worktree remove ../demo-a-author
+git worktree remove ../demo-a-docs-author
+```
+
+### Test coverage
 
 Both regression tests create the collision directly in SQLite:
 
@@ -128,35 +171,13 @@ line, and the `[parked]` item. Both bypass `callboard assign`. The
 external-author assignment in Demo 2 and shared names in other displays
 therefore lack regression coverage. Examples include `Next` on the
 reviewer’s turn, the docs reviewer’s `(editor)` label, the relay’s paste
-destination, and the status lines for individual handoff notes.
+destination, and the `status` note lines.
 
 Run both files from the repository root.
 
 ```sh
 npm test -- test/speakers.test.ts test/park-shutdown.test.ts
 ```
-
-- `Assigned` (`src/core/predict.ts`) gains an optional `shared` flag, set
-  by `assigned()` in `src/engine.ts` when another participant of the task
-  has the same agent name. `describePrediction` reads it
-  (`callboard@4482f98:src/engine.ts:1232`). The prediction key omits it,
-  so recorded predictions are unaffected.
-- `sessionName()` in `src/view.ts` does the same check for attention items,
-  naming the role by the template's label (`callboard@4482f98:src/view.ts:632`).
-- Review round 1 found sentences the first revision missed: the relay's
-  paste destination and the handoff items kept the bare name when two
-  sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
-  kept the role prefix or the harness and tmux session. All now use the
-  same name.
-- Review round 3 found the park text in `status` and attention
-  (`parkLine`, `parkedItem`, the lost sessions' times, and the `status`
-  note lines) still listing bare names, so two sessions named `helper`
-  read `helper, helper`, and once one note was in, the line did not say
-  which role still owed one. These use `sessionName` too. The event log
-  and the `park` command's own output are not views and keep their text.
-- Left as is: the console's attach note (`author fake-author's session`,
-  `attachOf` in `src/board.ts`) and the `park` command's output, which
-  name the role before the agent but no harness or profile.
 
 ## Evidence
 
