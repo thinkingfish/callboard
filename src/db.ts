@@ -344,6 +344,7 @@ CREATE TABLE IF NOT EXISTS prs (
   merged_at       TEXT,
   merge_commit    TEXT,
   head_oid        TEXT,
+  base_oid        TEXT,              -- the base branch's commit as last polled (baseRefOid)
   mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
   checks          TEXT,              -- passing | failing | pending | none, for head_oid
   failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid
@@ -1040,6 +1041,22 @@ CREATE TABLE IF NOT EXISTS usage_subagents (
   description TEXT
 );
 
+-- The CPU time of each background command an idle session waits on, as the
+-- watcher last read it from /proc (src/background.ts), so a view can tell
+-- a command that makes progress from one that has stopped: changed_at is
+-- when its CPU time last moved (or when the watcher first saw it). A
+-- command is named by its pid and its start time, so a reused pid is
+-- another command. Rows go once the command ends or the session is no
+-- longer idle.
+CREATE TABLE IF NOT EXISTS background_cpu (
+  participant_id TEXT NOT NULL,
+  pid            INTEGER NOT NULL,
+  started        INTEGER NOT NULL,
+  cpu            INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  PRIMARY KEY (participant_id, pid, started)
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1131,6 +1148,8 @@ function setUp(db: DB): void {
       ORDER BY e.id DESC LIMIT 1) WHERE via = 'ack'`);
   }
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // The PR's base as polled, for status's Check line (src/check.ts).
+  addColumn(db, 'prs', 'base_oid', 'TEXT');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');

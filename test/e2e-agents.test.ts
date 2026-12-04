@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, agentDid, basicInitiative, rows, setup } from './helpers.ts';
 
-test('agents lists a session with its type, state, context, and memory; background work shows in agents, status, and idle turns; another client sees none of it', async (t) => {
+test('agents lists a session with its type, state, context, and memory; background work shows in agents and status, and holds the session back from attention while it makes progress; another client sees none of it', async (t) => {
   const e = setup(t);
   const stop = join(e.dir, 'stop-background');
   const work = `while [ ! -e ${stop} ]; do sleep 0.2; done`;
@@ -87,10 +87,15 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   assert.match(e.cbRaw({}, 'usage', '--since', 'last week').out, /"last week" is not a time/);
   assert.match(e.cb('usage', '--client', 'other'), /client other · by task\n.*\n\n {2}No calls recorded in this range\./);
 
-  // Idle past idle-after: listed, as waiting on that work.
+  // Idle on its turn while that work runs: waiting, not listed for the developer.
+  const waiting = e.cb('attention');
+  assert.match(waiting, /\nWaiting on work they started \(1\)\n- {2}Initiative demo · demo\.1 .*fake-author, idle on its turn since \S+\n {3}waiting on background work: while \[ ! -e /);
+  assert.match(e.cb('status'), /\n {4}Waiting fake-author, idle on its turn since \S+, is waiting on background work: while \[ ! -e /);
+  // A sleep loop uses next to no CPU time: past idle-after with no progress the watcher saw, it may be hung, and is listed.
   advance(e, 31 * 60_000);
   const att = e.cb('attention');
-  assert.match(att, /has been idle on its turn since \S+, waiting on background work: while \[ ! -e .*\. It goes on once that finishes, so it may not be stuck/);
+  assert.doesNotMatch(att, /Waiting on work they started/);
+  assert.match(att, /\[stopped\] Initiative demo · demo\.1/);
 
   // The work ends: plain idle again.
   writeFileSync(stop, '');

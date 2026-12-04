@@ -3,6 +3,7 @@
 import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
+import { describeRun, type CheckStanding } from './check.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -22,6 +23,8 @@ export interface TaskCtx {
   lane?: { client: string } | null;
   /** A pair task (author and reviewer): Callboard pushes its branch, so the briefing's push rule says so. */
   pair?: boolean;
+  /** The check command the task's repository declares (`npm run check`), which callboard check runs and records; null or absent when it declares none. */
+  check?: string | null;
 }
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
@@ -104,6 +107,42 @@ const SIGNALS = (t: TaskCtx) =>
 export const IDEA_LINE = (t: TaskCtx, role: PartCtx['role']) =>
   `Work you think should be done later, outside this task, goes to the developer's ideas, not into ${role === 'author' ? 'the PR body' : role === 'reviewer' ? 'a finding' : 'the report'}: ` +
   `callboard idea propose --task ${t.taskId} "<what it would do for the developer>" [--note-file <file>]\n`;
+
+/**
+ * How the author records a full check: callboard check runs the repository's
+ * check command and records it by commit. When the author runs the full
+ * check is AGENTS.md's to say; the briefing says how to run it so it counts.
+ */
+const CHECK_LINE = (t: TaskCtx) =>
+  t.check
+    ? `When you run the repository's full check, run it in your worktree with everything committed, as callboard check --task ${t.taskId}, instead of \`${t.check}\` by itself. ` +
+      `It runs \`${t.check}\` and records the result for the commit, with whether the tree was clean, and callboard submit shows it. ` +
+      `A reviewer of a commit with a passing check on a clean tree does not run it again.\n`
+    : '';
+
+/**
+ * What a review request says about the recorded check of the commit under
+ * review. A passing run on a clean tree covers the full suite, so the
+ * reviewer runs only the tests that bear on a finding. Otherwise the reviewer
+ * runs targeted tests, and, where the repository keeps a full check for
+ * converging on this revision, records it on the commit before it converges,
+ * so the lead's merge can reuse that run.
+ * Empty when the repository declares no check command and none is recorded.
+ */
+export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | undefined): string {
+  if (!s) return '';
+  const c = commit.slice(0, 12);
+  if (s.kind === 'passed') {
+    return `Recorded check of ${c}: ${describeRun(s.record)}. It covers the full suite for this commit, so do not run the full suite again: ` +
+      `run the specific tests that bear on a finding. Run the full suite only if you doubt the recorded result, and say why in your round.\n`;
+  }
+  // Whether this revision needs the full check before convergence is the repository's rule (a docs-only commit may need only a quick one), so this defers to it.
+  const how = t.check ? ` with callboard check --task ${t.taskId}, which runs \`${t.check}\` and records the result for the lead's check before merging to reuse` : '';
+  const converge = `Run the specific tests that bear on a finding. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit${how ? `${how},` : ''} before you sign --verdict converged, and converge only if it passes; a failure is a finding.`;
+  if (s.kind === 'failed') return `Recorded check of ${c}: ${describeRun(s.record)}. ${converge}\n`;
+  if (s.kind === 'unclean') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit. ${converge}\n`;
+  return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';
+}
 
 /**
  * The author's briefing only says that the steps to an open PR come later:
@@ -190,7 +229,7 @@ export function laneSection(client: string, taskId: string): string {
     `Your lane:\n` +
     `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
     `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
-    `- callboard submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
+    `- callboard check, submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
     `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
   );
 }
@@ -232,6 +271,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
       AUTHOR_CHECK +
+      CHECK_LINE(t) +
       `When review findings arrive, Callboard will prompt you here. Answer them with git review-note --role author --replies-to <round>.\n` +
       `If the work has to continue in another repository, or on a branch other than ${t.branch}, do not move this session there. Hand it off:\n` +
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
@@ -263,6 +303,8 @@ export interface FirstReviewArgs {
   note: string;
   verdictRule?: boolean;
   rebase?: RebaseOf;
+  /** The recorded check of the commit; left out, the request says nothing about one. */
+  check?: CheckStanding;
 }
 
 /**
@@ -273,7 +315,7 @@ export interface FirstReviewArgs {
 const AUTHOR_CHECK =
   `Before you submit a revision or sign a round, run the check the repository's agent instructions (AGENTS.md or CLAUDE.md) ask of an author round, and say which tests ran.\n`;
 const REVIEWER_CHECK =
-  `Check the commit as the repository's agent instructions (AGENTS.md or CLAUDE.md) say. Where they keep a full check for convergence, run it on this exact commit before --verdict converged; a failure there is a finding.\n`;
+  `Check the commit as the repository's agent instructions (AGENTS.md or CLAUDE.md) say. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding.\n`;
 
 function reviewerSteps(t: TaskCtx, p: PartCtx): string {
   return (
@@ -295,6 +337,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
       : `The author supplied no inputs beyond the diff.\n`) +
     (a.note ? `Author's note: ${a.note}\n` : '') +
     rebaseLine(t, a.rebase) +
+    reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Review the changes since the merge base with ${t.base}, following the review-exchange skill.\n` +
@@ -305,13 +348,14 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf },
+  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
     (a.inputs.length ? `Inputs the author named with this revision:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
     rebaseLine(t, a.rebase) +
+    reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Read the unread rounds: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
@@ -324,12 +368,13 @@ export function reReviewPrompt(
 export function catchUpPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; reviewed: string; tip: string },
+  a: { id: number; round: number; reviewed: string; tip: string; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. ` +
     `The commits in between have not been reviewed.\n` +
+    reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
     `2. Review what changed since the commit you reviewed: git log --oneline ${a.reviewed}..${a.tip} and git diff ${a.reviewed} ${a.tip}\n` +

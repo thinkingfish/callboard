@@ -55,8 +55,9 @@ text. Change it here, not in a harness-specific copy.
   calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
-  `watch`, `console`, `notify-run`, `lanes run`, and a simulated crash
-  (`CALLBOARD_CRASH_AT`) are spawned, and a test that checks the binary
+  `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
+  crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
+  `test/helpers.ts`), and a test that checks the binary
   itself spawns it (`cbAsync`, `spawn(BIN)`).
   `CALLBOARD_TEST_SPAWN=1` spawns every command, and
   `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
@@ -89,6 +90,9 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
   items under, in the console and the CLI. `src/cli.ts` holds the commands.
+- `src/console.ts` is the web console; `src/consoleworker.ts` its worker
+  threads, which build the board and read the usage pane's pivot, so no
+  request waits on either.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
@@ -124,6 +128,10 @@ text. Change it here, not in a harness-specific copy.
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/check.ts` is `callboard check`: it runs the repository's check
+  command and records each run by commit under the common git directory,
+  for `submit` and the review request; `src/core/check.ts` holds which
+  command a repository declares, which run counts, and how a run reads.
 - `src/lanes.ts` gathers what a client's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
   `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
@@ -143,9 +151,13 @@ text. Change it here, not in a harness-specific copy.
   session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree, and
-  `src/inharness.ts` the work it waits on inside its harness (background
-  subagents and tasks), which the watcher reads from its transcript or
-  rollout.
+  whether it makes progress (the watcher samples its CPU time),
+  `src/testqueue.ts` the test-queue place of a command that waits for a
+  test run, and `src/inharness.ts` the work it waits on inside its
+  harness (background subagents and tasks), which the watcher reads from
+  its transcript or rollout. A session idle on its turn while that work
+  makes progress is waiting, not an idle turn (`quietTurns` in
+  `src/view.ts`).
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its
@@ -218,12 +230,18 @@ Which check a round needs:
 - The reviewer reviews with the quick check, and may ask for more
   end-to-end files as a finding. Before signing `--verdict converged`, it
   runs the full `npm run check` on that exact commit. A failure there is a
-  finding, not a convergence.
+  finding, not a convergence. It runs it as `callboard check --task
+  <task>`, which records the result for the commit, and skips it when the
+  review request shows a passing recorded check on a clean tree of that
+  commit.
 - A docs-only commit (only `docs/`, or a journal entry, like the close
   Callboard asks for once the PR is open) needs only `npm run check:quick`,
   from either side.
 - Before merging, the lead runs the full check of the PR merged with
-  current main, as before.
+  current main, unless `callboard status`'s `Check` line says the PR's
+  head, as last polled, has a passing recorded check on a clean tree and
+  contains the PR's base, as last polled. Then the lead confirms both
+  still hold with the two commands the line gives, and reuses that run.
 
 ## Engineering journal
 
@@ -245,6 +263,10 @@ convention.
 
 ## Signals to Callboard
 
+- `callboard check --task <task>`: runs the repository's check command
+  (here `npm run check`) in your checkout and records the result for the
+  commit, with who ran it. The author or the reviewer runs it; `submit`
+  and the review request show what is recorded for the commit.
 - `callboard submit --task <task> --revision <rev> [--input <path>]...`:
   the author submits a revision for review with the named inputs.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:

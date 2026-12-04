@@ -10,6 +10,8 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
+import { checkCommandAt, readChecks, runCheck } from './check.ts';
+import { type CheckRecord, checkStanding, describeRun, submitCheckLine } from './core/check.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
@@ -20,7 +22,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
@@ -137,6 +139,9 @@ Setup
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long in attention, as idle turns
+  config set waiting-after <minutes>    a session idle on its turn that waits on work it started, still making
+                                        progress (a test run in the queue, a build), shows as waiting, not as an
+                                        idle turn, until it has waited this long (default 120)
   config set stopped-after <minutes>    list a session that stopped on its turn without a signal, after a
                                         prompt from Callboard or a delegate, once it has sat that long (default 2)
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -177,8 +182,12 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
+  check --task T [--as NAME]            run the repository's check command (a "check" script in package.json, or a
+                                        check target in its Makefile) in the current checkout, and record the result
+                                        by commit, with whether the tree was clean, so its reviewer need not run it again
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
+                                        Prints the commit's recorded check, or that there is none.
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
   pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
                                         A pair task's PR is opened by Callboard once you approve its body
@@ -918,6 +927,8 @@ export const LANES: Record<string, LaneEntry> = {
   statusline: SIGNAL,
   'notify-run': DEV,
   submit: SIGNAL,
+  // Runs the check in the session's own checkout and records it beside the repository's git data; no database.
+  check: SIGNAL,
   ask: SIGNAL,
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
@@ -1004,7 +1015,7 @@ export const LANES: Record<string, LaneEntry> = {
 const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
+const TASK_SIGNALS = ['submit', 'check', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
 
 /**
  * The PR Callboard recorded for each journal entry a task's branch changes,
@@ -2075,6 +2086,29 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit))}\n`);
+    return;
+  }
+  if (cmd === 'check') {
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task) die('check needs --task');
+    const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
+    let running: Promise<CheckRecord>;
+    try {
+      running = runCheck({ cwd: process.cwd(), task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk) }, (s) => {
+        process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}; its output also goes to ${s.log}\n`);
+      });
+    } catch (e) {
+      die((e as Error).message);
+    }
+    void running.then((r) => {
+      process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (!r.clean) process.stdout.write('callboard check: a run on a tree that was not clean does not count for the commit; commit or remove the changes and run it again\n');
+      process.exitCode = r.result === 'pass' ? 0 : (r.exit || 1);
+    }, (e: Error) => {
+      process.stderr.write(`callboard check: ${e.message}\n`);
+      process.exitCode = 1;
+    });
     return;
   }
   if (cmd === 'ask') {
@@ -2617,6 +2651,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`a turn with no new round for more than ${value} min is listed in attention, as an idle turn`);
         return;
       }
+      if (sub === 'set' && key === 'waiting-after' && value && Number(value) > 0) {
+        setSetting(db, 'waiting_after_min', String(Number(value)));
+        say(`a session idle on its turn that waits on work it started, still making progress, shows as waiting for up to ${value} min; after that it is listed in attention, as an idle turn`);
+        return;
+      }
       if (sub === 'set' && key === 'stopped-after' && value && Number(value) > 0) {
         setSetting(db, STOPPED_SETTING, String(Number(value)));
         say(`a session that stops on its turn without a signal is listed in attention after ${value} min`);
@@ -2693,7 +2732,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
-        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, waiting-after ${waitingAfterMinutes(db)} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s, park-timeout ${parkTimeout(db)}s, lost-grace ${lostGrace(db)}s`);
@@ -2702,7 +2741,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | waiting-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {

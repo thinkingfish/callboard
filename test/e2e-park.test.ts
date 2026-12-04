@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
@@ -441,11 +441,9 @@ for (const sentFirst of [false, true]) {
   test(`the advisor's question to a parked author, ${sentFirst ? 'delivered before the park' : 'asked after it, which waits for the resume'}: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked`, async (t) => {
     const e = setup(t);
     const prof = e.profile('acme', {
-      author: [
-        noteRule('author'),
-        { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
-      ],
-      reviewer: [noteRule('reviewer'), { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
+      // The task converges seeded; its sessions start from there. The author's first turn takes in its briefing.
+      author: [noteRule('author'), { match: 'You are the author', do: [{ say: 'ready' }] }],
+      reviewer: [noteRule('reviewer')],
     });
     const briefingText = [
       '## Why it exists', 'The developer asked for {task}. [author]',
@@ -469,9 +467,7 @@ for (const sentFirst of [false, true]) {
     const task = basicInitiative(e, { profileDir: prof });
     e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
     e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-    e.cb('plan', task, '--template', 'fakepair');
-    e.cb('delivery', 'on', 'demo');
-    e.cb('start', task);
+    seededConverged(e, { task }).start();
     await e.tickUntil('the advisor at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'ask' }) > 0);
     if (sentFirst) {
       // The author takes the question in and stops without answering it; then the task is parked.
