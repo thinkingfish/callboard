@@ -1218,7 +1218,8 @@ carries what they would read instead:
   `callboard advisor item briefing:demo.4`. This session cannot run the
   database read, and C4's assignment created no item file. The advisor can
   report the blocked read in `answer-C4.md` and send it with the prompt's
-  `callboard advisor reply C4 --file <answer-path>` command. To have a fresh
+  `callboard advisor reply C4 --file <answer-path>` command. The lane
+  allows this reply because it is a signal. To have a fresh
   session answer, the developer can run `callboard advisor restart --client <client>`.
   Callboard reassigns waiting questions. If C4 already has a
   reply, the developer can ask again.
@@ -1234,8 +1235,8 @@ carries what they would read instead:
   it assigns the question, so `created` is the assignment time. A file
   path points to the copy Callboard wrote then. If the prompt gives a
   command, a successful read returns the item as it stands when the
-  advisor runs the command after delivery. The `sent` time alone cannot
-  identify that version.
+  advisor runs the command after delivery. Callboard records no time for
+  that read, so the developer knows only that it happened after `sent`.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
