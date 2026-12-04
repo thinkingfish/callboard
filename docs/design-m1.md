@@ -1217,20 +1217,24 @@ carries what they would read instead:
   off before C4's assignment. The prompt gives
   `callboard advisor item briefing:demo.4`. This session cannot run the
   database read, and C4's assignment created no item file. The advisor can
-  report the blocked read in its reply. To have a fresh session answer,
-  the developer can run `callboard advisor restart --client C` for the
-  client. Callboard reassigns waiting questions. If C4 already has a
+  report the blocked read in `answer-C4.md` and send it with the prompt's
+  `callboard advisor reply C4 --file <answer-path>` command. To have a fresh
+  session answer, the developer can run `callboard advisor restart --client <client>`.
+  Callboard reassigns waiting questions. If C4 already has a
   reply, the developer can ask again.
 
   For a PR-body check, the file is `item-K<n>.md` beside the findings
   file `check-K<n>.md`. It includes the developer's edited body, the
   author's draft, and the questions about the item so far.
 
-  To check a delayed consult, find its `advisor-consult` handoff in
-  `callboard handoff list`. Run `callboard handoff show H<n>` with that
-  handoff's ID to see the trigger (such as `consult:C4`), the creation
-  and send times, and the prompt. A path identifies the assignment-time
-  copy. A command reads the item when run and can fail inside a lane.
+  To check a delayed consult, the developer finds its `advisor-consult`
+  handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
+  with that ID shows the trigger (such as `consult:C4`), the `created` and
+  `sent` times, and the exact prompt. A file path points to the copy
+  Callboard wrote when it created the handoff. If the prompt gives a
+  command, a successful read returns the item as it stands when the
+  advisor runs the command after delivery. The `sent` time alone cannot
+  identify that version.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
