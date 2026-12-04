@@ -2201,7 +2201,8 @@ function usageChoose(args) {
   const step = [];
   // client is the name the workspace dimension had; it still works.
   const dimOf = (d) => (d === 'client' ? 'workspace' : d);
-  const dims = (s) => s.split(',').filter(Boolean).map(dimOf);
+  const values = (s) => s.split(',').filter(Boolean);
+  const dims = (s) => values(s).map(dimOf);
   // A word with no = continues the value before it: phase=review 1, subagent=main session.
   const words = [];
   for (const a of args) {
@@ -2235,8 +2236,9 @@ function usageChoose(args) {
       next.rows = [...(v === 'none' ? [] : [v]), ...next.rows.filter((d) => d !== 'day' && d !== 'week')];
       if (!next.rows.length) next.rows = ['task'];
     } else if (USE_DIMS.includes(k)) {
-      if (!dims(v).length) return say(`E475: name a value to keep, as ${k}=<value>[,<value>…]`, 'bad');
-      step.push([k, dims(v)]);
+      // A value is a value: a workspace may be named client.
+      if (!values(v).length) return say(`E475: name a value to keep, as ${k}=<value>[,<value>…]`, 'bad');
+      step.push([k, values(v)]);
     } else return say(`E475: ${k} is not a :usage setting or a dimension: rows, cols, measure, top, since, or one of ${USE_DIMS.join(', ')}`, 'bad');
   }
   if (next.cols && next.rows.includes(next.cols)) return say(`E475: ${next.cols} is in the rows and the columns: name it once`, 'bad');

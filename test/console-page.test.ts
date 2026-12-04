@@ -2135,6 +2135,9 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   assert.match(String(p.run('S.msg')), /^E475: workspace is in the rows and the columns/);
   p.run("runCommand(':usage rows=client,role cols=model client=acme');");
   assert.equal(p.run('JSON.stringify(S.use)'), now);
+  // Only a dimension's name is read that way: a value is kept as typed, and a workspace may be named client.
+  p.run("runCommand(':usage'); runCommand(':usage workspace=client task=client,example');");
+  assert.equal(p.run('JSON.stringify(S.use.steps)'), JSON.stringify([[['workspace', ['client']], ['task', ['client', 'example']]]]));
   await settle();
   p.run("runCommand(':usage');");
   assert.equal(asked.at(-1), '/api/usage?rows=task&measure=cost&since=7d', ':usage alone goes back to cost by task over the last 7 days');
