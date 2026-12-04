@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [76]
+beta_skills: [pr-guide]
 ---
 
 # Group attention by what it asks of you, and give its panes room
@@ -89,15 +91,49 @@ brings its heading into view too. `o` shows one pane without a heading.
 - Screenshots in headless Chromium of thirteen items in four sections at
   1440×900, 390×844, and 3840×2160, read by eye: headings, gaps, the
   focused pane brought into view, one column on a phone.
+- `npm run check` at f9cd572: typecheck clean; 178 of 178 end-to-end
+  tests pass; 530 of 531 unit tests pass. The failure was
+  `test/runner.test.ts` "two runs started at once on an idle machine both
+  run", where one run waited 0.5 s behind the other: an admission timing
+  race in a file this branch does not change. Rerun alone, it passes 15
+  of 15.
+- Review: codex-reviewer converged in round 3 at f9cd572. Round 1 found
+  three defects, fixed in f9cd572: a kept conversation moved ahead of
+  its section's other panes when its question left the board (now
+  sorted before it goes back, with a page test of the case); grouped
+  columns ignored the minimum row height (now kept, with
+  `scroll: 'both'` when a section is also too wide); and the Chromium
+  check's items had no section, so it never drew a heading.
 
 ## Outcome
 
-Open until review converges.
+Shipped on branch `attention-spacing`, which merges it through PR #76.
+Attention lists its items under five headed sections, in the console and
+in `callboard attention`; its panes are spaced and at least 18 lines tall,
+and a long list scrolls with the focused pane in view. The other views
+keep their density. One consequence the PR names for the developer:
+section order overrides the old rank, so `[watcher]`, once first, now
+comes under "Something looks wrong".
 
 ## Deferred or Reopen Items
 
 None.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Open with the concrete change" and the rule to make
+  a consequence findable near the opening led the body to name the one
+  ordering change a returning user would notice (`[watcher]` no longer
+  first) and invite the developer to overrule it, rather than leave it
+  to the diff.
+
 ## Appendix: Skills Invoked
 
+The session's context was compacted once; this roster lists the skills
+whose use is on record.
+
 - `engineering-journal` — this entry.
+- `review-exchange` — answering the reviewer's round 1.
+- `pr-guide` (beta) — the PR body.
