@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
+prs: [86]
+beta_skills: [pr-guide]
 ---
 
 # Follow a developer correction across advisor sessions
@@ -33,9 +35,29 @@ diagnosis table. If a decline, restart or shed ends the original trace,
 the developer records the current sessions and starts again with a fresh
 correction.
 
+## Outcome
+
+[PR #86](https://github.com/thinkingfish/callboard/pull/86) carries the
+walkthrough on `advisor-correction-walkthrough`, the branch for merge into
+`main`. In the final paper trials, the developer traced the quoted proposal
+to the shared note, and the advisor quoted the correction and chose a
+briefing depth and docs disposition. The editor converged on `94448e8`.
+At that commit, `npm run check:quick` passed typechecking, all 55 unit
+files, and cleanup.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+The guide’s advice to open with what a reviewer can verify kept the PR
+body focused on two records the developer can inspect in Demo 5. The
+memory log identifies the source of the note. The standby’s case handoff
+shows when that session received it.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the developer and advisor instructions.
 - `dataflow-diagram` for the figure tracing the shared note to a case.
 - `engineering-journal` for this entry.
 - `review-exchange` for the editor’s findings and their dispositions.
+- `pr-guide` (beta) for the PR body.
