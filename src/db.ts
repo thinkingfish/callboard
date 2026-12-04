@@ -2,6 +2,7 @@
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
 import { nowIso } from './clock.ts';
+import { approvedBefore } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -282,7 +283,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
-  base_round     INTEGER NOT NULL,  -- thread length when the handoff was created
+  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created; a later round has a higher one
   commit_sha     TEXT,
   round_hash     TEXT,
   prompt         TEXT NOT NULL,
@@ -305,7 +306,7 @@ CREATE TABLE IF NOT EXISTS questions (
   task_id      TEXT NOT NULL REFERENCES tasks(id),
   raised_by    TEXT,                -- participant id, or a free name for external sessions
   text         TEXT NOT NULL,
-  status       TEXT NOT NULL,       -- open | answered
+  status       TEXT NOT NULL,       -- open | answered; a pr-body question also waiting (its review has not converged) | withdrawn (a newer one replaced it)
   answer       TEXT,
   answered_via TEXT,                -- callboard | terminal
   created_at   TEXT NOT NULL,
@@ -343,6 +344,7 @@ CREATE TABLE IF NOT EXISTS prs (
   merged_at       TEXT,
   merge_commit    TEXT,
   head_oid        TEXT,
+  base_oid        TEXT,              -- the base branch's commit as last polled (baseRefOid)
   mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
   checks          TEXT,              -- passing | failing | pending | none, for head_oid
   failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid
@@ -356,6 +358,24 @@ CREATE TABLE IF NOT EXISTS prs (
   failures        INTEGER NOT NULL DEFAULT 0,
   error           TEXT,              -- the last gh failure, until a poll succeeds
   error_at        TEXT
+);
+
+-- What Callboard itself published for a task once the developer approved its
+-- PR body: each push of a converged commit, the PR it opened, and each body
+-- it set, one row per attempt. A failed attempt is not tried again until the
+-- developer asks (callboard pr retry), and attention shows it with the
+-- command to run by hand.
+CREATE TABLE IF NOT EXISTS publishes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  step        TEXT NOT NULL,       -- push | open | body
+  commit_sha  TEXT,                -- push: the converged commit pushed
+  question_id INTEGER,             -- open, body: the approved PR-body question
+  status      TEXT NOT NULL,       -- done | failed
+  error       TEXT,
+  command     TEXT,                -- failed: what the developer can run by hand
+  at          TEXT NOT NULL,
+  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
 );
 
 -- Whether a commit of a task's branch holds a name the developer marked
@@ -1021,6 +1041,22 @@ CREATE TABLE IF NOT EXISTS usage_subagents (
   description TEXT
 );
 
+-- The CPU time of each background command an idle session waits on, as the
+-- watcher last read it from /proc (src/background.ts), so a view can tell
+-- a command that makes progress from one that has stopped: changed_at is
+-- when its CPU time last moved (or when the watcher first saw it). A
+-- command is named by its pid and its start time, so a reused pid is
+-- another command. Rows go once the command ends or the session is no
+-- longer idle.
+CREATE TABLE IF NOT EXISTS background_cpu (
+  participant_id TEXT NOT NULL,
+  pid            INTEGER NOT NULL,
+  started        INTEGER NOT NULL,
+  cpu            INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  PRIMARY KEY (participant_id, pid, started)
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1037,6 +1073,20 @@ export type DB = DatabaseSync;
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  // A database that cannot be set up (a home made read-only) is closed
+  // here: a process that runs many commands (a test's) would otherwise keep
+  // it open, and its WAL with it.
+  try {
+    setUp(db);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  return db;
+}
+
+/** Brings an open database to the current schema. */
+function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
@@ -1055,6 +1105,20 @@ export function openDb(path: string): DB {
   addColumn(db, 'questions', 'kind', 'TEXT');
   // The commit a pr-body question's body was asked for: the task's converged commit when it was asked. NULL before it was recorded.
   addColumn(db, 'questions', 'commit_sha', 'TEXT');
+  // The PR's body as the watcher last read it, and the approved question whose body Callboard last set on it.
+  addColumn(db, 'prs', 'body', 'TEXT');
+  addColumn(db, 'prs', 'body_question', 'INTEGER');
+  // The PR's head as gh last reported it: Callboard pushes later commits only when that is the task's branch in origin's repository.
+  addColumn(db, 'prs', 'head_repo', 'TEXT');
+  addColumn(db, 'prs', 'head_ref', 'TEXT');
+  // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
+  addColumn(db, 'questions', 'title', 'TEXT');
+  // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.
+  addColumn(db, 'questions', 'round', 'INTEGER');
+  if (!(db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some((c) => c.name === 'approved_doc')) {
+    addColumn(db, 'questions', 'approved_doc', 'INTEGER');
+    backfillApprovals(db);
+  }
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
@@ -1084,6 +1148,8 @@ export function openDb(path: string): DB {
       ORDER BY e.id DESC LIMIT 1) WHERE via = 'ack'`);
   }
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // The PR's base as polled, for status's Check line (src/check.ts).
+  addColumn(db, 'prs', 'base_oid', 'TEXT');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');
@@ -1096,9 +1162,31 @@ export function openDb(path: string): DB {
   renameTextOnly(db);
   // Convergences seen before Callboard prompted authors after them were followed up by hand.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
+  // Bodies approved before Callboard published them were pushed and opened by their authors: Callboard opens no PR for them.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('publishes_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
-  return db;
+}
+
+/**
+ * PR-body questions answered before approvals were recorded: the answers
+ * that approved (approvedBefore: "open it" alone, or the exact text the
+ * dialog wrote, which names the developer's saved version when it approved
+ * one) record the version approved. A recorded PR carries the latest
+ * approved body.
+ */
+function backfillApprovals(db: DB): void {
+  const answered = db.prepare("SELECT id, answer FROM questions WHERE kind = 'pr-body' AND status = 'answered' AND answer IS NOT NULL").all() as { id: number; answer: string }[];
+  const versions = db.prepare('SELECT id, version, by, path FROM documents WHERE question_id = ? ORDER BY version');
+  const set = db.prepare('UPDATE questions SET approved_doc = ? WHERE id = ?');
+  for (const r of answered) {
+    const docs = versions.all(r.id) as { id: number; version: number; by: string; path: string }[];
+    const asked = docs.find((d) => d.version === 1);
+    if (!asked) continue;
+    const id = approvedBefore(r.answer, docs.filter((d) => d.by === 'developer'), asked.id);
+    if (id !== undefined) set.run(id, r.id);
+  }
+  db.exec(`UPDATE prs SET body_question = (SELECT MAX(id) FROM questions x WHERE x.task_id = prs.task_id AND x.approved_doc IS NOT NULL) WHERE body_question IS NULL`);
 }
 
 /**
@@ -1227,7 +1315,12 @@ export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
     const db = new DatabaseSync(path, { readOnly: true });
-    db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    try {
+      db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
     return db;
   } catch (e) {
     if (existsSync(`${path}-wal`)) throw e;

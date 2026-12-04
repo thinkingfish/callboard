@@ -6,10 +6,12 @@ across initiatives. Milestone 1 removes the manual relay in a
 review-exchange loop:
 
 - it predicts whose turn it is from the review thread and the role
-  assignments (shadow mode);
+  assignments;
 - it launches author–reviewer pairs in tmux under each client's bound
   profiles after one explicit Start;
-- once you turn delivery on, it hands off to idle, verified sessions;
+- it hands off to idle, verified sessions: new initiatives are delivered
+  by default, and in shadow mode (`callboard delivery off <initiative>`,
+  or `delivery.default shadow`) you paste its prompts instead;
 - it pauses for your decisions and stops at convergence.
 
 ```sh

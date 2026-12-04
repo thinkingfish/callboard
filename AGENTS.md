@@ -18,19 +18,28 @@ text. Change it here, not in a harness-specific copy.
 ## Commands
 
 - `npm run typecheck`: runs `tsc --noEmit`.
-- `npm test`: runs the unit tests and the tmux end-to-end tests. The
-  end-to-end tests use a fake harness and never start Claude or Codex.
+- `npm test`: runs every test file. A file's name puts it in one of three
+  tiers: end-to-end files (`test/e2e-*.test.ts`) run sessions in tmux with
+  a fake harness, and never start Claude or Codex; CLI files
+  (`test/cli-*.test.ts`) run Callboard commands against a home of their
+  own, with git and a fake `gh`, but start no session (a test there that
+  starts a tmux server fails, saying it belongs in an end-to-end file);
+  unit files are the rest: the pure core, the engine against a temp
+  database, the simulator, and the runner. A new test that needs no
+  session goes in a CLI or unit file.
   A run starts when the machine has room for it: it waits, and says why,
   while CPU, disk, or memory use, with what earlier runs added, would not
   take one more run, starts in the order runs arrived, and starts at once
   when no other run is in progress or waiting. At most two runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs of unit files only start beside anything
-  (`test/admission.ts`; `CALLBOARD_TEST_SLOTS`, when set, is the most runs
-  at once; admissions and what each run added are logged to
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
-  (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
-  (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
+  at a time); runs with no end-to-end file start beside anything, and ahead
+  of earlier runs that wait on that limit (`test/admission.ts`;
+  `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
+  and what each run added are logged to
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs unit and CLI files
+  together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), then
+  end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), says how
+  long each tier took, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
   if a test leaves a directory, tmux session, or tmux server behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
@@ -43,13 +52,30 @@ text. Change it here, not in a harness-specific copy.
   names it exactly (`kill-session -t =<name>`); a test of cleanup runs
   against a scratch default server (`test/e2e-cleanup.test.ts`). A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
-  calls `advance(e, ms)` from `test/helpers.ts` instead. A test that
+  calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
+  commands a test runs with `e.cb` and its kin run in the test's own
+  process, against that test's environment (`test/inprocess.ts`); only
+  `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
+  crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
+  `test/helpers.ts`), and a test that checks the binary
+  itself spawns it (`cbAsync`, `spawn(BIN)`).
+  `CALLBOARD_TEST_SPAWN=1` spawns every command, and
+  `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
   `e.tickUntil` (a generous budget, stretched on a busy machine), on a
   fake-agent marker (`agentDid`) or a database row where one exists;
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
-- `npm run check`: runs both. It must pass before you sign an author round.
+- `npm run check`: runs both, the full check. The reviewer runs it before
+  converging, and the lead before merging (see Review exchange).
+- `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
+  `tsc --noEmit`, every unit and CLI file, and only the end-to-end files named
+  (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
+  enters the test queue: it starts at once, takes no place, and writes no
+  admission log line, whatever else runs. Everything else is as in
+  `npm test`: its own temp root, a tmux server per test home, and the
+  leftovers check. It ends with a summary of what it ran, and how each
+  part ended and how long it took; quote it in your round.
 
 ## Layout
 
@@ -62,30 +88,52 @@ text. Change it here, not in a harness-specific copy.
   so replacing the adapter does not invalidate it.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
-  and attention. `src/cli.ts` holds the commands.
+  and attention; `src/core/attention.ts` the sections attention lists its
+  items under, in the console and the CLI. `src/cli.ts` holds the commands.
+- `src/console.ts` is the web console; `src/consoleworker.ts` its worker
+  threads, which build the board and read the usage pane's pivot, so no
+  request waits on either; `src/consolelog.ts` its record of itself (each
+  action and what it waited on, its requests, and the times its event loop
+  was held up), which the console health view shows.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
-  `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
-  names, kills, and checks each test environment's tmux server, and says
-  which tags a test home may take and which sessions a run may kill.
+  `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
+  in the test's process, for the end-to-end tests and the simulator.
+  `test/run.ts` is the runner behind `npm test` and
+  `npm run check:quick`, which tells a file's tier by its name, and
+  `test/tier-times.ts` its reporter of when each file ended;
+  `test/tmux-server.ts` names, kills, and checks
+  each test environment's tmux server, and says which tags a test home may
+  take and which sessions a run may kill.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
   event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
-  `test/sim-seeds.test.ts` and `test/sim-engine.test.ts` run it in
-  `npm test`. `npm run sim:core` checks the pure core exhaustively.
+  `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
+  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`, and
+  `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).
+- `src/ticklock.ts` holds the tick lock, which the watcher takes only
+  while a pass runs, so `say`, `park`, `close`, and `tick` take it between
+  passes, and the watcher lock, which keeps one watcher at a time.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
-- `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
+- `src/publish.ts` is what Callboard publishes once the developer approves
+  a PR body: each converged commit pushed (never forced), the PR opened, a
+  newly approved body set on it, failures and an edited body raised to the
+  developer. `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
+- `src/check.ts` is `callboard check`: it runs the repository's check
+  command and records each run by commit under the common git directory,
+  for `submit` and the review request; `src/core/check.ts` holds which
+  command a repository declares, which run counts, and how a run reads.
 - `src/lanes.ts` gathers what a client's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
   `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
@@ -105,9 +153,13 @@ text. Change it here, not in a harness-specific copy.
   session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree, and
-  `src/inharness.ts` the work it waits on inside its harness (background
-  subagents and tasks), which the watcher reads from its transcript or
-  rollout.
+  whether it makes progress (the watcher samples its CPU time),
+  `src/testqueue.ts` the test-queue place of a command that waits for a
+  test run, and `src/inharness.ts` the work it waits on inside its
+  harness (background subagents and tasks), which the watcher reads from
+  its transcript or rollout. A session idle on its turn while that work
+  makes progress is waiting, not an idle turn (`quietTurns` in
+  `src/view.ts`).
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its
@@ -171,6 +223,28 @@ agent that authors a change does not review it.
 - Read threads with `--peek` whenever you are not the participant whose
   position should move.
 
+Which check a round needs:
+
+- An author round needs `npm run check:quick` to pass, naming the
+  end-to-end files that cover the change: the ones it touches, and the
+  ones that exercise the code it changed. The round quotes the summary,
+  which says which files ran.
+- The reviewer reviews with the quick check, and may ask for more
+  end-to-end files as a finding. Before signing `--verdict converged`, it
+  runs the full `npm run check` on that exact commit. A failure there is a
+  finding, not a convergence. It runs it as `callboard check --task
+  <task>`, which records the result for the commit, and skips it when the
+  review request shows a passing recorded check on a clean tree of that
+  commit.
+- A docs-only commit (only `docs/`, or a journal entry, like the close
+  Callboard asks for once the PR is open) needs only `npm run check:quick`,
+  from either side.
+- Before merging, the lead runs the full check of the PR merged with
+  current main, unless `callboard status`'s `Check` line says the PR's
+  head, as last polled, has a passing recorded check on a clean tree and
+  contains the PR's base, as last polled. Then the lead confirms both
+  still hold with the two commands the line gives, and reuses that run.
+
 ## Engineering journal
 
 `docs/journal/` keeps one entry per non-trivial effort, written with the
@@ -184,14 +258,24 @@ convention.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
 - Close the entry (`shipped` or `no-go`) in the revision that merges,
-  naming the branch. Once the PR is open, add its number to the entry's
-  `prs:` frontmatter in one docs-only commit, which the reviewer gets as a
-  catch-up.
+  naming the branch and the PR's number in its `prs:` frontmatter. The PR
+  opens first: Callboard opens it once the developer approves its body,
+  and then asks for the close, in one docs-only commit that the reviewer
+  gets as a catch-up. There is no separate commit for the PR number.
 
 ## Signals to Callboard
 
+- `callboard check --task <task>`: runs the repository's check command
+  (here `npm run check`) in your checkout and records the result for the
+  commit, with who ran it. The author or the reviewer runs it; `submit`
+  and the review request show what is recorded for the commit.
 - `callboard submit --task <task> --revision <rev> [--input <path>]...`:
   the author submits a revision for review with the named inputs.
+- `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
+  the author asks the developer to approve a PR's title and body. On
+  approval Callboard pushes the branch and opens the PR with them, and
+  pushes each later converged revision. Authors never push a pair task's
+  branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.
   Do not move your session there. The note and the named files are all

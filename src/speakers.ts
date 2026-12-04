@@ -120,14 +120,17 @@ const NOTHING_OWED = new Set(['push', 'pr-merged']);
  * Whether a Callboard prompt asks for a signal back: the author's and the
  * worker's briefings (the work, then submit or done), every handoff but the
  * ones that end with "stop", and a relay. The reviewer's briefing asks only
- * for "ready" in the chat.
+ * for "ready" in the chat. An approved PR body's answer ends with "stop"
+ * too: Callboard publishes it, and the author does nothing.
  */
 function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   if (s.who !== 'callboard') return false;
   if (s.kind === 'launch') return p.role === 'author' || p.role === 'worker';
   if (s.kind === 'relay') return true;
   const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', s.id);
-  return !!h && !NOTHING_OWED.has(h.kind);
+  if (!h || NOTHING_OWED.has(h.kind)) return false;
+  const qid = h.kind === 'answer' ? /^answer:Q(\d+)$/.exec(h.trigger_key)?.[1] : undefined;
+  return !(qid && one(db, "SELECT 1 FROM questions WHERE id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", Number(qid)));
 }
 
 /**

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, rows, setup, waitFor, type Env } from './helpers.ts';
+import { ROOT, advance, basicInitiative, clockNow, rows, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 
 interface P { id: string; status: string; state: string }
 const parts = (e: Env, task: string) => rows<P>(e, 'SELECT id, status, state FROM participants WHERE task_id = ? ORDER BY id', task);
@@ -177,18 +177,30 @@ test('status and attention say when the watcher has stopped while sessions run; 
   const status = e.cb('status');
   assert.match(status, /^! The watcher is not running: the last pass was at (\d{4}-\d\d-\d\d )?\d\d:\d\d \(16m ago\), while 1 Callboard session runs\. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered\.\n {2}To start it, for example in tmux: tmux new-session -d -s callboard-watch '([^']+)'/m);
   assert.equal(/tmux new-session -d -s callboard-watch '([^']+)'/.exec(status)![1], cmd);
-  assert.match(e.cb('attention'), /^1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
+  assert.match(e.cb('attention'), /^Something looks wrong \(\d+\)\n1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
 
-  // A watcher started while the old one still holds the lock waits for it to exit.
+  // A holder of the tick lock past the pass threshold, not a stopped watcher, is why no pass runs:
+  // status, attention, and resources name it, and none says to start a watcher, which may be running.
+  const stuck = await tickLockHolder(e, "a watcher's pass", clockNow(e) - 5 * 60_000);
+  for (const [cmd, first] of [['status', /^! The tick lock has been held for 5m \d\ds/], ['attention', /^Something looks wrong \(\d+\)\n1\. \[lock\] - · - · 5m ago/], ['resources', /\nTick lock {2}The tick lock has been held for 5m \d\ds/]] as const) {
+    const out = e.cb(cmd);
+    assert.match(out, first, cmd);
+    assert.match(out, new RegExp(`callboard process ${stuck.pid} \\(a watcher's pass\\)`), cmd);
+    assert.doesNotMatch(out, /watcher is not running|tmux new-session/, cmd);
+  }
+  stuck.kill();
+  await waitFor('the holder to exit', () => !/\[lock\]/.test(e.cb('attention')), { env: e });
+
+  // A watcher started while the old one still holds the watcher lock waits for it to exit.
   const holder = spawn('sleep', ['3']);
-  writeFileSync(join(e.home, 'tick.lock'), String(holder.pid));
+  writeFileSync(join(e.home, 'watch.lock'), String(holder.pid));
   const w = spawn(join(ROOT, 'bin', 'callboard'), ['watch', '--interval', '1'], { env: e.env, stdio: ['ignore', 'pipe', 'pipe'] });
   e.stopFirst(() => w.kill('SIGKILL'));
   let out = '';
   w.stdout.on('data', (d) => (out += d));
   w.stderr.on('data', (d) => (out += d));
   await waitFor('the watcher to start watching', () => /watching every 1s/.test(out) || w.exitCode !== null, { env: e });
-  assert.match(out, new RegExp(`waiting up to 30s for callboard process ${holder.pid}, which holds the tick lock, to exit\\nwatching every 1s`));
+  assert.match(out, new RegExp(`waiting up to 30s for the watcher already running \\(callboard process ${holder.pid}\\) to exit\\nwatching every 1s`));
   // Its passes clear the warning.
   await waitFor("the watcher's passes to clear the warning", () => !/watcher is not running/.test(e.cb('status')), { env: e });
   assert.equal(rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'watch_interval_s'")[0]!.value, '1');
@@ -267,14 +279,7 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   assert.match(picked.out, /you can read only your own client's work \(client acme\)/);
   assert.doesNotMatch(picked.out.replace(/--client globex/, ''), secret);
 
-  // A session whose participant this home does not know reads nothing, and learns nothing of any client.
-  const stranger = { CALLBOARD_PARTICIPANT: 'missing.worker' };
-  for (const cmd of ['resources', 'attention']) {
-    const got = e.cbRaw(stranger, cmd);
-    assert.equal(got.status, 2, `${cmd}: ${got.out}`);
-    assert.match(got.out, /this session is participant missing\.worker, which Callboard does not know, so it can read nothing from Callboard/);
-    assert.doesNotMatch(got.out, /demo|acme|globex|hush|Hush/);
-  }
+  // A session whose participant this home does not know is refused by the lane gate before any command reads: cli-lanes.test.ts.
 
   // A reserve on globex holds acme's launch, named only as other work; globex's own launch is not held by it.
   assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a client layer/);

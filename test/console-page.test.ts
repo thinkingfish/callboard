@@ -61,11 +61,15 @@ class El extends Node {
   querySelectorAll(sel: string): El[] {
     if (!sel.startsWith('.')) return [];
     const out: El[] = [];
-    const walk = (e: El): void => { for (const k of e.children) { if (k.className.split(' ').includes(sel.slice(1))) out.push(k); walk(k); } };
+    const want = sel.slice(1).split('.');
+    const walk = (e: El): void => { for (const k of e.children) { const has = k.className.split(' '); if (want.every((c) => has.includes(c))) out.push(k); walk(k); } };
     walk(this);
     return out;
   }
   closest(): null { return null; }
+  /** What scrollIntoView brought into view, in order, while a test records it: a pane's key, else the class. */
+  static scrolled: string[] | null = null;
+  scrollIntoView(): void { El.scrolled?.push(this.dataset['key'] ?? this.className); }
   /** The element focused last, as document.activeElement. */
   static focused: El | null = null;
   focus(): void { El.focused = this; }
@@ -133,13 +137,17 @@ interface LoadOpts {
   /** The page's query string: with a token, the page connects. */
   search?: string;
   /** Answers the page's fetches; by default every fetch fails. */
-  fetch?: (url: string) => Promise<unknown>;
+  fetch?: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => Promise<unknown>;
+  /** The version the page says served it (PAGE_VERSION); none by default. */
+  version?: { commit: string; changed: boolean; page: string; id: string };
+  /** Actions go through the page's own runAction, to the fetch above, rather than being captured. */
+  realActions?: boolean;
 }
 
 /** Loads the page script; actions are captured instead of posted, and answered by reply. */
 function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
   El.content = {};
-  const html = pageSource();
+  const html = pageSource(o.version ?? null);
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
   const byId: Record<string, El> = {};
   const fetched: string[] = [];
@@ -155,8 +163,8 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
   FakeEvents.all = [];
   const ctx = vm.createContext({
     document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: o.search ?? '' },
-    setInterval: () => 0, setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, EventSource: FakeEvents, console,
-    fetch: (url: string) => { fetched.push(String(url)); return o.fetch ? o.fetch(String(url)) : Promise.reject(new Error('no network in tests')); },
+    setInterval: () => 0, setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, EventSource: FakeEvents, console, AbortController,
+    fetch: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => { fetched.push(String(url)); return o.fetch ? o.fetch(String(url), init) : Promise.reject(new Error('no network in tests')); },
   });
   // Browser storage, which the page must manage without: a store, one that throws, or none.
   if (o.storage === 'throws') {
@@ -169,8 +177,8 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
     sent.push({ cmd: String(cmd), args: Array.from(args, String) });
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
-  vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => [...byId['panes']!.children], byId: (id) => (byId[id] ??= new El()) };
+  if (!o.realActions) vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
+  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -880,7 +888,133 @@ test('thirteen items on a laptop scroll, no column narrower than 60 characters, 
   const g = grid(p);
   assert.equal(g.status, 'grid 3×5, scrolls down');
   assert.equal(g.cells.at(-1), '1 / span 3 @5');
-  assert.match(g.rows!, /^repeat\(5, 301\.6px\)$/, '16 lines of 18.85px each');
+  assert.match(g.rows!, /^repeat\(5, 339\.3px\)$/, 'attention\'s shortest pane: 18 lines of 18.85px each');
+  assert.equal(p.byId('panes').className, 'panes spaced', 'attention spaces its panes out');
+  // The other views keep their density: panes 16 lines at the shortest, a line between them.
+  p.run(`B = ${JSON.stringify({ ...BOARD, streams: Array.from({ length: 13 }, (_, i) => ({ ...BOARD.streams[0], id: `s${i}`, name: `S${i}` })) })}; runCommand(':streams'); render();`);
+  assert.equal(p.byId('panes').className, 'panes');
+  assert.match(grid(p).rows!, /^repeat\(5, 301\.6px\)$/);
+});
+
+/** An attention item under its section, as the board gives it. */
+const inSection = (section: string, kind: string, key: string, taskId: string) => ({ ...item(kind, key, taskId, null), section });
+const heads = (p: Page) => p.byId('panes').children.filter((e) => e.className === 'section-head');
+
+test('attention lists its items under a heading for each section, with its count; an empty section is not shown; } and { go between sections', () => {
+  const p = loadPage();
+  // In attention's own order, which puts a stopped session before what converged.
+  const attention = [
+    inSection('wrong', 'stopped', 'stopped:demo.1.author:3', 'demo.1'),
+    inSection('pr-body', 'decision', 'decision:Q1', 'demo.1'),
+    inSection('question', 'decision', 'decision:Q2', 'demo.2'),
+    inSection('finished', 'converged', 'converged:demo.2:3', 'demo.2'),
+    inSection('finished', 'converged', 'converged:demo.3:1', 'demo.3'),
+  ];
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention })}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:decision:Q1', 'att:decision:Q2', 'att:converged:demo.2:3', 'att:converged:demo.3:1', 'att:stopped:demo.1.author:3']);
+  assert.deepEqual(heads(p).map((e) => e.text), ['PR bodies to approve(1)', 'Questions for you(1)', 'Finished work to read(2)', 'Something looks wrong(1)'], 'no Housekeeping: nothing is in it');
+  assert.equal(heads(p)[0]!.attrs['role'], 'heading');
+  // Each section starts a row, under its heading's own row of the grid; the four rows of panes do not fit 40 lines at 18, so they scroll.
+  const g = grid(p);
+  assert.equal(g.status, 'grid 2×4, scrolls down');
+  assert.equal(g.rows, '37.7px 339.3px 37.7px 339.3px 37.7px 339.3px 37.7px 339.3px');
+  assert.deepEqual(heads(p).map((e) => e.style['gridRow']), ['1', '3', '5', '7']);
+  assert.deepEqual(g.cells.map((c) => c.split(' @')[1]), ['2', '4', '6', '6', '8']);
+  // A section's short row keeps its pane as wide as the panes of a full one.
+  assert.deepEqual(g.cells.map((c) => c.split(' @')[0]), ['1 / span 1', '1 / span 1', '1 / span 1', '2 / span 1', '1 / span 1']);
+
+  // } and { go to the first item of the next or previous section.
+  p.run("key('}');");
+  assert.equal(p.run('S.focus'), 1);
+  assert.equal(p.run('S.msg'), 'Questions for you: 1 item');
+  p.run("key('}'); key('}');");
+  assert.equal(p.run('S.focus'), 4);
+  p.run("key('}');");
+  assert.equal(p.run('S.focus'), 4);
+  assert.equal(p.run('S.msg'), 'this is the last section');
+  p.run("S.focus = 3; key('{');");
+  assert.equal(p.run('S.focus'), 1, 'from the second finished item to the questions');
+  p.run("key('{'); key('{');");
+  assert.equal(p.run('S.focus'), 0);
+  assert.equal(p.run('S.msg'), 'this is the first section');
+  // j and k go from one section to the next; h and l too.
+  p.run("key('j');");
+  assert.equal(p.run('S.focus'), 1);
+  p.run("key('j'); key('l'); key('j');");
+  assert.equal(p.run('S.focus'), 4);
+  // o shows one pane, with no heading; outside attention, } says where it works.
+  p.run("key('o');");
+  assert.equal(heads(p).length, 0);
+  p.run("key('o'); runCommand(':streams'); key('}');");
+  assert.match(String(p.run('S.msg')), /^\} and \{ move between the sections of attention/);
+  assert.equal(heads(p).length, 0);
+});
+
+test('a session waiting on work it started shows dimmed, last in attention under a heading of its own, in the delegated view when delegated, and as waiting on its task', () => {
+  const p = loadPage();
+  const wait = (task: string, delegates: string[]) => ({
+    key: `waiting:${task}:${task}.author`, initiative: 'Demo', task, name: '', participant: `${task}.author`, who: 'fake-author', since: '', ago: '42m ago',
+    text: 'waiting for a test run: 3 runs ahead, 42m 05s so far', delegates, section: 'waiting', attach: "tmux attach -t '=ref'", read: "tmux capture-pane -p -J -S -80 -t '=ref:'",
+  });
+  const board = {
+    ...BOARD, waitingAfter: 120,
+    tasks: [{ ...taskView('demo.1'), state: 'waiting' }, taskView('demo.2')],
+    attention: [inSection('wrong', 'stopped', 'stopped:demo.2.author:3', 'demo.2')],
+    waiting: [wait('demo.1', ['claude-lead']), wait('demo.3', [])],
+    counts: { ...BOARD.counts, attention: 1, waiting: 2 },
+  };
+  p.run(`${LAPTOP} B = ${JSON.stringify(board)}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:stopped:demo.2.author:3', 'wait:waiting:demo.1:demo.1.author', 'wait:waiting:demo.3:demo.3.author']);
+  assert.deepEqual(heads(p).map((e) => e.text), ['Something looks wrong(1)', 'Waiting on work they started(2)']);
+  const pane = p.run('panesNow()[1]') as { title: string; tone: string; body: () => unknown[] };
+  assert.equal(pane.title, '[waiting] demo.1');
+  assert.equal(pane.tone, 'dim');
+  const text = (e: unknown): string => (e instanceof El ? e.textContent + e.children.map(text).join('') : Array.isArray(e) ? e.map(text).join('') : '');
+  const body = text(pane.body());
+  assert.match(body, /waiting for a test run: 3 runs ahead, 42m 05s so far\./);
+  assert.match(body, /delegated to claude-lead/);
+  assert.match(body, /once it has waited 120 min \(callboard config set waiting-after <minutes>\)/);
+  // a shows how to look at the session without taking over.
+  p.run("S.focus = 1; key('a');");
+  assert.match(String(p.run('S.msg')), /tmux capture-pane -p -J -S -80 -t '=ref:'/);
+  // The tab counts what needs you, not what waits; the status bar says how many wait.
+  assert.equal((p.run("tabLabel('attention')") as { text: string }).text, 'attention (1)');
+  // The delegated view: the waiting session of the delegated task only.
+  p.run("runCommand(':delegated'); render();");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['wait:waiting:demo.1:demo.1.author']);
+  // Its task, dimmed with the waiting glyph.
+  assert.equal(p.run("GLYPH['waiting'] + ' ' + STATE_TONE['waiting']"), '◔ dim');
+});
+
+test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {
+  const p = loadPage();
+  const attention = [
+    ...Array.from({ length: 6 }, (_, i) => inSection('question', 'decision', `decision:Q${i + 1}`, 'demo.1')),
+    ...Array.from({ length: 7 }, (_, i) => inSection('finished', 'converged', `converged:demo.${i + 10}:1`, `demo.${i + 10}`)),
+  ];
+  p.run(`${LAPTOP} B = ${JSON.stringify({ ...BOARD, attention })}; runCommand(':attention'); render();`);
+  assert.equal(grid(p).status, 'grid 3×5, scrolls down');
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  const keys = (n: number) => `att:${n < 6 ? `decision:Q${n + 1}` : `converged:demo.${n + 4}:1`}`;
+  // Down a row at a time: each pane j lands on is brought into view; the first row of a section brings its heading first.
+  for (const [want, revealed] of [[3, [keys(3)]], [6, ['section-head', keys(6)]], [9, [keys(9)]], [12, [keys(12)]]] as const) {
+    El.scrolled = [];
+    p.run("key('j');");
+    assert.equal(p.run('S.focus'), want);
+    assert.deepEqual(El.scrolled, revealed, `j to pane ${want + 1}`);
+  }
+  p.run("key('j');");
+  assert.match(String(p.run('S.msg')), /last row/);
+  // And back up.
+  El.scrolled = [];
+  p.run("key('k'); key('k'); key('k');");
+  assert.equal(p.run('S.focus'), 3);
+  assert.deepEqual(El.scrolled, [keys(9), 'section-head', keys(6), keys(3)]);
+  // A board update does not move the view while focus stays where it is.
+  El.scrolled = [];
+  p.run('render();');
+  assert.deepEqual(El.scrolled, []);
 });
 
 const QUIET = (id: string, closed: number) => ({ id, name: `${id} name`, client: 'acme', goal: '', progress: '', delivery: false, scope: [], tasks: [], closed, last: '2026-11-27T10:00:00Z', lastAgo: '2d ago', quiet: true });
@@ -972,6 +1106,56 @@ test('a refused event stream puts a banner across the top and dims the board; re
   assert.match(banner.text, /reconnects by itself once callboard console is running again/);
   again.fire('board', { data: JSON.stringify(BOARD) });
   assert.equal(banner.hidden, true);
+});
+
+test('while a newer board is slow to come, fails, or its worker restarts, a banner says how old the board is; the board is not dimmed', () => {
+  const p = loadPage({ search: '?token=t0' });
+  const es = p.run('ES') as FakeEvents;
+  es.fire('open');
+  const banner = p.byId('banner');
+  const state = (s: object) => es.fire('state', { data: JSON.stringify({ building: null, age: null, error: null, restarted: null, ...s }) });
+  // Before any board, the page says it is connecting: no banner about a board it does not have.
+  state({ building: 4, age: null });
+  assert.equal(banner.hidden, true);
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /^This board may be out of date\. Callboard has been building a newer one for 4s, and the page shows it as soon as it is done\. Your actions still go through\.$/);
+  state({ building: 130, age: 150 });
+  assert.match(banner.text, /^This board is from 2 min ago\. Callboard has been building a newer one for 2 min/);
+  assert.equal(p.byId('app').className, 'app', 'an old board is still the board: it is not dimmed');
+  // A failed build, and a worker that stopped.
+  state({ age: 40, error: 'database is locked', restarted: 'it exited with code 1' });
+  assert.equal(banner.text, "This board is from 40s ago. Callboard could not build a newer one: database is locked. It tries again by itself. The console's board worker stopped (it exited with code 1), and Callboard started it again.");
+  // The newer board came: the banner goes.
+  state({});
+  assert.equal(banner.hidden, true);
+  // A board that is itself an error says so in the panes; the banner does not repeat it.
+  state({ error: 'no such table: tasks' });
+  es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+  assert.equal(banner.hidden, true);
+  // A lost connection says that instead.
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  es.fire('error');
+  assert.match(banner.text, /^This page lost its connection/);
+});
+
+test('a board that could not be built shows its error to a returning viewer with open workstreams and repositories, and the next board renders as usual', () => {
+  for (const mode of ['streams', 'repos', 'attention', 'agents', 'ideas', 'delegated']) {
+    const store = memoryStore();
+    store.setItem('callboard.view', JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }));
+    const p = loadPage({ storage: store, search: '?token=t0' });
+    p.run(`S.mode = ${JSON.stringify(mode)};`);
+    const es = p.run('ES') as FakeEvents;
+    es.fire('open');
+    es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+    assert.match(p.byId('panes').text, /cannot build the board: no such table: tasks/, mode);
+    assert.equal(String(p.run('S.conn')), 'live');
+    assert.equal(store.data.get('callboard.view'), JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }), 'an error board leaves the saved choices alone');
+    es.fire('board', { data: JSON.stringify(BOARD) });
+    assert.doesNotMatch(p.byId('panes').text, /cannot build the board/, mode);
+    if (mode === 'streams') assert.equal(String(p.run('panesNow().map((x) => x.key).join("|")')), 'stream:demo', mode);
+  }
 });
 
 test('after you answer, - returns from the conversation to the list, first turning off o', async () => {
@@ -1151,6 +1335,22 @@ test('focus stays on the pane you were on when the same board closes a conversat
   assert.equal(r.run('S.focus'), 1);
 });
 
+test('a kept conversation stays in its place among sections when its question leaves the board', async () => {
+  // Made in the order Q1 (a plain question), Q2, Q3 (PR bodies): shown Q2, Q3, then Q1.
+  const qs = [{ ...prItem(1, 'plain'), section: 'question' }, { ...prItem(2, 'pr-body'), section: 'pr-body' }, { ...prItem(3, 'pr-body'), section: 'pr-body' }];
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: qs })}; runCommand(':attention'); S.focus = 1; render();`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'att:decision:Q3', 'att:decision:Q1']);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'convo:Q3', 'att:decision:Q1']);
+  // Q3 answered and its session typed into: the conversation keeps its place, and focus stays on it.
+  p.run(`applyBoard(${JSON.stringify(answeredBoard(true, [qs[0], qs[1]]))});`);
+  assert.deepEqual(paneKeys(p), ['att:decision:Q2', 'convo:Q3', 'att:decision:Q1']);
+  assert.equal(p.run('S.focus'), 1);
+});
+
 test('a conversation that closes by itself leaves focus on the pane you are on', async () => {
   const p = await answerQ7();
   p.run("S.focus = 2; render();");
@@ -1161,7 +1361,7 @@ test('a conversation that closes by itself leaves focus on the pane you are on',
 
 // ---------------------------------------------------------------- numbered views, and Esc
 
-test(':1 to :6 open the numbered views, Tab cycles through all six, and bare digits still move between panes', () => {
+test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare digits still move between panes', () => {
   const p = withBoard();
   p.run(`B.ideas = []; B.counts.proposed = 0;`);
   p.run("runCommand(':2');");
@@ -1174,27 +1374,29 @@ test(':1 to :6 open the numbered views, Tab cycles through all six, and bare dig
   assert.equal(p.run('S.mode'), 'ideas');
   p.run("runCommand(':6');");
   assert.equal(p.run('S.mode'), 'agents');
+  p.run("runCommand(':7');");
+  assert.equal(p.run('S.mode'), 'health');
   p.run("runCommand(':1');");
   assert.equal(p.run('S.mode'), 'streams');
-  p.run("runCommand(':7');");
-  assert.match(String(p.run('S.msg')), /^E492: :1 to :6 open a view: :1 workstreams, :2 attention, :3 delegated, :4 repositories, :5 ideas, :6 agents/);
+  p.run("runCommand(':8');");
+  assert.match(String(p.run('S.msg')), /^E492: :1 to :7 open a view: :1 workstreams, :2 attention, :3 delegated, :4 repositories, :5 ideas, :6 agents, :7 console health/);
   // The shadow view is gone, and so is its command.
   p.run("runCommand(':shadow');");
   assert.equal(p.run('S.msg'), 'E492: Not a console command: shadow');
-  // Tab: workstreams → attention → delegated → repositories → ideas → agents → workstreams.
+  // Tab: workstreams → attention → delegated → repositories → ideas → agents → console health → workstreams.
   const seen = [];
-  for (let i = 0; i < 6; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
-  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'agents', 'streams']);
+  for (let i = 0; i < 7; i++) { p.run("key('Tab');"); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['attention', 'delegated', 'repos', 'ideas', 'agents', 'health', 'streams']);
   // The tabs are in the same order, each led by the command that opens it, set as a key; the help names each view the same way.
-  const tabs = p.byId('tabs').children.slice(0, 6);
-  assert.deepEqual(tabs.map((t) => t.text), [':1 workstreams', ':2 attention (3)', ':3 delegated', ':4 repositories', ':5 ideas', ':6 agents']);
-  assert.deepEqual(tabs.map((t) => [t.children[0]!.className, t.children[0]!.text]), [1, 2, 3, 4, 5, 6].map((n) => ['key', `:${n}`]));
+  const tabs = p.byId('tabs').children.slice(0, 7);
+  assert.deepEqual(tabs.map((t) => t.text), [':1 workstreams', ':2 attention (3)', ':3 delegated', ':4 repositories', ':5 ideas', ':6 agents', ':7 console health']);
+  assert.deepEqual(tabs.map((t) => [t.children[0]!.className, t.children[0]!.text]), [1, 2, 3, 4, 5, 6, 7].map((n) => ['key', `:${n}`]));
   // A click on a tab still opens its view.
   tabs[3]!.fire('click');
   assert.equal(p.run('S.mode'), 'repos');
   p.run("runCommand(':1'); render();");
-  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → agents');
-  assert.equal(p.byId('help-jump').textContent, ':1 to :6');
+  assert.equal(p.byId('help-cycle').textContent, 'workstreams → attention → delegated → repositories → ideas → agents → console health');
+  assert.equal(p.byId('help-jump').textContent, ':1 to :7');
   // A bare digit focuses a pane, as before.
   p.run("runCommand(':2'); render(); key('3');");
   assert.equal(p.run('S.mode'), 'attention');
@@ -1668,7 +1870,7 @@ const agentRow = (id: string, o: Record<string, unknown> = {}) => ({
   id, task: id.split('.').slice(0, 2).join('.'), role: id.split('.')[2], label: id.split('.')[2], agent: `agent-${id}`, client: 'acme',
   harness: 'claude', model: 'claude-opus-5-5', effort: 'high', profile: '~/.claude', state: 'working', stateText: 'running/working',
   since: '2026-11-30T10:00:00Z', sinceAgo: '5m ago', background: null, context: { used: 42005, window: 200000, assumed: true, pct: 21 }, used: 74157,
-  launchedAt: '2026-11-30T09:00:00Z', launchedAgo: '1h ago', lastAt: null, lastAgo: '', rss: 512 * 1024 ** 2, done: false, attach: null, ...o,
+  launchedAt: '2026-11-30T09:00:00Z', launchedAgo: '1h ago', lastAt: null, lastAgo: '', rss: 512 * 1024 ** 2, done: false, attach: null, standing: null, ...o,
 });
 const AGENTS = {
   sessions: [
@@ -1718,6 +1920,144 @@ test('the agents view: a row per running session, the ended left out until :agen
   assert.match(String(p.run('S.msg')), /^E475: :sort takes task\|state\|profile\|context\|age/);
   assert.equal(p.run('focusedTask()'), null, 'no command acts on a task from here unless it names one');
   assert.equal(p.sent.length, 0);
+});
+
+/** The standing sessions, as the agents view gets them: two advisors, the memory-maker, the writer, an advisor with no session, and a closed task's. */
+const STANDING = {
+  ...AGENTS,
+  sessions: [
+    agentRow('demo.1.author'),
+    agentRow('advisor-acme-1.advisor', { task: 'advisor-acme-1', role: 'advisor', label: 'advisor · demo.1', agent: 'claude-advisor', state: 'idle', stateText: 'running/idle', attach: 'tmux attach -t =cb-adv-1',
+      standing: { kind: 'advisor', client: 'acme', task: 'demo.1', item: 'briefing:demo.1', doing: 'it is writing the briefing on demo.1', since: '2026-11-30T10:00:00Z', sinceAgo: '4m ago' } }),
+    agentRow('advisor-acme-2.advisor', { task: 'advisor-acme-2', role: 'advisor', label: 'advisor · standby', agent: 'claude-advisor-2', state: 'idle', stateText: 'running/idle', attach: 'tmux attach -t =cb-adv-2',
+      standing: { kind: 'standby', client: 'acme', since: '2026-11-30T09:00:00Z', sinceAgo: '1h ago', held: null } }),
+    agentRow('advisor-acme-mm.advisor', { task: 'advisor-acme-mm', role: 'advisor', label: 'memory-maker', agent: 'claude-memory', attach: 'tmux attach -t =cb-mm',
+      standing: { kind: 'memory-maker', client: 'acme', waiting: ['P4, from claude-advisor\'s own inference: add project [tests] the e2e tests use a fake harness. Because: the briefing on demo.1'],
+        changes: ['2h ago: N2 added: Yao reads diffs first. Because: P3'], notes: 2, changeCount: 3 } }),
+    agentRow('writer-acme.writer', { task: 'writer-acme', role: 'writer', label: 'writer', agent: 'claude-writer', attach: 'tmux attach -t =cb-writer', standing: { kind: 'writer', client: 'acme' } }),
+    agentRow('advisor-acme-3.advisor', { task: 'advisor-acme-3', role: 'advisor', label: 'advisor', agent: 'claude-advisor-3', state: 'exited', stateText: 'exited', done: true }),
+    agentRow('demo.9.author', { state: 'exited', stateText: 'exited', done: true }),
+  ],
+};
+const WRITER = {
+  client: 'acme', on: true, agent: 'claude-writer', session: 'claude-writer (writer-acme.writer): L9 started, idle, with no input; attach: tmux attach -t =cb-writer', live: true,
+  queue: [{ id: 'W2', kind: 'request', status: 'tasked', line: 'W2 your request "the lanes guide", 2026-11-30 09:00: started demo.2 (agent review)', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' }],
+  decided: [{ id: 'W1', kind: 'idea', status: 'tasked', line: 'W1 idea I3 "the setup page", 2026-11-29 09:00: started demo.0', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' }],
+  started: [
+    { id: 'W1', kind: 'idea', status: 'tasked', line: '', idea: 'I3', task: 'demo.0', stage: 'merged', reason: null, at: '' },
+    { id: 'W2', kind: 'request', status: 'tasked', line: '', idea: null, task: 'demo.2', stage: 'agent review', reason: null, at: '' },
+  ],
+  tracked: [], notes: 1,
+};
+const agentTrs = (p: Page) => p.panes()[0]!.all().filter((e) => e.tagName === 'TR' && e.className.split(' ').includes('agent'));
+const ev = () => ({ stopPropagation: () => {}, preventDefault: () => {} });
+
+test('the agents view: a row of an advisor, the memory-maker, or the writer opens its pane; an ordinary task\'s row opens the task', () => {
+  const p = withBoard();
+  p.run(`B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(WRITER)}];`);
+  p.run("runCommand(':agents all'); render();");
+  const titles = agentTrs(p).map((e) => e.attrs['title']);
+  // Sorted by task: the advisors' tasks, then demo.1 and demo.9, then the writer's.
+  assert.deepEqual(titles, [
+    'A click, or Enter, opens this advisor\'s pane: the task it serves, what it does there, since when, and how to attach; in a terminal: tmux attach -t =cb-adv-1',
+    'A click, or Enter, opens this advisor\'s pane: on standby since when, and how to attach; in a terminal: tmux attach -t =cb-adv-2',
+    'This advisor has no session now: a click says how to see the pool',
+    'A click, or Enter, opens the memory-maker\'s pane: the proposals waiting for it, the last changes it made, and the memory; in a terminal: tmux attach -t =cb-mm',
+    'A click, or Enter, opens demo.1',
+    'demo.9 is closed: there is nothing to open',
+    'A click, or Enter, moves to the writer\'s pane: its queue, the docs tasks it started, and how to attach; in a terminal: tmux attach -t =cb-writer',
+  ]);
+  const rowOf = (taskId: string) => agentTrs(p).find((e) => e.text.startsWith(`${taskId} `))!;
+
+  // An advisor serving a task: the task (a link), what it does, since when, and how to attach.
+  rowOf('advisor-acme-1').fire('click', ev());
+  let keys = p.panes().map((e) => e.dataset['key']);
+  assert.deepEqual(keys.slice(0, 3), ['agents:sessions', 'agents:session:advisor-acme-1.advisor', 'agents:usage']);
+  assert.equal(p.run('S.focus'), 1, 'the pane opened is focused');
+  let pane = p.panes()[1]!.text;
+  assert.match(pane, /claude-advisor · advisor · acme/);
+  assert.match(pane, /servesdemo\.1/);
+  assert.match(pane, /doingit is writing the briefing on demo\.1/);
+  assert.match(pane, /since4m ago/);
+  assert.match(pane, /attachtmux attach -t =cb-adv-1/);
+  // b reads the task it serves with the advisor beside it; a opens the task.
+  assert.equal(p.run('focusedPane().asks'), 'demo.1');
+  p.run("key('a');");
+  assert.deepEqual([p.run('S.mode'), p.run('S.task'), p.run('S.level')], ['streams', 'demo.1', 2]);
+
+  // :usage, with the advisor's pane open, focuses the usage pane, and Enter zooms into it; leaving the zoom focuses it again.
+  p.run("runCommand(':agents'); render(); runCommand(':usage'); render();");
+  assert.equal(p.panes()[Number(p.run('S.focus'))]!.dataset['key'], 'agents:usage');
+  p.run("key('Enter');");
+  assert.equal(p.run('S.level'), 1, 'zoomed into the usage pane');
+  p.run("S.use.steps = []; key('Escape');");
+  assert.deepEqual([p.run('S.level'), p.panes()[Number(p.run('S.focus'))]!.dataset['key']], [0, 'agents:usage']);
+
+  // From the sessions pane, by keys alone: j picks the next row (the advisor on standby), and Enter opens its pane.
+  p.run("runCommand(':agents'); render();");
+  assert.equal(p.run('focusedPane().key'), 'agents:sessions');
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-1 /, 'the row clicked last is picked');
+  p.run("key('j');");
+  assert.match(agentTrs(p).find((e) => e.className.includes('pick'))!.text, /^advisor-acme-2 /);
+  p.run("key('Enter');");
+  pane = p.panes()[1]!.text;
+  assert.equal(p.panes()[1]!.dataset['key'], 'agents:session:advisor-acme-2.advisor');
+  assert.match(pane, /standbyits notes loaded, no case/);
+  assert.match(pane, /since1h ago/);
+  assert.match(pane, /attachtmux attach -t =cb-adv-2/);
+  // Esc closes it, and the view is as it was.
+  p.run("key('Escape');");
+  keys = p.panes().map((e) => e.dataset['key']);
+  assert.deepEqual(keys.slice(0, 2), ['agents:sessions', 'agents:usage']);
+  assert.equal(p.run('S.focus'), 0);
+
+  // The memory-maker: the proposals waiting, the last changes, a link to the memory.
+  rowOf('advisor-acme-mm').fire('click', ev());
+  pane = p.panes()[1]!.text;
+  assert.match(pane, /claude-memory · memory-maker · acme/);
+  assert.match(pane, /proposals waiting \(1\)P4, from claude-advisor's own inference/);
+  assert.match(pane, /last changes \(1 of 3\)2h ago: N2 added/);
+  assert.match(pane, /memory2 notes, each change with the proposals behind it/);
+  assert.match(pane, /attachtmux attach -t =cb-mm/);
+  assert.ok(p.panes()[1]!.all().some((e) => e.tagName === 'BUTTON' && e.text === '2 notes, each change with the proposals behind it'), 'the memory is a link');
+
+  // The writer: its pane, already in the view, with the docs tasks it started.
+  rowOf('writer-acme').fire('click', ev());
+  const at = Number(p.run('S.focus'));
+  assert.equal(p.panes()[at]!.dataset['key'], 'agents:writer:acme');
+  assert.equal(p.run('S.ag.open'), null, 'the advisor pane before it closed');
+  pane = p.panes()[at]!.text;
+  assert.match(pane, /sessionclaude-writer \(writer-acme\.writer\).*attach: tmux attach -t =cb-writer/);
+  assert.match(pane, /docs tasks it started \(2\)demo\.0 \(closed\) · merged · for W1demo\.2 · agent review · for W2/);
+
+  // An advisor with no session, and a closed task's row, say so.
+  rowOf('advisor-acme-3').fire('click', ev());
+  assert.match(String(p.run('S.msg')), /^claude-advisor-3 has no session now: callboard advisor status --client acme shows the pool/);
+  rowOf('demo.9').fire('click', ev());
+  assert.equal(p.run('S.msg'), 'demo.9 is closed');
+  // An ordinary task's row opens its task, as before.
+  rowOf('demo.1').fire('click', ev());
+  assert.deepEqual([p.run('S.mode'), p.run('S.task')], ['streams', 'demo.1']);
+  assert.equal(p.sent.length, 0);
+});
+
+test('the agents view scrolls to the row j and k pick, and leaves the view to the pane Enter opens', (t) => {
+  const p = withBoard();
+  // 65 characters by 24 lines: the sessions and the writer's pane cannot both fit, so the panes scroll.
+  p.run(`viewport = () => ({ width: 65, height: 24 }); B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(WRITER)}];`);
+  p.run("runCommand(':agents all'); render();");
+  assert.notEqual(p.run('L.scroll'), 'none', 'the panes scroll');
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  // j moves the pick down to the writer's row, the last, and each move brings the row into view.
+  for (let i = 0; i < 6; i++) p.run("key('j')");
+  assert.ok(agentTrs(p).at(-1)!.className.split(' ').includes('pick'), 'the writer\'s row is picked');
+  assert.ok(El.scrolled.length >= 6 && El.scrolled.every((s) => s === 'agent pick'), `j reveals the picked row: ${El.scrolled.join(', ')}`);
+  // Enter moves to the writer's pane, which keeps the view: the sessions' row is not scrolled back.
+  El.scrolled = [];
+  p.run("key('Enter')");
+  assert.equal(p.run('focusedPane().key'), 'agents:writer:acme');
+  assert.deepEqual(El.scrolled, ['agents:writer:acme'], 'only the writer\'s pane is brought into view');
 });
 
 /** A usage group as /api/usage gives it. */
@@ -2998,4 +3338,455 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   const q = withBoard();
   q.run("B.clients = [{ name: 'acme', profiles: [] }, { name: 'beta', profiles: [] }]; runCommand(':memory');");
   assert.match(String(q.run('S.msg')), /^E471: name the client: :memory <client> \(acme, beta\)/);
+});
+
+// ---------------------------------------------------------------- the dialog while its answer goes, and console health
+
+/** A console the test answers by hand: each action waits for the test's reply; a cancel and the health view answer at once. */
+function handConsole(health: unknown = null, o: { cancel?: (id: string, known: boolean) => Promise<unknown> } = {}) {
+  const actions: { id: string; cmd: string; args: string[]; reply: (r: unknown) => void; fail: (e: Error) => void; unreadable: () => void; aborted: boolean }[] = [];
+  const cancels: string[] = [];
+  const answer = (r: unknown) => Promise.resolve({ json: () => Promise.resolve(r) });
+  const fetch = (url: string, init?: { body?: string; signal?: AbortSignal }) => {
+    if (url === '/api/action') {
+      const body = JSON.parse(init!.body!) as { id: string; cmd: string; args: string[] };
+      return new Promise((ok, fail) => {
+        const a = {
+          ...body, reply: (r: unknown) => ok({ json: () => Promise.resolve(r) }), fail, aborted: false,
+          // The headers came, and the connection dropped in the body.
+          unreadable: () => ok({ status: 200, json: () => Promise.reject(new Error('network error')) }),
+        };
+        init!.signal?.addEventListener('abort', () => { a.aborted = true; fail(new Error('The operation was aborted')); });
+        actions.push(a);
+      });
+    }
+    if (url === '/api/cancel') {
+      const { id } = JSON.parse(init!.body!) as { id: string };
+      cancels.push(id);
+      const known = !!actions.find((a) => a.id === id && !a.aborted) && heard.has(id);
+      if (o.cancel) return o.cancel(id, known).then((r) => ({ json: () => Promise.resolve(r) }));
+      return answer({ ok: true, id, state: known ? 'queued' : 'not-received' });
+    }
+    if (url.startsWith('/api/health')) return answer(health);
+    return Promise.reject(new Error('no network in tests'));
+  };
+  /** The ids the test has told the page the console has (by an action event), which a default cancel answers as known. */
+  const heard = new Set<string>();
+  return { actions, cancels, fetch, heard };
+}
+
+/** The console's word on an action, as its action event carries it. */
+const actEvent = (id: string, state: string, waits: unknown[] = [], more: Record<string, unknown> = {}) => ({
+  id, command: 'callboard answer Q7 --approve', target: 'Q7', state, receivedAt: 1000, startedAt: state === 'queued' ? null : 1100, finishedAt: null,
+  pid: 77, exit: null, waits, output: '', stopping: null, now: 200_000, ...more,
+});
+const progressText = (p: Page) => dialog(p).all().find((e) => e.className === 'progress hold')!.text;
+
+test('while your answer goes, the dialog says what it waits on, and closes once the console says it succeeded, before its reply', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  assert.deepEqual([a.cmd, a.args], ['answer', ['Q7', '--approve']]);
+  assert.ok(a.id, 'the page names the action');
+  assert.equal(progressText(p), 'Sending… 0s');
+  assert.equal(button(p, 'Approve')!.disabled, true);
+  assert.equal(button(p, 'Cancel')!.disabled, false);
+
+  // No word from the console for a while: the dialog says where to look.
+  p.run('DLG.track.sent = Date.now() - 12000; trackAction(DLG, null);');
+  assert.match(progressText(p), /^Sending… 12s\. The console has not said it received it: it may be busy \(:7 console health shows what it is doing\), or this browser may be holding the request behind others to the console\. Cancel stops it\.$/);
+  // Queued behind an answer sent before on the same question.
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'queued', [{ kind: 'queue', since: 1000, until: null, detail: 'callboard answer Q7 "--comment=first"', behind: 'x' }]))});`);
+  assert.match(progressText(p), /^Queued… 12s: waiting for callboard answer Q7 "--comment=first", which you sent before on this question, to finish first\.$/);
+  // Its command waits for the tick lock, and the dialog names who holds it, and for how long.
+  const lock = { kind: 'tick-lock', since: 1100, until: null, detail: "callboard process 42 (a watcher's pass)", holder: { pid: 42, what: "a watcher's pass", since: 200_000 - 125_000 } };
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'running', [{ kind: 'queue', since: 1000, until: 1100, detail: 'x' }, lock]))});`);
+  assert.match(progressText(p), /^Waiting for the tick lock… 12s\. It is held by callboard process 42 \(a watcher's pass\) for 2m 05s; your answer is recorded once it lets go\. :7 console health shows more\.$/);
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'running'))});`);
+  assert.equal(progressText(p), 'The console runs callboard answer Q7 --approve… 12s');
+  // The console says it succeeded: the dialog closes, though the reply has not come.
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'done', [], { exit: 0, output: 'Q7 answered; Callboard delivers it to the asker when that session is idle' }))});`);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('convos.length'), 1, "the asker's session takes the item's place");
+  // The reply that comes later changes nothing.
+  a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('convos.length'), 1);
+});
+
+test("when the console's reply is lost, the dialog closes once the board shows your answer recorded, and says so", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /The console's reply did not arrive, so this page cannot tell yet whether your answer was recorded\. It watches the board: once the board shows Q7 answered, this closes by itself\. If the board still shows it open, press Approve to send it again, or run in a terminal: callboard answer Q7 --approve\./);
+  assert.equal(button(p, 'Approve')!.disabled, false, 'you can send it again');
+  // A board with Q7 still open changes nothing.
+  p.run(`applyBoard(${JSON.stringify(QBOARD)});`);
+  assert.equal(dialog(p).hidden, false);
+  // One with Q7 answered: the dialog closes, and says why.
+  const answered = {
+    ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]],
+    tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'PR body ready (answered via callboard)', tone: 'dim', at: null, status: 'answered' }] } : t)),
+  };
+  p.run(`applyBoard(${JSON.stringify(answered)});`);
+  assert.equal(dialog(p).hidden, true);
+  // The asker's session took the item's place, and with the question answered, the conversation closed too: it says so last.
+  assert.match(String(p.run('S.msg')), /^Q7 answered/);
+
+  // Recorded before the reply was lost: it closes at once.
+  p.run(`B = ${JSON.stringify(QBOARD)}; convos.length = 0; S.focus = 2; render(); key('a');`);
+  type(areas(p)[0]!, 'per request');
+  button(p, 'Send answer')!.fire('click');
+  await settle();
+  p.run(`B.tasks[0].thread = [{ label: 'Q8', text: 'x', tone: 'dim', at: null, status: 'answered' }];`);
+  srv.actions[1]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(dialog(p).hidden, true);
+  assert.match(String(p.run('S.msg')), /^Q8: The console's reply was lost, but the board shows your answer recorded\.$/);
+});
+
+test('a failure or a timeout keeps the dialog open, says what failed, and how to send it again', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.reply({ ok: false, id: srv.actions[0]!.id, state: 'timed-out', output: 'callboard answer Q7 --approve did not finish within 5 min, so the console stopped it.' });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(progressText(p), '', 'nothing goes any more');
+  assert.match(dialog(p).text, /callboard answer Q7 --approve did not finish within 5 min, so the console stopped it\. The board shows whether your answer was recorded; if Q7 is still open, press Approve to send it again, or run in a terminal: callboard answer Q7 --approve\./);
+  // A refusal says the console's words.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[1]!.reply({ ok: false, id: srv.actions[1]!.id, state: 'refused', error: 'no question Q7' });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /no question Q7/);
+});
+
+test("Cancel while the answer goes: one the console has, it cancels; one it confirms it has not received, the page stops waiting for, and the console refuses", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  const [, comment] = areas(p);
+  type(comment!, 'keep this');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  srv.heard.add(a.id);
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'queued', [{ kind: 'queue', since: 1000, until: null, detail: 'callboard answer Q7 --approve', behind: 'x' }]))});`);
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  assert.deepEqual(srv.cancels, [a.id]);
+  assert.equal(dialog(p).hidden, false, 'Cancel cancels the answer, not the dialog');
+  assert.match(progressText(p), /^Cancelling… \d+s$/);
+  a.reply({ ok: false, id: a.id, state: 'cancelled', output: 'cancelled before its command started; nothing was run' });
+  await settle();
+  assert.match(dialog(p).text, /Cancelled: cancelled before its command started; nothing was run\. Your drafts are kept: Press Approve to send it again, or answer it in a terminal with callboard answer\./);
+  assert.equal(areas(p)[1]!.value, 'keep this');
+
+  // Not received yet, as the console confirms: the page stops waiting for the request, and the console refuses it if it comes.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const b = srv.actions[1]!;
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(b.aborted, true);
+  assert.deepEqual(srv.cancels, [a.id, b.id]);
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /Cancelled before the console received it: it refuses it if it still comes, so nothing was sent\. Your drafts are kept: Press Approve to send it again/);
+  assert.equal(button(p, 'Approve')!.disabled, false);
+  // With nothing going, Cancel closes the dialog, as always.
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+});
+
+const V1 = { commit: 'aaaaaaaaaaaa', changed: false, page: '111111111111', id: 'aaaaaaaaaaaa:111111111111' };
+const V2 = { commit: 'bbbbbbbbbbbb', changed: true, page: '222222222222', id: 'bbbbbbbbbbbb+:222222222222' };
+
+test('a console restarted with another Callboard: the banner says to reload this page, and the health tab warns', () => {
+  const p = loadPage({ version: V1, search: '?token=t' });
+  p.run(`B = ${JSON.stringify(BOARD)}; render();`);
+  const es = FakeEvents.all.at(-1)!;
+  es.fire('hello', { data: JSON.stringify({ version: V1, startedAt: 1, pid: 10 }) });
+  assert.equal(p.byId('banner').hidden, true, 'the same Callboard: nothing to say');
+  assert.equal(p.byId('tabs').children[6]!.text, ':7 console health');
+  // The console restarts with another, and the stream reconnects.
+  es.fire('hello', { data: JSON.stringify({ version: V2, startedAt: 2, pid: 11 }) });
+  const banner = p.byId('banner');
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /^This page is older than the console\. The console was restarted with Callboard bbbbbbbbbbbb with changes not committed, page 222222222222; this page came from Callboard aaaaaaaaaaaa, page 111111111111\. Reload it to use the console's page: until then, what you do here may not work as it shows\. Reload$/);
+  assert.ok(banner.all().some((e) => e.tagName === 'BUTTON' && e.text === 'Reload'));
+  assert.equal(p.byId('tabs').children[6]!.text, ':7 console health ⚠');
+  // A page served with no version (a test's) never says so.
+  const q = loadPage({ search: '?token=t' });
+  FakeEvents.all.at(-1)!.fire('hello', { data: JSON.stringify({ version: V2, startedAt: 2, pid: 11 }) });
+  assert.equal(q.byId('banner').hidden, true);
+});
+
+test('the console health view: the server and whether this page came from it, the actions and what each waited on, the requests and hold-ups, and the watcher and tick lock', async () => {
+  const now = 10_000_000;
+  const health = {
+    ok: true, now,
+    server: { pid: 4242, startedAt: now - 3_725_000, version: V2, node: 'v22.18.0', client: 'acme', pages: 5 },
+    board: { building: null, lastBuild: { at: now - 2000, ms: 1200 }, error: null, restarted: null },
+    requests: { inFlight: [{ route: 'GET /api/health', since: now }, { route: 'GET /api/screen', since: now - 30_000 }], slow: [{ route: 'GET /api/diff', since: now - 60_000, ms: 2400, status: 200 }] },
+    stalls: [{ at: now - 60_000, ms: 242_000, during: ['GET /api/screen (took 4m 02s)'] }],
+    actions: [
+      { ...actEvent('a2', 'running', [{ kind: 'tick-lock', since: now - 125_000, until: null, detail: "callboard process 42 (a watcher's pass)", holder: { pid: 42, what: "a watcher's pass", since: now - 300_000 } }]), receivedAt: now - 126_000, startedAt: now - 126_000 },
+      { ...actEvent('a1', 'done', [{ kind: 'queue', since: now - 200_000, until: now - 197_000, detail: 'callboard ack demo.1', behind: 'a0' }]), receivedAt: now - 200_000, startedAt: now - 197_000, finishedAt: now - 196_500, exit: 0, output: 'Q7 answered; Callboard delivers it' },
+      { ...actEvent('a0', 'refused'), command: 'callboard bogus', target: '', startedAt: null, finishedAt: now - 300_000, output: 'the console does not run "bogus"' },
+    ],
+    watcher: { pid: null, lastPass: new Date(now - 600_000).toISOString(), intervalS: 3, stale: true, sessions: 2 },
+    tickLock: { pid: 42, what: "a watcher's pass", since: now - 300_000, stuck: true, text: "callboard process 42 (a watcher's pass)" },
+    waiting: 1,
+  };
+  const srv = handConsole(health);
+  const p = loadPage({ version: V1, fetch: srv.fetch });
+  p.run(`B = ${JSON.stringify(BOARD)}; S.server = { version: ${JSON.stringify(V2)} }; runCommand(':health'); render();`);
+  assert.equal(p.run('S.mode'), 'health');
+  await settle();
+  await settle();
+  const panes = p.panes();
+  assert.deepEqual(panes.map((x) => x.dataset['key']), ['health:server', 'health:actions', 'health:requests', 'health:watcher']);
+  const [server, actions, requests, watcher] = panes.map((x) => x.text);
+  assert.match(server!, /pid 4242 · up 1h 02m/);
+  assert.match(server!, /runsCallboard bbbbbbbbbbbb with changes not committed, page 222222222222/);
+  assert.match(server!, /this pageCallboard aaaaaaaaaaaa, page 111111111111: older than the console\. Reload this page to use the console's\./);
+  assert.match(server!, /With 5 open, a request can wait in the browser before it reaches the console: close the console tabs you do not use\./);
+  assert.match(server!, /boardbuilt \d\d:\d\d:\d\d, in 1\.2s/);
+  assert.match(actions!, /1 in flight · 2 ended/);
+  assert.match(actions!, /callboard answer Q7 --approve running for 2m 06s/);
+  assert.match(actions!, /waiting 2m 05s so far for the tick lock, held by callboard process 42 \(a watcher's pass\)/);
+  assert.match(actions!, /done in 3\.5s.*started \+3\.0s · finished \+3\.5s.*queued 3\.0s behind callboard ack demo\.1, sent before it on the same item→ Q7 answered; Callboard delivers it/);
+  assert.match(actions!, /callboard bogus not run.*→ the console does not run "bogus"/);
+  assert.match(requests!, /for 4m 02s, while serving GET \/api\/screen \(took 4m 02s\)/);
+  assert.match(requests!, /GET \/api\/screen for 30s/);
+  assert.match(requests!, /GET \/api\/diff took 2\.4s \(200\)/);
+  assert.match(watcher!, /watchernot running/);
+  assert.match(watcher!, /last pass\d\d:\d\d:\d\d, 10m 00s ago; a pass every 3s/);
+  assert.match(watcher!, /Start the watcher: callboard watch --interval 3/);
+  assert.match(watcher!, /tick lockheld by callboard process 42 \(a watcher's pass\) for 5m 00s/);
+  assert.match(watcher!, /If process 42 is stuck: kill 42/);
+  assert.match(watcher!, /1 command waits for the tick lock/);
+
+  // The console's word on an action shows at once, without waiting for the next read.
+  p.run(`applyAction(${JSON.stringify({ ...actEvent('a3', 'queued'), command: 'callboard park demo.1', receivedAt: now })});`);
+  assert.match(p.panes()[1]!.text, /callboard park demo\.1 queued for 0ms/);
+  // A console that does not answer: the view says so, and keeps what it said last.
+  p.run("HEALTH.error = 'no answer'; renderPanes();");
+  assert.match(p.panes()[0]!.text, /The console did not answer the last read \(no answer\)/);
+});
+
+test('a cancel the console does not confirm changes nothing: the dialog says your answer may still go, and waits for its outcome', async () => {
+  let cancelReply: () => Promise<unknown> = () => Promise.reject(new Error('Failed to fetch'));
+  const srv = handConsole(null, { cancel: () => cancelReply() });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  // No word on it yet, and the cancel fails: the approval may already be running.
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(a.aborted, false, 'the page keeps waiting for the reply');
+  assert.match(dialog(p).text, /The cancel did not reach the console, so your answer may still go: this waits for the console's word on it\./);
+  assert.equal(button(p, 'Approve')!.disabled, true);
+  assert.doesNotMatch(dialog(p).text, /Cancelled/);
+  assert.equal(p.run('MINE.size'), 1, 'it still follows the attempt');
+});
+
+test('a cancel the console answers with how the action already ended settles it, though neither its reply nor its word came', async () => {
+  let cancelReply: (id: string) => unknown = () => null;
+  const srv = handConsole(null, { cancel: (id) => Promise.resolve(cancelReply(id)) });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  // It failed; the reply and the event are held up somewhere: the cancel's answer says how it ended.
+  cancelReply = (id) => ({ ok: true, id, state: 'failed', detail: 'it had already ended: failed', action: { ok: false, id, state: 'failed', command: 'callboard answer Q7 --approve', output: 'Q7 was already answered at 10:00' } });
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(progressText(p), '');
+  assert.match(dialog(p).text, /Q7 was already answered at 10:00/);
+  assert.equal(button(p, 'Approve')!.disabled, false, 'the outcome is in: you can send it again');
+  assert.equal(p.run('MINE.size'), 0);
+  // Its reply, late, changes nothing.
+  a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+
+  // Done: the dialog closes, and says the cancel came too late.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  cancelReply = (id) => ({ ok: true, id, state: 'done', detail: 'it had already ended: done', action: { ok: true, id, state: 'done', command: 'callboard answer Q7 --approve', output: 'Q7 answered' } });
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('S.msg'), 'Q7: Your cancel came too late: your answer went.');
+  assert.equal(p.run('MINE.size'), 0);
+});
+
+test('a cancel the console confirms it never received settles the dialog, even when the request had already failed', async () => {
+  let release: (r: unknown) => void = () => {};
+  const srv = handConsole(null, { cancel: () => new Promise((ok) => (release = ok)) });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  type(areas(p)[1]!, 'keep this');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  // The request fails while the cancel is on its way: for now, the outcome is unknown.
+  a.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.match(dialog(p).text, /The console's reply did not arrive/);
+  release({ ok: true, id: a.id, state: 'not-received', detail: 'the console has not received it; if it comes, it is refused, not run' });
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.doesNotMatch(dialog(p).text, /did not arrive/);
+  assert.match(dialog(p).text, /Cancelled before the console received it: it refuses it if it still comes, so nothing was sent\. Your drafts are kept/);
+  assert.equal(areas(p)[1]!.value, 'keep this');
+  assert.equal(p.run('MINE.size'), 0);
+});
+
+test('the page lets go of an attempt it no longer follows: one the board shows answered, and one whose dialog you closed', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.unreadable();
+  await settle();
+  await settle();
+  assert.equal(p.run('MINE.size'), 1, 'a lost reply: it still listens for the console\'s word');
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  p.run(`applyBoard(${JSON.stringify(answered)});`);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('MINE.size'), 0, 'the board confirmed it');
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[0]!.id, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0);
+
+  // Lost, and you close the dialog without waiting for the board.
+  p.run(`B = ${JSON.stringify(QBOARD)}; convos.length = 0; S.focus = 2; render(); key('a');`);
+  type(areas(p)[0]!, 'per request');
+  button(p, 'Send answer')!.fire('click');
+  await settle();
+  srv.actions[1]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(p.run('MINE.size'), 1);
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('MINE.size'), 0, 'dismissed');
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[1]!.id, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0);
+});
+
+test("a lost reply whose task has left the board is not taken for an answer: the dialog keeps your drafts and says the outcome is unknown", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  type(areas(p)[1]!, 'my note');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  // demo.1 closed: closed tasks are not on the board, and its item is gone with it.
+  const closed = { ...QBOARD, tasks: QBOARD.tasks.filter((t) => t.id !== 'demo.1'), attention: [QBOARD.attention[0]] };
+  p.run(`applyBoard(${JSON.stringify(closed)});`);
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /The console's reply did not arrive, so this page cannot tell yet whether your answer was recorded\. demo\.1 is no longer on the board \(it may have closed\), so the board cannot tell either: your drafts are kept\. In a terminal, callboard attention shows whether Q7 still waits for you\./);
+  assert.equal(areas(p)[1]!.value, 'my note');
+  assert.equal(p.run('convos.length'), 0);
+});
+
+test("the console's word that an action failed or timed out settles it at once; a late reply to that attempt changes nothing", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'timed-out', [], { output: 'callboard answer Q7 --approve did not finish within 5 min, so the console stopped it.' }))});`);
+  assert.equal(button(p, 'Approve')!.disabled, false, 'the outcome is in: you can send it again');
+  assert.equal(progressText(p), '');
+  assert.match(dialog(p).text, /did not finish within 5 min, so the console stopped it\. The board shows whether your answer was recorded; if Q7 is still open, press Approve to send it again/);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0, 'its events are let go once it settles');
+  // A new attempt; then the first attempt's reply comes, late: it neither closes the dialog nor settles the new one.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const b = srv.actions[1]!;
+  a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(button(p, 'Approve')!.disabled, true, 'the new attempt still goes');
+  // Failed, and on a third attempt refused: each settles with the console's words.
+  p.run(`applyAction(${JSON.stringify(actEvent(b.id, 'failed', [], { output: 'Q7 was already answered at 10:00' }))});`);
+  assert.match(dialog(p).text, /Q7 was already answered at 10:00/);
+  assert.equal(button(p, 'Approve')!.disabled, false);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[2]!.id, 'refused', [], { output: 'no question Q7' }))});`);
+  assert.match(dialog(p).text, /no question Q7/);
+  assert.equal(button(p, 'Approve')!.disabled, false);
+});
+
+test('a reply whose body could not be read is a lost reply: the board showing the answer recorded closes the dialog', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.unreadable();
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /The console's reply did not arrive/);
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  p.run(`applyBoard(${JSON.stringify(answered)});`);
+  assert.equal(dialog(p).hidden, true);
+});
+
+test("a session's next screen read waits until the last one's body is read and shown", async () => {
+  const bodies: (() => void)[] = [];
+  const p = loadPage({
+    visible: true,
+    fetch: (url) => (url.startsWith('/api/screen') ? Promise.resolve({ json: () => new Promise((ok) => bodies.push(() => ok({ ok: true, text: 'screen', cols: null }))) }) : Promise.reject(new Error('no network'))),
+  });
+  p.run(`B = ${JSON.stringify(BOARD)}; runCommand(':e demo.1'); render();`);
+  const reads = () => p.fetched.filter((u) => u === '/api/screen?participant=demo.1.author').length;
+  p.run('pollScreens();');
+  await settle();
+  p.run('pollScreens();');
+  await settle();
+  assert.equal(reads(), 1, 'its headers came; its body has not');
+  bodies.shift()!();
+  await settle();
+  await settle();
+  p.run('pollScreens();');
+  assert.equal(reads(), 2);
+});
+
+test("the page keeps the console's word only on its own actions in flight", () => {
+  const p = withQuestions({ realActions: true, fetch: handConsole().fetch });
+  for (let i = 0; i < 1000; i++) p.run(`applyAction(${JSON.stringify(actEvent(`other-${i}`, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0, "another tab's actions are not kept");
 });

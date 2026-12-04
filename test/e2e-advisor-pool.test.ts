@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, seededPair, setup, typeInto, type Env, type Seeded } from './helpers.ts';
 
 const BRIEFING = [
   '## Why it exists', 'The developer asked for {task}. [author]',
@@ -30,17 +30,14 @@ const brief = (gate?: string) => [
   { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
 ];
 
+/** The author's script once its task converged: the tasks here converge seeded (seededConverged), so no reviewer runs unless a test starts one. */
 const author = (extra: unknown[] = []) => [
-  { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
   { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old client.'] }] },
   ...extra,
 ];
 
 function profile(e: Env, advisor: unknown[], authorRules: unknown[] = author()): string {
-  const prof = e.profile('acme', {
-    author: authorRules as never,
-    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
-  });
+  const prof = e.profile('acme', { author: authorRules as never });
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify(advisor));
   writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
   return prof;
@@ -51,8 +48,14 @@ function twoTasks(e: Env, prof: string): [string, string] {
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task', '--brief', 'Write the second draft.');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
   return [one, 'demo.2'];
+}
+
+/** The task converged with no session (seededConverged), and its author's session started for the advisor's questions and the prompts after. */
+function converged(e: Env, task: string): Seeded {
+  const s = seededConverged(e, { task });
+  s.start('author');
+  return s;
 }
 
 const briefing = (e: Env, task: string) => rows<{ id: number; status: string; advisor: string | null }>(e, 'SELECT id, status, advisor FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
@@ -68,14 +71,14 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
     { match: 'You are briefing the developer on Callboard task demo\\.2 ', do: brief() },
   ]);
   const [one, two] = twoTasks(e, prof);
-  e.cb('plan', one, '--template', 'fakepair');
-  e.cb('start', one);
-  // The developer types into demo.1's author once it has submitted: Callboard then holds what it would type there, the advisor's question too.
-  await e.tickUntil("demo.1's author submitted", () => agentDid(prof, 'submitted', { role: 'author' }) > 0);
+  // The developer types into demo.1's author before its review converges: Callboard then holds what it would type there, the advisor's question too.
+  const s1 = seededPair(e, one);
+  s1.start('author');
+  await e.tickUntil("demo.1's author through its first turn", () => agentDid(prof, 'turn-end', { role: 'author' }) > 0);
   typeInto(e, refOf(e, `${one}.author`), 'looking at something');
   await e.tickUntil('the typed hold on the author', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', `${one}.author`).length > 0);
-  e.cb('plan', two, '--template', 'fakepair');
-  e.cb('start', two);
+  s1.converge();
+  converged(e, two);
 
   await e.tickUntil("demo.2's PR-body prompt sent while demo.1's briefing waits", () => prBody(e, two)?.status === 'sent');
   assert.equal(briefing(e, one)!.status, 'briefing');
@@ -117,9 +120,7 @@ test('your question about a briefing goes to the session that wrote it, which as
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  converged(e, task);
   await e.tickUntil('the briefing written and its turn over', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written' AND done_at IS NOT NULL").length > 0);
 
   assert.match(e.cb('advisor', 'consult', `briefing:${task}`, 'Why three tries and not five?'), /^C1 asked about briefing:demo\.1\. Callboard gives it to the advisor session for it, or starts one/);
@@ -157,84 +158,74 @@ test('your question about a briefing goes to the session that wrote it, which as
 
 const BODY = '## Summary\n\nA retry budget of three tries.\n';
 
-test('an edited PR body is checked before the approval goes: findings hold it, a newer body is checked again, and approve anyway is recorded', async (t) => {
+test('an edited PR body is checked before the approval goes: with nothing found it goes at once; findings hold it, a newer body is checked again, and approve anyway is recorded', async (t) => {
   const e = setup(t);
   const bodyFile = join(e.home, '..', 'pr.md');
+  // Each task's checks go to the session that briefed it: demo.2's finds nothing; demo.1's first finds two things, its second waits at a gate.
   const prof = profile(e, [
     { match: 'You are briefing the developer', do: brief() },
+    { match: 'PR body of task demo\\.2 [\\s\\S]*\\(check K1\\)', do: [{ cb: ['advisor', 'checked', '{check}', '--none'] }] },
     {
-      match: '\\(check K1\\)', do: [
+      match: '\\(check K2\\)', do: [
         { write: { file: '{findings-file}', text: '- [overstated] "fully tested": one test covers it, test/retry.test.ts.\n- [left out] The limit changed from five to three (round 1).' } },
         { cb: ['advisor', 'checked', '{check}', '--file', '{findings-file}'] },
       ],
     },
     // The second check waits at a gate, so the developer approves anyway while it runs.
-    { match: '\\(check K2\\)', do: [{ gate: 'k2' }, { cb: ['advisor', 'checked', '{check}', '--none'] }] },
+    { match: '\\(check K3\\)', do: [{ gate: 'k3' }, { cb: ['advisor', 'checked', '{check}', '--none'] }] },
   ], author([{ match: 'draft the PR body', do: [{ askDoc: { file: bodyFile, text: BODY, question: 'Approve the PR body?' } }] }]));
-  const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
-  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
-
+  const [task, two] = twoTasks(e, prof);
+  converged(e, task);
+  converged(e, two);
+  const qOf = (x: string) => rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND task_id = ?", x)[0]?.id;
+  await e.tickUntil('both PR-body questions', () => qOf(task) !== undefined && qOf(two) !== undefined);
+  const q1 = `Q${qOf(task)!}`;
+  const q2 = `Q${qOf(two)!}`;
   const mine = join(e.home, '..', 'mine.md');
+
+  // demo.2: nothing found, so the approval of the edited body goes to its author at once, with the comment.
+  writeFileSync(mine, `${BODY}\nOne test covers it.\n`);
+  assert.match(e.cb('answer', q2, '--approve', '--body', mine, '--comment', 'Ship it.'), /\(K1\)/);
+  await e.tickUntil('the approval sent to the author', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer' AND task_id = ? AND status = 'sent'", two).length > 0);
+  assert.deepEqual({ ...rows<{ status: string; decision: string }>(e, 'SELECT status, decision FROM advisor_checks WHERE id = 1')[0] }, { status: 'clean', decision: 'sent' });
+  assert.match(rows<{ answer: string }>(e, 'SELECT answer FROM questions WHERE id = ?', qOf(two)!)[0]!.answer, /open it[\s\S]*v2-developer\.md[\s\S]*Ship it\./);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'answer'")[0]!.detail, /after the advisor's check K1 found nothing/);
+
+  // demo.1: findings hold the approval.
   writeFileSync(mine, `${BODY}\nIt is fully tested.\n`);
-  const out = e.cb('answer', 'Q1', '--approve', '--body', mine);
-  assert.match(out, /Q1: the advisor checks your body before it goes to the author \(K1\)/);
-  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = 1')[0]!.status, 'open', 'the approval waits for the check');
-  await e.tickUntil('the findings', () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND status = 'findings'").length > 0);
+  const out = e.cb('answer', q1, '--approve', '--body', mine);
+  assert.match(out, new RegExp(`${q1}: the advisor checks your body before it goes to the author \\(K2\\)`));
+  const qStatus = () => rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', qOf(task)!)[0]!.status;
+  assert.equal(qStatus(), 'open', 'the approval waits for the check');
+  await e.tickUntil('the findings', () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 2 AND status = 'findings'").length > 0);
   // It went to the session that briefed this task, which knows it.
-  assert.equal(rows<{ advisor: string }>(e, 'SELECT advisor FROM advisor_checks WHERE id = 1')[0]!.advisor, 'advisor-acme.advisor');
-  assert.match(e.cb('advisor', 'check', 'Q1'), /^K1: the advisor's check of your body v2 for Q1, asked .*: 2 findings\.\n\n- \[overstated\] "fully tested": one test covers it/);
-  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = 1')[0]!.status, 'open');
-  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer'").length, 0, 'nothing went to the author');
+  const briefedBy = (x: string) => rows<{ advisor: string }>(e, 'SELECT advisor FROM briefings WHERE task_id = ?', x)[0]!.advisor;
+  assert.equal(rows<{ advisor: string }>(e, 'SELECT advisor FROM advisor_checks WHERE id = 2')[0]!.advisor, briefedBy(task));
+  assert.equal(rows<{ advisor: string }>(e, 'SELECT advisor FROM advisor_checks WHERE id = 1')[0]!.advisor, briefedBy(two));
+  assert.match(e.cb('advisor', 'check', q1), new RegExp(`^K2: the advisor's check of your body v2 for ${q1}, asked .*: 2 findings\\.\\n\\n- \\[overstated\\] "fully tested": one test covers it`));
+  assert.equal(qStatus(), 'open');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer' AND task_id = ?", task).length, 0, 'nothing went to the author');
 
   // A fixed body is checked again; the first check is recorded as revised.
   writeFileSync(mine, `${BODY}\nOne test covers it. The limit was five; it is three now.\n`);
-  assert.match(e.cb('answer', 'Q1', '--approve', '--body', mine), /\(K2\)/);
-  await e.tickUntil('the second check at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'k2' }) > 0);
+  assert.match(e.cb('answer', q1, '--approve', '--body', mine), /\(K3\)/);
+  await e.tickUntil('the second check at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'k3' }) > 0);
   // Approved anyway while it runs: the approval goes with this body, and the check is recorded as overridden.
-  assert.match(e.cb('answer', 'Q1', '--approve', '--body', mine, '--anyway'), /approved without the advisor's check K2; that is recorded[\s\S]*Q1 answered/);
+  assert.match(e.cb('answer', q1, '--approve', '--body', mine, '--anyway'), new RegExp(`approved without the advisor's check K3; that is recorded[\\s\\S]*${q1} answered`));
   const checks = rows<{ id: number; status: string; decision: string }>(e, 'SELECT id, status, decision FROM advisor_checks ORDER BY id');
-  assert.deepEqual(checks.map((k) => `K${k.id} ${k.status} ${k.decision}`), ['K1 findings revised', 'K2 replaced anyway']);
-  const [q] = rows<{ status: string; answer: string }>(e, 'SELECT status, answer FROM questions WHERE id = 1');
+  assert.deepEqual(checks.map((k) => `K${k.id} ${k.status} ${k.decision}`), ['K1 clean sent', 'K2 findings revised', 'K3 replaced anyway']);
+  const [q] = rows<{ status: string; answer: string }>(e, 'SELECT status, answer FROM questions WHERE id = ?', qOf(task)!);
   assert.equal(q!.status, 'answered');
   assert.match(q!.answer, /v3-developer\.md/, 'the version the second check had is the one sent, not a copy');
-  // Its handoff was cancelled; the check's late answer changes nothing.
-  assert.equal(rows<{ status: string }>(e, "SELECT status FROM handoffs WHERE kind = 'advisor-check' AND trigger_key = 'check:K2'")[0]!.status, 'sent');
-  openGate(prof, 'k2');
-  await e.tickUntil('the late check refused', () => rows(e, "SELECT 1 FROM rejected_signals WHERE reason LIKE '%K2 is not waiting for you%'").length > 0);
+  // Its handoff stays sent: the advisor had it typed in already, and approvedAnyway cancels only one still pending (cancelOwn).
+  // The check was replaced instead (above), so its late answer changes nothing.
+  assert.equal(rows<{ status: string }>(e, "SELECT status FROM handoffs WHERE kind = 'advisor-check' AND trigger_key = 'check:K3'")[0]!.status, 'sent');
+  openGate(prof, 'k3');
+  await e.tickUntil('the late check refused', () => rows(e, "SELECT 1 FROM rejected_signals WHERE reason LIKE '%K3 is not waiting for you%'").length > 0);
+  // Approving the author's own body, unedited, is not checked.
+  assert.equal(rows(e, 'SELECT 1 FROM advisor_checks').length, 3);
 });
 
-test('with nothing found, the approval of an edited body goes to the author at once', async (t) => {
-  const e = setup(t);
-  const bodyFile = join(e.home, '..', 'pr.md');
-  const prof = profile(e, [
-    { match: 'You are briefing the developer', do: brief() },
-    { match: '\\(check K1\\)', do: [{ cb: ['advisor', 'checked', '{check}', '--none'] }] },
-  ], author([{ match: 'draft the PR body', do: [{ askDoc: { file: bodyFile, text: BODY, question: 'Approve the PR body?' } }] }]));
-  const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
-  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
-  const mine = join(e.home, '..', 'mine.md');
-  writeFileSync(mine, `${BODY}\nOne test covers it.\n`);
-  e.cb('answer', 'Q1', '--approve', '--body', mine, '--comment', 'Ship it.');
-  await e.tickUntil('the approval sent to the author', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer' AND status = 'sent'").length > 0);
-  const [k] = rows<{ status: string; decision: string }>(e, 'SELECT status, decision FROM advisor_checks');
-  assert.deepEqual({ ...k }, { status: 'clean', decision: 'sent' });
-  const [q] = rows<{ answer: string }>(e, 'SELECT answer FROM questions WHERE id = 1');
-  assert.match(q!.answer, /open it[\s\S]*v2-developer\.md[\s\S]*Ship it\./);
-  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'answer'")[0]!.detail, /after the advisor's check K1 found nothing/);
-  // Approving the author's own body, unedited, is not checked.
-  assert.equal(rows(e, 'SELECT 1 FROM advisor_checks').length, 1);
-  void task;
-});
 
 test('with every advisor session busy, waiting work is flagged at once; freeing a busy one starts it there, and what that one did waits for the next free session', async (t) => {
   const e = setup(t);
@@ -249,9 +240,11 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
   // Advisor sessions are not counted toward resources.max-sessions: the author and reviewer fill it, and the advisor still starts.
   e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '2');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  const s = seededPair(e, task);
+  s.start();
+  await e.tickUntil('the author and reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length === 2);
+  s.converge();
+  assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length, 2, 'both slots taken when the briefing comes due');
   await e.tickUntil('the briefing in progress', () => briefing(e, task)?.status === 'briefing' && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
 
   e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
@@ -340,9 +333,8 @@ test('an advisor session that exits by itself is free: the briefing it was writi
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   // Standby off, as in the rest of this file: a session on standby would take the slot that exited.
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  // Nothing here goes to the author or the reviewer: neither session starts.
+  seededConverged(e, { task });
   await e.tickUntil('the advisor busy on the briefing', () => agentDid(prof, 'waiting', { role: 'advisor' }) > 0
     && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
   const first = refOf(e, 'advisor-acme.advisor');

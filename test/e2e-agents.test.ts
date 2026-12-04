@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, agentDid, basicInitiative, rows, setup } from './helpers.ts';
 
-test('agents lists a session with its type, state, context, and memory; background work shows in agents, status, and idle turns; another client sees none of it', async (t) => {
+test('agents lists a session with its type, state, context, and memory; background work shows in agents and status, and holds the session back from attention while it makes progress; another client sees none of it', async (t) => {
   const e = setup(t);
   const stop = join(e.dir, 'stop-background');
   const work = `while [ ! -e ${stop} ]; do sleep 0.2; done`;
@@ -50,47 +50,29 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   assert.doesNotMatch(e.cb('agents', '--client', 'acme', '--state', 'working'), /demo\.1\.author/);
   assert.match(e.cbRaw({}, 'agents', '--sort', 'size').out, /--sort takes task, state, profile, context, age/);
 
-  // usage: the reply's tokens, attributed to the task, role, and phase; its model has no price until you give it one.
+  // usage: the reply's tokens, read from the session's transcript, attributed to the task, role, and phase, and costed once priced.
+  // The pivot, the export, and coverage are usage.test.ts's; the command's refusals, cli-usage.test.ts's.
   const use = e.cb('usage', '--by', 'phase', '--by', 'role');
-  assert.match(use, /by phase, then role\nCosts are estimates from list prices per token class, not a bill/);
   assert.match(use, /\n {2}total +— +no price +1 +42k\n {2}implementation +— +no price +1 +42k\n {4}author +— +no price +1 +42k\n/);
-  assert.match(use, /No price for fake-opus: their tokens show, with no cost/);
-  assert.match(e.cbRaw({}, 'config', 'set', 'price', 'fake-opus', 'inputs=4').out, /config set price: "inputs=4": a price is one of input, cache-read/);
   assert.match(e.cb('config', 'set', 'price', 'fake-opus', 'input=4', 'cache-read=0.2', 'cache-write-1h=8', 'output=20'),
     /callboard usage estimates fake-opus at input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens/);
-  assert.match(e.cb('config', 'show'), /\nprice fake-opus: input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens \(set by you on \d{4}-\d\d-\d\d\)/);
   // The reply: 2 input, 40000 cache read, 2000 cache writes (1-hour in a session), 300 output.
+  assert.match(e.cb('config', 'show'), /\nprice fake-opus: input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens \(set by you on \d{4}-\d\d-\d\d\)/);
   assert.match(e.cb('usage', '--by', 'model'), /\n {2}fake-opus +100% +~\$0\.03 +1 +42k +cache write 1h 53% · cache read 27% · output 20% · input <1%/);
-  const json = JSON.parse(e.cb('usage', '--by', 'task', '--per', 'day', '--json')) as { estimate: boolean; total: { cost: number; calls: number }; rows: { keys: string[] }[] };
-  assert.equal(json.estimate, true);
-  assert.equal(Math.round(json.total.cost * 1e6), 30008);
-  assert.deepEqual(json.rows.map((r) => r.keys.length), [1, 2], 'a day, then the task in it');
-  // The pivot: token class across, filtered, in tokens.
-  assert.match(e.cb('usage', '--rows', 'role', '--cols', 'class', '--measure', 'tokens', '--where', 'harness=fake'),
-    /^Use in tokens · everything recorded · by role · across class · where harness=fake\n\n {10}input +cache-read +cache-write-1h +output +total\n {2}total +2 +40k +2k +300 +42k\n {2}author +2 +40k +2k +300 +42k\n$/);
-  assert.match(e.cb('usage', '--rows', 'role', '--where', 'harness=codex'), /\n {2}No calls recorded in this range\./);
   const csv = e.cb('usage', 'export', '--csv').split('\n').filter(Boolean);
-  assert.equal(csv[0], 'at,call,task,initiative,client,role,agent,profile,harness,model,template,phase,subagent,turn,prompt,round,skills,day,week,class,tokens,est_cost_usd');
-  assert.equal(csv.length, 1 + 4, 'one row per class the reply used');
-  assert.match(csv.find((l) => l.includes(',output,'))!, /,demo\.1,demo,acme,author,[^,]+,[^,]+,fake,fake-opus,[^,]*,implementation,main session,demo\.1\.author#1,launch,none,,\d{4}-\d\d-\d\d,\d{4}-\d\d-\d\d,output,300,0\.006$/);
-  // Coverage: the author's turn invoked no skill, and --list-missing names it.
-  assert.match(e.cb('usage', '--measure', 'coverage', '--rows', 'role,phase', '--where', 'skill=pr-guide'),
-    /^Skill coverage of pr-guide [\s\S]*\n {2}author +0% +0 of 1\n {4}implementation +0% +0 of 1/m);
-  assert.match(e.cb('usage', '--list-missing', 'pr-guide'), /Turns that did not invoke pr-guide · everything recorded: 1 of 1\n\n {2}task +role +phase +round +prompt +started +ended +turn\n {2}demo\.1 +author +implementation +none +launch /);
-  assert.match(e.cbRaw({}, 'usage', '--measure', 'coverage').out, /coverage needs a skill: put skill in the rows or columns/);
-  assert.match(e.cbRaw({}, 'usage', '--measure', 'coverage', '--rows', 'model', '--where', 'skill=x').out, /coverage counts turns, which have no model/);
-  assert.match(e.cbRaw({}, 'usage', '--cols', 'size').out, /--cols takes task, initiative/);
-  assert.match(e.cbRaw({}, 'usage', '--where', 'size=3').out, /"size" is not a dimension/);
-  assert.match(e.cbRaw({}, 'usage', 'export').out, /usage: usage export --csv\|--json/);
+  assert.equal(csv.length, 1 + 4, 'a header, then one row per class the reply used');
   assert.match(e.cb('config', 'unset', 'price', 'fake-opus'), /fake-opus has no price: callboard usage shows its tokens with no cost/);
-  assert.match(e.cbRaw({}, 'usage', '--by', 'size').out, /--by takes task, initiative, client, role, agent, profile, harness, model, template, phase, subagent/);
-  assert.match(e.cbRaw({}, 'usage', '--since', 'last week').out, /"last week" is not a time/);
   assert.match(e.cb('usage', '--client', 'other'), /client other · by task\n.*\n\n {2}No calls recorded in this range\./);
 
-  // Idle past idle-after: listed, as waiting on that work.
+  // Idle on its turn while that work runs: waiting, not listed for the developer.
+  const waiting = e.cb('attention');
+  assert.match(waiting, /\nWaiting on work they started \(1\)\n- {2}Initiative demo · demo\.1 .*fake-author, idle on its turn since \S+\n {3}waiting on background work: while \[ ! -e /);
+  assert.match(e.cb('status'), /\n {4}Waiting fake-author, idle on its turn since \S+, is waiting on background work: while \[ ! -e /);
+  // A sleep loop uses next to no CPU time: past idle-after with no progress the watcher saw, it may be hung, and is listed.
   advance(e, 31 * 60_000);
   const att = e.cb('attention');
-  assert.match(att, /has been idle on its turn since \S+, waiting on background work: while \[ ! -e .*\. It goes on once that finishes, so it may not be stuck/);
+  assert.doesNotMatch(att, /Waiting on work they started/);
+  assert.match(att, /\[stopped\] Initiative demo · demo\.1/);
 
   // The work ends: plain idle again.
   writeFileSync(stop, '');

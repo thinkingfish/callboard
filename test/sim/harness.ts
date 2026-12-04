@@ -78,12 +78,12 @@ export interface ActorHost {
   cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult;
   git(cwd: string, args: string[]): string;
   thread(): Round[];
-  ghCreate(branch: string, head: string): string;
-  ghPush(branch: string, head: string): void;
   fact(f: Fact): void;
   /** Records a prompt someone typed (no Callboard nonce); returns its id. */
   newTyped(ref: string, launchId: number, participant: string, text: string): number;
   findingsRounds: number;
+  /** A name the developer marked private, which the author's first draft holds; null for none. */
+  privateName: string | null;
 }
 
 type Step =
@@ -91,12 +91,12 @@ type Step =
   | { a: 'begin'; text: string; typed: number | null }
   | { a: 'submit-input' }
   | { a: 'commit'; file: string; text: string; msg: string }
+  /** Rewrites the branch since the base as one commit with this text, as Callboard's private-name prompt says to. */
+  | { a: 'rewrite'; file: string; text: string; msg: string }
   | { a: 'submit' }
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
   | { a: 'ask'; text: string; file?: string }
-  | { a: 'push' }
-  | { a: 'open-pr' }
   | { a: 'say'; text: string }
   /** The advisor writes its briefing, every section, and submits it. */
   | { a: 'brief'; task: string; file: string }
@@ -345,6 +345,14 @@ export class Actor {
         this.log.push(`● committed ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
         return;
       }
+      case 'rewrite': {
+        this.host.git(this.cwd, ['reset', '--soft', this.base]);
+        writeFileSync(join(this.cwd, s.file), s.text);
+        this.host.git(this.cwd, ['add', s.file]);
+        this.host.git(this.cwd, ['commit', '-qm', s.msg]);
+        this.log.push(`● rewrote the branch as ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
+        return;
+      }
       case 'submit': {
         const commit = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
         const roundsBefore = this.host.thread().length;
@@ -369,28 +377,14 @@ export class Actor {
           mkdirSync(dirname(s.file), { recursive: true });
           writeFileSync(s.file, `## Summary\n\nThe change on ${this.branch}.\n`);
         }
-        const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--file', s.file] : []), s.text]);
+        const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--title', `Change ${this.branch}`, '--file', s.file] : []), s.text]);
         this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
-        return;
-      }
-      case 'push': {
-        const head = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
-        // Stands in for git push: the remote-tracking ref moves, as a real push moves it.
-        this.host.git(this.cwd, ['update-ref', `refs/remotes/origin/${this.branch}`, head]);
-        this.host.ghPush(this.branch, head);
-        this.log.push(`● pushed ${head.slice(0, 7)}`);
         return;
       }
       case 'brief': {
         writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
         const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
-        return;
-      }
-      case 'open-pr': {
-        const url = this.host.ghCreate(this.branch, this.host.git(this.cwd, ['rev-parse', 'HEAD']));
-        const r = this.cli(['pr', '--task', this.task, '--url', url]);
-        this.log.push(`● ${url}: ${r.code === 0 ? 'recorded' : r.out.trim().split('\n')[0]}`);
         return;
       }
       case 'propose':
@@ -569,7 +563,7 @@ export class Actor {
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
       return this.maybeAsk([
-        { a: 'commit', file: 'draft.md', text: 'draft v1\n', msg: 'Draft the change' },
+        { a: 'commit', file: 'draft.md', text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
         { a: 'submit' },
       ]);
     }
@@ -590,6 +584,17 @@ export class Actor {
         { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
       ]);
     }
+    // The developer's author-asks act (test/sim/developer.ts): an ordinary question.
+    if (/^Ask me whether the retry budget should change\./.test(text)) return [{ a: 'ask', text: 'Should the retry budget change?' }];
+    // The developer's revise act (test/sim/developer.ts): another commit, submitted.
+    if (/^Revise the draft and submit it again\./.test(text)) {
+      const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
+      return [{ a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
+    }
+    // Callboard holds the push of a branch holding a private name: the author rewrites it out of every commit and submits again.
+    if (/Do not push it, and do not open a PR: the branch holds a name the developer marked private/.test(text)) {
+      return [{ a: 'rewrite', file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
+    }
     const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
     if (findings) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
@@ -599,12 +604,10 @@ export class Actor {
         ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
       ];
     }
-    const body = /--kind pr-body --file (\S+) "(.*)"/.exec(text);
+    const body = /--kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(text);
     if (body && /draft the PR body/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];
-    if (/answered your PR-body question/.test(text)) {
-      return /\nAnswer: open it/.test(text) ? [{ a: 'push' }, { a: 'open-pr' }] : [{ a: 'say', text: 'revising' }];
-    }
-    if (/the reviewed commits now go to it/.test(text)) return [{ a: 'push' }];
+    // Callboard pushes and opens the PR on an approval: nothing for the author to do.
+    if (/answered your PR-body question/.test(text)) return [{ a: 'say', text: /The developer approved it/.test(text) ? 'nothing to do' : 'revising' }];
     return [{ a: 'say', text: 'ok' }];
   }
 

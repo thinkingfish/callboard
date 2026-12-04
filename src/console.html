@@ -51,9 +51,23 @@ body {
 .panes > .empty { background: var(--bg); grid-column: 1 / -1; }
 .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane); cursor: pointer; }
 .pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
+/* Attention: real space between panes and inside them, and its sections' headings as rows of the grid.
+   Each pane's margin is its share of the space between panes, so the grid's tracks stay as layoutPanes set them. */
+.panes.spaced { gap: 0; background: var(--bg); border-color: transparent; padding: 0 2px 6px; }
+.panes.spaced .pane { margin: 6px; border: 1px solid var(--line); }
+.panes.spaced .pane.focus { border-color: var(--focus); box-shadow: none; }
+.panes.spaced .pane-title { padding: 6px 14px; }
+.panes.spaced .pane-body { padding: 12px 14px; }
+.panes.spaced .pane-body > * + * { margin-top: 6px; }
+.panes.spaced .pane-body .sep { margin: 12px 0; }
+.section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
+.section-head .n { color: var(--dim); font-weight: 400; }
 .probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
 .banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
 .banner b { color: var(--fg); font-weight: 600; }
+.banner button { margin-left: 6px; }
+.dialog .progress { margin-top: 6px; }
+.action { margin: 4px 0; }
 .delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
 .delegated-bar button.hold { color: var(--hold); }
 .delegated-bar button:hover { border-color: var(--focus); }
@@ -142,7 +156,8 @@ table.agents th { color: var(--dim); font-weight: normal; text-align: left; font
 table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
 table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
 table.agents tr.agent { cursor: pointer; }
-table.agents tr.agent:hover td { background: var(--sel); }
+table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
+table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
 /* The ideas view: one row per idea; the picked row is the one the pane beside it shows. */
 table.ideas { border-collapse: collapse; width: 100%; }
 table.ideas th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
@@ -234,6 +249,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 }
 @media (max-width: 700px) {
   .crumbs { margin-left: 0; width: 100%; }
+  .panes.spaced .pane { margin: 4px 2px; }
+  .panes.spaced .pane-title { padding: 5px 10px; }
+  .panes.spaced .pane-body { padding: 10px; }
 }
 </style>
 </head>
@@ -268,6 +286,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
+      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, are sessions idle on their turn whose work still makes progress, such as a test run in the queue: they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
       <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
@@ -297,17 +316,18 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
       <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you. When a client has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, and the repositories it tracks for drift.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
       <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, client, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
+      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -350,12 +370,17 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
-/* @layout: the console puts layoutPanes, SESSION_COLS, and VIEWS here */
+/* @layout: the console puts layoutPanes, SESSION_COLS, VIEWS, and ATTENTION_SECTIONS here */
+/* @version: the console puts PAGE_VERSION here */
 
 let B = null;
 const S = {
   mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
+  /** How the console's board stands (its state event): a build running long, one that failed, a worker restarted. */
+  build: null,
+  /** Which Callboard serves the event stream, since when, and its pid (its hello event). */
+  server: null,
   /** The repository search: its query, results, and marked paths; searching while its bar has focus. */
   search: null, searching: false,
   /** The first key of a two-key command (z), while the second is awaited. */
@@ -363,7 +388,7 @@ const S = {
   /** A line under the open command line, such as which argument it still needs; gone once the line closes. */
   cmdHint: null,
   /** The agents view: how its sessions are sorted, which are shown (:filter), and whether ended ones are too (:agents all). */
-  ag: { sort: 'task', all: false, f: {} },
+  ag: { sort: 'task', all: false, f: {}, open: null, pick: null },
   /** The agents view's usage pane (:usage): rows, the column, the measure, how far back, top, the drills (filter steps), and the cursor. */
   use: null,
   /** The ideas view: the picked idea (I3), its filter (:filter status= blocker= label=), and whether done and dropped ones show (A). */
@@ -716,8 +741,8 @@ const tid = (id, name) => { const n = name === undefined ? nameOf(id) : name; re
 const tidText = (id, name) => { const n = name === undefined ? nameOf(id) : name; return n ? `${id} ${n}` : id; };
 const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
 const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
-const GLYPH = { live: '●', you: '◆', idle: '◆', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', parked: '◌', error: '✗' };
-const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', queued: 'dim', parked: 'dim', error: 'bad' };
+const GLYPH = { live: '●', you: '◆', idle: '◆', waiting: '◔', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', parked: '◌', error: '✗' };
+const STATE_TONE = { live: 'go', you: 'hold', idle: 'hold', waiting: 'dim', converged: 'dim', finished: 'dim', 'no-go': 'bad', planned: 'dim', queued: 'dim', parked: 'dim', error: 'bad' };
 const whoTone = (w) => (w === 'you' ? 'hold' : w === 'no-go' ? 'bad' : ['converged', 'finished', 'nobody', 'queued', 'planned'].includes(w) ? 'dim' : 'fx');
 // A task waiting its turn: shown dimmed, with what it waits for.
 const waiting = (t) => t.state === 'queued' || t.state === 'planned';
@@ -949,6 +974,51 @@ function heldPane(i) {
     enter: t ? () => openTask(i.task, 'streams') : null,
     act: () => { say(`${d.agent} would run: ${d.command} · to take it back: :take ${i.takeRef}`, 'fx'); S.out = notesText(i); },
   };
+}
+
+/**
+ * A session idle on its turn that waits on work it started, still making
+ * progress: dimmed, under attention's last heading, and in the delegated view
+ * when its task is delegated. It needs nothing from you yet; it becomes an
+ * idle turn once that work ends or stops making progress, or it has waited
+ * longer than waiting-after.
+ */
+function waitingPane(w) {
+  const t = task(w.task);
+  const look = w.read || w.attach;
+  return {
+    key: `wait:${w.key}`, kind: 'item', title: `[waiting] ${w.task}`, sub: nameOf(w.task) || w.name || '', tag: `${w.initiative} · since ${w.ago}`,
+    tone: 'dim',
+    body: () => [
+      row('session', w.who, 'dim'),
+      h('div', { class: 'v dim' }, `${w.text}.`),
+      row('idle', `on its turn since ${w.ago}`, 'dim'),
+      w.delegates.length ? row('delegate', `delegated to ${w.delegates.join(', ')}`, 'dim') : '',
+      sep(),
+      h('div', { class: 'dim' }, `Nothing to do yet. It is an idle turn once that work ends and the session does not go on, once the work makes no progress for ${B.idleAfter} min, or once it has waited ${B.waitingAfter} min (callboard config set waiting-after <minutes>).`),
+      look ? row('look', look, 'dim') : '',
+      t ? h('div', { class: 'dim' }, `⏎ opens ${w.task}`) : '',
+    ],
+    enter: t ? () => openTask(w.task, 'streams') : null,
+    act: () => (look ? show(`look at the session without taking over: ${look}`, look) : say(`${w.who} has no session to look at`, 'dim')),
+  };
+}
+
+/** Where a section comes in attention's order (src/core/attention.ts). */
+const sectionAt = (key) => ATTENTION_SECTIONS.findIndex((s) => s.key === key);
+
+/** } and {: focus the first pane of the next (1) or previous (-1) section of attention. */
+function jumpSection(d, ps) {
+  if (S.mode !== 'attention') return say('} and { move between the sections of attention (:2)', 'dim');
+  const f = ps[S.focus];
+  if (!f) return say('nothing needs your attention', 'dim');
+  const firsts = ps.map((p, i) => i).filter((i) => i === 0 || ps[i].group !== ps[i - 1].group);
+  const cur = firsts.filter((i) => i <= S.focus).length - 1;
+  const to = firsts[cur + d];
+  if (to === undefined) return say(d > 0 ? 'this is the last section' : 'this is the first section', 'dim');
+  S.focus = to;
+  const sec = ATTENTION_SECTIONS.find((s) => s.key === ps[to].group);
+  say(sec ? `${sec.heading}: ${plural(ps.filter((p) => p.group === sec.key).length, 'item')}` : '', 'dim');
 }
 
 function attentionPane(i) {
@@ -1316,6 +1386,12 @@ function writerPane(w, view) {
       heading(`queue (${w.queue.length})`),
       w.queue.length ? w.queue.map((i) => h('div', { class: writerTone(i) }, i.line)) : h('div', { class: 'dim' }, `Empty. Ask for docs: callboard writer ask --client ${w.client} "<request>"`),
       w.decided.length ? [heading(`decided (the last ${w.decided.length})`), w.decided.map((i) => h('div', { class: writerTone(i) }, i.line))] : '',
+      (() => {
+        const started = w.started || [];
+        return [heading(`docs tasks it started (${started.length})`),
+          started.length ? started.map((i) => h('div', null, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
+            : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.')];
+      })(),
       heading('tracks for drift'),
       w.tracked.length ? w.tracked.map((r) => h('div', { class: r.untracked ? 'dim' : '' }, `${r.repo}: ${r.untracked ? 'untracked by you' : `${r.why}; ${r.result || 'not checked yet'}`}`))
         : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this client merges is tracked from then on.'),
@@ -1726,13 +1802,13 @@ function agentRowsShown() {
 
 const agFilterText = () => Object.entries(S.ag.f).map(([k, v]) => `${k}=${v}`).join(' ');
 
-function agentTr(r) {
+function agentTr(r, picked) {
   const c = r.context;
   const ctx = c.used === null ? h('span', { class: 'dim' }, 'no reading yet')
     : [meter(c.pct, c.window ? `${c.used} of ${c.window} tokens${c.assumed ? ': the window is assumed, as the harness has not reported it' : ''}` : `${c.used} tokens`),
       `${fmtTokens(c.used)}${c.window ? ` / ${fmtTokens(c.window)}${c.assumed ? '?' : ''} · ${c.pct}%` : ''}`];
-  return h('tr', { class: 'agent', title: r.attach ? `Enter on this pane, or a click, opens ${r.task}; the terminal: ${r.attach}` : `a click opens ${r.task}`,
-    onclick: (e) => { e.stopPropagation(); if (selecting()) return; if (task(r.task)) { openTask(r.task, 'streams'); render(); } else say(`${r.task} is closed`, 'dim'); } },
+  return h('tr', { class: `agent${picked ? ' pick' : ''}`, title: `${agentRowOpens(r)}${r.attach ? `; in a terminal: ${r.attach}` : ''}`,
+    onclick: (e) => { e.stopPropagation(); if (selecting()) return; S.ag.pick = r.id; openAgentRow(r); render(); } },
   h('td', null, h('div', null, `${r.task} ${r.label}`), h('div', { class: 'dim' }, nameOf(r.task) ? `${nameOf(r.task)} · ${r.agent}` : r.agent)),
   h('td', null, h('div', null, `${r.harness} · ${r.model}`), h('div', { class: 'dim' }, `effort ${r.effort}`)),
   h('td', { class: 'dim' }, r.profile),
@@ -1743,9 +1819,142 @@ function agentTr(r) {
   h('td', null, fmtBytes(r.rss)));
 }
 
+// A standing session serves no ordinary task, so its row opens a pane of
+// its own beside the sessions, as advisor status and advisor memory --log
+// tell it: an advisor serving a task or item, one on standby, or the
+// memory-maker. The writer's row moves to its client's writer pane, which
+// the view already shows. Esc closes the pane.
+
+/** What a click (or Enter) on a session's row does, for its tooltip. */
+function agentRowOpens(r) {
+  const s = r.standing;
+  const k = s ? s.kind : null;
+  if (k === 'advisor') return `A click, or Enter, opens this advisor's pane: the task it serves, what it does there, since when, and how to attach`;
+  if (k === 'standby') return `A click, or Enter, opens this advisor's pane: on standby since when, and how to attach`;
+  if (k === 'memory-maker') return `A click, or Enter, opens the memory-maker's pane: the proposals waiting for it, the last changes it made, and the memory`;
+  if (k === 'writer') return `A click, or Enter, moves to the writer's pane: its queue, the docs tasks it started, and how to attach`;
+  if (r.role === 'advisor') return 'This advisor has no session now: a click says how to see the pool';
+  return task(r.task) ? `A click, or Enter, opens ${r.task}` : `${r.task} is closed: there is nothing to open`;
+}
+
+/** A click (or Enter) on a session's row: its pane for a standing session, else its task, while it is open. */
+function openAgentRow(r) {
+  const s = r.standing;
+  S.ag.open = null;
+  if (s && s.kind === 'writer') {
+    const i = panesNow().findIndex((p) => p.key === `agents:writer:${s.client}`);
+    if (i >= 0) { S.focus = i; S.only = false; return say(`the writer's pane for ${s.client}`, 'dim'); }
+    return say(`callboard writer status --client ${s.client} shows the writer`, 'dim');
+  }
+  if (s) {
+    S.ag.open = r.id;
+    S.focus = Math.max(0, panesNow().findIndex((p) => p.key === `agents:session:${r.id}`));
+    S.only = false;
+    return say('Esc closes this pane', 'dim');
+  }
+  if (r.role === 'advisor') return say(`${r.agent} has no session now: callboard advisor status --client ${r.client} shows the pool`, 'dim');
+  if (task(r.task)) return openTask(r.task, 'streams');
+  say(`${r.task} is closed`, 'dim');
+}
+
+/** The sessions pane's picked row: the one j and k moved to, or a click picked, else the first. */
+function pickedAgentRow() {
+  const rows = agentRowsShown();
+  return rows.find((r) => r.id === S.ag.pick) || rows[0] || null;
+}
+
+/**
+ * A key in the agents view while its sessions pane is focused: 'moved' when it moved the
+ * picked row, 'opened' when Enter opened it, false for one it leaves to the other panes.
+ */
+function agentsKey(k) {
+  const p = focusedPane();
+  if (!p || p.key !== 'agents:sessions') return false;
+  const rows = agentRowsShown();
+  const at = rows.indexOf(pickedAgentRow());
+  if (k === 'j' || k === 'ArrowDown' || k === 'k' || k === 'ArrowUp') {
+    const next = rows[at + (k === 'j' || k === 'ArrowDown' ? 1 : -1)];
+    // Past the first or last row, j and k move between panes again.
+    if (!next) return false;
+    S.ag.pick = next.id;
+    return 'moved';
+  }
+  if (k === 'Enter') {
+    const r = pickedAgentRow();
+    if (r) openAgentRow(r); else say('no session to open', 'dim');
+    return 'opened';
+  }
+  return false;
+}
+
+/** Where the usage pane is among the panes in view: after the sessions, and the pane of a standing session when one is open. */
+const usageFocus = () => Math.max(0, panesNow().findIndex((p) => p.key === 'agents:usage'));
+
+/** A task's ID and name as a link that opens it, or as text once it is closed. */
+function taskOpener(id) {
+  return task(id)
+    ? h('button', { type: 'button', class: 'link', title: `Open ${id}`, onclick: (e) => { e.stopPropagation(); openTask(id, 'streams'); render(); } }, tidText(id))
+    : h('span', null, tidText(id), h('span', { class: 'dim' }, ' (closed)'));
+}
+
+/** The pane a standing session's row opens: an advisor serving or on standby, or the memory-maker. */
+function standingPane(r) {
+  const s = r.standing;
+  const attach = r.attach ? row('attach', r.attach) : row('attach', 'no session to attach to', 'dim');
+  const base = { key: `agents:session:${r.id}`, kind: 'item', title: `${r.agent} · ${s.kind === 'memory-maker' ? 'memory-maker' : 'advisor'} · ${s.client}` };
+  if (s.kind === 'advisor') {
+    return {
+      ...base, tag: `serving ${s.task || s.item} · since ${s.sinceAgo}`, asks: s.task,
+      body: () => [
+        row('serves', s.task ? taskOpener(s.task) : s.item),
+        s.task && s.item !== `briefing:${s.task}` ? row('item', s.item, 'dim') : '',
+        row('doing', s.doing),
+        row('since', s.sinceAgo),
+        row('state', r.stateText, agTone(r.state)),
+        attach,
+        sep(),
+        h('div', { class: 'dim' }, `${s.task && task(s.task) ? 'a opens the task it serves; b reads it with the advisor beside it. ' : ''}Esc closes this pane. In a terminal: callboard advisor status --client ${s.client}`),
+      ],
+      act: () => (s.task && task(s.task) ? openTask(s.task, 'streams') : say(`${s.task || s.item} is not an open task: callboard advisor status --client ${s.client}`, 'dim')),
+    };
+  }
+  if (s.kind === 'standby') {
+    return {
+      ...base, tag: `on standby · since ${s.sinceAgo}`, tone: s.held ? 'hold' : '',
+      body: () => [
+        row('standby', 'its notes loaded, no case: the next briefing or question takes it'),
+        s.held ? row('typed', s.held, 'hold') : '',
+        row('since', s.sinceAgo),
+        row('state', r.stateText, agTone(r.state)),
+        attach,
+        sep(),
+        h('div', { class: 'dim' }, `Esc closes this pane. In a terminal: callboard advisor status --client ${s.client}`),
+      ],
+      act: () => say(`callboard advisor status --client ${s.client} shows the pool`, 'fx'),
+    };
+  }
+  return {
+    ...base, tag: `${plural(s.waiting.length, 'proposal')} waiting · ${plural(s.notes, 'note')}`,
+    body: () => [
+      heading(`proposals waiting (${s.waiting.length})`),
+      s.waiting.length ? s.waiting.map((x) => h('div', { class: 'change' }, x)) : h('div', { class: 'dim' }, 'None: it settles each change an advisor proposes, in order.'),
+      heading(`last changes (${s.changes.length} of ${s.changeCount})`),
+      s.changes.length ? s.changes.map((x) => h('div', { class: 'change' }, x)) : h('div', { class: 'dim' }, 'No changes yet.'),
+      row('memory', h('button', { type: 'button', class: 'link', title: `Open what the advisor for ${s.client} remembers`, onclick: (e) => { e.stopPropagation(); openMemory(s.client); } },
+        `${plural(s.notes, 'note')}, each change with the proposals behind it`)),
+      row('state', r.stateText, agTone(r.state)),
+      attach,
+      sep(),
+      h('div', { class: 'dim' }, `a opens the memory. Esc closes this pane. In a terminal: callboard advisor memory --client ${s.client} --log`),
+    ],
+    act: () => openMemory(s.client),
+  };
+}
+
 function agentsSessionsPane() {
   const A = B.agents;
   const rows = agentRowsShown();
+  const picked = pickedAgentRow();
   const ended = A.sessions.filter((r) => r.done).length;
   const filt = agFilterText();
   const none = filt ? `No session matches ${filt}. :filter alone shows every session again.`
@@ -1756,11 +1965,11 @@ function agentsSessionsPane() {
     body: () => [
       rows.length ? h('table', { class: 'agents' },
         h('tr', null, ...['session', 'type', 'profile', 'state', 'context', 'used', 'launched', 'memory'].map((x) => h('th', null, x))),
-        ...rows.map(agentTr)) : h('div', { class: 'dim' }, none),
+        ...rows.map((r) => agentTr(r, r === picked))) : h('div', { class: 'dim' }, none),
       sep(),
       h('div', { class: 'dim' }, A.readAt ? `Token counts read ${A.readAgo} by the watcher, at most every 30 s; states are live.` : 'The watcher has not read any session\'s token counts yet: they show once callboard watch runs.'),
       ended && !S.ag.all ? h('div', { class: 'dim' }, `${plural(ended, 'ended session')} not shown: :agents all lists them.`) : '',
-      h('div', { class: 'dim' }, ':sort task|state|profile|context|age · :filter task=T state=S profile=P (:filter alone clears) · a click on a row opens its task'),
+      h('div', { class: 'dim' }, ':sort task|state|profile|context|age · :filter task=T state=S profile=P (:filter alone clears) · j and k pick a row; Enter, or a click, opens its task, or the pane of an advisor, the memory-maker, or the writer'),
     ],
     act: () => say(':sort task|state|profile|context|age orders the sessions; :filter task=T state=S profile=P narrows them; :agents all adds those that ended', 'fx'),
   };
@@ -2031,7 +2240,7 @@ function usageChoose(args) {
   if (step.length) next.steps.push(step);
   next.cur = { r: 0, c: 0 };
   S.use = next;
-  if (S.mode !== 'agents' || S.level !== 1) { S.mode = 'agents'; S.level = 0; S.only = false; S.focus = 1; }
+  if (S.mode !== 'agents' || S.level !== 1) { S.mode = 'agents'; S.level = 0; S.only = false; S.focus = usageFocus(); }
   loadUsage(false);
   const w = useWhere();
   return say(`usage ${useChoiceText()}${Object.keys(w).length ? ` · where ${useWhereText(w)}` : ''}`, 'dim');
@@ -2058,7 +2267,8 @@ function agentsPanes() {
   if (!B.agents) return [];
   if (S.level === 1) return [usagePane()];
   const f = S.ag.f.profile;
-  return [agentsSessionsPane(), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane), ...(B.writers || []).map((w) => writerPane(w, 'agents'))];
+  const open = S.ag.open && B.agents.sessions.find((r) => r.id === S.ag.open && r.standing && r.standing.kind !== 'writer');
+  return [agentsSessionsPane(), ...(open ? [standingPane(open)] : []), usagePane(), ...B.agents.profiles.filter((p) => !f || p.profile === f).map(profilePane), ...(B.writers || []).map((w) => writerPane(w, 'agents'))];
 }
 
 /** :sort KEY. */
@@ -2084,20 +2294,177 @@ function agentsFilter(args) {
   return say(args.length ? `showing sessions with ${agFilterText()}` : 'showing every session', 'dim');
 }
 
+// ---------------------------------------------------------------- console health
+// :health shows the console itself, from GET /api/health: the server (since
+// when it runs, which Callboard, and whether this page came from it), the
+// actions it ran with what each waited on, the requests it serves and the
+// times it answered nothing because something held it up, and the watcher
+// and the tick lock as Callboard knows them. It reads again every 2 s while
+// the view is open. Times come on the console's clock, with the console's
+// now, so ages are told from its clock, not this browser's.
+
+/** The last read: the console's answer, when this page read it, and why the last read failed, if it did. */
+let HEALTH = null;
+let healthBusy = false;
+/** The actions this page sent that have not settled: only their events are kept. */
+const MINE = new Set();
+/** Those actions as the console last told of them (its action events), by id, with when this page heard. */
+const ACTS = {};
+
+async function loadHealth() {
+  if (healthBusy) return;
+  healthBusy = true;
+  const r = await getJson('/api/health');
+  healthBusy = false;
+  HEALTH = r && r.ok ? { data: r, read: Date.now(), error: null } : { data: HEALTH ? HEALTH.data : null, read: HEALTH ? HEALTH.read : 0, error: (r && r.error) || 'no answer' };
+  if (S.mode === 'health' && !holds($('panes'))) renderPanes();
+}
+
+/** A length of time in milliseconds as the health view says it: 850ms, 4.2s, 3m 05s, 2h 04m (src/consolelog.ts's secs). */
+function msText(ms) {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(Math.floor(s % 60)).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+/** A time on the console's clock as hh:mm:ss. */
+function clockText(ms) {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+/** Which Callboard a version names: its commit, whether it had changes not committed, and its page. */
+const versionText = (v) => (v ? `Callboard ${v.commit}${v.changed ? ' with changes not committed' : ''}, page ${v.page}` : 'unknown');
+
+/** Whether the console now runs another Callboard than the one that served this page. */
+const pageStale = () => !!(PAGE_VERSION && S.server && S.server.version && S.server.version.id !== PAGE_VERSION.id);
+
+/** What an action waited on, as a line: queued behind another, or for the tick lock and who held it. */
+function waitText(w, now) {
+  const long = msText((w.until === null ? now : w.until) - w.since);
+  const still = w.until === null;
+  if (w.kind === 'queue') return `${still ? `queued ${long} so far` : `queued ${long}`} behind ${w.detail}, sent before it on the same item`;
+  return `${still ? `waiting ${long} so far` : `waited ${long}`} for the tick lock, held by ${w.detail}`;
+}
+
+const ACTION_TONE = { queued: 'hold', running: 'hold', done: 'go', failed: 'bad', 'timed-out': 'bad', cancelled: 'dim', refused: 'bad' };
+
+/** One action in the log: when it came, its command, how it ended or where it is, and its timings and waits. */
+function actionRow(a, now) {
+  const end = a.finishedAt === null ? now : a.finishedAt;
+  const state = a.state === 'queued' ? `queued for ${msText(now - a.receivedAt)}`
+    : a.state === 'running' ? `running for ${msText(now - a.startedAt)}`
+    : a.state === 'done' ? `done in ${msText(end - a.receivedAt)}`
+    : a.state === 'refused' ? 'not run'
+    : `${a.state} after ${msText(end - a.receivedAt)}${a.exit !== null && a.exit !== 0 ? ` (exit ${a.exit})` : ''}`;
+  const timing = [`received ${clockText(a.receivedAt)}`, a.startedAt !== null ? `started +${msText(a.startedAt - a.receivedAt)}` : '', a.finishedAt !== null && a.startedAt !== null ? `finished +${msText(a.finishedAt - a.receivedAt)}` : ''].filter(Boolean).join(' · ');
+  const first = (a.output || '').split('\n')[0];
+  return h('div', { class: 'action' },
+    h('div', null, h('span', { class: 'dim' }, `${clockText(a.receivedAt)} `), h('span', null, a.command), ' ', h('span', { class: ACTION_TONE[a.state] || '' }, state)),
+    h('div', { class: 'detail' }, timing),
+    ...a.waits.map((w) => h('div', { class: w.until === null ? 'hold' : 'dim' }, waitText(w, now))),
+    first ? h('div', { class: 'dim' }, `→ ${first.length > 160 ? `${first.slice(0, 157)}…` : first}`) : '');
+}
+
+function healthPanes() {
+  if (!HEALTH || !HEALTH.data) {
+    return [{ key: 'health:none', kind: 'item', title: 'console health', tone: HEALTH ? 'bad' : '',
+      body: () => [h('div', { class: HEALTH ? 'bad' : 'dim' }, HEALTH ? `The console did not answer: ${HEALTH.error}. It may be busy or stopped; this page asks again every 2 s.` : 'reading the console\'s health…')] }];
+  }
+  const d = HEALTH.data;
+  const now = d.now;
+  const late = HEALTH.error ? h('div', { class: 'bad' }, `The console did not answer the last read (${HEALTH.error}): this is what it said ${msText(Date.now() - HEALTH.read)} ago.`) : '';
+  const sv = d.server;
+  const stale = pageStale();
+  const pages = sv.pages >= 4
+    ? h('div', { class: 'hold' }, `A browser keeps at most six connections open to one console, and each open console page holds one for its updates. With ${sv.pages} open, a request can wait in the browser before it reaches the console: close the console tabs you do not use.`)
+    : '';
+  const b = d.board;
+  const server = {
+    key: 'health:server', kind: 'item', title: 'console server', tag: `pid ${sv.pid} · up ${msText(now - sv.startedAt)}`, tone: stale ? 'hold' : '',
+    body: () => [
+      late,
+      row('started', `${clockText(sv.startedAt)}, ${msText(now - sv.startedAt)} ago`),
+      row('runs', versionText(sv.version)),
+      row('this page', PAGE_VERSION ? (stale ? h('span', { class: 'hold' }, `${versionText(PAGE_VERSION)}: older than the console. Reload this page to use the console's.`) : 'the same') : 'unknown', stale ? 'hold' : 'dim'),
+      stale ? h('div', null, h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload this page')) : '',
+      row('node', sv.node, 'dim'),
+      row('client', sv.client || 'every client', 'dim'),
+      row('pages', `${sv.pages} connected`, 'dim'),
+      pages,
+      row('board', [b.lastBuild ? `built ${clockText(b.lastBuild.at)}, in ${msText(b.lastBuild.ms)}` : 'not built yet', b.building !== null ? `; building for ${msText(now - b.building)}` : ''].join(''), b.error ? 'bad' : 'dim'),
+      b.error ? h('div', { class: 'bad' }, `The last build failed: ${b.error}`) : '',
+      b.restarted ? h('div', { class: 'hold' }, b.restarted) : '',
+    ],
+  };
+  const running = d.actions.filter((a) => a.state === 'queued' || a.state === 'running');
+  const done = d.actions.filter((a) => a.state !== 'queued' && a.state !== 'running');
+  const actions = {
+    key: 'health:actions', kind: 'item', title: 'actions', tag: `${running.length} in flight · ${done.length} ended`, tone: running.some((a) => a.waits.some((w) => w.until === null)) ? 'hold' : '',
+    body: () => [
+      h('div', { class: 'dim' }, 'What you did here, as the Callboard command the console ran for it: newest first, with what each waited on. The console keeps the last 300 until it restarts.'),
+      sep(),
+      ...(d.actions.length ? [...running, ...done].slice(0, 60).map((a) => actionRow(a, now)) : [h('div', { class: 'dim' }, 'No actions since the console started.')]),
+    ],
+  };
+  const stalls = d.stalls;
+  const requests = {
+    key: 'health:requests', kind: 'item', title: 'requests', tag: `${d.requests.inFlight.length} in flight · ${stalls.length ? `held up ${stalls.length}×` : 'never held up'}`,
+    tone: stalls.length && now - stalls[0].at < 10 * 60_000 ? 'hold' : '',
+    body: () => [
+      h('div', { class: 'dim' }, 'The console serves every page from one event loop: while something holds it up, it answers nothing, actions included.'),
+      sep(),
+      heading('held up'),
+      ...(stalls.length ? stalls.map((s) => h('div', { class: now - s.at < 10 * 60_000 ? 'hold' : 'dim' },
+        `${clockText(s.at - s.ms)} for ${msText(s.ms)}${s.during.length ? `, while serving ${s.during.join(', ')}` : ''}`))
+        : [h('div', { class: 'dim' }, 'Never since the console started.')]),
+      heading('in flight'),
+      ...(d.requests.inFlight.length ? d.requests.inFlight.map((r) => h('div', { class: now - r.since >= 10_000 ? 'hold' : 'dim' }, `${r.route} for ${msText(now - r.since)}`)) : [h('div', { class: 'dim' }, 'none but this one')]),
+      heading('slow lately'),
+      ...(d.requests.slow.length ? d.requests.slow.map((r) => h('div', { class: 'dim' }, `${clockText(r.since)} ${r.route} took ${msText(r.ms)} (${r.status})`)) : [h('div', { class: 'dim' }, 'none took a second or more')]),
+    ],
+  };
+  const w = d.watcher;
+  const lock = d.tickLock;
+  const watcher = {
+    key: 'health:watcher', kind: 'item', title: 'watcher and tick lock', tag: w.pid ? `watcher ${w.pid}` : 'no watcher', tone: w.stale || (lock && lock.stuck) ? 'bad' : '',
+    body: () => [
+      row('watcher', w.pid ? `running: callboard process ${w.pid}` : 'not running', w.pid ? '' : 'bad'),
+      row('last pass', w.lastPass ? `${clockText(Date.parse(w.lastPass))}, ${msText(now - Date.parse(w.lastPass))} ago; a pass every ${w.intervalS}s` : 'never', w.stale ? 'bad' : 'dim'),
+      w.stale ? h('div', { class: 'bad' }, `No pass for more than three of its intervals while ${plural(w.sessions, 'session')} ${w.sessions === 1 ? 'runs' : 'run'}: nothing is delivered until one runs. Start the watcher: callboard watch --interval ${w.intervalS}`) : '',
+      row('tick lock', lock ? `held by ${lock.text} for ${msText(now - lock.since)}` : 'free', lock && lock.stuck ? 'bad' : lock ? 'hold' : 'dim'),
+      lock && lock.stuck ? h('div', { class: 'bad' }, `A pass takes seconds, so it may be stuck: no pass runs and commands that change sessions wait until it lets go. If process ${lock.pid} is stuck: kill ${lock.pid}`) : '',
+      row('waiting', d.waiting ? `${plural(d.waiting, 'command')} ${d.waiting === 1 ? 'waits' : 'wait'} for the tick lock` : 'no command waits for it', d.waiting ? 'hold' : 'dim'),
+    ],
+  };
+  return [server, actions, requests, watcher];
+}
+
 function panesNow() {
-  if (!B) return [];
+  // A board that could not be built is its error, which the empty panes say (emptyText).
+  if (S.mode === 'health') return healthPanes();
+  if (!B || B.error) return [];
   if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'ideas') return ideasPanes();
-  if (S.mode === 'delegated') return heldItems().map(heldPane);
+  if (S.mode === 'delegated') return [...heldItems().map(heldPane), ...(B.waiting || []).filter((w) => w.delegates.length).map(waitingPane)];
   if (S.mode === 'attention') {
     // Your items; delegated ones are in the banner below. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
+    // Each pane goes under its item's section, in attention's order within it. A kept
+    // conversation's place is a place on the screen, so it goes back once the rest are in
+    // screen order; the last sort only moves one whose place now falls in another section.
+    const bySection = (a, b) => sectionAt(a.group) - sectionAt(b.group);
     const ps = B.attention.filter(yours).map((i) => {
       const c = convos.find((x) => x.key === i.key);
-      return c ? convoPane(c) : attentionPane(i);
-    });
-    for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, convoPane(c));
-    return ps;
+      return Object.assign(c ? convoPane(c) : attentionPane(i), { group: i.section });
+    }).sort(bySection);
+    for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, Object.assign(convoPane(c), { group: c.section }));
+    // Sessions waiting on work they started: last, dimmed, under a heading of their own.
+    for (const w of B.waiting || []) ps.push(Object.assign(waitingPane(w), { group: 'waiting' }));
+    return ps.sort(bySection);
   }
   if (S.level === 2) {
     const t = task(S.task);
@@ -2196,28 +2563,62 @@ function viewport() {
   return { width: Math.floor(w / m.ch), height: Math.floor(ht / m.line) };
 }
 
+// Attention spaces its panes out (.panes.spaced) and lists them under its
+// sections' headings. The layout is told the lines each heading takes from
+// the height, and a taller shortest pane, so a long list scrolls rather than
+// squeezes its panes. The widths stay the other views': a pane's margin takes
+// under two characters, and a laptop keeps three panes side by side.
+const HEAD_LINES = 2;
+const SPACED_MIN_ROW = 18;
+const spaced = () => S.mode === 'attention';
+/** Whether the panes go under section headings: attention, unless only one pane is shown. */
+const grouped = () => spaced() && !S.only;
+
 function computeLayout(ps) {
   const v = viewport();
+  const heads = grouped() ? new Set(ps.map((p) => p.group)).size : 0;
   return layoutPanes({
-    width: v.width, height: v.height, focus: S.focus, only: S.only, rule: P.rule, equal: P.equal,
+    width: v.width, height: Math.max(1, v.height - heads * HEAD_LINES), focus: S.focus, only: S.only, rule: P.rule, equal: P.equal,
     scrollbar: Math.ceil(metrics().bar / metrics().ch),
-    panes: ps.map((p) => ({ kind: p.kind || 'item', minCol: p.minCol })),
+    minRow: spaced() ? SPACED_MIN_ROW : undefined,
+    panes: ps.map((p) => ({ kind: p.kind || 'item', minCol: p.minCol, group: grouped() ? p.group : undefined })),
   });
 }
 
-function styleGrid(root, l) {
+/** The rows of layout l that start a section, each with the section's key: a heading goes above each. */
+function headRows(ps, l) {
+  const heads = new Map();
+  if (!l || !grouped()) return heads;
+  let last;
+  ps.forEach((p, i) => {
+    const c = l.cells[i];
+    if (c && p.group !== last) { heads.set(c.row, p.group); last = p.group; }
+  });
+  return heads;
+}
+
+/** The grid row (from 1) of layout row r, below the headings at or above it. */
+const gridRowOf = (heads, r) => r + 1 + [...heads.keys()].filter((x) => x <= r).length;
+
+function styleGrid(root, l, heads = new Map()) {
   const st = root.style;
+  root.className = `panes${spaced() ? ' spaced' : ''}`;
   if (!l) {
     Object.assign(st, { gridTemplateColumns: '', gridTemplateRows: '', width: '', alignSelf: '' });
     return;
   }
   const m = metrics();
   // Sideways scrolling: tracks no narrower than the layout's width over them. Otherwise they share what there is.
-  const track = l.scroll === 'x' ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
+  const sideways = l.scroll === 'x' || l.scroll === 'both';
+  const track = sideways ? `minmax(${((l.width / l.cols) * m.ch).toFixed(1)}px, 1fr)` : 'minmax(0, 1fr)';
   st.gridTemplateColumns = `repeat(${l.cols}, ${track})`;
-  st.gridTemplateRows = l.rowHeight ? `repeat(${l.rows}, ${(l.rowHeight * m.line).toFixed(1)}px)` : `repeat(${l.rows}, minmax(0, 1fr))`;
+  const row = l.rowHeight ? `${(l.rowHeight * m.line).toFixed(1)}px` : 'minmax(0, 1fr)';
+  // A heading's row above each section's first row of panes.
+  st.gridTemplateRows = heads.size
+    ? Array.from({ length: l.rows }, (_, r) => (heads.has(r) ? `${(HEAD_LINES * m.line).toFixed(1)}px ${row}` : row)).join(' ')
+    : `repeat(${l.rows}, ${row})`;
   // Narrower than the room: centred, so lines stay a readable length.
-  const capped = l.width !== null && l.scroll !== 'x';
+  const capped = l.width !== null && !sideways;
   st.width = capped ? `${(l.width * m.ch + 2).toFixed(1)}px` : '';
   st.alignSelf = capped ? 'center' : '';
 }
@@ -2291,18 +2692,28 @@ function renderPanes() {
     return ps;
   }
   L = computeLayout(ps);
-  styleGrid(root, L);
+  const heads = headRows(ps, L);
+  styleGrid(root, L, heads);
   const bodies = [];
+  const headEls = new Map();
   ps.forEach((p, i) => {
     const c = L.cells[i];
     if (!c) return;
+    // A section's heading, with its count, before the first of its panes.
+    if (heads.has(c.row) && !headEls.has(c.row)) {
+      const sec = ATTENTION_SECTIONS.find((x) => x.key === p.group);
+      const el = h('div', { class: 'section-head', role: 'heading', 'aria-level': '2' }, sec ? sec.heading : String(p.group), h('span', { class: 'n' }, `(${ps.filter((x) => x.group === p.group).length})`));
+      el.style.gridRow = String(gridRowOf(heads, c.row) - 1);
+      root.append(el);
+      headEls.set(c.row, el);
+    }
     const body = h('div', { class: 'pane-body' }, p.body());
     const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.sub ? `${p.title} ${p.sub}` : p.title },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.title),
         p.sub ? h('span', { class: 'sub', title: p.sub }, p.sub) : '', h('span', { class: 'tag' }, p.tag || '')),
       body);
     el.style.gridColumn = `${c.col + 1} / span ${c.span}`;
-    el.style.gridRow = String(c.row + 1);
+    el.style.gridRow = String(gridRowOf(heads, c.row));
     root.append(el);
     bodies.push([p.key, body]);
   });
@@ -2319,6 +2730,9 @@ function renderPanes() {
   if (fk !== shownFocus) {
     shownFocus = fk;
     const el = root.querySelector('.pane.focus');
+    // The first row of a section brings its heading into view too.
+    const head = el && L.cells[S.focus] ? headEls.get(L.cells[S.focus].row) : null;
+    if (head && (L.scroll === 'y' || L.scroll === 'both') && head.scrollIntoView) head.scrollIntoView({ block: 'nearest' });
     if (el && L.scroll !== 'none' && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   if (active) {
@@ -2339,6 +2753,10 @@ function tabLabel(mode) {
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
     : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
+  if (mode === 'health') {
+    const warn = pageStale() || !!(B && B.health && B.health.watcher);
+    return { key: viewKey(mode), text: `${VIEWS[n].label}${warn ? ' ⚠' : ''}`, title: pageStale() ? 'This page is older than the console: reload it' : warn ? B.health.watcher : '' };
+  }
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { key: viewKey(mode), text: `${VIEWS[n].label}${count}`, title: soon };
 }
@@ -2354,7 +2772,8 @@ function renderTabs() {
   }
   const c = $('crumbs');
   c.replaceChildren();
-  const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
+  const trail = S.mode === 'health' ? ['console health: this console, its actions, the watcher, and the tick lock'] :
+    S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
     S.mode === 'agents' && S.level === 1 ? [`agents › usage: ${useChoiceText()}${Object.keys(useWhere()).length ? ` · where ${useWhereText(useWhere())}` : ''}`] :
@@ -2368,7 +2787,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
+  const lvl = S.mode === 'health' ? 'HEALTH' : S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
     : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
@@ -2382,6 +2801,7 @@ function renderStatus() {
     bits.push(h('span', { class: c.attention ? 'hold' : 'dim' }, `${c.attention} need${c.attention === 1 ? 's' : ''} you`));
     if (c.delegated) bits.push(h('span', { class: 'dim' }, `${c.delegated} delegated`));
     if (c.idle) bits.push(h('span', { class: 'hold' }, `${c.idle} idle`));
+    if (c.waiting) bits.push(h('span', { class: 'dim', title: 'sessions idle on their turn that wait on work they started, still making progress' }, `${c.waiting} waiting`));
     if (c.typed) bits.push(h('span', { class: 'hold' }, `${c.typed} waiting for you to release`));
     bits.push(h('span', { class: 'dim' }, `● ${c.live} live`));
   }
@@ -2438,6 +2858,7 @@ function renderCmd() {
 
 function render() {
   if (S.mode === 'ideas') loadIdea(true);
+  if (S.mode === 'health' && (!HEALTH || Date.now() - HEALTH.read >= 2000)) loadHealth();
   renderTabs();
   renderPanes();
   renderStatus();
@@ -2526,33 +2947,54 @@ function askMore(line, hint) {
   S.cmdHint = hint;
 }
 
-async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Callboard-Token': TOKEN }, body: JSON.stringify(body) });
+async function api(path, body, signal) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Callboard-Token': TOKEN }, body: JSON.stringify(body), signal });
   let j;
   try {
     j = await r.json();
   } catch {
-    j = { ok: false, error: `HTTP ${r.status}` };
+    // The reply began but could not be read (the connection dropped in its body, or it was not JSON).
+    j = { ok: false, error: `HTTP ${r.status}`, unreadable: true };
   }
   return j;
 }
 
-/** Runs a Callboard command through the server; resolves to the server's reply, or null when it could not be reached. */
-async function runAction(cmd, args) {
+/** A new action's id, which the console logs it by: the dialog that sent it follows it, and can cancel it, by this. */
+function actionId() {
+  const c = globalThis.crypto;
+  if (c && c.randomUUID) return c.randomUUID();
+  return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Runs a Callboard command through the server; resolves to the server's
+ * reply, or null when it could not be reached or its reply was lost. track,
+ * when given, is the dialog's: it gets the action's id and a way to stop
+ * waiting for the reply (track.abort), so the dialog can say what the
+ * console reports about it as it goes.
+ */
+async function runAction(cmd, args, track) {
   // An answer's body can be long: show the command, not the text.
   say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief|question)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   render();
+  const id = track ? track.id : actionId();
+  const ctl = track && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (track && ctl) track.abort = () => ctl.abort();
   let r = null;
   try {
-    r = await api('/api/action', { cmd, args });
-    if (r.error) say(`E: ${r.error}`, 'bad');
+    r = await api('/api/action', { cmd, args, id }, ctl ? ctl.signal : undefined);
+    if (track && r.unreadable) {
+      // A dialog's action whose reply could not be read is a lost reply: the console's word on it, or the board, decides.
+      say(`callboard ${cmd}: the console's reply could not be read (${r.error})`, 'bad');
+      r = null;
+    } else if (r.error) say(`E: ${r.error}`, 'bad');
     else {
       const lines = (r.output || '').split('\n');
       say(`${r.ok ? '' : 'failed: '}${r.command}${lines[0] ? ` → ${lines[0]}` : ''}`, r.ok ? 'go' : 'bad');
       S.out = lines.length > 1 ? r.output : null;
     }
   } catch (e) {
-    say(`E: ${e.message}`, 'bad');
+    say(e && e.name === 'AbortError' ? `callboard ${cmd}: cancelled before the console received it` : `E: ${e.message}`, 'bad');
   }
   render();
   return r;
@@ -2684,7 +3126,9 @@ function openDialog(item) {
   const err = h('div', { class: 'err bad', role: 'alert' });
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
-  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
+  const cancel = h('button', { type: 'button', onclick: () => { if (DLG && DLG.busy && DLG.track) { cancelTracked(DLG); return; } closeDialog(); render(); } }, 'Cancel');
+  const progress = h('div', { class: 'progress hold', role: 'status' });
   // A PR body: the briefing above it, the advisor to ask beside it, and its check of a body you edit and approve.
   const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
   // Any other question: the advisor beside it only when one has taken in the task.
@@ -2723,19 +3167,21 @@ function openDialog(item) {
     h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
     attach,
     h('div', { class: 'v' }, qn.text),
+    doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
+    progress,
     err,
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
     h('div', { class: 'help-line' }, doc
-      ? `Approve sends "open it": ${who} opens the PR with this body, exactly as you leave it. If you changed it, your version is saved and ${who} must use it, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
+      ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
-    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
+    ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, attach, busy: false, at: S.focus, checking: false,
+  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -2842,6 +3288,8 @@ function openReport(rep) {
 
 function closeDialog() {
   if (!DLG) return;
+  // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
+  stopFollowing(DLG);
   // A dialog whose closing means something (the plan step's Esc is Queue) does that.
   if (DLG.close) return DLG.close();
   DLG.keep();
@@ -2851,6 +3299,16 @@ function closeDialog() {
 }
 
 // anyway: Approve anyway, past the advisor's check of your edited body (callboard answer --anyway).
+//
+// While the answer goes, the dialog says what it waits on, from the
+// console's word on the action (its action events, by the id this page gave
+// it): sending, until the console says it has it; queued behind an action
+// you sent before on the same question; waiting for the tick lock, and who
+// holds it; running. Cancel then cancels it. The attempt settles once, by
+// whichever comes first of the console's reply and its word that the
+// action ended (settleAnswer); a reply or a word on an earlier attempt
+// changes nothing. When the reply is lost, the dialog keeps listening for
+// that word, and closes once the board shows the question answered.
 async function submitAnswer(approve, anyway) {
   const d = DLG;
   if (!d || d.busy) return;
@@ -2862,34 +3320,232 @@ async function submitAnswer(approve, anyway) {
   const args = [`Q${d.qn.id}`];
   if (approve) args.push('--approve');
   if (text) args.push(`--comment=${text}`);
-  if (d.body && d.body.changed()) args.push(`--body=${d.body.value()}`);
+  const edited = !!(d.body && d.body.changed());
+  if (edited) args.push(`--body=${d.body.value()}`);
   if (anyway) args.push('--anyway');
+  // An earlier attempt whose reply was lost: its word no longer counts.
+  stopFollowing(d);
+  const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
+  MINE.add(tr.id);
+  d.track = tr;
   d.busy = true;
   d.err.textContent = '';
+  d.lost = null;
+  d.finished = false;
+  d.sent = { approve, edited, anyway, text };
   d.sync();
-  const r = await runAction('answer', args);
+  trackAction(d, null);
+  const r = await runAction('answer', args, tr);
+  if (r) return settleAnswer(d, tr, r);
+  // No reply, or one that could not be read: the console's word on the action, if it said how it ended.
+  const ended = endedAs(ACTS[tr.id]);
+  if (ended) return settleAnswer(d, tr, ended);
+  replyLost(d, tr);
+}
+
+/**
+ * The attempt's outcome, from the console's reply or its word that the
+ * action ended: once per attempt, and only for the dialog's current one.
+ */
+function settleAnswer(d, tr, r) {
+  if (tr.settled || d.track !== tr) return;
+  stopFollowing(d);
   d.busy = false;
   if (DLG !== d) return;
-  if (!r || !r.ok) {
-    d.err.textContent = r ? (r.error ? r.error : r.output || 'callboard answer failed') : 'callboard answer failed';
-    d.sync();
-    return;
-  }
+  d.progress.textContent = '';
+  d.lost = null;
+  if (r.ok) return answerDone(d, r, tr.cancelling ? 'Your cancel came too late: your answer went.' : null);
+  if (r.state === 'cancelled') d.err.textContent = `Cancelled: ${String(r.output || '').replace(/\.?$/, '.')} Your drafts are kept: ${retryText(d)}`;
+  else if (r.state === 'timed-out') d.err.textContent = `${r.output} The board shows whether your answer was recorded; if Q${d.qn.id} is still open, ${retryText(d, true)}`;
+  else d.err.textContent = r.error ? r.error : r.output || 'callboard answer failed';
+  d.sync();
+}
+
+/**
+ * No reply came for the attempt, and the console has not said it ended.
+ * After a cancel the console confirmed, nothing was sent. Otherwise the
+ * attempt stays the dialog's, so the console's word on it still settles it,
+ * and the board decides: answered closes the dialog; anything else keeps it
+ * open with your drafts, saying what this page can and cannot tell.
+ */
+function replyLost(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  if (tr.cancelConfirmed) return cancelledUnsent(d, tr);
+  d.busy = false;
+  tr.lost = true;
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  d.lost = Date.now();
+  if (answerState(d) === 'answered') return answerDone(d, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+  d.err.textContent = lostText(d);
+  d.sync();
+}
+
+/** What the dialog says while a lost reply leaves the outcome open, by what the board shows. */
+function lostText(d) {
+  const st = answerState(d);
+  const head = 'The console\'s reply did not arrive, so this page cannot tell yet whether your answer was recorded.';
+  if (st === 'gone') return `${head} ${d.item.task} is no longer on the board (it may have closed), so the board cannot tell either: your drafts are kept. In a terminal, callboard attention shows whether Q${d.qn.id} still waits for you.`;
+  if (st !== 'open' && st !== 'unknown') return `${head} The board shows Q${d.qn.id} ${st}: your drafts are kept.`;
+  return `${head} It watches the board: once the board shows Q${d.qn.id} answered, this closes by itself. If the board still shows it open, ${retryText(d, true)}`;
+}
+
+/** An action the console said has ended, as its reply would have said it; null while it has not. */
+function endedAs(a) {
+  if (!a || a.state === 'queued' || a.state === 'running') return null;
+  return { ok: a.state === 'done', id: a.id, state: a.state, command: a.command, output: a.output };
+}
+
+/**
+ * The console confirmed it had not received the attempt, and refuses it
+ * if it still comes: nothing was sent, whether or not the request is still
+ * in the browser (it is aborted) or has already failed.
+ */
+function cancelledUnsent(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  stopFollowing(d);
+  d.busy = false;
+  if (tr.abort) tr.abort();
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  d.lost = null;
+  d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
+  d.sync();
+}
+
+/** Lets go of an action this page sent: its events are no longer kept. */
+function forget(id) {
+  MINE.delete(id);
+  delete ACTS[id];
+}
+
+/** The dialog stops following its attempt, however it ended: settled, confirmed by the board, or dismissed. */
+function stopFollowing(d) {
+  const tr = d.track;
+  if (!tr) return;
+  tr.settled = true;
+  d.track = null;
+  forget(tr.id);
+}
+
+/** How to send it again, from the dialog or a terminal. */
+function retryText(d, lower) {
+  const s = d.sent || {};
+  const button = s.approve ? (s.anyway ? 'Approve anyway' : 'Approve') : d.doc ? 'Send comment' : 'Send answer';
+  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}` : '';
+  return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
+}
+
+/**
+ * What the board shows of the dialog's question: answered, open, another
+ * status from its row in the task's timeline; gone, when its task is not on
+ * the board (closed tasks are not); unknown, when the board says nothing of
+ * it. Only answered counts as your answer recorded.
+ */
+function answerState(d) {
+  if (!B || B.error) return 'unknown';
+  const t = task(d.item.task);
+  if (!t) return 'gone';
+  const row = (t.thread || []).find((r) => r.label === `Q${d.qn.id}`);
+  return row && row.status ? row.status : 'unknown';
+}
+
+/** The answer went: the dialog closes, its draft goes, and the asker's session shows in its place; why, when it closes without the reply. */
+function answerDone(d, r, why) {
+  if (d.finished) return;
+  d.finished = true;
+  stopFollowing(d);
+  const output = r ? r.output || '' : '';
   // Your edited body went to the advisor's check, not to the author: the dialog stays, showing it, until the approval goes.
-  if (/the advisor checks your body/.test(r.output || '')) {
+  if (r && /the advisor checks your body/.test(output)) {
+    d.busy = false;
+    d.progress.textContent = '';
     d.checking = true;
     d.sync();
     if (d.refreshAdvice) d.refreshAdvice();
     say(`Q${d.qn.id}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
+    render();
     return;
   }
+  const s = d.sent || {};
   dropDraft(d.qn.id);
   DLG = null;
   $('dialog').hidden = true;
   $('dialog').replaceChildren();
-  startConvo(d.item, d.at, approve ? (d.body && d.body.changed() ? 'approved your edited body' : 'approved the body') : d.doc ? 'sent a comment' : 'answered');
+  startConvo(d.item, d.at, s.approve ? (s.edited ? 'approved your edited body' : 'approved the body') : d.doc ? 'sent a comment' : 'answered');
+  if (why) say(`Q${d.qn.id}: ${why}`, 'go');
   render();
   pollScreens();
+}
+
+/**
+ * The dialog's line on its action, from the console's latest word on it (a,
+ * or null before any): updated as each word comes, and every second for
+ * the time it has taken. A word that the action ended settles the attempt,
+ * whether or not the reply comes.
+ */
+function trackAction(d, a) {
+  const tr = d.track;
+  if (!tr || !d.progress) return;
+  const now = a && a.id === tr.id ? a : ACTS[tr.id] || null;
+  const ended = endedAs(now);
+  if (ended) return settleAnswer(d, tr, ended);
+  // A lost reply: the error says what is known; the console's word on it, if it comes, settles it.
+  if (tr.lost) return;
+  d.progress.textContent = trackText(tr, now, Date.now());
+}
+
+/** What the dialog says while its action goes: sending, queued, waiting for the tick lock, running; with the time since you sent it. */
+function trackText(tr, a, now) {
+  const ms = Math.max(0, now - tr.sent);
+  const took = ms < 60_000 ? `${Math.floor(ms / 1000)}s` : msText(ms);
+  if (tr.cancelling) return `Cancelling… ${took}`;
+  if (!a) {
+    if (lost()) return `Sending… ${took}. This page has lost its connection to the console, so it cannot tell whether the console has your answer; it reconnects by itself.`;
+    if (now - tr.sent < 5000) return `Sending… ${took}`;
+    return `Sending… ${took}. The console has not said it received it: it may be busy (${viewKey('health')} console health shows what it is doing), or this browser may be holding the request behind others to the console. Cancel stops it.`;
+  }
+  const w = a.waits.filter((x) => x.until === null).at(-1);
+  if (a.state === 'queued') return `Queued… ${took}: waiting for ${w ? w.detail : 'an action'}, which you sent before on this question, to finish first.`;
+  if (a.state === 'running' && w && w.kind === 'tick-lock') {
+    const held = w.holder && typeof a.now === 'number' ? ` for ${msText(a.now - w.holder.since + (now - a.heard))}` : '';
+    return `Waiting for the tick lock… ${took}. It is held by ${w.detail}${held}; your answer is recorded once it lets go. ${viewKey('health')} console health shows more.`;
+  }
+  return `The console runs ${a.command}… ${took}`;
+}
+
+/**
+ * Cancel while the answer goes. The console drops it from its queue or
+ * stops its command, and the action's reply or its word says how it ended
+ * (done, when the command ended first). One that had already ended, the
+ * console says how, and that settles it. One it has not received, it
+ * refuses if it comes: only once it says so does this page stop waiting
+ * for the request, and nothing was sent. A cancel that does not reach it
+ * changes nothing, and the dialog says your answer may still go.
+ */
+async function cancelTracked(d) {
+  const tr = d.track;
+  if (!tr || tr.cancelling || tr.settled) return;
+  tr.cancelling = true;
+  trackAction(d, null);
+  let r = null;
+  try {
+    r = await api('/api/cancel', { id: tr.id });
+  } catch {
+    r = null;
+  }
+  if (tr.settled || d.track !== tr) return;
+  if (r && r.ok && r.state === 'not-received') {
+    tr.cancelConfirmed = true;
+    return cancelledUnsent(d, tr);
+  }
+  // It had already ended: the console says how, as its reply would have.
+  const ended = r && r.ok ? endedAs(r.action) : null;
+  if (ended) return settleAnswer(d, tr, ended);
+  if (r && r.ok) return;
+  tr.cancelling = false;
+  d.err.textContent = `The cancel did not reach the console${r && r.error ? ` (${r.error})` : ''}, so your answer may still go: this waits for the console's word on it.`;
+  trackAction(d, null);
 }
 
 function dialogKey(e) {
@@ -3628,6 +4284,9 @@ function askHere(arg) {
     const x = pickedIdea();
     return x ? openIdeaAsk(x) : say('pick an idea first: j and k move the pick', 'dim');
   }
+  // An advisor's pane in the agents view reads the task it serves.
+  const ap = S.mode === 'agents' ? focusedPane() : null;
+  if (ap && ap.asks && task(ap.asks)) return askHere(ap.asks);
   const i = focusedItem();
   if (i && i.question) return openDialog(i);
   if (i && i.report) return openReport(i.report);
@@ -3737,7 +4396,7 @@ function startConvo(item, at, did) {
   if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
-  convos.push({ qid: qn.id, key: item.key, task: item.task, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
+  convos.push({ qid: qn.id, key: item.key, task: item.task, section: item.section, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
   convos.sort((a, b) => a.at - b.at);
   S.focus = at;
   say(`Q${qn.id}: you ${did}. The pane now shows the session it went to; i types a follow-up, - goes back to the list.`, 'go');
@@ -3920,7 +4579,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -4110,6 +4769,11 @@ function runCommand(line) {
       const n = B && B.agents ? B.agents.sessions.filter((r) => !r.done).length : 0;
       return say(args[0] === 'all' ? (S.ag.all ? 'listing sessions that ended too' : 'leaving out sessions that ended') : `${plural(n, 'session')} running: :sort and :filter change the list`, 'dim');
     }
+    case 'health': {
+      if (args.length) return say('E488: :health opens the console health view; it takes nothing more', 'bad');
+      S.mode = 'health'; S.level = 0; S.focus = 0; S.only = false;
+      return say('the console itself: its actions and what each waited on, its requests, the watcher, and the tick lock', 'dim');
+    }
     case 'sort':
       return agentsSort(args[0] || '');
     case 'usage':
@@ -4295,8 +4959,10 @@ function zoomOut(quiet) {
   }
   // In the zoomed usage pane, each press backs out one drill, and then leaves the zoom.
   if (S.mode === 'agents' && S.level === 1 && usageBack()) return true;
+  // A standing session's pane closes before anything else at the top level.
+  if (S.mode === 'agents' && S.level === 0 && S.ag.open) { S.ag.open = null; S.focus = 0; S.only = false; say(''); return true; }
   if (S.level === 0) return false;
-  S.level -= 1; S.focus = S.mode === 'agents' ? 1 : 0; S.only = false; say('');
+  S.level -= 1; S.focus = S.mode === 'agents' ? usageFocus() : 0; S.only = false; say('');
   return true;
 }
 
@@ -4323,6 +4989,13 @@ function key(k) {
     revealPick();
     return;
   }
+  const agentsDid = S.mode === 'agents' && S.level === 0 && $('help').hidden && agentsKey(k);
+  if (agentsDid) {
+    render();
+    // The moved row comes into view; a pane Enter opened keeps the view render() gave it.
+    if (agentsDid === 'moved') revealPick();
+    return;
+  }
   const inSearch = S.mode === 'repos' && S.level === 0 && S.search;
   // Esc closes one layer per press: a text box and a dialog close before
   // this (the keydown listener and dialogKey), then help or the search, then
@@ -4338,6 +5011,7 @@ function key(k) {
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
   else if (k === 'k' || k === 'ArrowUp') moveRow(-1);
+  else if (k === '}' || k === '{') jumpSection(k === '}' ? 1 : -1, ps);
   else if (k === '=') equalize();
   else if (k === 'z') { S.pending = 'z'; say('z: zo opens a fold, zc closes it, za toggles it, zR opens all, zM closes all', 'dim'); }
   else if (/^[1-9]$/.test(k)) S.focus = Math.min(ps.length - 1, Number(k) - 1);
@@ -4468,6 +5142,11 @@ function pollScreens() {
     ids = t.sessions.filter((s) => s.canType && (!S.only || focusedSession() === s.id)).map((s) => s.id);
   }
   for (const id of ids) {
+    // One read per session at a time: reads sent every 1.5 s to a console slow to answer would pile up,
+    // and fill the connections this browser keeps to it, so your actions would wait behind them.
+    if (screenBusy.has(id)) continue;
+    screenBusy.add(id);
+    // Free for the next read only once this one's body is read and shown, so an older screen never overwrites a newer one.
     fetch(`/api/screen?participant=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
       .then((r) => r.json())
       .then((j) => {
@@ -4479,10 +5158,16 @@ function pollScreens() {
           relayout();
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => screenBusy.delete(id));
   }
 }
+/** The sessions whose screen is being read now. */
+const screenBusy = new Set();
 setInterval(pollScreens, 1500);
+setInterval(() => { if (S.mode === 'health' && document.visibilityState === 'visible') loadHealth(); }, 2000);
+// The answer dialog's line on its action counts the seconds.
+setInterval(() => { if (DLG && DLG.track) trackAction(DLG, null); }, 1000);
 document.addEventListener('visibilitychange', pollScreens);
 
 // ---------------------------------------------------------------- the connection
@@ -4493,11 +5178,36 @@ document.addEventListener('visibilitychange', pollScreens);
 let ES = null;
 const lost = () => S.conn === 'reconnecting' || S.conn === 'refused';
 
+/** A number of seconds as the banner says it. */
+const span = (n) => (n < 120 ? `${n}s` : n < 7200 ? `${Math.floor(n / 60)} min` : `${Math.floor(n / 3600)} h`);
+
+/** What the banner says when the board shown is out of date, or null when it is not. */
+function staleText() {
+  const b = S.build;
+  if (!b || !B || B.error) return null;
+  const said = [];
+  if (b.error) said.push(`Callboard could not build a newer one: ${b.error}. It tries again by itself.`);
+  else if (b.building !== null) said.push(`Callboard has been building a newer one for ${span(b.building)}, and the page shows it as soon as it is done. Your actions still go through.`);
+  if (b.restarted) said.push(`The console's board worker stopped (${b.restarted}), and Callboard started it again.`);
+  if (!said.length) return null;
+  return { head: b.age === null ? 'This board may be out of date. ' : `This board is from ${span(b.age)} ago. `, text: said.join(' ') };
+}
+
 function renderBanner() {
   const el = $('banner');
-  el.hidden = !lost();
+  const st = lost() ? null : staleText();
+  const old = !lost() && pageStale();
+  el.hidden = !lost() && !st && !old;
   $('app').className = lost() ? 'app lost' : 'app';
-  if (!lost()) { el.replaceChildren(); return; }
+  if (old) {
+    // The console was restarted with another Callboard: this page's code may not match what it serves.
+    el.replaceChildren(h('b', null, 'This page is older than the console. '),
+      h('span', null, `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows. `),
+      h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload'),
+      ...(st ? [h('br'), h('b', null, st.head), h('span', null, st.text)] : []));
+    return;
+  }
+  if (!lost()) { el.replaceChildren(...(st ? [h('b', null, st.head), h('span', null, st.text)] : [])); return; }
   el.replaceChildren(
     h('b', null, 'This page lost its connection; what you see may be out of date. '),
     h('span', null, S.conn === 'refused'
@@ -4526,6 +5236,48 @@ function connect() {
     else setConn('reconnecting');
   });
   es.addEventListener('board', (e) => applyBoard(JSON.parse(e.data)));
+  es.addEventListener('state', (e) => applyState(JSON.parse(e.data)));
+  es.addEventListener('hello', (e) => applyHello(JSON.parse(e.data)));
+  es.addEventListener('action', (e) => applyAction(JSON.parse(e.data)));
+}
+
+/** Which Callboard serves the stream: a console restarted with another than the one that served this page makes the banner say to reload. */
+function applyHello(hello) {
+  const was = pageStale();
+  S.server = hello;
+  if (pageStale() !== was) {
+    const shown = !$('banner').hidden;
+    renderBanner();
+    renderTabs();
+    if (shown !== !$('banner').hidden) relayout();
+  }
+}
+
+/** The console's word on an action: kept by id, for the dialog that sent it and for the health view. */
+function applyAction(a) {
+  a.heard = Date.now();
+  if (MINE.has(a.id)) ACTS[a.id] = a;
+  if (DLG && DLG.track && DLG.track.id === a.id) trackAction(DLG, a);
+  if (S.mode === 'health' && HEALTH && HEALTH.data) {
+    const list = HEALTH.data.actions;
+    const i = list.findIndex((x) => x.id === a.id);
+    if (i >= 0) list[i] = a;
+    else {
+      list.unshift(a);
+      // As many as the console keeps; the next read replaces the list anyway.
+      if (list.length > 300) list.length = 300;
+    }
+    if (!holds($('panes'))) renderPanes();
+  }
+}
+
+/** The console's word on its board: the banner says how old the board is while a newer one is slow to come or failed. */
+function applyState(st) {
+  const shown = !$('banner').hidden;
+  S.build = st;
+  renderBanner();
+  // The banner takes room from the panes.
+  if (shown !== !$('banner').hidden) relayout();
 }
 
 /** After a refused stream: a 403 is a token this console does not take. Either way, try again later. */
@@ -4545,6 +5297,18 @@ function applyBoard(board) {
   const first = !B;
   B = board;
   setConn('live');
+  // The banner's word on the board's age holds only for a board without an error.
+  if (S.build) applyState(S.build);
+  // A board that could not be built is only its error, which the empty panes say: the rest needs a whole board.
+  if (board.error) {
+    renderTabs();
+    renderDelegatedBar();
+    if (holds($('panes'))) heldBoard = true;
+    else renderPanes();
+    renderStatus();
+    if (S.cmd === null) renderCmd();
+    return;
+  }
   // A quiet workstream you opened folds again once it is busy and then quiet again.
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
   const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });
@@ -4552,6 +5316,8 @@ function applyBoard(board) {
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
+  // A lost reply, and the board shows the answer recorded, though its item has not gone yet.
+  if (DLG && DLG.kind === 'answer' && DLG.lost && answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
@@ -4562,6 +5328,12 @@ function applyBoard(board) {
         dropDraft(d.qn.id);
         closeIfOpen(d);
         say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
+      } else if (DLG.lost) {
+        // Your answer's reply was lost: closed once the board shows it answered; otherwise it says what the board shows.
+        if (answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+        else DLG.err.textContent = lostText(DLG);
+      } else if (DLG.busy) {
+        // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.

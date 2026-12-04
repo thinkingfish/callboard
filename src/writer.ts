@@ -1318,6 +1318,8 @@ export function writerStatusLines(c: Ctx, client: string): string[] {
 export function writerView(c: Ctx, client: string): {
   client: string; on: boolean; agent: string; session: string; live: boolean;
   queue: ReturnType<typeof inputView>[]; decided: ReturnType<typeof inputView>[];
+  /** Every input it started a docs task for, oldest first: decided ones too, however long ago. */
+  started: ReturnType<typeof inputView>[];
   tracked: { repo: string; why: string; result: string | null; untracked: boolean }[]; notes: number;
 } | null {
   const db = c.db;
@@ -1329,6 +1331,7 @@ export function writerView(c: Ctx, client: string): {
     client, on, agent: p?.agent_name ?? `${writerSettings(db, client).harness}-writer`, session: sessionLine(c, client), live: !!liveLaunch(db, p),
     queue: rows.filter((i) => !finished(db, i)).map((i) => inputView(db, i)),
     decided: rows.filter((i) => finished(db, i)).slice(-10).reverse().map((i) => inputView(db, i)),
+    started: rows.filter((i) => i.task_id).map((i) => inputView(db, i)),
     tracked: trackedOf(db, client, true).map((r) => ({ repo: r.repo, why: r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'you added it', result: r.result, untracked: !!r.untracked_at })),
     notes: writerNotes(db, client).length,
   };

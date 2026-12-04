@@ -39,20 +39,45 @@ export function keepsJournal(repo: string, base: string, branch: string): boolea
   return [base, branch].some((ref) => git(repo, ['cat-file', '-e', `${ref}:${JOURNAL}`]) !== null);
 }
 
+/** The PR numbers an entry's frontmatter names in prs:. */
+export function entryPrs(text: string): number[] {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const v = fm ? /^prs:[ \t]*(.*)$/m.exec(fm[1]!)?.[1] ?? '' : '';
+  return [...v.replace(/(^|\s)#.*$/, '').matchAll(/\d+/g)].map((m) => Number(m[0]));
+}
+
 /**
  * The journal entries the branch adds or changes, as of `commit`: none when
  * the repository keeps no journal, no-entry when the branch changes none,
- * and open with the ones whose status does not close them.
+ * and open with the ones whose status does not close them, or, given the
+ * task's PR, whose prs: does not name it.
  */
-export function journalState(repo: string, base: string, commit: string): JournalState {
+export function journalState(repo: string, base: string, commit: string, pr?: number): JournalState {
   if (git(repo, ['cat-file', '-e', `${commit}:${JOURNAL}`]) === null) return { kind: 'none' };
   const fork = forkPoint(repo, base, commit);
   if (!fork) return { kind: 'no-entry' };
   const changed = (git(repo, ['diff', '--name-only', '--diff-filter=AMR', fork, commit, '--', JOURNAL]) ?? '')
     .split('\n').filter((f) => f.endsWith('.md') && f !== `${JOURNAL}/README.md`);
   if (!changed.length) return { kind: 'no-entry' };
-  const open = changed.filter((f) => !CLOSED.has(entryStatus(git(repo, ['show', `${commit}:${f}`]) ?? '') ?? ''));
+  const open = changed.filter((f) => {
+    const text = git(repo, ['show', `${commit}:${f}`]) ?? '';
+    return !CLOSED.has(entryStatus(text) ?? '') || (pr !== undefined && !entryPrs(text).includes(pr));
+  });
   return open.length ? { kind: 'open', entries: open } : { kind: 'closed' };
+}
+
+/** The journal entries (their file names) a branch adds or changes since it forked from its base, as of `ref`. */
+export function branchEntries(repo: string, base: string, ref: string): string[] {
+  const fork = forkPoint(repo, base, ref);
+  if (!fork) return [];
+  return (git(repo, ['diff', '--name-only', '--diff-filter=AMR', fork, ref, '--', JOURNAL]) ?? '')
+    .split('\n').filter((f) => f.endsWith('.md') && f !== `${JOURNAL}/README.md`).map((f) => f.slice(JOURNAL.length + 1));
+}
+
+/** The repository's shared git directory, which every worktree of it names alike; null outside git. */
+export function commonDir(repo: string): string | null {
+  const d = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
+  return d || null;
 }
 
 /**
@@ -70,6 +95,17 @@ export function rangeDiff(repo: string, base: string, old: string, commit: strin
 /** Where the author writes a PR body: next to its worktree, in pr-bodies/, so it is never committed. */
 export function prBodyPath(worktree: string, branch: string): string {
   return join(dirname(worktree), 'pr-bodies', `${branch.replace(/[^\w.-]+/g, '-')}.md`);
+}
+
+/**
+ * Whether the branch at `commit` has commits beyond its base: false when
+ * `commit` is where it forked (nothing to push, so no PR). A branch Callboard
+ * cannot place counts as having commits, so it takes the usual steps.
+ */
+export function hasCommits(repo: string, base: string, commit: string): boolean {
+  const fork = forkPoint(repo, base, commit);
+  const sha = git(repo, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`])?.trim();
+  return !fork || !sha || fork !== sha;
 }
 
 /** Whether `a` is an ancestor of (or equal to) `b`. */

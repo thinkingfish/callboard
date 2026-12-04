@@ -19,10 +19,20 @@ export interface SpoolEntry {
   lane?: string;
 }
 
+/**
+ * The time the last entry this process wrote to a spool directory is named
+ * for. A process that sends two signals in the same millisecond (a test runs
+ * commands in its own process) names the second a millisecond later, so the
+ * spool's order stays the order they were sent.
+ */
+let last: { dir: string; ms: number } | null = null;
+
 export function writeSpool(kind: string, data: Record<string, unknown>): string {
   const dir = spoolDir();
   mkdirSync(dir, { recursive: true });
-  const name = `${nowMs().toString().padStart(15, '0')}-${kind}-${randomBytes(4).toString('hex')}.json`;
+  const ms = last?.dir === dir ? Math.max(nowMs(), last.ms + 1) : nowMs();
+  last = { dir, ms };
+  const name = `${ms.toString().padStart(15, '0')}-${kind}-${randomBytes(4).toString('hex')}.json`;
   const tmp = join(dir, `.${name}.tmp`);
   writeFileSync(tmp, JSON.stringify({ kind, at: nowIso(), ...data }));
   renameSync(tmp, join(dir, name));

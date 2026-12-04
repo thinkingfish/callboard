@@ -11,7 +11,7 @@
 // the same order (an event that no longer applies is skipped), then goes on
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
-import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { spoolDir } from '../../src/paths.ts';
 import { join } from 'node:path';
 import { type DB } from '../../src/db.ts';
@@ -37,8 +37,14 @@ export interface RunConfig {
   concurrency: number;
   /** After convergence: PR body, approval, PR, merge, close. Without it the developer closes at convergence. */
   prFlow: boolean;
+  /**
+   * With prFlow: a name the developer marked private (privacy.names), on a
+   * public origin, which the author's first draft holds and then rewrites
+   * out when Callboard holds the push. Null: no names, a private origin.
+   */
+  privateName: string | null;
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
-  dev: { type: number; draft: number };
+  dev: { type: number; draft: number; revise?: number };
   /** Random events before the run goes on fairly. */
   maxEvents: number;
   /** Fair events after that, at most. */
@@ -68,13 +74,21 @@ export function configFor(seed: number): RunConfig {
   // Drawn apart, so the draws above stay what they were for every seed.
   const sub = new Rng(seed).fork('subagents');
   const withSubagents = (kind: HarnessKind, m: Misbehavior): Misbehavior => (kind === 'codex' ? { ...m, subagentTurnEnd: sub.pick([0, 0, 0.05, 0.2]) } : m);
+  const author = { harness: ha, mis: withSubagents(ha, mis(ha)) };
+  const reviewer = { harness: hr, mis: withSubagents(hr, mis(hr)) };
+  // In the order the draws were always made: findingsRounds, concurrency, prFlow, dev.
+  const findingsRounds = r.pick([0, 1, 1, 2]);
+  const concurrency = r.pick([0, 0.1, 0.3, 0.6]);
+  const prFlow = r.chance(0.5);
+  const privacy = new Rng(seed).fork('privacy');
   return {
     seed,
-    author: { harness: ha, mis: withSubagents(ha, mis(ha)) },
-    reviewer: { harness: hr, mis: withSubagents(hr, mis(hr)) },
-    findingsRounds: r.pick([0, 1, 1, 2]),
-    concurrency: r.pick([0, 0.1, 0.3, 0.6]),
-    prFlow: r.chance(0.5),
+    author,
+    reviewer,
+    findingsRounds,
+    concurrency,
+    prFlow,
+    privateName: prFlow && privacy.chance(0.5) ? 'Zanzibar' : null,
     dev: { type: r.pick([0, 0, 0.05, 0.15]), draft: r.pick([0, 0, 0.05]) },
     maxEvents: 300,
     fairEvents: 400,
@@ -143,58 +157,68 @@ export interface RunResult {
   stuck: string | null;
 }
 
-/** The scripted GitHub: one PR at a time, created, pushed to, and merged by the simulator. */
+/**
+ * The scripted GitHub: one PR at a time, opened by Callboard (gh pr create,
+ * which the scripted gh records in created), its head wherever Callboard
+ * pushed origin/feat/demo, and merged by the simulator.
+ */
 class SimGh {
   private readonly w: World;
   private n = 0;
-  private pr: { n: number; branch: string; head: string; state: 'OPEN' | 'MERGED'; merge: string | null } | null = null;
+  private pr: { n: number; branch: string; state: 'OPEN' | 'MERGED'; merge: string | null } | null = null;
   constructor(w: World) {
     this.w = w;
   }
 
-  create(branch: string, head: string): string {
-    this.pr = { n: ++this.n, branch, head, state: 'OPEN', merge: null };
-    this.write();
-    return this.url();
-  }
-
-  push(branch: string, head: string): void {
-    if (this.pr && this.pr.branch === branch && this.pr.state === 'OPEN') {
-      this.pr.head = head;
+  /** Takes in a PR the scripted gh opened since, and tells gh the number of the next. */
+  private adopt(): void {
+    const created = join(this.w.paths.ghDir, 'created');
+    const n = existsSync(created) ? Number(readFileSync(created, 'utf8').trim()) : 0;
+    if (n && n !== this.pr?.n) {
+      this.pr = { n, branch: 'feat/demo', state: 'OPEN', merge: null };
+      this.n = n;
       this.write();
     }
+    writeFileSync(join(this.w.paths.ghDir, 'next'), String(this.n + 1));
+  }
+
+  /** The file gh pr create copies: an open PR whose head gh reads from origin when asked. */
+  template(): void {
+    writeFileSync(join(this.w.paths.ghDir, 'pr-template.json'), JSON.stringify(this.json('OPEN', null)));
+    this.adopt();
   }
 
   open(): { n: number } | null {
+    this.adopt();
     return this.pr?.state === 'OPEN' ? this.pr : null;
   }
 
-  /** Merges the PR's head into main, as GitHub's merge button does. */
+  /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
   merge(): void {
+    this.adopt();
     if (!this.pr || this.pr.state !== 'OPEN') return;
     const env = gitEnvAt(this.w.clock);
-    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-m', `Merge pull request #${this.pr.n}`, this.pr.head], env);
+    const head = gitIn(this.w.paths.repo, ['rev-parse', `refs/remotes/origin/${this.pr.branch}`]);
+    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-m', `Merge pull request #${this.pr.n}`, head], env);
     this.pr.merge = gitIn(this.w.paths.repo, ['rev-parse', 'HEAD']);
     this.pr.state = 'MERGED';
     this.write();
   }
 
-  private url(): string {
-    return `https://github.com/acme/demo/pull/${this.pr!.n}`;
+  private json(state: 'OPEN' | 'MERGED', merge: string | null): Record<string, unknown> {
+    return {
+      state, mergedAt: state === 'MERGED' ? this.w.clock.iso() : null, mergeCommit: merge ? { oid: merge } : null,
+      headRefOid: '@ORIGIN@', headRefName: 'feat/demo', headRepository: { name: 'demo' }, headRepositoryOwner: { login: 'acme' }, mergeable: 'MERGEABLE', reviewDecision: '',
+      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
+      latestReviews: [], comments: [],
+    };
   }
 
   private write(): void {
     const p = this.pr!;
-    const at = this.w.clock.iso();
-    const json = {
-      state: p.state, mergedAt: p.state === 'MERGED' ? at : null, mergeCommit: p.merge ? { oid: p.merge } : null,
-      headRefOid: p.head, mergeable: 'MERGEABLE', reviewDecision: '',
-      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
-      latestReviews: [], comments: [],
-    };
     // The file gh reads; written whole, so a poll never sees half of it.
     const path = join(this.w.paths.ghDir, `pr-${p.n}.json`);
-    writeFileSync(`${path}.tmp`, JSON.stringify(json));
+    writeFileSync(`${path}.tmp`, JSON.stringify(this.json(p.state, p.merge)));
     renameSync(`${path}.tmp`, path);
   }
 }
@@ -218,6 +242,7 @@ export class World implements RuntimeHost, ActorHost {
   readonly gh: SimGh;
   readonly taskId = 'demo.1';
   readonly findingsRounds: number;
+  readonly privateName: string | null;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -261,12 +286,14 @@ export class World implements RuntimeHost, ActorHost {
     this.paths = paths;
     this.clock = clock;
     this.findingsRounds = cfg.findingsRounds;
+    this.privateName = cfg.privateName ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.runtime = new SimRuntime(this);
     this.db = openWorldDb();
     this.ctx = { db: this.db, adapter: this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
     this.gh = new SimGh(this);
+    this.gh.template();
     this.clock.onSleep = () => this.pause('sleep');
   }
 
@@ -317,14 +344,6 @@ export class World implements RuntimeHost, ActorHost {
     const value = readThread(this.paths.repo, 'feat/demo');
     this.thr = { key, value };
     return value.map((r) => ({ ...r }));
-  }
-
-  ghCreate(branch: string, head: string): string {
-    return this.gh.create(branch, head);
-  }
-
-  ghPush(branch: string, head: string): void {
-    this.gh.push(branch, head);
   }
 
   /** Things the world did, counted: hooks lost or held, prompts left in an input box, dialogs, crashes. */
@@ -686,6 +705,11 @@ function setUp(w: World): void {
     ['delivery', 'on', 'demo'],
     ['start', w.taskId],
   ];
+  // A public origin and a name marked private: the first draft holds it, and Callboard must keep it off origin.
+  if (w.privateName) {
+    writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
+    cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
+  }
   for (const c of cmds) {
     const r = w.dev(c);
     if (r.code !== 0) throw new Error(`setup: callboard ${c.join(' ')} exited ${r.code}: ${r.out}`);

@@ -54,7 +54,7 @@ function launchedParticipants(db: DB, task: TaskRow): Launched[] {
 /** What the session named by a launch is now: gone, someone else's, exited, or live. */
 function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 'live' {
   if (!launch.adapter_ref) return 'gone';
-  const info = c.adapter.inspect(launch.adapter_ref);
+  const info = c.adapter.status(launch.adapter_ref);
   if (!info) return 'gone';
   if (info.launchId !== launch.id) return 'foreign';
   return info.alive ? 'live' : 'dead';

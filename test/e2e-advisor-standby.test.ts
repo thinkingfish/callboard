@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, setup, typeInto, type Env } from './helpers.ts';
 
 const BRIEFING = [
   '## Why it exists', 'The developer asked for {task}. [author]',
@@ -20,11 +20,9 @@ const BRIEFING = [
   '## What collaborators need to know', 'Lead with the retry budget for {task}.',
 ].join('\n');
 
+/** The advisor's and memory-maker's scripts. A task here converges seeded (seededConverged), with no author or reviewer session. */
 function profile(e: Env, client = 'acme'): string {
-  const prof = e.profile(client, {
-    author: [{ match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] }],
-    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
-  });
+  const prof = e.profile(client);
   // A standby session's first prompt names no task: it only says ready. Its case comes in a later prompt.
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([{
     match: 'You are briefing the developer', do: [
@@ -71,8 +69,7 @@ test('a standby session takes the next briefing at once, with no session started
   e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id LIKE 'advisor-%'").length, 0);
 
-  e.cb('plan', one, '--template', 'fakepair');
-  e.cb('start', one);
+  seededConverged(e, { task: one });
   await e.tickUntil('the first briefing written and a session on standby', () => briefing(e, one)?.status === 'written' && standby(e).length === 1);
   const [sb] = standby(e);
   assert.equal(sb!.participant, 'advisor-acme-2.advisor', 'standby in the next slot');
@@ -86,8 +83,7 @@ test('a standby session takes the next briefing at once, with no session started
   assert.equal(slotLaunches(e, 'advisor-acme-2.advisor').length, 1);
 
   // The second briefing goes to it, in the launch it started on standby, as a handoff with the case.
-  e.cb('plan', two, '--template', 'fakepair');
-  e.cb('start', two);
+  seededConverged(e, { task: two });
   await e.tickUntil('the second briefing written', () => briefing(e, two)?.status === 'written');
   assert.deepEqual({ ...briefing(e, two)! }, { status: 'written', advisor: 'advisor-acme-2.advisor', launch_id: sb!.launch_id });
   const cases = rows<{ to_participant: string; status: string; prompt: string }>(e, "SELECT to_participant, status, prompt FROM handoffs WHERE kind = 'advisor-case'");

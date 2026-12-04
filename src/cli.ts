@@ -1,7 +1,7 @@
 // callboard — command-line interface.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,23 +10,26 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
+import { checkCommandAt, readChecks, runCheck } from './check.ts';
+import { type CheckRecord, checkStanding, describeRun, submitCheckLine } from './core/check.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
-import { chainForTask, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { branchEntries, commonDir } from './followup.ts';
+import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -39,9 +42,11 @@ import {
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
-import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
+import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
@@ -79,7 +84,9 @@ Setup
   client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
   client list
   initiative list [--client C]          the active initiatives: id, name, client, delivery, open tasks
-  initiative add <id> --client C --name N [--goal G] [--repo PATH]
+  initiative add <id> --client C --name N [--goal G] [--repo PATH] [--delivery on|off]
+                                        --delivery: whether Callboard types handoffs into its sessions;
+                                        left out, delivery.default (on unless you set it to shadow)
   initiative archive <id> [--close-tasks] [--force]
                                         archive; refused while it has open tasks, unless
                                         --close-tasks closes each one first (as callboard close)
@@ -87,7 +94,8 @@ Setup
   initiative progress <id> "<text>"
   initiative scope <id> [add|rm <owner-or-repo>]   where derived tasks start without asking,
                                         e.g. github.com/iopsystems or github.com/iopsystems/skills-mcp
-  delivery on|off <initiative>          turn automatic delivery on (default: shadow)
+  delivery on|off <initiative>          turn automatic delivery on, or off (shadow: Callboard predicts
+                                        and you paste its prompts, callboard relay show)
   task add <initiative> [--repo PATH] [--branch B] [--base main] [--name N] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
            [--hold] [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
                                         a new task is queued, and [ready] at once: you, or a delegate with
@@ -130,7 +138,10 @@ Setup
   config set launch-timeout <seconds> | config set derive-limit <n> | config set derive-template <name>
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
-  config set idle-after <minutes>       list turns with no new round for that long under idle turns in attention
+  config set idle-after <minutes>       list turns with no new round for that long in attention, as idle turns
+  config set waiting-after <minutes>    a session idle on its turn that waits on work it started, still making
+                                        progress (a test run in the queue, a build), shows as waiting, not as an
+                                        idle turn, until it has waited this long (default 120)
   config set stopped-after <minutes>    list a session that stopped on its turn without a signal, after a
                                         prompt from Callboard or a delegate, once it has sat that long (default 2)
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -171,17 +182,24 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
+  check --task T [--as NAME]            run the repository's check command (a "check" script in package.json, or a
+                                        check target in its Makefile) in the current checkout, and record the result
+                                        by commit, with whether the tree was clean, so its reviewer need not run it again
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
+                                        Prints the commit's recorded check, or that there is none.
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
-  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh
+  pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
+                                        A pair task's PR is opened by Callboard once you approve its body
   private-check --task T [--file PATH]...
                                         look for names the developer marked private in your branch's diff,
                                         commit messages, and name, and in each file; prints places, never names
   ask --task T "<question>" [--as NAME]
-  ask --task T --kind pr-body --file F "<question>" [--as NAME]
-                                        ask the developer to approve a PR body; Callboard keeps a copy
-                                        of F as it is now, which the developer reads and edits
+  ask --task T --kind pr-body --title TITLE --file F "<question>" [--as NAME]
+                                        ask the developer to approve a PR's title and body; Callboard keeps a copy
+                                        of F as it is now, which the developer reads and edits. Asked before the
+                                        latest revision's review converges, it waits until it does. On approval
+                                        Callboard pushes the branch and opens the PR with them, or sets them on the open PR
   done --task T [--outcome done|no-go] --note-file F [--as NAME]
                                         a solo task's worker is finished; F is its report (at most 64 KiB).
                                         no-go: it could not do the chore. The default is done
@@ -353,6 +371,9 @@ Decisions
                                         --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
+  pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
+  pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
@@ -434,8 +455,9 @@ Views
                                         and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
-  attention [--client C] [--delegated]  what needs you, across initiatives, and one line for what your
-                                        delegates hold; --delegated lists those items instead
+  attention [--client C] [--delegated]  what needs you, across initiatives, under a heading for what each
+                                        item asks of you, and one line for what your delegates hold;
+                                        --delegated lists those items instead
   delegated [--client C]                the items your delegates hold, by delegate: each one's latest
                                         status, the command it would run, and when it comes back to you
   journal [--status open|shipped|no-go|superseded] [--repo PATH]
@@ -527,14 +549,14 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
   const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
-  if (!qn.kind && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
+  if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
   const comment = (a.values.comment ?? '').trim();
   if (!a.values.approve && !comment) die('answer needs --approve, or --comment with your comment');
   if (Buffer.byteLength(comment) > DOC_LIMIT) die(`the comment is larger than ${DOC_LIMIT} bytes`);
   let body: string | null = null;
   if (a.values.body !== undefined) {
     try {
-      body = a.values.body === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.body, 'utf8');
+      body = a.values.body === '-' ? stdinText() : readFileSync(a.values.body, 'utf8');
     } catch (e) {
       die(`cannot read the body from ${a.values.body === '-' ? 'stdin' : a.values.body}: ${(e as Error).message}`);
     }
@@ -552,18 +574,39 @@ function idNum(s: string | undefined, prefix: string): number {
 }
 
 /**
- * What a command runs against. The CLI uses the defaults; the deterministic
- * simulator (test/sim/) runs commands in its own process and passes its
- * simulated runtime, a hook's input, and its open database.
+ * What a command runs against. The CLI uses the defaults. Tests run commands
+ * in their own process (test/inprocess.ts): the deterministic simulator
+ * (test/sim/) passes its simulated runtime and its open database, and both
+ * it and the end-to-end tests pass the command's standard input and collect
+ * the databases it opens, to close them once it returns.
  */
 export interface CliIo {
   adapter?: TmuxAdapter;
-  /** Standard input, for hook. */
+  /** Standard input, all of it; when given, standard input is not a terminal. */
   stdin?: string;
   db?: DB;
+  /** When given, every database the command opens is added here, for its caller to close. */
+  opened?: DB[];
 }
 
 let io: CliIo = {};
+
+/** Opens the database read-write for this command, adding it to io.opened when the caller collects them. */
+function openOwn(): DB {
+  const own = openDb(dbPath());
+  io.opened?.push(own);
+  return own;
+}
+
+/** All of standard input. */
+function stdinText(): string {
+  return io.stdin ?? readFileSync(0, 'utf8');
+}
+
+/** Whether standard input is a terminal the developer can answer at. */
+function stdinIsTerminal(): boolean {
+  return io.stdin === undefined && Boolean(process.stdin.isTTY);
+}
 
 function ctx(db: DB): Ctx {
   // Read for each use: the watcher keeps this context for every pass. An
@@ -579,80 +622,36 @@ function ctx(db: DB): Ctx {
   };
 }
 
-/** Takes the tick lock, or reports the live process that holds it. */
-function acquireLock(): { release: () => void } | { heldBy: number } {
-  const lock = join(callboardHome(), 'tick.lock');
-  for (let i = 0; i < 2; i++) {
-    try {
-      const fd = openSync(lock, 'wx');
-      writeFileSync(fd, String(process.pid));
-      closeSync(fd);
-      break;
-    } catch {
-      const pid = Number(readFileSync(lock, 'utf8') || '0');
-      let alive = false;
-      try {
-        if (pid) process.kill(pid, 0);
-        alive = pid > 0;
-      } catch {
-        alive = false;
-      }
-      if (alive && pid !== process.pid) return { heldBy: pid };
-      rmSync(lock, { force: true });
-    }
-  }
-  // Removes the lock once, and only while it is still ours: a watcher may
-  // take it after a short hold (close) releases it.
-  let held = true;
-  const release = () => {
-    if (!held) return;
-    held = false;
-    process.removeListener('exit', release);
-    try {
-      if (Number(readFileSync(lock, 'utf8')) === process.pid) rmSync(lock, { force: true });
-    } catch {
-      /* already gone */
-    }
-  };
-  process.once('exit', release);
-  return { release };
+/** How long a command waits for the tick lock: a pass takes seconds. */
+const LOCK_WAIT_S = 30;
+
+/**
+ * Takes the tick lock for what, waiting for a pass (or another command) to
+ * let it go, and saying so when its holder has held it much longer than a
+ * pass takes.
+ */
+function tickLock(db: DB, what: string, say: (s: string) => void, onWait?: (h: Holder) => void): Lock {
+  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), passes: () => passesOf(db) });
+}
+
+/** Why a command that needs the tick lock did not get it. */
+function notTaken(db: DB, h: Holder): string {
+  const s = stuck(h, passesOf(db));
+  return s ? `${stuckLine(s)} To ${stuckAction(s)}` : `${holderText(h)} still holds the tick lock after ${LOCK_WAIT_S}s; try again`;
 }
 
 /**
- * Takes the tick lock, waiting up to waitS seconds for its holder to let go:
- * a watcher restarted in place (tmux respawn-pane -k) starts while the old
- * one is still exiting.
+ * Brings hook events and session states up to date before close and its kin
+ * judge the sessions. It waits for a pass that is running; if the lock is
+ * not let go, it says so and the command goes on with what the last pass
+ * recorded.
  */
-function acquireLockWaiting(waitS: number, onWait: (pid: number) => void): ReturnType<typeof acquireLock> {
-  const end = nowMs() + waitS * 1000;
-  let told = false;
-  for (;;) {
-    const lock = acquireLock();
-    if (!('heldBy' in lock) || nowMs() >= end) return lock;
-    if (!told) onWait(lock.heldBy);
-    told = true;
-    sleepSync(500);
+function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
+  const lock = tickLock(c.db, 'bringing sessions up to date', say);
+  if ('heldBy' in lock) {
+    say(`sessions not brought up to date first: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s; going on with what the last pass recorded`);
+    return;
   }
-}
-
-function withLock<T>(fn: () => T): T {
-  const lock = acquireLock();
-  if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
-  try {
-    return fn();
-  } finally {
-    lock.release();
-  }
-}
-
-/**
- * Brings hook events and session states up to date before close judges the
- * sessions. A running watcher holds the lock and does this every few seconds
- * itself, so close goes on without it.
- */
-function freshenSessions(c: Ctx): void {
-  const lock = acquireLock();
-  if ('heldBy' in lock) return;
   try {
     ingestSpool(c);
     reconcileLaunches(c);
@@ -818,7 +817,7 @@ function hookCommand(argv: string[]): void {
     if (harness === 'codex') {
       payload = JSON.parse(a.positionals[a.positionals.length - 1] ?? '{}');
     } else {
-      payload = JSON.parse((io.stdin ?? readFileSync(0, 'utf8')) || '{}');
+      payload = JSON.parse(stdinText() || '{}');
     }
     let event: string, session: unknown;
     let prompts: string[] = [];
@@ -928,6 +927,8 @@ export const LANES: Record<string, LaneEntry> = {
   statusline: SIGNAL,
   'notify-run': DEV,
   submit: SIGNAL,
+  // Runs the check in the session's own checkout and records it beside the repository's git data; no database.
+  check: SIGNAL,
   ask: SIGNAL,
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
@@ -981,8 +982,8 @@ export const LANES: Record<string, LaneEntry> = {
   typing: DEV,
   tick: DEV,
   watch: DEV,
-  // pr --task T --url U records the author's own task's PR, like submit; pr seen is the developer's acknowledgement.
-  pr: { subs: { seen: DEV }, other: SIGNAL },
+  // pr --task T --url U records the author's own task's PR, like submit; seen, retry, restore, and keep are the developer's.
+  pr: { subs: { seen: DEV, retry: DEV, restore: DEV, keep: DEV }, other: SIGNAL },
   // Changes nothing and opens the database read-only, so a sandboxed author can run it; laneGate's
   // scoped reads open the database to write, so it checks itself that --task is the session's own.
   'private-check': { lane: 'read', scope: 'none' },
@@ -1014,7 +1015,42 @@ export const LANES: Record<string, LaneEntry> = {
 const NO_DATABASE = ['help', 'journal'];
 
 /** The signals that name a task, which must be the session's own. */
-const TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
+const TASK_SIGNALS = ['submit', 'check', 'ask', 'done', 'derive', 'pr', 'handoff-note'];
+
+/**
+ * The PR Callboard recorded for each journal entry a task's branch changes,
+ * by the entry's file name, for the repository's tasks. Read-only, and empty
+ * when there is no database to read.
+ */
+function recordedPrs(repo: string): Map<string, number> {
+  const found = new Map<string, number>();
+  const mine = commonDir(repo);
+  if (!mine || !existsSync(dbPath())) return found;
+  let rdb: DB;
+  try {
+    rdb = openDbReadOnly(dbPath());
+  } catch {
+    return found;
+  }
+  try {
+    const rows = all<{ repo: string; base: string; branch: string; number: number; head_oid: string | null }>(rdb,
+      'SELECT t.repo, t.base, t.branch, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
+    for (const x of rows) {
+      if (commonDir(x.repo) !== mine) continue;
+      // The branch as it is; once it is gone (merged and deleted), the PR's head as last polled.
+      const entries = branchEntries(x.repo, x.base, x.branch);
+      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, x.base, x.head_oid)) found.set(f, x.number);
+    }
+  } catch {
+    /* an older database without these tables: nothing recorded */
+  } finally {
+    rdb.close();
+  }
+  return found;
+}
+
+/** pr's developer subcommands; anything else is the agent signal pr --task T --url U. */
+const PR_SUBS = ['seen', 'retry', 'restore', 'keep'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -1225,7 +1261,7 @@ export function laneGate(argv: string[]): string[] {
     return argv;
   }
   if (spec.scope === 'none') return argv;
-  const db = openDb(dbPath());
+  const db = openOwn();
   const who = resolveCaller(db);
   if (who.kind !== 'agent') return argv;
   if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
@@ -1286,7 +1322,7 @@ function delegateGate(argv: string[]): string[] {
     return argv;
   }
   if (as.length > 1 || !as[0]) die('--as names one agent');
-  const db = openDb(dbPath());
+  const db = openOwn();
   const r = checkDelegated(ctx(db), rest, as[0]);
   if ('refuse' in r) die(r.refuse);
   acting = r;
@@ -1300,7 +1336,7 @@ function delegateGate(argv: string[]): string[] {
  */
 function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
   const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`;
-  const db = openDb(dbPath());
+  const db = openOwn();
   const who = resolveCaller(db);
   const part = q.participant(db, caller.participant);
   // A session Callboard does not know, or whose task is closed, holds no delegation: the plain refusal, as before delegations.
@@ -1352,7 +1388,7 @@ function noInitiative(db: DB, id: string): never {
 /** Reads a brief, or what names it: from the file, or from stdin when the file is -. */
 function readBrief(file: string, what = 'the brief'): string {
   try {
-    return file === '-' ? io.stdin ?? readFileSync(0, 'utf8') : readFileSync(file, 'utf8');
+    return file === '-' ? stdinText() : readFileSync(file, 'utf8');
   } catch (e) {
     die(`cannot read ${what} from ${file === '-' ? 'stdin' : file}: ${(e as Error).message}`);
   }
@@ -1738,12 +1774,17 @@ function advisorSignal(argv: string[]): void {
     } catch {
       return; // Ingest checks it.
     }
-    const problem = advisorSignalProblem(rdb, participant, task);
-    const caller = resolveCaller();
-    if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
-    // A check that needs the database, made here so the advisor hears at once; ingest makes it again.
-    const more = also ? also(rdb) : null;
-    rdb.close();
+    let more: string | null;
+    // Closed however the check ends, a refusal included: a process that runs many commands (a test's) would keep it open.
+    try {
+      const problem = advisorSignalProblem(rdb, participant, task);
+      const caller = resolveCaller();
+      if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
+      // A check that needs the database, made here so the advisor hears at once; ingest makes it again.
+      more = also ? also(rdb) : null;
+    } finally {
+      rdb.close();
+    }
     if (more) die(`${words}: ${more}`);
   };
   const base = { participant, as: v.as ?? null, at: now() };
@@ -1922,16 +1963,20 @@ function writerSignal(argv: string[]): void {
     } catch {
       return; // Ingest checks it.
     }
-    const caller = resolveCaller();
-    const p0 = problem(rdb);
-    if (p0 && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${p0}`);
     let more: string | null = null;
+    // Closed however the check ends, a refusal included: a process that runs many commands (a test's) would keep it open.
     try {
-      more = also ? also(rdb) : null;
-    } catch (e) {
-      more = (e as Error).message.replace(/^writer (task|close|memory): /, '');
+      const caller = resolveCaller();
+      const p0 = problem(rdb);
+      if (p0 && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${p0}`);
+      try {
+        more = also ? also(rdb) : null;
+      } catch (e) {
+        more = (e as Error).message.replace(/^writer (task|close|memory): /, '');
+      }
+    } finally {
+      rdb.close();
     }
-    rdb.close();
     if (more) die(`${words}: ${more}`);
   };
   // The session it came from: a decision from a session that has since ended decides nothing.
@@ -2008,7 +2053,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     const a = parseArgs({ args: rest, options: { launch: { type: 'string' } }, allowPositionals: true, strict: false });
     let stdin = '';
     try {
-      stdin = io.stdin ?? readFileSync(0, 'utf8');
+      stdin = stdinText();
     } catch {
       /* no input */
     }
@@ -2027,7 +2072,13 @@ export function main(argv: string[], given: CliIo = {}): void {
     const rebaseOf = a.values['rebase-of'] !== undefined ? resolveRevision(process.cwd(), a.values['rebase-of']).commit : null;
     // The thread's length now, not when Callboard's pass reads this: a round
     // signed in between comes after the submission.
-    const threadRounds = readThreadCounts(process.cwd());
+    let threadRounds: ReturnType<typeof readThreadCounts>;
+    try {
+      threadRounds = readThreadCounts(process.cwd());
+    } catch (e) {
+      // Without the count, a round signed before Callboard reads this would be taken for one before it.
+      die(`cannot count the review rounds before this submission: ${(e as Error).message}; fix that, then submit again`);
+    }
     const name = writeSpool('submit', {
       task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
       thread_rounds: threadRounds,
@@ -2035,16 +2086,43 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit))}\n`);
+    return;
+  }
+  if (cmd === 'check') {
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    if (!a.values.task) die('check needs --task');
+    const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
+    let running: Promise<CheckRecord>;
+    try {
+      running = runCheck({ cwd: process.cwd(), task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk) }, (s) => {
+        process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}; its output also goes to ${s.log}\n`);
+      });
+    } catch (e) {
+      die((e as Error).message);
+    }
+    void running.then((r) => {
+      process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (!r.clean) process.stdout.write('callboard check: a run on a tree that was not clean does not count for the commit; commit or remove the changes and run it again\n');
+      process.exitCode = r.result === 'pass' ? 0 : (r.exit || 1);
+    }, (e: Error) => {
+      process.stderr.write(`callboard check: ${e.message}\n`);
+      process.exitCode = 1;
+    });
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' } });
     const text = a.positionals.join(' ').trim();
     if (!a.values.task || !text) die('ask needs --task and the question text');
     const kind = a.values.kind;
     if (kind !== undefined && !isQuestionKind(kind)) die(`--kind is ${QUESTION_KINDS.join(' or ')}, not "${kind}"; leave it out for a plain question`);
     if (kind && !a.values.file) die(`--kind ${kind} needs --file <path>: the file the developer reviews`);
     if (a.values.file && !kind) die('--file goes with --kind pr-body');
+    const title = a.values.title?.replace(/\s+/g, ' ').trim();
+    if (a.values.title !== undefined && !kind) die('--title goes with --kind pr-body: the title of the PR the body is for');
+    if (kind === 'pr-body' && !title) die('--kind pr-body needs --title "<the PR title>": the developer approves the title with the body, and Callboard opens the PR with both');
+    if (title && title.length > 256) die(`the title is ${title.length} characters; GitHub takes at most 256`);
     let doc: { path: string; text: string } | null = null;
     if (a.values.file) {
       // Read now: the developer reviews the file as it is when the question is raised.
@@ -2059,7 +2137,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (Buffer.byteLength(body) > DOC_LIMIT) die(`${a.values.file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
       doc = { path, text: body };
     }
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc } : {}) });
+    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
@@ -2088,7 +2166,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     if (!a.values.task || !a.values.file) die('handoff-note needs --task and --file <note>');
     let text: string;
     try {
-      text = a.values.file === '-' ? (io.stdin ?? readFileSync(0, 'utf8')) : readFileSync(a.values.file, 'utf8');
+      text = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
     } catch (e) {
       die(`cannot read the note: ${(e as Error).message}`);
     }
@@ -2114,6 +2192,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     } catch (e) {
       die(`cannot read Callboard's database to check for private names: ${(e as Error).message}`);
     }
+    io.opened?.push(rdb);
     const t = q.task(rdb, a.values.task);
     if (!t) die(`no task ${a.values.task}`);
     const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
@@ -2122,10 +2201,11 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
-  // Reads only the repository's journal, so it needs no Callboard home or database.
+  // Reads the repository's journal; in the developer's own shell, also the PR numbers Callboard recorded, when its database is there.
   if (cmd === 'journal') {
     const a = args(rest, { status: { type: 'string' }, repo: { type: 'string' } });
-    const r = journalCommand(resolve(expandHome(a.values.repo ?? '.')), a.values.status);
+    const repo = resolve(expandHome(a.values.repo ?? '.'));
+    const r = journalCommand(repo, a.values.status, resolveCaller().kind === 'developer' ? recordedPrs(repo) : undefined);
     if (r.out) process.stdout.write(`${r.out}\n`);
     if (r.err) process.stderr.write(`${r.err}\n`);
     process.exitCode = r.code;
@@ -2151,7 +2231,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
 
-  if (cmd === 'pr' && rest[0] !== 'seen') {
+  if (cmd === 'pr' && !PR_SUBS.includes(rest[0] ?? '')) {
     const a = args(rest, { task: { type: 'string' }, url: { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.url) die('pr needs --task and --url <the pull request URL>');
     const name = writeSpool('pr', { task: a.values.task, url: a.values.url, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null });
@@ -2188,7 +2268,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     return writerSignal(argv);
   }
 
-  const db = io.db ?? openDb(dbPath());
+  const db = io.db ?? openOwn();
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
 
@@ -2229,11 +2309,17 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (!id) die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
-        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true } });
+        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
         if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
         if (q.initiative(db, id)) die(`initiative ${id} exists already; pick another id, or see it with callboard initiative list`);
+        const flag = a.values.delivery;
+        if (flag !== undefined && flag !== 'on' && flag !== 'off') die(`--delivery is on or off, not "${flag}"; leave it out to use delivery.default (callboard pref show --client ${a.values.client})`);
+        // --delivery decides for this initiative; otherwise delivery.default, read now and never again.
+        const chosen = flag !== undefined ? { on: flag === 'on', from: 'flag' } : deliveryDefault(db, a.values.client!);
         tx(db, () => {
-          run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', now());
+          run(db, 'INSERT INTO initiatives (id, name, client, goal, delivery, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', chosen.on ? 1 : 0, now());
+          // The delivery it starts with, and why, in the event log beside each later delivery on|off.
+          logEvent(db, 'delivery', `delivery ${chosen.on ? 'on' : 'off'} for ${id} when it was added (${chosen.from === 'flag' ? '--delivery' : `delivery.default, ${chosen.from}`})`);
           for (const r of a.values.repo ?? []) {
             const root = repoRoot(resolve(r));
             run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', id, root);
@@ -2242,7 +2328,13 @@ export function main(argv: string[], given: CliIo = {}): void {
             if (remote) addScope(db, id, ownerOf(remote));
           }
         });
-        say(`initiative ${id} added (shadow mode: Callboard predicts but does not deliver)`);
+        const why = chosen.from === 'flag' ? `--delivery ${flag}`
+          : chosen.from === 'default' ? 'the default'
+          : chosen.from === 'global' ? 'delivery.default, set globally'
+          : `delivery.default for ${chosen.from}`;
+        say(chosen.on
+          ? `initiative ${id} added, delivery on (${why}; callboard delivery off ${id} keeps prompts for you to paste)`
+          : `initiative ${id} added, delivery off: Callboard predicts and you paste its prompts (${why}; callboard delivery on ${id} turns delivery on)`);
         const sc = scopeOf(db, id);
         say(`scope for derived tasks: ${sc.length ? sc.join(', ') : 'only the initiative repos'} (change with: callboard initiative scope ${id} add|rm ...)`);
         return;
@@ -2349,8 +2441,10 @@ export function main(argv: string[], given: CliIo = {}): void {
         const [id, ...extra] = a.positionals;
         if (!id || extra.length || (a.values.brief === undefined) === (a.values['brief-file'] === undefined)) die('usage: task brief <task> --brief-file F (- reads stdin) | task brief <task> --brief TEXT');
         if (!q.task(db, id)) die(`no task ${id}`);
+        // Read before the try: a brief that cannot be read exits with its own message.
+        const brief = a.values.brief ?? readBrief(a.values['brief-file']!);
         try {
-          say(setBrief(db, id, a.values.brief ?? readBrief(a.values['brief-file']!)));
+          say(setBrief(db, id, brief));
         } catch (e) {
           die((e as Error).message);
         }
@@ -2457,13 +2551,13 @@ export function main(argv: string[], given: CliIo = {}): void {
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
         if (!key) die(`usage: pref ${sub} [--client C | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
+        if (sub === 'set' && !words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
+        if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
         try {
           if (sub === 'set') {
-            if (!words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
             const value = maskedValue(key, setPref(db, scope, key, words.join(' ')));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
           } else {
-            if (words.length) die('pref unset takes a key and no value');
             if (!unsetPref(db, scope, key)) {
               say(`${key} was not set on ${where}; nothing changed`);
               return;
@@ -2554,7 +2648,12 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'set' && key === 'idle-after' && value && Number(value) > 0) {
         setSetting(db, 'idle_after_min', String(Number(value)));
-        say(`a turn with no new round for more than ${value} min is listed under idle turns in attention`);
+        say(`a turn with no new round for more than ${value} min is listed in attention, as an idle turn`);
+        return;
+      }
+      if (sub === 'set' && key === 'waiting-after' && value && Number(value) > 0) {
+        setSetting(db, 'waiting_after_min', String(Number(value)));
+        say(`a session idle on its turn that waits on work it started, still making progress, shows as waiting for up to ${value} min; after that it is listed in attention, as an idle turn`);
         return;
       }
       if (sub === 'set' && key === 'stopped-after' && value && Number(value) > 0) {
@@ -2633,7 +2732,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
-        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, waiting-after ${waitingAfterMinutes(db)} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s, park-timeout ${parkTimeout(db)}s, lost-grace ${lostGrace(db)}s`);
@@ -2642,7 +2741,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | waiting-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
@@ -2663,6 +2762,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       });
       const v = a.values;
       for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      const roles = roleOpt(v.role);
       let parts;
       try {
         parts = planTask(db, task, {
@@ -2672,7 +2772,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           harness: { author: v['author-harness'] as HarnessName | undefined, reviewer: v['reviewer-harness'] as HarnessName | undefined, worker: v['worker-harness'] as HarnessName | undefined },
           context: { author: v['author-context'], reviewer: v['reviewer-context'], worker: v['worker-context'] },
           authorWorktree: v['author-worktree'],
-          roles: roleOpt(v.role),
+          roles,
         });
       } catch (e) {
         die((e as Error).message);
@@ -2791,8 +2891,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'restart') {
+        const client = pick('advisor restart');
         try {
-          say(restartAdvisor(c, pick('advisor restart')));
+          say(restartAdvisor(c, client));
         } catch (e) {
           die((e as Error).message);
         }
@@ -2809,7 +2910,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           }
           let question = words.join(' ');
           if (b.values.file !== undefined) {
-            question = b.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(b.values.file, 'utf8');
+            question = b.values.file === '-' ? stdinText() : readFileSync(b.values.file, 'utf8');
           }
           say(consult(db, ref, question));
         } catch (e) {
@@ -2830,41 +2931,49 @@ export function main(argv: string[], given: CliIo = {}): void {
       const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
       if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
       const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
-      try {
-        if (sub === 'status') {
-          const shown = a.values.client ? [a.values.client] : clients;
-          if (!shown.length) die('no client is set up: callboard client set <name> ...');
-          say(shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n'));
-          return;
+      // What the writer's functions throw is the developer's to read. Checks that exit run outside it.
+      const attempt = <T>(f: () => T): T => {
+        try {
+          return f();
+        } catch (e) {
+          die((e as Error).message);
         }
-        if (sub === 'memory') {
-          say(writerMemoryText(db, pick('writer memory'), !!a.values.log));
-          return;
-        }
-        if (sub === 'ask') {
-          let text = a.positionals.join(' ');
-          if (a.values.file !== undefined) text = a.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.file, 'utf8');
-          say(requestDocs(db, pick('writer ask'), text));
-          return;
-        }
-        if (sub === 'track' || sub === 'untrack') {
-          const [repo] = a.positionals;
-          if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
-          say(sub === 'track' ? trackRepo(db, pick(`writer ${sub}`), repo) : untrackRepo(db, pick(`writer ${sub}`), repo));
-          return;
-        }
-        if (sub === 'restart') {
-          say(restartWriter(c, pick('writer restart')));
-          return;
-        }
-        if (sub === 'retry') {
-          const [ref] = a.positionals;
-          if (!ref) die('usage: writer retry W<n>');
-          say(retryInput(db, ref));
-          return;
-        }
-      } catch (e) {
-        die((e as Error).message);
+      };
+      if (sub === 'status') {
+        const shown = a.values.client ? [a.values.client] : clients;
+        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        say(attempt(() => shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n')));
+        return;
+      }
+      if (sub === 'memory') {
+        const client = pick('writer memory');
+        say(attempt(() => writerMemoryText(db, client, !!a.values.log)));
+        return;
+      }
+      if (sub === 'ask') {
+        const file = a.values.file;
+        const text = attempt(() => (file === undefined ? a.positionals.join(' ') : file === '-' ? stdinText() : readFileSync(file, 'utf8')));
+        const client = pick('writer ask');
+        say(attempt(() => requestDocs(db, client, text)));
+        return;
+      }
+      if (sub === 'track' || sub === 'untrack') {
+        const [repo] = a.positionals;
+        if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
+        const client = pick(`writer ${sub}`);
+        say(attempt(() => (sub === 'track' ? trackRepo(db, client, repo) : untrackRepo(db, client, repo))));
+        return;
+      }
+      if (sub === 'restart') {
+        const client = pick('writer restart');
+        say(attempt(() => restartWriter(c, client)));
+        return;
+      }
+      if (sub === 'retry') {
+        const [ref] = a.positionals;
+        if (!ref) die('usage: writer retry W<n>');
+        say(attempt(() => retryInput(db, ref)));
+        return;
       }
       die('usage: writer status|memory|restart [--client C] (memory: [--log]) | writer ask [--client C] "<request>" | --file F|- | writer track|untrack <repo> [--client C] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
     }
@@ -2952,10 +3061,15 @@ export function main(argv: string[], given: CliIo = {}): void {
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
       const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
-      const doc = flags && qn.kind ? flags : null;
+      const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
+      if (qn.status === 'waiting') die(`Q${id} waits: the review of ${qn.task_id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges.`);
+      if (qn.status === 'withdrawn') {
+        const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
+        die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
+      }
       if (qn.status !== 'open') {
         // Say what already happened. Repeating it is harmless; a different answer is not recorded.
         const how = qn.answered_via === 'callboard' ? 'through Callboard' : qn.answered_via === 'terminal' ? 'in the terminal' : 'by you';
@@ -2964,6 +3078,31 @@ export function main(argv: string[], given: CliIo = {}): void {
         if (differs) die(`${was}. Your new ${cmd === 'answer' ? 'answer' : 'note'} was not recorded.`);
         say(was);
         return;
+      }
+      if (cmd === 'answer' && qn.kind === 'no-pr') {
+        // The decision stands for one converged round with no commits and no PR: anything since retires it, unanswered.
+        const t = q.task(db, qn.task_id)!;
+        let converged = null;
+        try {
+          converged = taskSnapshot(c, t).converged;
+        } catch { /* an unreadable thread: nothing converged */ }
+        const why = noPrStale(db, t, qn, converged);
+        if (why) {
+          tx(db, () => {
+            run(db, "UPDATE questions SET status = 'withdrawn' WHERE id = ? AND status = 'open'", id);
+            logEvent(db, 'question-withdrawn', `Q${id} withdrawn: ${why}`, { task: t.id });
+          });
+          die(`Q${id} no longer fits ${t.id}: ${why}. It is withdrawn, and nothing was closed or sent.`);
+        }
+      }
+      if (cmd === 'answer' && qn.kind === 'pr-body' && (doc?.approve || (!doc && approves(text)))) {
+        // What would be published: the title and the body approved, checked for private names before the approval is recorded.
+        const t = q.task(db, qn.task_id)!;
+        const mine = doc?.body ?? null;
+        // A PR already open gets the body where it is; otherwise the PR opens in origin's repository.
+        const open = q.pr(db, t.id);
+        const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
+        if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
       if (cmd === 'answer') {
         // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
@@ -2988,10 +3127,25 @@ export function main(argv: string[], given: CliIo = {}): void {
           const reply = answerWithDocument(db, qn, doc);
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
         } else {
+          // 'open it' typed as the answer to a PR body approves the copy the developer read.
+          const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
           tx(db, () => {
-            run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ? WHERE id = ?", text, now(), id);
-            logEvent(db, 'answer', `Q${id} answered through Callboard: ${text}`, { task: qn.task_id });
+            run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
+            logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
           });
+        }
+        // A branch with no commits: 'close it' closes the task with no PR, now; anything else sends it back to its author.
+        if (qn.kind === 'no-pr' && closesWithNoPr(text)) {
+          const t = q.task(db, qn.task_id)!;
+          const reason = `no PR: ${t.branch} has no commits beyond ${t.base}`;
+          freshenSessions(c);
+          const refused = closeRefusals(c, t, {});
+          if (refused.length) {
+            say(`Q${id} answered. ${t.id} is not closed yet: ${refused.join('; ')}. Close it when it can be: callboard close ${t.id}`);
+            return;
+          }
+          for (const l of closeTask(c, t, { reason }).lines) say(l);
+          return;
         }
         say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
@@ -3199,7 +3353,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           for (const r of closeRefusals(c, t, { force: o.force })) say(`    refused if closed now: ${r}`);
         }
         if (!a.values.yes) {
-          if (!process.stdin.isTTY) die('close --all needs --yes when no terminal is attached; nothing was closed');
+          if (!stdinIsTerminal()) die('close --all needs --yes when no terminal is attached; nothing was closed');
           process.stdout.write(`Close ${todo.length === 1 ? 'this task' : `these ${todo.length} tasks`}? [y/N] `);
           const answer = stdinLines()();
           if (!/^\s*y(es)?\s*$/i.test(answer ?? '')) die('not confirmed; nothing was closed');
@@ -3239,14 +3393,16 @@ export function main(argv: string[], given: CliIo = {}): void {
       for (const l of attempt(() => parkTask(c, t, { reason: a.values.reason, now: a.values.now, by: acting?.agent }))) say(l);
       if (acting) logDelegated(db, acting, `park of ${t.id}`, t.id);
       // Typed in now when the session is free, rather than on the watcher's next pass.
-      const lock = acquireLock();
-      if (!('heldBy' in lock)) {
-        try {
-          const now = q.task(db, t.id)!;
-          if (parkState(now)?.kind === 'parking') parkPass(c, now);
-        } finally {
-          lock.release();
-        }
+      const lock = tickLock(db, 'park', say);
+      if ('heldBy' in lock) {
+        say(`the park requests go in on the watcher's next pass: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s`);
+        return;
+      }
+      try {
+        const now = q.task(db, t.id)!;
+        if (parkState(now)?.kind === 'parking') parkPass(c, now);
+      } finally {
+        lock.release();
       }
       return;
     }
@@ -3328,10 +3484,29 @@ export function main(argv: string[], given: CliIo = {}): void {
       die('usage: handoff show|list|resolve');
     }
     case 'pr': {
-      // pr seen <task>, a developer action (LANES); the agent signal pr --task is handled above.
+      // pr seen|retry|restore|keep <task>, developer actions (LANES); the agent signal pr --task is handled above.
       const t = q.task(db, rest[1] ?? '');
-      if (rest[0] !== 'seen' || !rest[1]) die('usage: pr seen <task>');
+      if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
+      if (rest[0] === 'retry') {
+        const n = retryPublish(db, t.id);
+        if (!n) {
+          say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);
+          return;
+        }
+        logEvent(db, 'publish-retry', `${byWhom(acting)} asked Callboard to try again what it could not publish`, { task: t.id });
+        if (acting) logDelegated(db, acting, `pr retry of ${t.id}`, t.id);
+        say(`${t.id}: Callboard tries again on its next pass`);
+        return;
+      }
+      if (rest[0] === 'restore' || rest[0] === 'keep') {
+        try {
+          say(rest[0] === 'restore' ? restoreBody(db, t) : keepBody(db, t));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
@@ -3674,8 +3849,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (!text.trim()) die(`usage: say <participant> --as ${acting!.agent} "<text>" | --file F`);
       // Under the tick lock: no pass types into the session while say does.
-      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock`));
-      if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) holds the tick lock; try again`);
+      // A pass that is running finishes first; the watcher lets say in before its next one.
+      const lock = tickLock(db, 'callboard say', say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
+      if ('heldBy' in lock) die(`say: nothing was typed. ${notTaken(db, lock.heldBy)}`);
       let r: ReturnType<typeof sayInto>;
       try {
         ingestSpool(c);
@@ -3701,12 +3877,17 @@ export function main(argv: string[], given: CliIo = {}): void {
       say(`${p.id}: the hold your typing causes in the next 10 min is yours to release, with: callboard release ${p.id} --as ${acting!.agent}`);
       return;
     }
-    case 'tick':
-      withLock(() => {
+    case 'tick': {
+      const lock = tickLock(db, 'callboard tick', say);
+      if ('heldBy' in lock) die(`no pass ran. ${notTaken(db, lock.heldBy)}`);
+      try {
         tick(c);
         notifyPass(c);
-      });
+      } finally {
+        lock.release();
+      }
       return;
+    }
     case 'console': {
       const a = args(rest, { port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
       const o = consoleOpts(db, a.values);
@@ -3726,9 +3907,22 @@ export function main(argv: string[], given: CliIo = {}): void {
       const ms = Number(a.values.interval ?? '3') * 1000;
       const o = a.values.console ? consoleOpts(db, a.values) : null;
       if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);
-      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock, to exit`));
-      if ('heldBy' in lock) {
-        die(`another callboard process (pid ${lock.heldBy}) is still reconciling after 30s. If it is a watcher you meant to replace, stop it (kill ${lock.heldBy}) and run callboard watch again; if it is a watcher you want, leave it running`);
+      // One watcher at a time, for its whole life. A watcher restarted in
+      // place (tmux respawn-pane -k) starts while the old one is still exiting.
+      const watching = acquireWaiting(WATCH_LOCK, 'callboard watch', LOCK_WAIT_S, { onWait: (h) => say(watcherWaitLine(h, LOCK_WAIT_S)) });
+      if ('heldBy' in watching) die(watcherRefusal(watching.heldBy, LOCK_WAIT_S));
+      // A watcher from before per-pass locks takes no watcher lock: it holds
+      // the tick lock, without saying what for, for its whole life. Wait for
+      // it as for any watcher; an older command's hold lets go in seconds.
+      const end = nowMs() + LOCK_WAIT_S * 1000;
+      for (let told = false; olderHolder() && nowMs() < end; told = true) {
+        if (!told) say(`waiting up to ${LOCK_WAIT_S}s for callboard process ${olderHolder()?.pid}, a Callboard from before per-pass locks that holds the tick lock (its watcher holds it for its whole life), to exit`);
+        sleepSync(500);
+      }
+      const older = olderHolder();
+      if (older) {
+        watching.release();
+        die(`callboard process ${older.pid}, a Callboard from before per-pass locks, still holds the tick lock after ${LOCK_WAIT_S}s; it is most likely a watcher, which holds it for its whole life. If it is a watcher you meant to replace, stop it (kill ${older.pid}) and run callboard watch again; if it is a watcher you want, leave it running`);
       }
       setSetting(db, WATCH_INTERVAL, String(ms / 1000));
       logEvent(db, 'watch-started', `pid ${process.pid}, every ${ms / 1000}s`);
@@ -3742,9 +3936,22 @@ export function main(argv: string[], given: CliIo = {}): void {
             die(`console: ${(e as Error).message}`);
           }
         }
+        // The tick lock is held only while a pass runs, so say, park, close,
+        // and tick take it between passes; one that is waiting goes first.
         for (;;) {
-          tick(c);
-          notifyPass(c);
+          const release = await acquireForPass({
+            onStuck: (h) => {
+              say(`${stuckLine(h)} To ${stuckAction(h)}`);
+              logEvent(db, 'tick-lock', `held by ${holderText(h)}; no pass has run for ${Math.round((nowMs() - h.stuckSince) / 1000)}s; the watcher's passes wait`);
+            },
+            passes: () => passesOf(db),
+          });
+          try {
+            tick(c);
+            notifyPass(c);
+          } finally {
+            release();
+          }
           await sleep(ms);
         }
       })();

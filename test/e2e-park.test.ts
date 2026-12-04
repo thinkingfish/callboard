@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MEMORY_MAKER, advance, agentDid, basicInitiative, fakeGh, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
@@ -388,7 +388,10 @@ test('a shutdown a stopped watcher left partway goes on at the next pass, and le
   await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
   e.cb('park', task);
   await e.tickUntil('both note requests sent', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'park-note' AND status = 'sent'").length === 2);
-  // The developer takes the author over.
+  // The developer takes the author over, once it is done with the note
+  // request and at its prompt: typed while it works, the words are lost.
+  await waitFor('the author to end its turn on the note request', () => agentDid(prof, 'turn-end', { role: 'author' }) >= 2, { env: e });
+  await waitForScreen(e, part(e, `${task}.author`).adapter_ref!, 'the author at its prompt', atPrompt);
   typeInto(e, part(e, `${task}.author`).adapter_ref!, 'are you there?');
   await e.tickUntil('the typed hold', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', `${task}.author`).length);
   // A watcher that recorded the park, then stopped before ending any session.
@@ -438,11 +441,9 @@ for (const sentFirst of [false, true]) {
   test(`the advisor's question to a parked author, ${sentFirst ? 'delivered before the park' : 'asked after it, which waits for the resume'}: the parked line names it, the developer may answer it, and the answer reaches the advisor while the task stays parked`, async (t) => {
     const e = setup(t);
     const prof = e.profile('acme', {
-      author: [
-        noteRule('author'),
-        { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
-      ],
-      reviewer: [noteRule('reviewer'), { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
+      // The task converges seeded; its sessions start from there. The author's first turn takes in its briefing.
+      author: [noteRule('author'), { match: 'You are the author', do: [{ say: 'ready' }] }],
+      reviewer: [noteRule('reviewer')],
     });
     const briefingText = [
       '## Why it exists', 'The developer asked for {task}. [author]',
@@ -466,9 +467,7 @@ for (const sentFirst of [false, true]) {
     const task = basicInitiative(e, { profileDir: prof });
     e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
     e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-    e.cb('plan', task, '--template', 'fakepair');
-    e.cb('delivery', 'on', 'demo');
-    e.cb('start', task);
+    seededConverged(e, { task }).start();
     await e.tickUntil('the advisor at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'ask' }) > 0);
     if (sentFirst) {
       // The author takes the question in and stops without answering it; then the task is parked.
@@ -488,9 +487,9 @@ for (const sentFirst of [false, true]) {
       await e.tickUntil('the question held for the resume', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'pending' AND hold_reason = ?", DEFERRED).length);
     }
     assert.equal(part(e, 'advisor-acme.advisor').status, 'running');
-    // Beside the [parked] line, the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
+    // Beside the [parked] line (housekeeping, after finished work), the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
     const att = e.cb('attention');
-    assert.deepEqual(kindsFor(att, task), ['parked', 'converged']);
+    assert.deepEqual(kindsFor(att, task), ['converged', 'parked']);
     assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
 
     // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.

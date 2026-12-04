@@ -17,13 +17,17 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type P
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { mergeCheck } from './check.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
-import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs } from './background.ts';
+import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { prSummary } from './prwatch.ts';
+import { bodyDrift, publishProblem } from './publish.ts';
+import { diffSummary } from './core/document.ts';
+import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
@@ -31,6 +35,7 @@ import { writerItems } from './writer.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
+import { ATTENTION_SECTIONS, attentionSection, bySection, type AttentionSection } from './core/attention.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -154,11 +159,14 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
 export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
   const out: string[] = [];
   const procs = lazyProcs(c);
+  const waiting = waitingTurns(c, opts.client, procs);
   const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle NOT IN ('advisor', 'writer')" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
-  if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
+  const stuck = stuckHolder(c.db);
+  if (stuck) out.push(`! ${stuckLine(stuck)}\n  To ${stuckAction(stuck)}\n`);
+  else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   for (const ini of inis) {
@@ -209,6 +217,10 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
       if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
+      // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, head: pr.head_oid, base: pr.base_oid, polledAt: pr.polled_at } : null;
+      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
+      if (checked) out.push(`    Check   ${checked}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -227,6 +239,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       for (const part of snap.parts) {
         out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${sessionLine(c.db, part, idleBackground(procs, part))}`);
         out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
+      }
+      for (const w of waiting.filter((x) => x.task === t.id)) {
+        out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
       }
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
@@ -311,6 +326,8 @@ export interface AttentionItem {
    * taken up yet. Unset: the task as a whole, whose author or worker acts on it.
    */
   participant?: string | null;
+  /** What it asks of the developer, the heading attention lists it under (attentionSection). */
+  section?: AttentionSection;
 }
 
 /** Each item with its task's name, read once per task. */
@@ -531,6 +548,9 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
  * fails, and a private name that holds back the push. The names appear only
  * in the unscoped view, in the item's secret.
  */
+/** Changed lines of an edited PR body that attention shows; the rest are counted. */
+const DRIFT_LINES = 12;
+
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
@@ -547,8 +567,31 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const failed = publishProblem(c.db, t);
+  if (failed) {
+    const what = failed.step === 'push'
+      ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
+      : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
+    items.push({
+      ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
+      text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
+      action: failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
+    });
+  }
   const pr = q.pr(c.db, t.id);
   if (!pr) return items;
+  const drift = bodyDrift(c.db, pr);
+  if (drift) {
+    const changed = drift.diff.filter((l) => l.op !== ' ');
+    // Indented as attention indents an item's text.
+    const shown = changed.slice(0, DRIFT_LINES).map((l) => `     ${l.op} ${l.text}`).join('\n');
+    items.push({
+      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
+      text: `PR #${pr.number} (${pr.url}) has a body that differs from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
+        `${diffSummary(drift.approved, drift.github)} (- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
+      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved body: callboard pr keep ${t.id}`,
+    });
+  }
   const seen = pr.seen_at ?? '';
   if (pr.state === 'MERGED') {
     items.push({
@@ -647,15 +690,19 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
       const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
-      const from = `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
+      const from = qn.kind === 'no-pr'
+        ? `Q${qn.id} from Callboard, on task ${t.id} "${t.title || t.branch}"`
+        : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
-      const doc = qn.kind ? q.documents(c.db, qn.id)[0] : undefined;
+      const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path})` : ''}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
-          : `callboard answer Q${qn.id} "<answer>"${where}`,
+          : qn.kind === 'no-pr'
+            ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
+            : `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
     // A submission that is not on the task's branch is accepted (it may be on
@@ -821,7 +868,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' || k === 'lock' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
@@ -829,7 +876,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
+  for (const i of items) i.section = attentionSection(i.kind, i.kind === 'decision' && prBodyQuestion(c.db, i.key));
   return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
+}
+
+/** Whether a [decision] item, by its key decision:Q<n>, asks the developer to approve a PR body. */
+function prBodyQuestion(db: DB, key: string): boolean {
+  const m = /^decision:Q(\d+)$/.exec(key);
+  return !!m && one<{ kind: string | null }>(db, 'SELECT kind FROM questions WHERE id = ?', Number(m[1]))?.kind === 'pr-body';
 }
 
 /**
@@ -875,7 +929,30 @@ function docsItems(c: Ctx, t: TaskRow & { ini_name: string }, rounds: Round[], p
   return items;
 }
 
-export { idleAfterMinutes } from './background.ts';
+export { idleAfterMinutes, waitingAfterMinutes } from './background.ts';
+
+/**
+ * A session idle on its turn that waits on work it started, which is still
+ * making progress: shown as waiting, not listed among the developer's idle
+ * turns, until that work ends or stops making progress, or the session has
+ * waited longer than waiting-after.
+ */
+export interface WaitingTurn {
+  key: string;
+  initiative: string;
+  task: string;
+  /** The task's name as it is shown beside its ID. */
+  name: string;
+  participant: string;
+  /** The session's name, as attention names it. */
+  who: string;
+  /** Since when it has been idle on its turn. */
+  since: string;
+  /** What it waits on and for how long: "waiting for a test run: 3 runs ahead, 42m 05s so far". */
+  text: string;
+  /** The agents a delegation of the task names: the task is delegated when there is one. */
+  delegates: string[];
+}
 
 /**
  * Turns held by someone who has gone quiet: a launched session idle for more
@@ -883,8 +960,20 @@ export { idleAfterMinutes } from './background.ts';
  * that long. A new round or signal ends the turn and drops the item.
  */
 export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): AttentionItem[] {
+  return quietTurns(c, client, procs).idle;
+}
+
+/** The sessions idle on their turn that wait on work they started, still making progress (WaitingTurn). */
+export function waitingTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): WaitingTurn[] {
+  return quietTurns(c, client, procs).waiting;
+}
+
+/** Every launched or external session quiet on its turn: those listed as idle turns, and those waiting on their own work. */
+export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): { idle: AttentionItem[]; waiting: WaitingTurn[] } {
   const limitMs = idleAfterMinutes(c.db) * 60_000;
+  const waitMin = waitingAfterMinutes(c.db);
   const items: AttentionItem[] = [];
+  const waiting: WaitingTurn[] = [];
   const tasks = all<TaskRow & { ini_name: string; client: string; delivery: number }>(c.db,
     "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
@@ -910,16 +999,26 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // Stopped without a signal after Callboard's or a delegate's prompt: listed sooner, as [stopped].
       if (unsignalledStop(c, part, procs)) continue;
       const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
-      if (nowMs() - Date.parse(quiet) < limitMs) continue;
-      // Idle, but waiting on work it started (a check waiting for a test slot, a subagent): said so, not taken for stuck,
-      // unless that work has made no progress for as long.
+      // Idle, but waiting on work it started (a check waiting for a test run, a build, a subagent) that still makes
+      // progress: waiting, not an idle turn, until it has waited longer than waiting-after.
       const bg = idleBackground(procs, part);
+      const waitedMs = nowMs() - Date.parse(quiet);
+      if (bg && !bg.stale && waitedMs <= waitMin * 60_000) {
+        waiting.push({
+          key: `waiting:${t.id}:${part.id}`, initiative: t.ini_name, task: t.id, name: taskName(t), participant: part.id, who, since: quiet,
+          text: backgroundText(bg), delegates: delegatesOf(c.db, t.id).map((d) => d.agent),
+        });
+        continue;
+      }
+      // Work still making progress past waiting-after is listed then, even when idle-after is the longer of the two.
+      const live = !!bg && !bg.stale;
+      if (!live && waitedMs < limitMs) continue;
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: quiet, section: 'wrong',
         text: bg && bg.stale
           ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. That work may be hung, so it may be stuck (${p.reason}).`
           : bg
-            ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. It goes on once that finishes, so it may not be stuck (${p.reason}).`
+            ? `${who} has been idle on its turn since ${quiet}, ${backgroundText(bg)}. That work still makes progress, but the session has waited on it longer than ${waitMin} min, so look whether it should still be waiting (${p.reason}).`
             : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
@@ -927,13 +1026,16 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
       // An external session: Callboard cannot see it, only how long the turn has been open.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
-        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since,
+        key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since, section: 'wrong',
         text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
         action: 'check the session yourself',
       });
     }
   }
-  return withNames(c.db, items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '')));
+  return {
+    idle: withNames(c.db, items.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))),
+    waiting: waiting.sort((a, b) => a.since.localeCompare(b.since)),
+  };
 }
 
 /**
@@ -943,23 +1045,43 @@ export function idleTurns(c: Ctx, client?: string, procs: () => Procs = lazyProc
  */
 export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean } = {}): string {
   const listed = attention(c, client);
-  if (o.delegated) return delegatedText(c, listed);
+  const procs = lazyProcs(c);
+  if (o.delegated) return delegatedText(c, listed, waitingTurns(c, client, procs));
   const items = listed.filter(isYours);
-  const idle = idleTurns(c, client);
+  const { idle, waiting } = quietTurns(c, client, procs);
   const fmt = (i: AttentionItem, label: string) => {
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
     return `${label} [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
-  const out = [items.length === 0 ? 'Nothing needs your attention.' : items.map((i, n) => fmt(i, `${n + 1}.`)).join('\n')];
-  if (idle.length) {
-    out.push(`\nIdle turns (no new round for more than ${idleAfterMinutes(c.db)} min; change with callboard config set idle-after <minutes>):`);
-    out.push(idle.map((i) => fmt(i, '-')).join('\n'));
+  // Under a heading per section, numbered across sections; idle turns go under what looks wrong, after its items.
+  const shown = bySection([...items, ...idle].map((i) => ({ ...i, section: i.section ?? attentionSection(i.kind) })));
+  const out: string[] = [];
+  if (!shown.length) out.push('Nothing needs your attention.');
+  let n = 0;
+  for (const sec of ATTENTION_SECTIONS) {
+    const these = shown.filter((i) => i.section === sec.key);
+    if (!these.length) continue;
+    if (out.length) out.push('');
+    out.push(`${sec.heading} (${these.length})`);
+    for (const i of these) out.push(fmt(i, `${++n}.`));
+    if (these.some((i) => i.kind === 'idle')) out.push(`   Idle turns: no new round or signal for more than ${idleAfterMinutes(c.db)} min (callboard config set idle-after <minutes> changes it).`);
+  }
+  // Sessions waiting on work they started: shown, not numbered, as they need nothing from you yet.
+  if (waiting.length) {
+    out.push('', `${ATTENTION_SECTIONS.find((x) => x.key === 'waiting')!.heading} (${waiting.length})`);
+    for (const w of waiting) out.push(`-  ${w.initiative} · ${w.task}${w.name ? ` ${w.name}` : ''} · ${w.who}, idle on its turn since ${clock(w.since)}\n   ${w.text}`);
+    out.push(`   ${waitingHelp(c.db)}`);
   }
   const summary = delegatedSummary(listed);
   if (summary) out.push(`\n${summary}: see callboard delegated`);
   return out.join('\n');
+}
+
+/** What the waiting section means, and the settings behind it. */
+export function waitingHelp(db: DB): string {
+  return `Waiting: idle on its turn, but the work it started still makes progress, so it needs nothing from you yet. It is listed as an idle turn once that work ends and the session does not go on, once the work makes no progress for ${idleAfterMinutes(db)} min (idle-after), or once it has waited ${waitingAfterMinutes(db)} min (callboard config set waiting-after <minutes> changes it).`;
 }
 
 /** A delegate's latest status on an item, with its age. */
@@ -976,16 +1098,18 @@ export function takeRef(i: AttentionItem, held: AttentionItem[]): string {
 }
 
 /** callboard delegated: every item a delegate holds, grouped by delegate, with its status and when it comes back to you. */
-export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
+export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingTurn[] = []): string {
   const held = listed.filter(isHeld);
   const limit = staleAfterMinutes(c.db);
-  if (!held.length) return `Nothing is delegated right now. callboard delegate list shows what you have delegated, and to whom.`;
-  const by = new Map<string, AttentionItem[]>();
-  for (const i of held) by.set(i.delegated!.agent, [...(by.get(i.delegated!.agent) ?? []), i]);
+  const watched = (agent: string) => waiting.filter((w) => w.delegates.includes(agent));
+  const agents = [...new Set([...held.map((i) => i.delegated!.agent), ...waiting.flatMap((w) => w.delegates)])].sort();
+  if (!agents.length) return `Nothing is delegated right now. callboard delegate list shows what you have delegated, and to whom.`;
   const out: string[] = [];
-  for (const [agent, group] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const agent of agents) {
+    const group = held.filter((i) => i.delegated!.agent === agent);
     if (out.length) out.push('');
-    out.push(`Delegated to ${agent} (${plural(group.length, 'item')}):`);
+    const waits = watched(agent).length;
+    out.push(`Delegated to ${agent} (${plural(group.length, 'item')}${waits ? `; ${plural(waits, 'session')} waiting on work ${waits === 1 ? 'it' : 'they'} started` : ''}):`);
     for (const i of group) {
       const d = i.delegated!;
       out.push(`- [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
@@ -995,8 +1119,11 @@ export function delegatedText(c: Ctx, listed: AttentionItem[]): string {
       out.push(`   ${agent} would run: ${d.command}`);
       out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
     }
+    // The delegated tasks' sessions that wait on work they started: nothing to do, but what the delegate follows.
+    for (const w of watched(agent)) out.push(`- [waiting] ${w.initiative} · ${w.task}${w.name ? ` ${w.name}` : ''} · ${w.who}, idle on its turn since ${clock(w.since)}\n   ${w.text}`);
   }
-  out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>).`);
+  if (held.length) out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>).`);
+  if (waiting.some((w) => w.delegates.length)) out.push('', waitingHelp(c.db));
   return out.join('\n');
 }
 
