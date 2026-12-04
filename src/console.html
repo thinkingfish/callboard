@@ -2306,7 +2306,9 @@ function agentsFilter(args) {
 /** The last read: the console's answer, when this page read it, and why the last read failed, if it did. */
 let HEALTH = null;
 let healthBusy = false;
-/** Actions as the console last told of them (its action events), by id, with when this page heard. */
+/** The actions this page sent that have not settled: only their events are kept. */
+const MINE = new Set();
+/** Those actions as the console last told of them (its action events), by id, with when this page heard. */
 const ACTS = {};
 
 async function loadHealth() {
@@ -2951,7 +2953,8 @@ async function api(path, body, signal) {
   try {
     j = await r.json();
   } catch {
-    j = { ok: false, error: `HTTP ${r.status}` };
+    // The reply began but could not be read (the connection dropped in its body, or it was not JSON).
+    j = { ok: false, error: `HTTP ${r.status}`, unreadable: true };
   }
   return j;
 }
@@ -2980,14 +2983,18 @@ async function runAction(cmd, args, track) {
   let r = null;
   try {
     r = await api('/api/action', { cmd, args, id }, ctl ? ctl.signal : undefined);
-    if (r.error) say(`E: ${r.error}`, 'bad');
+    if (track && r.unreadable) {
+      // A dialog's action whose reply could not be read is a lost reply: the console's word on it, or the board, decides.
+      say(`callboard ${cmd}: the console's reply could not be read (${r.error})`, 'bad');
+      r = null;
+    } else if (r.error) say(`E: ${r.error}`, 'bad');
     else {
       const lines = (r.output || '').split('\n');
       say(`${r.ok ? '' : 'failed: '}${r.command}${lines[0] ? ` → ${lines[0]}` : ''}`, r.ok ? 'go' : 'bad');
       S.out = lines.length > 1 ? r.output : null;
     }
   } catch (e) {
-    say(`E: ${e.message}`, 'bad');
+    say(e && e.name === 'AbortError' ? `callboard ${cmd}: cancelled before the console received it` : `E: ${e.message}`, 'bad');
   }
   render();
   return r;
@@ -3295,9 +3302,11 @@ function closeDialog() {
 // console's word on the action (its action events, by the id this page gave
 // it): sending, until the console says it has it; queued behind an action
 // you sent before on the same question; waiting for the tick lock, and who
-// holds it; running. Cancel then cancels it. It closes once the console says
-// the command succeeded, even if the reply itself is lost; and when the
-// reply is lost, once the board shows the question answered.
+// holds it; running. Cancel then cancels it. The attempt settles once, by
+// whichever comes first of the console's reply and its word that the
+// action ended (settleAnswer); a reply or a word on an earlier attempt
+// changes nothing. When the reply is lost, the dialog keeps listening for
+// that word, and closes once the board shows the question answered.
 async function submitAnswer(approve, anyway) {
   const d = DLG;
   if (!d || d.busy) return;
@@ -3312,44 +3321,93 @@ async function submitAnswer(approve, anyway) {
   const edited = !!(d.body && d.body.changed());
   if (edited) args.push(`--body=${d.body.value()}`);
   if (anyway) args.push('--anyway');
+  // An earlier attempt whose reply was lost: its word no longer counts.
+  if (d.track) forget(d.track.id);
+  const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
+  MINE.add(tr.id);
+  d.track = tr;
   d.busy = true;
   d.err.textContent = '';
   d.lost = null;
   d.finished = false;
   d.sent = { approve, edited, anyway, text };
-  d.track = { id: actionId(), sent: Date.now(), cancelling: false, cancelled: null, abort: null };
   d.sync();
   trackAction(d, null);
-  const tr = d.track;
-  // A reply that was lost: the console's last word on the action, if it said how it ended.
-  const r = (await runAction('answer', args, tr)) || endedAs(ACTS[tr.id]);
-  if (d.track === tr) d.track = null;
+  const r = await runAction('answer', args, tr);
+  if (r) return settleAnswer(d, tr, r);
+  // No reply, or one that could not be read: the console's word on the action, if it said how it ended.
+  const ended = endedAs(ACTS[tr.id]);
+  if (ended) return settleAnswer(d, tr, ended);
+  replyLost(d, tr);
+}
+
+/**
+ * The attempt's outcome, from the console's reply or its word that the
+ * action ended: once per attempt, and only for the dialog's current one.
+ */
+function settleAnswer(d, tr, r) {
+  if (tr.settled || d.track !== tr) return;
+  tr.settled = true;
+  d.track = null;
+  forget(tr.id);
   d.busy = false;
-  if (DLG !== d || d.finished) return;
+  if (DLG !== d) return;
   d.progress.textContent = '';
-  if (r && r.ok) return answerDone(d, r);
-  if (!r) {
-    // No reply: aborted by Cancel, or lost on the way. The board tells whether the answer was recorded.
-    if (answeredNow(d)) return answerDone(d, null, tr.cancelled ? 'Your cancel came too late: the board shows your answer recorded.' : 'The console\'s reply was lost, but the board shows your answer recorded.');
-    if (tr.cancelled) {
-      d.err.textContent = `Cancelled. ${tr.cancelled}. Your drafts are kept: ${retryText(d)}`;
-    } else {
-      d.lost = Date.now();
-      d.err.textContent = `The console's reply did not arrive, so this page cannot tell yet whether your answer was recorded. It watches the board: once the board shows Q${d.qn.id} answered, this closes by itself. If the board still shows it open, ${retryText(d, true)}`;
-    }
-    d.sync();
-    return;
-  }
+  d.lost = null;
+  if (r.ok) return answerDone(d, r, tr.cancelling ? 'Your cancel came too late: your answer went.' : null);
   if (r.state === 'cancelled') d.err.textContent = `Cancelled: ${String(r.output || '').replace(/\.?$/, '.')} Your drafts are kept: ${retryText(d)}`;
   else if (r.state === 'timed-out') d.err.textContent = `${r.output} The board shows whether your answer was recorded; if Q${d.qn.id} is still open, ${retryText(d, true)}`;
   else d.err.textContent = r.error ? r.error : r.output || 'callboard answer failed';
   d.sync();
 }
 
+/**
+ * No reply came for the attempt, and the console has not said it ended.
+ * After a cancel the console confirmed, nothing was sent. Otherwise the
+ * attempt stays the dialog's, so the console's word on it still settles it,
+ * and the board decides: answered closes the dialog; anything else keeps it
+ * open with your drafts, saying what this page can and cannot tell.
+ */
+function replyLost(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  d.busy = false;
+  if (tr.cancelConfirmed) {
+    tr.settled = true;
+    d.track = null;
+    forget(tr.id);
+  } else tr.lost = true;
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  if (tr.cancelConfirmed) {
+    d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
+    d.sync();
+    return;
+  }
+  d.lost = Date.now();
+  if (answerState(d) === 'answered') return answerDone(d, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+  d.err.textContent = lostText(d);
+  d.sync();
+}
+
+/** What the dialog says while a lost reply leaves the outcome open, by what the board shows. */
+function lostText(d) {
+  const st = answerState(d);
+  const head = 'The console\'s reply did not arrive, so this page cannot tell yet whether your answer was recorded.';
+  if (st === 'gone') return `${head} ${d.item.task} is no longer on the board (it may have closed), so the board cannot tell either: your drafts are kept. In a terminal, callboard attention shows whether Q${d.qn.id} still waits for you.`;
+  if (st !== 'open' && st !== 'unknown') return `${head} The board shows Q${d.qn.id} ${st}: your drafts are kept.`;
+  return `${head} It watches the board: once the board shows Q${d.qn.id} answered, this closes by itself. If the board still shows it open, ${retryText(d, true)}`;
+}
+
 /** An action the console said has ended, as its reply would have said it; null while it has not. */
 function endedAs(a) {
   if (!a || a.state === 'queued' || a.state === 'running') return null;
   return { ok: a.state === 'done', id: a.id, state: a.state, command: a.command, output: a.output };
+}
+
+/** Lets go of an action this page sent: its events are no longer kept. */
+function forget(id) {
+  MINE.delete(id);
+  delete ACTS[id];
 }
 
 /** How to send it again, from the dialog or a terminal. */
@@ -3360,13 +3418,18 @@ function retryText(d, lower) {
   return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
 }
 
-/** Whether the board shows the dialog's question answered: its row in the task's timeline, or else its item gone from attention. */
-function answeredNow(d) {
-  if (!B || B.error) return false;
+/**
+ * What the board shows of the dialog's question: answered, open, another
+ * status from its row in the task's timeline; gone, when its task is not on
+ * the board (closed tasks are not); unknown, when the board says nothing of
+ * it. Only answered counts as your answer recorded.
+ */
+function answerState(d) {
+  if (!B || B.error) return 'unknown';
   const t = task(d.item.task);
-  const row = t ? (t.thread || []).find((r) => r.label === `Q${d.qn.id}`) : null;
-  if (row && row.status) return row.status === 'answered';
-  return !B.attention.some((i) => i.key === d.item.key);
+  if (!t) return 'gone';
+  const row = (t.thread || []).find((r) => r.label === `Q${d.qn.id}`);
+  return row && row.status ? row.status : 'unknown';
 }
 
 /** The answer went: the dialog closes, its draft goes, and the asker's session shows in its place; why, when it closes without the reply. */
@@ -3400,17 +3463,17 @@ function answerDone(d, r, why) {
 /**
  * The dialog's line on its action, from the console's latest word on it (a,
  * or null before any): updated as each word comes, and every second for
- * the time it has taken. Once the console says the command succeeded, the
- * dialog closes, whether or not the reply comes.
+ * the time it has taken. A word that the action ended settles the attempt,
+ * whether or not the reply comes.
  */
 function trackAction(d, a) {
   const tr = d.track;
   if (!tr || !d.progress) return;
-  const now = a || ACTS[tr.id] || null;
-  if (now && now.state === 'done' && !tr.cancelled) {
-    d.busy = false;
-    return answerDone(d, now);
-  }
+  const now = a && a.id === tr.id ? a : ACTS[tr.id] || null;
+  const ended = endedAs(now);
+  if (ended) return settleAnswer(d, tr, ended);
+  // A lost reply: the error says what is known; the console's word on it, if it comes, settles it.
+  if (tr.lost) return;
   d.progress.textContent = trackText(tr, now, Date.now());
 }
 
@@ -3430,32 +3493,38 @@ function trackText(tr, a, now) {
     const held = w.holder && typeof a.now === 'number' ? ` for ${msText(a.now - w.holder.since + (now - a.heard))}` : '';
     return `Waiting for the tick lock… ${took}. It is held by ${w.detail}${held}; your answer is recorded once it lets go. ${viewKey('health')} console health shows more.`;
   }
-  if (a.state === 'running') return `The console runs ${a.command}… ${took}`;
-  return `The console says it ${a.state === 'failed' ? 'failed' : `ended: ${a.state}`}; waiting for its reply… ${took}`;
+  return `The console runs ${a.command}… ${took}`;
 }
 
-/** Cancel while the answer goes: the console drops it from its queue or stops its command; one it has not received yet is refused when it comes. */
+/**
+ * Cancel while the answer goes. The console drops it from its queue or
+ * stops its command, and the action's reply or its word says how it ended
+ * (done, when the command ended first). One it has not received, it
+ * refuses if it comes: only once it says so does this page stop waiting
+ * for the request. A cancel that does not reach it changes nothing, and
+ * the dialog says your answer may still go.
+ */
 async function cancelTracked(d) {
   const tr = d.track;
-  if (!tr || tr.cancelling) return;
+  if (!tr || tr.cancelling || tr.settled) return;
   tr.cancelling = true;
   trackAction(d, null);
-  // Not received yet: stop waiting for it here at once; the console refuses it if it comes.
-  const heard = !!ACTS[tr.id];
-  if (!heard) {
-    tr.cancelled = 'The console had not said it received it, and is told to refuse it if it comes';
-    if (tr.abort) tr.abort();
-  }
   let r = null;
   try {
     r = await api('/api/cancel', { id: tr.id });
   } catch {
     r = null;
   }
-  if (heard) {
-    // The action's reply says how it ended: cancelled, or done if the command ended first.
-    if (!r || !r.ok) { tr.cancelling = false; d.err.textContent = `The cancel did not reach the console${r && r.error ? `: ${r.error}` : ''}; your answer may still go.`; trackAction(d, null); }
+  if (tr.settled || d.track !== tr) return;
+  if (r && r.ok && r.state === 'not-received') {
+    tr.cancelConfirmed = true;
+    if (tr.abort) tr.abort();
+    return;
   }
+  if (r && r.ok) return;
+  tr.cancelling = false;
+  d.err.textContent = `The cancel did not reach the console${r && r.error ? ` (${r.error})` : ''}, so your answer may still go: this waits for the console's word on it.`;
+  trackAction(d, null);
 }
 
 function dialogKey(e) {
@@ -5056,8 +5125,8 @@ function pollScreens() {
     // and fill the connections this browser keeps to it, so your actions would wait behind them.
     if (screenBusy.has(id)) continue;
     screenBusy.add(id);
+    // Free for the next read only once this one's body is read and shown, so an older screen never overwrites a newer one.
     fetch(`/api/screen?participant=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
-      .finally(() => screenBusy.delete(id))
       .then((r) => r.json())
       .then((j) => {
         screens[id] = j.ok ? j.text : `(no mirror: ${j.error})`;
@@ -5068,7 +5137,8 @@ function pollScreens() {
           relayout();
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => screenBusy.delete(id));
   }
 }
 /** The sessions whose screen is being read now. */
@@ -5165,12 +5235,17 @@ function applyHello(hello) {
 /** The console's word on an action: kept by id, for the dialog that sent it and for the health view. */
 function applyAction(a) {
   a.heard = Date.now();
-  ACTS[a.id] = a;
+  if (MINE.has(a.id)) ACTS[a.id] = a;
   if (DLG && DLG.track && DLG.track.id === a.id) trackAction(DLG, a);
   if (S.mode === 'health' && HEALTH && HEALTH.data) {
     const list = HEALTH.data.actions;
     const i = list.findIndex((x) => x.id === a.id);
-    if (i >= 0) list[i] = a; else list.unshift(a);
+    if (i >= 0) list[i] = a;
+    else {
+      list.unshift(a);
+      // As many as the console keeps; the next read replaces the list anyway.
+      if (list.length > 300) list.length = 300;
+    }
     if (!holds($('panes'))) renderPanes();
   }
 }
@@ -5220,6 +5295,8 @@ function applyBoard(board) {
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
+  // A lost reply, and the board shows the answer recorded, though its item has not gone yet.
+  if (DLG && DLG.kind === 'answer' && DLG.lost && answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
@@ -5230,9 +5307,10 @@ function applyBoard(board) {
         dropDraft(d.qn.id);
         closeIfOpen(d);
         say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
-      } else if (DLG.lost && answeredNow(DLG)) {
-        // Your answer's reply was lost, and the board shows it recorded.
-        answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+      } else if (DLG.lost) {
+        // Your answer's reply was lost: closed once the board shows it answered; otherwise it says what the board shows.
+        if (answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+        else DLG.err.textContent = lostText(DLG);
       } else if (DLG.busy) {
         // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;

@@ -137,11 +137,24 @@ refuse that id when it comes.
 
 **Dialog.** Approve and Send answer show "Sending…", then what the
 console reports, with the seconds so far; Cancel cancels the answer
-while it goes. The dialog closes when the console's `action` event says
-the command succeeded, whether or not the reply arrives; when the reply
-is lost, it closes once the board shows the question answered (question
-rows in a task's timeline now carry their `status`). A failure or a
-timeout says what failed and how to send it again.
+while it goes. Each attempt settles once, by whichever comes first of
+the console's reply and its `action` event saying the action ended
+(done, failed, refused, cancelled, timed out); a late reply or event for
+an earlier attempt changes nothing. When the reply is lost, or its body
+cannot be read, the dialog keeps listening for that event, and closes
+once the board shows the question answered (question rows in a task's
+timeline now carry their `status`). Only that counts: a task that left
+the board leaves the outcome unknown, and the drafts stay. A cancel
+counts only once the console confirms it; one it does not confirm leaves
+the dialog saying the answer may still go. A failure or a timeout says
+what failed and how to send it again.
+
+Review round 1 found the first version of the dialog taking an
+unconfirmed cancel, and a task gone from the board, for outcomes;
+leaving a failure event unheeded; treating an unreadable reply as a
+reply; releasing a screen read's guard before its body was read; and
+keeping every tab's action events. Each has a test in
+`test/console-page.test.ts` that fails on the first version.
 
 **Version.** The console reads its commit (and whether `src/` or `bin/`
 has changes not committed) and hashes its page at start. The page

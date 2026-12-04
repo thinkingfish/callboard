@@ -3343,15 +3343,19 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
 // ---------------------------------------------------------------- the dialog while its answer goes, and console health
 
 /** A console the test answers by hand: each action waits for the test's reply; a cancel and the health view answer at once. */
-function handConsole(health: unknown = null) {
-  const actions: { id: string; cmd: string; args: string[]; reply: (r: unknown) => void; fail: (e: Error) => void; aborted: boolean }[] = [];
+function handConsole(health: unknown = null, o: { cancel?: (id: string, known: boolean) => Promise<unknown> } = {}) {
+  const actions: { id: string; cmd: string; args: string[]; reply: (r: unknown) => void; fail: (e: Error) => void; unreadable: () => void; aborted: boolean }[] = [];
   const cancels: string[] = [];
   const answer = (r: unknown) => Promise.resolve({ json: () => Promise.resolve(r) });
   const fetch = (url: string, init?: { body?: string; signal?: AbortSignal }) => {
     if (url === '/api/action') {
       const body = JSON.parse(init!.body!) as { id: string; cmd: string; args: string[] };
       return new Promise((ok, fail) => {
-        const a = { ...body, reply: (r: unknown) => ok({ json: () => Promise.resolve(r) }), fail, aborted: false };
+        const a = {
+          ...body, reply: (r: unknown) => ok({ json: () => Promise.resolve(r) }), fail, aborted: false,
+          // The headers came, and the connection dropped in the body.
+          unreadable: () => ok({ status: 200, json: () => Promise.reject(new Error('network error')) }),
+        };
         init!.signal?.addEventListener('abort', () => { a.aborted = true; fail(new Error('The operation was aborted')); });
         actions.push(a);
       });
@@ -3359,12 +3363,16 @@ function handConsole(health: unknown = null) {
     if (url === '/api/cancel') {
       const { id } = JSON.parse(init!.body!) as { id: string };
       cancels.push(id);
-      return answer({ ok: true, id, state: actions.find((a) => a.id === id) ? 'queued' : 'not-received' });
+      const known = !!actions.find((a) => a.id === id && !a.aborted) && heard.has(id);
+      if (o.cancel) return o.cancel(id, known).then((r) => ({ json: () => Promise.resolve(r) }));
+      return answer({ ok: true, id, state: known ? 'queued' : 'not-received' });
     }
     if (url.startsWith('/api/health')) return answer(health);
     return Promise.reject(new Error('no network in tests'));
   };
-  return { actions, cancels, fetch };
+  /** The ids the test has told the page the console has (by an action event), which a default cancel answers as known. */
+  const heard = new Set<string>();
+  return { actions, cancels, fetch, heard };
 }
 
 /** The console's word on an action, as its action event carries it. */
@@ -3466,7 +3474,7 @@ test('a failure or a timeout keeps the dialog open, says what failed, and how to
   assert.match(dialog(p).text, /no question Q7/);
 });
 
-test("Cancel while the answer goes: one the console has, it cancels; one it has not said it has, the page stops waiting for, and the console refuses", async () => {
+test("Cancel while the answer goes: one the console has, it cancels; one it confirms it has not received, the page stops waiting for, and the console refuses", async () => {
   const srv = handConsole();
   const p = withQuestions({ realActions: true, fetch: srv.fetch });
   p.run("key('a');");
@@ -3475,6 +3483,7 @@ test("Cancel while the answer goes: one the console has, it cancels; one it has 
   button(p, 'Approve')!.fire('click');
   await settle();
   const a = srv.actions[0]!;
+  srv.heard.add(a.id);
   p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'queued', [{ kind: 'queue', since: 1000, until: null, detail: 'callboard answer Q7 --approve', behind: 'x' }]))});`);
   button(p, 'Cancel')!.fire('click');
   await settle();
@@ -3486,7 +3495,7 @@ test("Cancel while the answer goes: one the console has, it cancels; one it has 
   assert.match(dialog(p).text, /Cancelled: cancelled before its command started; nothing was run\. Your drafts are kept: Press Approve to send it again, or answer it in a terminal with callboard answer\./);
   assert.equal(areas(p)[1]!.value, 'keep this');
 
-  // Not heard of yet: the page stops waiting at once, and tells the console to refuse it if it comes.
+  // Not received yet, as the console confirms: the page stops waiting for the request, and the console refuses it if it comes.
   button(p, 'Approve')!.fire('click');
   await settle();
   const b = srv.actions[1]!;
@@ -3496,7 +3505,7 @@ test("Cancel while the answer goes: one the console has, it cancels; one it has 
   assert.equal(b.aborted, true);
   assert.deepEqual(srv.cancels, [a.id, b.id]);
   assert.equal(dialog(p).hidden, false);
-  assert.match(dialog(p).text, /Cancelled\. The console had not said it received it, and is told to refuse it if it comes\. Your drafts are kept/);
+  assert.match(dialog(p).text, /Cancelled before the console received it: it refuses it if it still comes, so nothing was sent\. Your drafts are kept: Press Approve to send it again/);
   assert.equal(button(p, 'Approve')!.disabled, false);
   // With nothing going, Cancel closes the dialog, as always.
   button(p, 'Cancel')!.fire('click');
@@ -3578,4 +3587,124 @@ test('the console health view: the server and whether this page came from it, th
   // A console that does not answer: the view says so, and keeps what it said last.
   p.run("HEALTH.error = 'no answer'; renderPanes();");
   assert.match(p.panes()[0]!.text, /The console did not answer the last read \(no answer\)/);
+});
+
+test('a cancel the console does not confirm changes nothing: the dialog says your answer may still go, and waits for its outcome', async () => {
+  let cancelReply: () => Promise<unknown> = () => Promise.reject(new Error('Failed to fetch'));
+  const srv = handConsole(null, { cancel: () => cancelReply() });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  // No word on it yet, and the cancel fails: the approval may already be running.
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(a.aborted, false, 'the page keeps waiting for the reply');
+  assert.match(dialog(p).text, /The cancel did not reach the console, so your answer may still go: this waits for the console's word on it\./);
+  assert.equal(button(p, 'Approve')!.disabled, true);
+  assert.doesNotMatch(dialog(p).text, /Cancelled/);
+  // The console says the action already ended: still nothing settles until its outcome comes.
+  cancelReply = () => Promise.resolve({ ok: true, id: a.id, state: 'done', detail: 'it had already ended: done' });
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(a.aborted, false);
+  assert.equal(dialog(p).hidden, false);
+  a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(dialog(p).hidden, true, 'the outcome came: done, so it closes');
+  assert.equal(p.run('S.msg'), 'Q7: Your cancel came too late: your answer went.');
+});
+
+test("a lost reply whose task has left the board is not taken for an answer: the dialog keeps your drafts and says the outcome is unknown", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  type(areas(p)[1]!, 'my note');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  // demo.1 closed: closed tasks are not on the board, and its item is gone with it.
+  const closed = { ...QBOARD, tasks: QBOARD.tasks.filter((t) => t.id !== 'demo.1'), attention: [QBOARD.attention[0]] };
+  p.run(`applyBoard(${JSON.stringify(closed)});`);
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /The console's reply did not arrive, so this page cannot tell yet whether your answer was recorded\. demo\.1 is no longer on the board \(it may have closed\), so the board cannot tell either: your drafts are kept\. In a terminal, callboard attention shows whether Q7 still waits for you\./);
+  assert.equal(areas(p)[1]!.value, 'my note');
+  assert.equal(p.run('convos.length'), 0);
+});
+
+test("the console's word that an action failed or timed out settles it at once; a late reply to that attempt changes nothing", async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'timed-out', [], { output: 'callboard answer Q7 --approve did not finish within 5 min, so the console stopped it.' }))});`);
+  assert.equal(button(p, 'Approve')!.disabled, false, 'the outcome is in: you can send it again');
+  assert.equal(progressText(p), '');
+  assert.match(dialog(p).text, /did not finish within 5 min, so the console stopped it\. The board shows whether your answer was recorded; if Q7 is still open, press Approve to send it again/);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0, 'its events are let go once it settles');
+  // A new attempt; then the first attempt's reply comes, late: it neither closes the dialog nor settles the new one.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const b = srv.actions[1]!;
+  a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.equal(button(p, 'Approve')!.disabled, true, 'the new attempt still goes');
+  // Failed, and on a third attempt refused: each settles with the console's words.
+  p.run(`applyAction(${JSON.stringify(actEvent(b.id, 'failed', [], { output: 'Q7 was already answered at 10:00' }))});`);
+  assert.match(dialog(p).text, /Q7 was already answered at 10:00/);
+  assert.equal(button(p, 'Approve')!.disabled, false);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[2]!.id, 'refused', [], { output: 'no question Q7' }))});`);
+  assert.match(dialog(p).text, /no question Q7/);
+  assert.equal(button(p, 'Approve')!.disabled, false);
+});
+
+test('a reply whose body could not be read is a lost reply: the board showing the answer recorded closes the dialog', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.unreadable();
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /The console's reply did not arrive/);
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  p.run(`applyBoard(${JSON.stringify(answered)});`);
+  assert.equal(dialog(p).hidden, true);
+});
+
+test("a session's next screen read waits until the last one's body is read and shown", async () => {
+  const bodies: (() => void)[] = [];
+  const p = loadPage({
+    visible: true,
+    fetch: (url) => (url.startsWith('/api/screen') ? Promise.resolve({ json: () => new Promise((ok) => bodies.push(() => ok({ ok: true, text: 'screen', cols: null }))) }) : Promise.reject(new Error('no network'))),
+  });
+  p.run(`B = ${JSON.stringify(BOARD)}; runCommand(':e demo.1'); render();`);
+  const reads = () => p.fetched.filter((u) => u === '/api/screen?participant=demo.1.author').length;
+  p.run('pollScreens();');
+  await settle();
+  p.run('pollScreens();');
+  await settle();
+  assert.equal(reads(), 1, 'its headers came; its body has not');
+  bodies.shift()!();
+  await settle();
+  await settle();
+  p.run('pollScreens();');
+  assert.equal(reads(), 2);
+});
+
+test("the page keeps the console's word only on its own actions in flight", () => {
+  const p = withQuestions({ realActions: true, fetch: handConsole().fetch });
+  for (let i = 0; i < 1000; i++) p.run(`applyAction(${JSON.stringify(actEvent(`other-${i}`, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0, "another tab's actions are not kept");
 });
