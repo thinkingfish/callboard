@@ -81,6 +81,9 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
   items under, in the console and the CLI. `src/cli.ts` holds the commands.
+- `src/console.ts` is the web console; `src/consoleworker.ts` its worker
+  threads, which build the board and read the usage pane's pivot, so no
+  request waits on either.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`

@@ -2710,6 +2710,31 @@ committed (a tick, a CLI command), after an action, and every 10 s for
 ages and idle turns, and pushes it only when it changed. Pull requests are
 fetched in the background and kept for 60 s.
 
+**No request waits on a build (callboard.100).** A board build runs `git`,
+`tmux`, and `gh` synchronously, in code the watcher's pass shares, and took
+10 to 21 s on a busy machine; on the thread that serves requests it froze
+the page, the usage pane, and actions, and left finished `gh` children
+unreaped. The console now builds the board in a `worker_threads` worker
+(`src/consoleworker.ts`) with a read-only connection of its own, running
+`buildBoard` unchanged, and serves everything else from the last board the
+worker sent. One build runs at a time: a change while one runs is covered
+by one more build after it, never a queue of them. Pull requests are still
+fetched on the main thread: a build gets a copy of their cache and names
+the sections it found missing or stale. The page gets a `state` event
+beside the board; while a build has run over 3 s, after one failed, or for
+a minute after the worker stopped and was started again, a banner says how
+old the board is and why. A worker that keeps stopping is started again
+after 1 s, then 2 s, and so on up to a minute. The usage pane's pivot runs
+in a second worker, so it waits on no build; a read that takes over 20 s
+answers with an error, and its worker is replaced. `GET /api/board`, for
+scripts and tests, answers with a board that covers every change the
+console had seen when the request came, joining the build that runs if it
+covers them. A board 10 s old answers no request, since a board shows
+more than the database (`git`, `tmux`, `gh`, ages): the request waits for
+the next build, as a page's board would be rebuilt by then. If the build
+that covers the request fails, or none finishes within 15 s, it answers
+503 and says why, rather than with an older board.
+
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
 one, and takes no lock of its own. A `:close` behaves exactly as

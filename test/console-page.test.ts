@@ -1104,6 +1104,56 @@ test('a refused event stream puts a banner across the top and dims the board; re
   assert.equal(banner.hidden, true);
 });
 
+test('while a newer board is slow to come, fails, or its worker restarts, a banner says how old the board is; the board is not dimmed', () => {
+  const p = loadPage({ search: '?token=t0' });
+  const es = p.run('ES') as FakeEvents;
+  es.fire('open');
+  const banner = p.byId('banner');
+  const state = (s: object) => es.fire('state', { data: JSON.stringify({ building: null, age: null, error: null, restarted: null, ...s }) });
+  // Before any board, the page says it is connecting: no banner about a board it does not have.
+  state({ building: 4, age: null });
+  assert.equal(banner.hidden, true);
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /^This board may be out of date\. Callboard has been building a newer one for 4s, and the page shows it as soon as it is done\. Your actions still go through\.$/);
+  state({ building: 130, age: 150 });
+  assert.match(banner.text, /^This board is from 2 min ago\. Callboard has been building a newer one for 2 min/);
+  assert.equal(p.byId('app').className, 'app', 'an old board is still the board: it is not dimmed');
+  // A failed build, and a worker that stopped.
+  state({ age: 40, error: 'database is locked', restarted: 'it exited with code 1' });
+  assert.equal(banner.text, "This board is from 40s ago. Callboard could not build a newer one: database is locked. It tries again by itself. The console's board worker stopped (it exited with code 1), and Callboard started it again.");
+  // The newer board came: the banner goes.
+  state({});
+  assert.equal(banner.hidden, true);
+  // A board that is itself an error says so in the panes; the banner does not repeat it.
+  state({ error: 'no such table: tasks' });
+  es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+  assert.equal(banner.hidden, true);
+  // A lost connection says that instead.
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  es.fire('error');
+  assert.match(banner.text, /^This page lost its connection/);
+});
+
+test('a board that could not be built shows its error to a returning viewer with open workstreams and repositories, and the next board renders as usual', () => {
+  for (const mode of ['streams', 'repos', 'attention', 'agents', 'ideas', 'delegated']) {
+    const store = memoryStore();
+    store.setItem('callboard.view', JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }));
+    const p = loadPage({ storage: store, search: '?token=t0' });
+    p.run(`S.mode = ${JSON.stringify(mode)};`);
+    const es = p.run('ES') as FakeEvents;
+    es.fire('open');
+    es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+    assert.match(p.byId('panes').text, /cannot build the board: no such table: tasks/, mode);
+    assert.equal(String(p.run('S.conn')), 'live');
+    assert.equal(store.data.get('callboard.view'), JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }), 'an error board leaves the saved choices alone');
+    es.fire('board', { data: JSON.stringify(BOARD) });
+    assert.doesNotMatch(p.byId('panes').text, /cannot build the board/, mode);
+    if (mode === 'streams') assert.equal(String(p.run('panesNow().map((x) => x.key).join("|")')), 'stream:demo', mode);
+  }
+});
+
 test('after you answer, - returns from the conversation to the list, first turning off o', async () => {
   const p = withQuestions();
   p.run(LAPTOP);
