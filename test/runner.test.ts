@@ -89,6 +89,18 @@ test('npm test passes its arguments on to node --test in their order: a glob, ea
   const filter = await quick(t, dir, ['--test-name-pattern=a unit file', 'test/unit.test.ts'], env, 'full');
   assert.equal(filter.code, 0, filter.out);
   assert.deepEqual(filter.ran, ['unit']);
+  // Options alone run the whole suite under them; a path or glob that names no file runs nothing, not the suite in its place.
+  const optionsOnly = await quick(t, dir, ['--test-name-pattern=a unit file'], env, 'full');
+  assert.equal(optionsOnly.code, 0, optionsOnly.out);
+  assert.deepEqual(optionsOnly.ran, ['unit']);
+  const typo = await quick(t, dir, ['test/e2e-typo.test.ts'], env, 'full');
+  assert.equal(typo.code, 2, typo.out);
+  assert.match(typo.out, /^no test file matches: test\/e2e-typo\.test\.ts \(npm test takes paths and globs of test files/m);
+  assert.deepEqual(typo.ran, []);
+  const nothing = await quick(t, dir, ['--test-name-pattern=a unit', 'test/unit.test.ts', 'test/e2e-typo*.test.ts'], env, 'full');
+  assert.equal(nothing.code, 2, nothing.out);
+  assert.match(nothing.out, /^no test file matches: test\/e2e-typo\*\.test\.ts /m);
+  assert.deepEqual(nothing.ran, []);
   // A glob that takes in a failing file fails the run, and the files it took in are counted by their own names.
   const failing = await quick(t, dir, ['test/e2e-*.test.ts'], env, 'full');
   assert.equal(failing.code, 1, failing.out);

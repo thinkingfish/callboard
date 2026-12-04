@@ -175,13 +175,20 @@ const isE2e = (f: string) => tierOf(f) === 'e2e';
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
 const given = QUICK ? named.map((text) => ({ text, files: [text] })) : passThrough(named);
 const paths = [...new Set(given.flatMap((a) => a.files ?? []))];
+// A path or glob that names no file stops the run: the rest of the selection, or the whole suite in its place,
+// is not what was asked for. Run with no path at all (options only), the run takes the whole suite.
+const unmatched = given.filter((a) => a.files?.length === 0).map((a) => a.text);
+if (unmatched.length) {
+  process.stderr.write(`no test file matches: ${unmatched.join(', ')} (npm test takes paths and globs of test files, and node --test options; an option not known to read the next argument takes its value with =)\n`);
+  process.exit(2);
+}
 // A quick check runs every unit and CLI file, and the files named besides.
 const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
 
-/** One of npm test's arguments: its text, and the test files it names when it is a path or a glob. */
+/** One of npm test's arguments: its text, and when it is a path or a glob, the test files it names (none when it names nothing). */
 interface Arg {
   text: string;
   files?: string[];
@@ -189,22 +196,19 @@ interface Arg {
 
 /**
  * npm test's arguments, each a path, a glob, an option, or an option's
- * value, in the order given. A path names a file that exists and a glob
- * names the files it takes in, so each runs in its own tier, an end-to-end
- * file under the end-to-end limit; a glob that takes in nothing stays as
- * text, for node --test to say so. An argument that follows an option
- * known to read a value (--require x, --test-name-pattern x) is that value;
- * any other option takes its value with =.
+ * value, in the order given. A path names its file and a glob the files it
+ * takes in, so each runs in its own tier, an end-to-end file under the
+ * end-to-end limit; a path to no file or a glob that takes in nothing
+ * names none, and the run stops (see below). An argument that follows an
+ * option known to read a value (--require x, --test-name-pattern x) is
+ * that value; any other option takes its value with =.
  */
 function passThrough(list: string[]): Arg[] {
   const takesValue = /^(-r|-C|--require|--import|--loader|--experimental-loader|--env-file|--conditions|--input-type|--test-(name-pattern|skip-pattern|reporter|reporter-destination|concurrency|timeout|shard|isolation|coverage-include|coverage-exclude|global-setup))$/;
   return list.map((text, i): Arg => {
     if (text.startsWith('-') || (i > 0 && takesValue.test(list[i - 1]!))) return { text };
-    if (/[*?[\]{}]/.test(text)) {
-      const found = globSync(text, { cwd: PROJECT }).sort();
-      return found.length ? { text, files: found } : { text };
-    }
-    return existsSync(resolve(PROJECT, text)) ? { text, files: [text] } : { text };
+    if (/[*?[\]{}]/.test(text)) return { text, files: globSync(text, { cwd: PROJECT }).sort() };
+    return { text, files: existsSync(resolve(PROJECT, text)) ? [text] : [] };
   });
 }
 
