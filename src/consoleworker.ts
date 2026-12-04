@@ -24,7 +24,7 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getSetting, openDbReadOnly } from './db.ts';
+import { type DB, getSetting, openDbReadOnly } from './db.ts';
 import { dbPath } from './paths.ts';
 import { TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.ts';
 import { type PrEntry, type PrSource, type RepoPrs, buildBoard, readPrs } from './board.ts';
@@ -186,6 +186,21 @@ function hold(role: WorkerRole): void {
   rmSync(join(dir, `${role}.held.waiting`), { force: true });
 }
 
+/**
+ * Runs fn in one read transaction: every read sees the database as it was at
+ * the first, so a pass committing between two of a board's reads (attention,
+ * then the sessions) cannot make a board that is half before it and half
+ * after. Ended whether fn returns or throws.
+ */
+export function inSnapshot<T>(db: DB, fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    return fn();
+  } finally {
+    if (db.isTransaction) db.exec('ROLLBACK');
+  }
+}
+
 function buildIn(c: Ctx, client: string | null, prs: PrSnapshot): BoardDone {
   const cache = new Map(prs.entries);
   const wants = new Map<string, PrWant>();
@@ -217,7 +232,8 @@ function serve(role: WorkerRole, path: string): void {
   parentPort!.on('message', (m: { id: number; job: Job }) => {
     try {
       gate(role);
-      const value = m.job.kind === 'board' ? buildIn(c, m.job.client, m.job.prs) : usageReport(db, m.job.query);
+      const job = m.job;
+      const value = inSnapshot(db, () => (job.kind === 'board' ? buildIn(c, job.client, job.prs) : usageReport(db, job.query)));
       hold(role);
       parentPort!.postMessage({ id: m.id, ok: true, value });
     } catch (e) {
