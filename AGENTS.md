@@ -152,7 +152,7 @@ text. Change it here, not in a harness-specific copy.
   command and records each run by commit under the common git directory,
   for `submit` and the review request; `src/core/check.ts` holds which
   command a repository declares, which run counts, and how a run reads.
-- `src/lanes.ts` gathers what a client's bubblewrap lane binds
+- `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
   `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
   preferences.
@@ -184,9 +184,9 @@ text. Change it here, not in a harness-specific copy.
   export; `src/core/usage.ts` holds its pure rules (token classes, the
   price table, a task's phases, turns, the pivot).
 - `src/advisor.ts` is the advisor: a pool of up to `advisor.max-sessions`
-  sessions per client, each slot a participant in a task of its own in the
-  client's advisor initiative (lifecycle `advisor`), `advisor.standby` of
-  them kept started and idle with no case, all reading the client's one
+  sessions per workspace, each slot a participant in a task of its own in the
+  workspace's advisor initiative (lifecycle `advisor`), `advisor.standby` of
+  them kept started and idle with no case, all reading the workspace's one
   memory. It briefs the developer on each converged pair task before
   the PR body is drafted, answers the developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
@@ -199,16 +199,16 @@ text. Change it here, not in a harness-specific copy.
   briefings, the questions and checks and the session serving each, the
   advisor's questions to authors, standby (its refill, and its shedding
   when memory runs short), and the case each session reads. The memory is
-  written only by the client's memory-maker, a session beside the pool in
+  written only by the workspace's memory-maker, a session beside the pool in
   the same initiative, which settles the advisors' proposals in order; the
   proposals, the memory, and its log, each change with the proposals behind
   it, are here too. `src/core/advisor.ts` holds its prompt text (the
   memory-maker's too), the briefing's sections, the items and the check's
   findings, and how memory and proposals read.
-- `src/writer.ts` is the writer: one standing docs session per client
+- `src/writer.ts` is the writer: one standing docs session per workspace
   (lifecycle `writer`, off until the `writer` preference is on), its queue
   of inputs (ideas labeled `docs`, drift in the repositories where its
-  client's tasks merged, and the developer's requests), the drift check,
+  workspace's tasks merged, and the developer's requests), the drift check,
   the docs tasks it starts and follows to their PRs, its memory, and
   `callboard writer`; `src/core/writer.ts` holds its prompt text, the
   memory's kinds, and what counts as a doc and as a citation of a file.

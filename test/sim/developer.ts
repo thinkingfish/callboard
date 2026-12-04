@@ -28,7 +28,7 @@ export type DevAct =
    */
   | { act: 'revise' }
   | { act: 'author-asks' }
-  /** Asks the advisor about an idea of the client's, as from the console: a session on standby takes it, or one starts. */
+  /** Asks the advisor about an idea of the workspace's, as from the console: a session on standby takes it, or one starts. */
   | { act: 'consult' }
   | { act: 'close' };
 
@@ -191,7 +191,7 @@ export function devAct(w: World, a: DevAct): void {
       return;
     }
     case 'consult':
-      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--client', 'acme']);
+      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', 'acme']);
       w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
       return;
     case 'close': {

@@ -40,12 +40,12 @@ import {
   type UsageQuery, EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, missingReport, missingText, prices, priceText, pricesText, queryError, setPrice, toCsv,
   unsetPrice, usageExport, usageReport, usageText,
 } from './usage.ts';
-import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
+import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dimensionName, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
-import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { moveFirst, testQueueView, testsText, waitingRunTask } from './testqueue.ts';
@@ -76,16 +76,16 @@ import {
 
 const USAGE = `callboard — coordinate local agent sessions
 
-From a session Callboard launched, the views show only that session's client, signals
+From a session Callboard launched, the views show only that session's workspace, signals
 must name its own task, and every other command is the developer's, unless the developer
 delegated it to the session's agent name (see Delegation): ask for it with
 callboard ask --task <your task> "<what you need>".
 
 Setup
-  client set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a client to profiles
-  client list
-  initiative list [--client C]          the active initiatives: id, name, client, delivery, open tasks
-  initiative add <id> --client C --name N [--goal G] [--repo PATH] [--delivery on|off]
+  workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a workspace to profiles
+  workspace list
+  initiative list [--workspace W]       the active initiatives: id, name, workspace, delivery, open tasks
+  initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
                                         left out, delivery.default (on unless you set it to shadow)
   initiative archive <id> [--close-tasks] [--force]
@@ -210,19 +210,19 @@ Signals (run by agents)
                                         hand work off to a new task in another repo or branch
   idea propose --task T "<title>" [--note-file F] [--as NAME]
                                         work you think should be done later, outside this task: the
-                                        developer's ideas list it as proposed, in your task's client; F is
+                                        developer's ideas list it as proposed, in your task's workspace; F is
                                         its brief. Use it instead of a note in the PR body
 
 Ideas (work discussed but not yet scheduled, to choose the next work from; shown as I<n>)
-  idea add "<title>" [--client C] [--initiative I] [--brief-file F | --brief-path P]
+  idea add "<title>" [--workspace W] [--initiative I] [--brief-file F | --brief-path P]
            [--blocker-kind K --blocker "<text>" [--blocker-ref ID]] [--first-discussed YYYY-MM-DD]
            [--source "<text>"] [--parent I<n>]
                                         the title says in one line what it does for you. --brief-file: the
                                         brief as text (- reads stdin); --brief-path: a design document that is
                                         the brief. --blocker-kind: none, decision (yours), task, idea, or
                                         outside; --blocker-ref names the task or idea it waits on.
-                                        --first-discussed: today when left out. --client: left out, the
-                                        client of --initiative or --parent, or the only client there is
+                                        --first-discussed: today when left out. --workspace: left out, the
+                                        workspace of --initiative or --parent, or the only workspace there is
   idea edit I<n> ["<new title>"] [the options of idea add]
   idea label I<n> <label>... [--remove]  attach free-form labels (soon, console, testing), or take them off
   idea split I<n> "<stage title>"...    an idea under I<n> for each stage of a staged design
@@ -241,7 +241,7 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         again. --question: only while it still asks this
   idea reopen I<n>                      a done or dropped idea is open again
   idea accept I<n>                      a proposed idea (from an agent) becomes yours, open; drop refuses it
-  idea list [--client C] [--status S[,S...]] [--label L] [--all]
+  idea list [--workspace W] [--status S[,S...]] [--label L] [--all]
                                         proposed ideas first, then newest first discussed, each with its
                                         status ("in progress" while a task of it is open, with the tasks'
                                         progress), blocker, and labels. Done and dropped ones only with
@@ -249,8 +249,8 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
 
 Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
-about what you read. Up to advisor.max-sessions sessions per client at once, advisor.standby of them kept ready, all reading
-the client's one memory, which the client's memory-maker alone writes from their proposals)
+about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
+the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
                                         It is yours alone, kept while the task is open and deleted when it closes
   briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
@@ -264,25 +264,26 @@ the client's one memory, which the client's memory-maker alone writes from their
   advisor check Q<n>                    the advisor's check of a PR body you edited and approved: when you approve an edited
                                         body, it checks each claim before the approval goes, which it does at once if it finds
                                         nothing. To approve without it, or despite its findings: answer Q<n> --approve --body F --anyway
-  advisor status [--client C]           its pool (serving and on standby), its memory-maker and the proposals waiting for
+  advisor status [--workspace W]        its pool (serving and on standby), its memory-maker and the proposals waiting for
                                         it, its memory, and the briefings and questions in progress
-  advisor briefings [--client C]        each briefing it wrote: how often you read and questioned it, how many questions
+  advisor briefings [--workspace W]     each briefing it wrote: how often you read and questioned it, how many questions
                                         to the author it took, its depth, and what it handed to the docs. The evidence for
                                         whether briefing every convergence is worth it
-  advisor memory [--client C] [--log]   what it remembers of you and the project, and (--log) each change with the proposals
+  advisor memory [--workspace W] [--log]
+                                        what it remembers of you and the project, and (--log) each change with the proposals
                                         behind it, and the proposals declined or waiting. You never edit it: tell an advisor,
                                         and it proposes the change as yours, which wins over its own inference
-  advisor restart [--client C]          end its sessions and its memory-maker; each briefing in progress starts again in a
+  advisor restart [--workspace W]       end its sessions and its memory-maker; each briefing in progress starts again in a
                                         fresh one, and standby refills
   advisor free <session>                when every advisor session is busy and work waits (attention's [advisor-full]):
                                         end this one (its participant ID) so the waiting work starts in its slot; what
                                         it was doing waits for the next free session. A session on standby is free already
-  Settings: callboard pref set [--client C | --initiative I] advisor on|off (default on);
-            callboard pref set [--client C] advisor.harness codex|claude|fake (default codex), advisor.model M,
+  Settings: callboard pref set [--workspace W | --initiative I] advisor on|off (default on);
+            callboard pref set [--workspace W] advisor.harness codex|claude|fake (default codex), advisor.model M,
             advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
             for memory; advisor.standby N (default 2) of them kept started and idle, ended first when memory runs
-            short. The memory-maker runs while proposals wait, beside the pool. All run under the client's profile.
-            callboard pref set [--client C | --initiative I] briefing.depth short|normal|deep (default normal): how
+            short. The memory-maker runs while proposals wait, beside the pool. All run under the workspace's profile.
+            callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
             deep briefings go by default; the advisor sets each one's depth from what you already know of the change
   When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
   idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
@@ -302,23 +303,25 @@ the client's one memory, which the client's memory-maker alone writes from their
                                         note for the docs (proposed to you as an idea labeled docs when the task
                                         closes), or why it has none
 
-Writer (keeps a client's docs current: one session per client at most, off until you turn it on. It takes one input at a
+Writer (keeps a workspace's docs current: one session per workspace at most, off until you turn it on. It takes one input at a
 time, oldest first: an idea labeled docs, drift in a repository it tracks, or your request. For each it starts a docs task
 from the idea, under the rules a delegate with ready follows, and follows it to the PR; or closes the input with the
 reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs helped, and merging stay yours)
-  writer status [--client C]            its session, its queue and what it decided, the docs tasks it started and where
+  writer status [--workspace W]         its session, its queue and what it decided, the docs tasks it started and where
                                         each stands, its memory, and the repositories it tracks for drift and why
-  writer ask [--client C] "<request>" | --file F|-
+  writer ask [--workspace W] "<request>" | --file F|-
                                         ask it for docs, such as a tutorial: queued after the inputs waiting
-  writer track <repo> [--client C]      check a repository no task of the client has changed for drift too. Each
+  writer track <repo> [--workspace W]   check a repository no task of the workspace has changed for drift too. Each
                                         repository where a task's PR merged is tracked from that merge, with nothing to set up
-  writer untrack <repo> [--client C]    stop checking it; a later merge there does not track it again
-  writer memory [--client C] [--log]    what it remembers of the docs (structure, voice, readers, your decisions), and
+  writer untrack <repo> [--workspace W]
+                                        stop checking it; a later merge there does not track it again
+  writer memory [--workspace W] [--log]
+                                        what it remembers of the docs (structure, voice, readers, your decisions), and
                                         (--log) each change with what prompted it. You never edit it: tell the writer
-  writer restart [--client C]           end its session; the input it was on starts again in a fresh one
+  writer restart [--workspace W]        end its session; the input it was on starts again in a fresh one
   writer retry W<n>                     a failed input waits again
-  Settings: callboard pref set [--client C] writer on|off (default off); writer.harness codex|claude|fake (default
-            codex), writer.model M. It runs under the client's profile for that harness, counted apart from
+  Settings: callboard pref set [--workspace W] writer on|off (default off); writer.harness codex|claude|fake (default
+            codex), writer.model M. It runs under the workspace's profile for that harness, counted apart from
             resources.max-sessions; a launch still waits for memory.
   Drift: when a tracked repository's default branch moves, as its refs show it (Callboard never fetches), and the
   change touches files that docs name, the writer gets the range, the commits, and the docs that cite them.
@@ -352,7 +355,7 @@ Decisions
   cap <task> [<n>]                      the reviewer-round cap in effect for a task and where it comes from;
                                         with n, set this task's own cap, which overrides review.max-rounds
                                         (default ${DEFAULT_MAX_ROUNDS}; set with callboard pref set review.max-rounds <n>)
-  ack <task>... | ack --all [--client C] [--initiative I]
+  ack <task>... | ack --all [--workspace W] [--initiative I]
                                         you have seen that the task converged or finished; clears its
                                         [converged], [finished], or [no-go] item, and a [round-changed] item
                                         once you have read the round. --all: every converged or finished task
@@ -362,7 +365,7 @@ Decisions
   close <task>... [--force]             end a converged or finished (done or no-go) task: ack it, /exit the sessions
                                         Callboard launched, remove its worktrees that lose nothing
   close <task> --report R<n> [--force]  the same, only if R<n> is still the task's latest report
-  close --all [--client C] [--initiative I] [--yes] [--force]
+  close --all [--workspace W] [--initiative I] [--yes] [--force]
                                         every converged or finished open task: lists what it would close,
                                         then asks; with no terminal it needs --yes
   close <task> --abandon --reason TEXT [--force]
@@ -376,10 +379,10 @@ Decisions
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
-  derive list [--client C] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
+  derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Delegation (the developer's; delegates act with --as <agent>)
-  delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH [--client C])
+  delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH [--workspace W])
                                         let an agent take some of your actions; the items they answer
                                         are listed by callboard delegated, not as yours. Kinds:
                                         converged  ack and close a converged pair task, after its PR
@@ -389,10 +392,10 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
                                         park       park a task (callboard park) and resume it (never --force)
-                                        Never delegated: delivery, client, pref set|unset, answer,
-                                        answered, verdict, delegate add|rm, and another client's work
-  delegate rm <agent> [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
-  delegate list [--client C]
+                                        Never delegated: delivery, workspace, pref set|unset, answer,
+                                        answered, verdict, delegate add|rm, and another workspace's work
+  delegate rm <agent> [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
+  delegate list [--workspace W]
   delegated take <task>|<item>          take a delegated item back: it is yours until its delegate
                                         posts a status on the task again (never delegated)
   <action> ... --as <agent>             take a delegated action; refused unless a delegation covers it,
@@ -410,22 +413,22 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         causes is the delegate's to release (own-holds). Prefer say
 
 Preferences (the developer's settings; agents never set them)
-  pref set [--client C | --initiative I | --repo PATH] <key> <value>
+  pref set [--workspace W | --initiative I | --repo PATH] <key> <value>
                                         set a key on one layer (global without a flag). The most
-                                        specific layer wins: global, client, initiative, repository
-  pref unset [--client C | --initiative I | --repo PATH] <key>
-  pref show [--client C | --initiative I | --repo PATH | --for <task>]
+                                        specific layer wins: global, workspace, initiative, repository
+  pref unset [--workspace W | --initiative I | --repo PATH] <key>
+  pref show [--workspace W | --initiative I | --repo PATH | --for <task>]
                                         each key's value in effect there and the layer it came from
                                         keys: ${PREF_KEYS.map((k) => k.key).join(', ')}
 
 Views
-  status [--all] [--client C]           every initiative and participant
-  agents [--client C] [--all] [--task T] [--state S] [--profile P] [--sort task|state|profile|context|age]
+  status [--all] [--workspace W]        every initiative and participant
+  agents [--workspace W] [--all] [--task T] [--state S] [--profile P] [--sort task|state|profile|context|age]
                                         each session Callboard launched: harness, model, effort, profile,
                                         state, tokens in context, age, and memory; and each profile's quota
                                         windows with Callboard's share. --all adds ended sessions
   usage [--rows D[,D…]] [--cols D] [--where D=V[,V…]]… [--measure cost|tokens|calls|coverage] [--top N]
-        [--since WHEN] [--until WHEN] [--client C] [--json]
+        [--since WHEN] [--until WHEN] [--workspace W] [--json]
                                         what Callboard's sessions used and roughly cost, as a pivot: rows
                                         nested by each --rows dimension with subtotals (default: task;
                                         --by is the same), one --cols dimension across with a total, the
@@ -433,7 +436,7 @@ Views
                                         commas), and the measure (default cost). Rows sort by the measure,
                                         largest first; days, weeks, phases, rounds, and classes in order.
                                         --top N keeps the largest N values per level, the rest as other.
-                                        D: task, initiative, client, role, agent, profile, harness, model,
+                                        D: task, initiative, workspace, role, agent, profile, harness, model,
                                         template, phase, subagent, turn, prompt, round, skill, day, week,
                                         class (input, cache-read, cache-write-5m, cache-write-1h, output,
                                         reasoning). A turn is one session's work from the prompt that
@@ -446,20 +449,20 @@ Views
                                         the share that invoked the skill (skill in the rows or columns, or
                                         one skill=NAME in --where). --list-missing SKILL lists the turns in
                                         the slice that did not invoke it: task, role, phase, round, when
-  usage export --csv|--json [--turns] [--where D=V…] [--since WHEN] [--until WHEN] [--client C]
+  usage export --csv|--json [--turns] [--where D=V…] [--since WHEN] [--until WHEN] [--workspace W]
                                         the rows under the pivot: one per call and token class, with every
                                         attribute and its estimated cost; --turns, one per turn with the
                                         skills it invoked. No prompt or response text
-  console [--port N] [--client C] [--new-token]
+  console [--port N] [--workspace W] [--new-token]
                                         a web console on 127.0.0.1: workstreams, attention, delegated items,
                                         repositories (where n starts a new task and / searches), ideas,
                                         and agents.
                                         It keeps its URL across restarts; --new-token replaces the token in it
                                         side by side, live; prints the URL to open (with its token)
-  attention [--client C] [--delegated]  what needs you, across initiatives, under a heading for what each
+  attention [--workspace W] [--delegated]  what needs you, across initiatives, under a heading for what each
                                         item asks of you, and one line for what your delegates hold;
                                         --delegated lists those items instead
-  delegated [--client C]                the items your delegates hold, by delegate: each one's latest
+  delegated [--workspace W]             the items your delegates hold, by delegate: each one's latest
                                         status, the command it would run, and when it comes back to you
   journal [--status open|shipped|no-go|superseded] [--repo PATH]
                                         the engineering journal's entries (docs/journal/), from each
@@ -479,31 +482,31 @@ Views
   relay done <task> <trigger>           you pasted it; clears that turn's [relay] item in attention
                                         (old name: shadow relayed)
 
-Lanes (namespaced: a client's sessions see only that client's files)
-  lanes show [<client>]                 every path a client's lane binds, with its mode and source, the
+Lanes (namespaced: a workspace's sessions see only that workspace's files)
+  lanes show [<workspace>]              every path a workspace's lane binds, with its mode and source, the
                                         names of the variables it sets, and what it cannot do. A lane is on
-                                        for a client with: callboard pref set --client C lanes.enabled on
+                                        for a workspace with: callboard pref set --workspace W lanes.enabled on
                                         lanes.shared (global: read-only in every lane), lanes.paths and
-                                        lanes.env (per client) add to it. Needs bubblewrap (bwrap)
-  lanes run <client> [--cwd DIR] -- <command> [args...]
-                                        run a command in the client's lane, in this terminal, to see what
+                                        lanes.env (per workspace) add to it. Needs bubblewrap (bwrap)
+  lanes run <workspace> [--cwd DIR] -- <command> [args...]
+                                        run a command in the workspace's lane, in this terminal, to see what
                                         its sessions would see
 
 Resources
-  resources [--client C]                available memory, swap, pressure, tmpfs, and what Callboard's
+  resources [--workspace W]             available memory, swap, pressure, tmpfs, and what Callboard's
                                         sessions (by task) and test temp space hold
   cleanup session <name>                kill a tmux session named like Callboard's that it does not track
   cleanup temp <path>                   remove a temp directory listed under [cleanup]
   cleanup tests                         remove test temp directories untouched for an hour, and their
                                         tmux sessions
   thresholds are preferences:           resources.min-available (default 4GiB), resources.max-sessions
-                                        (per client; default none), resources.max-pressure (default 20%),
-                                        resources.reserve (--client only: memory other clients leave free),
+                                        (per workspace; default none), resources.max-pressure (default 20%),
+                                        resources.reserve (--workspace only: memory other workspaces leave free),
                                         resources.cleanup-size (default 500MiB); set with callboard pref set
-                                        From a session Callboard launched, resources shows only its own client
+                                        From a session Callboard launched, resources shows only its own workspace
 
 Test queue
-  tests [--client C] [--json]           the npm test runs: running, then waiting in queue order, with
+  tests [--workspace W] [--json]        the npm test runs: running, then waiting in queue order, with
                                         each one's task (or directory), when it can start, full or named
                                         files, how long it has waited or run, why it waits, and the time a
                                         run has left; quick checks, which run outside the queue; the
@@ -513,7 +516,7 @@ Test queue
 
 Loop
   tick                                  one reconciliation pass
-  watch [--interval S] [--console [--port N] [--client C] [--new-token]]
+  watch [--interval S] [--console [--port N] [--workspace W] [--new-token]]
                                         reconcile continuously; --console also serves the console
 `;
 
@@ -781,12 +784,12 @@ function runClose(c: Ctx, taskId: string, o: CloseOpts, say: (s: string) => void
   return true;
 }
 
-/** Console options from --port and --client. */
-function consoleOpts(db: DB, v: { port?: string; client?: string; 'new-token'?: boolean }): { port: number; client?: string; newToken: boolean } {
+/** Console options from --port and --workspace. */
+function consoleOpts(db: DB, v: { port?: string; workspace?: string; 'new-token'?: boolean }): { port: number; client?: string; newToken: boolean } {
   const port = Number(v.port ?? '0');
   if (!Number.isInteger(port) || port < 0 || port > 65535) die(`--port must be a port number, not ${v.port}`);
-  if (v.client !== undefined && !q.client(db, v.client)) die(`no client ${v.client}`);
-  return { port, client: v.client, newToken: v['new-token'] === true };
+  if (v.workspace !== undefined && !q.client(db, v.workspace)) die(`no workspace ${v.workspace}`);
+  return { port, client: v.workspace, newToken: v['new-token'] === true };
 }
 
 /** The answer recorded for callboard answered without --note. */
@@ -799,17 +802,17 @@ const TERMINAL_PLACEHOLDER = '(answered in the terminal)';
  * without repeats, or none when --all selects them. Refuses mixing the two,
  * and a filter without --all.
  */
-function namedTasks(cmd: string, positionals: string[], v: { all?: boolean; client?: string; initiative?: string }, usage: string): string[] {
+function namedTasks(cmd: string, positionals: string[], v: { all?: boolean; workspace?: string; initiative?: string }, usage: string): string[] {
   if (v.all && positionals.length) die(`${cmd}: name tasks or pass --all, not both`);
-  if (!v.all && (v.client !== undefined || v.initiative !== undefined)) die(`${cmd}: --client and --initiative go with --all`);
+  if (!v.all && (v.workspace !== undefined || v.initiative !== undefined)) die(`${cmd}: --workspace and --initiative go with --all`);
   if (!v.all && !positionals.length) die(`usage: ${usage}`);
   return [...new Set(positionals)];
 }
 
-function filterOf(db: DB, v: { client?: string; initiative?: string }): { f: TaskFilter; where: string } {
+function filterOf(db: DB, v: { workspace?: string; initiative?: string }): { f: TaskFilter; where: string } {
   if (v.initiative !== undefined && !q.initiative(db, v.initiative)) die(`no initiative ${v.initiative}`);
-  const parts = [v.client !== undefined && `client ${v.client}`, v.initiative !== undefined && `initiative ${v.initiative}`].filter(Boolean);
-  return { f: { client: v.client, initiative: v.initiative }, where: parts.length ? ` in ${parts.join(', ')}` : '' };
+  const parts = [v.workspace !== undefined && `workspace ${v.workspace}`, v.initiative !== undefined && `initiative ${v.initiative}`].filter(Boolean);
+  return { f: { client: v.workspace, initiative: v.initiative }, where: parts.length ? ` in ${parts.join(', ')}` : '' };
 }
 
 /** Prints one task's failure as its own error line; the command goes on with the rest. */
@@ -885,7 +888,7 @@ function resolveRevision(cwd: string, revision: string): { commit: string; commo
 //
 // A session Callboard launched carries CALLBOARD_PARTICIPANT, CALLBOARD_TASK,
 // and CALLBOARD_LAUNCH. From such a session, a read shows only the session's
-// own client, a signal names only its own task, and a developer action is
+// own workspace, a signal names only its own task, and a developer action is
 // refused. This is a check on Callboard's own commands, keyed on the
 // environment Callboard sets: it keeps a well-behaved agent in its lane, and
 // it is not isolation (see "Agent lanes" in docs/design-m1.md).
@@ -900,21 +903,21 @@ export interface Agent {
   launch: string | null;
 }
 
-/** The session behind a command: the developer, or an agent and, once the database is read, its client. */
+/** The session behind a command: the developer, or an agent and, once the database is read, its workspace. */
 export type Caller =
   | { kind: 'developer' }
   | (Agent & { kind: 'agent'; initiative?: string; client?: string; problem?: string });
 
-/** How a read is limited to the agent's client: its arguments as they run, or a refusal. */
+/** How a read is limited to the agent's workspace: its arguments as they run, or a refusal. */
 type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string };
 
 export interface LaneSpec {
   lane: Lane;
   /**
    * For a read. Left out, which is the default: the command runs with
-   * --client <the agent's client>, and a --client naming another is refused,
-   * so the command must take --client. 'none' opts out for a command that
-   * prints no client's data. A function scopes the arguments itself.
+   * --workspace <the agent's workspace>, and a --workspace naming another is refused,
+   * so the command must take --workspace. 'none' opts out for a command that
+   * prints no workspace's data. A function scopes the arguments itself.
    */
   scope?: 'none' | Scope;
 }
@@ -942,8 +945,8 @@ export const LANES: Record<string, LaneEntry> = {
   ask: SIGNAL,
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
-  client: DEV,
-  // initiative list is a view, scoped to the session's client like status; the rest is the developer's.
+  workspace: DEV,
+  // initiative list is a view, scoped to the session's workspace like status; the rest is the developer's.
   initiative: { subs: { list: READ }, other: DEV },
   delivery: DEV,
   task: DEV,
@@ -954,7 +957,7 @@ export const LANES: Record<string, LaneEntry> = {
   start: DEV,
   retry: DEV,
   resources: { lane: 'read', scope: ownViewScope },
-  // The test queue is every client's runs: a session sees its own client's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
+  // The test queue is every workspace's runs: a session sees its own workspace's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
   tests: { subs: { first: DEV }, other: READ },
   cleanup: DEV,
   launch: DEV,
@@ -967,7 +970,7 @@ export const LANES: Record<string, LaneEntry> = {
   ack: DEV,
   close: DEV,
   reopen: DEV,
-  // park show prints a task's handoff notes: its own client's only. park and resume are the developer's, or a park delegate's.
+  // park show prints a task's handoff notes: its own workspace's only. park and resume are the developer's, or a park delegate's.
   park: { subs: { show: { lane: 'read', scope: parkShowScope } }, other: DEV },
   resume: DEV,
   'handoff-note': SIGNAL,
@@ -1000,15 +1003,15 @@ export const LANES: Record<string, LaneEntry> = {
   // scoped reads open the database to write, so it checks itself that --task is the session's own.
   'private-check': { lane: 'read', scope: 'none' },
   'private-name': DEV,
-  // Reads a repository's docs/journal/, never Callboard's database, so it shows no client's data.
+  // Reads a repository's docs/journal/, never Callboard's database, so it shows no workspace's data.
   journal: { lane: 'read', scope: 'none' },
-  // An agent reads its own client's ideas and proposes one from its own task; the rest is the developer's.
+  // An agent reads its own workspace's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
-  // Every client's lane: what it binds is the developer's to see, and to try.
+  // Every workspace's lane: what it binds is the developer's to see, and to try.
   lanes: DEV,
-  // The advisor's status and memory are its client's to read; ask and propose are the advisor's signals, answer the author's;
+  // The advisor's status and memory are its workspace's to read; ask and propose are the advisor's signals, answer the author's;
   // remember, forget, and decline are the memory-maker's. advisor item prints what the developer reads, for the advisor answering
-  // about it: its own client's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
+  // about it: its own workspace's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
   advisor: {
     subs: {
       status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
@@ -1018,7 +1021,7 @@ export const LANES: Record<string, LaneEntry> = {
   },
   // A briefing is the developer's to read; only the advisor submits one.
   briefing: { subs: { submit: SIGNAL }, other: DEV },
-  // The writer's status and memory are its client's to read; task, close, remember, and forget are its signals.
+  // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
   // Asking it for docs, what it tracks, and restarting or retrying it are the developer's.
   writer: { subs: { status: READ, memory: READ, task: SIGNAL, close: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
 };
@@ -1099,7 +1102,7 @@ function flagValues(tokens: string[], name: string): string[] {
 /**
  * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
  * otherwise the participant and its task, and, given the database, its
- * initiative and client. A participant Callboard does not know, or one whose
+ * initiative and workspace. A participant Callboard does not know, or one whose
  * task is closed, comes back with a problem: it may send signals, which
  * ingest judges, and nothing else.
  */
@@ -1122,58 +1125,58 @@ export function resolveCaller(db?: DB): Caller {
   return { ...who, task: row.task_id, initiative: row.initiative_id, client: row.client };
 }
 
-/** The default scope: the agent's own client, and never another's. */
-const clientScope: Scope = (args, who) => {
-  const named = flagValues(args, 'client');
+/** The default scope: the agent's own workspace, and never another's. */
+const workspaceScope: Scope = (args, who) => {
+  const named = flagValues(args, 'workspace');
   if (named.some((c) => c !== who.client)) {
-    return { refuse: `you can read only your own client's work (client ${who.client}); leave out --client, or pass --client ${who.client}` };
+    return { refuse: `you can read only your own workspace's work (workspace ${who.client}); leave out --workspace, or pass --workspace ${who.client}` };
   }
-  return named.length ? args : ['--client', who.client, ...args];
+  return named.length ? args : ['--workspace', who.client, ...args];
 };
 
-/** pref show: the agent's client, initiative, or task; never another client's, and no repository layer. */
+/** pref show: the agent's workspace, initiative, or task; never another workspace's, and no repository layer. */
 function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
-  const mine = { refuse: `you can read only your own client's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
+  const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
-  if (flagValues(args, 'client').some((c) => c !== who.client)) return mine;
-  // Another client's task or initiative is refused just as one that does not exist.
+  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
+  // Another workspace's task or initiative is refused just as one that does not exist.
   for (const t of flagValues(args, 'for')) {
     if (one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t)?.client !== who.client) return mine;
   }
   for (const i of flagValues(args, 'initiative')) {
     if (q.initiative(db, i)?.client !== who.client) return mine;
   }
-  const named = ['client', 'for', 'initiative'].some((f) => flagValues(args, f).length);
-  return named ? args : ['--client', who.client, ...args];
+  const named = ['workspace', 'for', 'initiative'].some((f) => flagValues(args, f).length);
+  return named ? args : ['--workspace', who.client, ...args];
 }
 
 /**
- * docs show <task>: only a task of the agent's own client. Another client's
+ * docs show <task>: only a task of the agent's own workspace. Another workspace's
  * task is refused just as one that does not exist, so the refusal says
  * nothing about it, its tracked repositories included.
  */
 function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own client's tasks; for your own, run: callboard docs show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard docs show ${who.task}` };
   return args;
 }
 
-/** park show <task>: only a task of the agent's own client. */
+/** park show <task>: only a task of the agent's own workspace. */
 function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own client's tasks; for your own, run: callboard park show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard park show ${who.task}` };
   return args;
 }
 
-/** idea show I<n>: only an idea of the agent's own client; another client's is refused as one that does not exist. */
+/** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
 function ownIdeaScope(args: string[], who: Agent & { client: string }): string[] | { refuse: string } {
-  if (flagValues(args, 'client').some((c) => c !== who.client)) return { refuse: `you can read only your own client's ideas (client ${who.client}); leave out --client` };
-  return [...args, '--client', who.client];
+  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
+  return [...args, '--workspace', who.client];
 }
 
-/** advisor item <kind:id>: only an item of the agent's own client; another client's is refused as one that does not exist. */
+/** advisor item <kind:id>: only an item of the agent's own workspace; another workspace's is refused as one that does not exist. */
 function itemScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
   const ref = args.find((a) => !a.startsWith('-')) ?? '';
   let client: string | null = null;
@@ -1182,12 +1185,12 @@ function itemScope(args: string[], who: Agent & { client: string }, db: DB): str
   } catch {
     client = null;
   }
-  // Not echoed: what the agent named may be another client's identifier.
-  if (client !== who.client) return { refuse: `you can read only your own client's items (client ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas` };
+  // Not echoed: what the agent named may be another workspace's identifier.
+  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas` };
   return args;
 }
 
-/** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its client in detail and refuses another's --client. */
+/** resources: no flag added, because its own scoping (viewOf in src/gate.ts) shows an agent its workspace in detail and refuses another's --workspace. */
 function ownViewScope(args: string[]): string[] {
   return args;
 }
@@ -1213,7 +1216,7 @@ function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): ne
 /**
  * The lane check, applied before dispatch: returns the arguments the command
  * runs with. The developer's commands run unchanged. An agent's read is
- * limited to its client, its signal must name its own task, and a developer
+ * limited to its workspace, its signal must name its own task, and a developer
  * action is refused.
  */
 export function laneGate(argv: string[]): string[] {
@@ -1226,7 +1229,7 @@ export function laneGate(argv: string[]): string[] {
   const { spec, words } = found;
   const shown = commandWords(argv);
   if (inLane !== undefined) {
-    // In a namespaced lane the database is absent: only signals, which go through the client's spool, and commands that need no database run.
+    // In a namespaced lane the database is absent: only signals, which go through the workspace's spool, and commands that need no database run.
     if (spec.lane !== 'signal' && !NO_DATABASE.includes(laneCommand(argv[0]))) {
       const task = caller.kind === 'agent' ? caller.task : '<task>';
       if (spec.lane === 'developer') {
@@ -1235,8 +1238,8 @@ export function laneGate(argv: string[]): string[] {
         die(plain);
       }
       die(argv[0] === 'private-check'
-        ? `private-check: this session runs in client ${inLane}'s lane, which cannot reach Callboard's database, where the private names are. Before a push, ask the developer to run it: callboard ask --task ${task} "<what you are about to push>"`
-        : `${shown}: Callboard's views are not available in this session: it runs in client ${inLane}'s lane, which cannot reach Callboard's database. Your prompts carry what you need; callboard submit, ask, done, and derive work as usual`);
+        ? `private-check: this session runs in workspace ${inLane}'s lane, which cannot reach Callboard's database, where the private names are. Before a push, ask the developer to run it: callboard ask --task ${task} "<what you are about to push>"`
+        : `${shown}: Callboard's views are not available in this session: it runs in workspace ${inLane}'s lane, which cannot reach Callboard's database. Your prompts carry what you need; callboard submit, ask, done, and derive work as usual`);
     }
     if (caller.kind === 'developer') return argv;
   }
@@ -1277,7 +1280,7 @@ export function laneGate(argv: string[]): string[] {
   const who = resolveCaller(db);
   if (who.kind !== 'agent') return argv;
   if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
-  const scoped = (spec.scope ?? clientScope)(argv.slice(words), { ...who, client: who.client }, db);
+  const scoped = (spec.scope ?? workspaceScope)(argv.slice(words), { ...who, client: who.client }, db);
   if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`);
   return [...argv.slice(0, words), ...scoped];
 }
@@ -1344,7 +1347,7 @@ function delegateGate(argv: string[]): string[] {
 /**
  * From a session Callboard launched: a developer action runs only when the
  * session's agent name holds a delegation covering it, within the session's
- * own client. --as, if given, must be that name.
+ * own workspace. --as, if given, must be that name.
  */
 function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
   const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`;
@@ -1381,7 +1384,7 @@ function kindsOf(what: string | undefined, required: boolean): DelegationKind[] 
   return [...new Set(ks)] as DelegationKind[];
 }
 
-/** The active initiatives the caller may see: all of them for the developer, its own client's for a session Callboard launched. */
+/** The active initiatives the caller may see: all of them for the developer, its own workspace's for a session Callboard launched. */
 function visibleInitiatives(db: DB, client?: string): { id: string; name: string; client: string; delivery: number }[] {
   const who = resolveCaller(db);
   const mine = who.kind === 'agent' ? who.client ?? null : null;
@@ -1393,8 +1396,8 @@ function visibleInitiatives(db: DB, client?: string): { id: string; name: string
 function noInitiative(db: DB, id: string): never {
   const ids = visibleInitiatives(db).map((i) => i.id);
   die(ids.length
-    ? `no initiative ${id}. The active initiatives: ${ids.join(', ')} (callboard initiative list shows each one's client)`
-    : `no initiative ${id}, and no initiative is active. Add one first: callboard initiative add <id> --client C --name N [--repo PATH]`);
+    ? `no initiative ${id}. The active initiatives: ${ids.join(', ')} (callboard initiative list shows each one's workspace)`
+    : `no initiative ${id}, and no initiative is active. Add one first: callboard initiative add <id> --workspace W --name N [--repo PATH]`);
 }
 
 /** Reads a brief, or what names it: from the file, or from stdin when the file is -. */
@@ -1406,12 +1409,12 @@ function readBrief(file: string, what = 'the brief'): string {
   }
 }
 
-/** The idea a new task is queued from: open, and of the initiative's client. */
+/** The idea a new task is queued from: open, and of the initiative's workspace. */
 function ideaForTask(db: DB, ref: string, ini: string): IdeaRow {
   const idea = attempt(() => ideaOf(db, ref));
   const client = q.initiative(db, ini)!.client;
   const id = ideaId(idea.id);
-  if (idea.client !== client) die(`${id} is client ${idea.client}'s and initiative ${ini} is client ${client}'s: queue it in an initiative of ${idea.client}`);
+  if (idea.client !== client) die(`${id} is workspace ${idea.client}'s and initiative ${ini} is workspace ${client}'s: queue it in an initiative of ${idea.client}`);
   if (idea.status === 'proposed') die(`${id} is proposed: accept it first (callboard idea accept ${id}), then queue it`);
   if (idea.status !== 'open') die(`${id} is ${idea.status}: callboard idea reopen ${id} first, then queue it`);
   return idea;
@@ -1439,7 +1442,7 @@ function attempt<T>(fn: () => T): T {
 
 /** The options idea add and idea edit take. */
 const IDEA_FIELDS = {
-  client: { type: 'string' }, initiative: { type: 'string' }, 'brief-file': { type: 'string' }, 'brief-path': { type: 'string' },
+  workspace: { type: 'string' }, initiative: { type: 'string' }, 'brief-file': { type: 'string' }, 'brief-path': { type: 'string' },
   'blocker-kind': { type: 'string' }, blocker: { type: 'string' }, 'blocker-ref': { type: 'string' }, 'first-discussed': { type: 'string' },
   source: { type: 'string' }, parent: { type: 'string' },
 } as const;
@@ -1469,11 +1472,11 @@ function ideaFields(v: { [K in keyof typeof IDEA_FIELDS]?: string }): IdeaFields
   return f;
 }
 
-/** The client a new idea belongs to: --client, or the client of its initiative or parent, or the only client there is. */
-function ideaClient(db: DB, v: { client?: string; initiative?: string; parent?: string }): string {
-  if (v.client) {
-    if (!q.client(db, v.client)) die(`no client ${v.client}; callboard client list shows them`);
-    return v.client;
+/** The workspace a new idea belongs to: --workspace, or the workspace of its initiative or parent, or the only workspace there is. */
+function ideaWorkspace(db: DB, v: { workspace?: string; initiative?: string; parent?: string }): string {
+  if (v.workspace) {
+    if (!q.client(db, v.workspace)) die(`no workspace ${v.workspace}; callboard workspace list shows them`);
+    return v.workspace;
   }
   if (v.initiative) {
     const i = q.initiative(db, v.initiative);
@@ -1484,20 +1487,20 @@ function ideaClient(db: DB, v: { client?: string; initiative?: string; parent?: 
   if (parent !== null) return attempt(() => ideaOf(db, v.parent)).client;
   const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
   if (clients.length === 1) return clients[0]!;
-  die(clients.length ? `name the client the idea is for: --client C (one of ${clients.join(', ')}), or --initiative I` : 'no client yet: add one with callboard client set <name> first');
+  die(clients.length ? `name the workspace the idea is for: --workspace W (one of ${clients.join(', ')}), or --initiative I` : 'no workspace yet: add one with callboard workspace set <name> first');
 }
 
-/** callboard idea: the developer's ideas, and an agent's read of its own client's. */
+/** callboard idea: the developer's ideas, and an agent's read of its own workspace's. */
 function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
   const [sub, ...more] = rest;
   switch (sub) {
     case 'add': {
       const a = args(more, IDEA_FIELDS);
       const title = a.positionals.join(' ').trim();
-      if (!title) die('usage: idea add "<title>" [--client C] [--initiative I] [--brief-file F | --brief-path P] [--blocker-kind K --blocker "<text>" [--blocker-ref ID]] [--first-discussed YYYY-MM-DD] [--source "<text>"] [--parent I<n>]');
-      const client = ideaClient(db, a.values);
+      if (!title) die('usage: idea add "<title>" [--workspace W] [--initiative I] [--brief-file F | --brief-path P] [--blocker-kind K --blocker "<text>" [--blocker-ref ID]] [--first-discussed YYYY-MM-DD] [--source "<text>"] [--parent I<n>]');
+      const client = ideaWorkspace(db, a.values);
       const n = attempt(() => addIdea(db, client, { ...ideaFields(a.values), title }));
-      say(`idea ${ideaId(n)} added for client ${client}: ${title}`);
+      say(`idea ${ideaId(n)} added for workspace ${client}: ${title}`);
       return;
     }
     case 'edit': {
@@ -1507,7 +1510,7 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       const idea = attempt(() => ideaOf(db, ref));
       const f = ideaFields(a.values);
       if (words.length) f.title = words.join(' ');
-      if (a.values.client !== undefined) f.client = a.values.client;
+      if (a.values.workspace !== undefined) f.client = a.values.workspace;
       say(attempt(() => editIdea(db, idea.id, f)));
       return;
     }
@@ -1535,8 +1538,8 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       return;
     }
     case 'list': {
-      const a = args(more, { client: { type: 'string' }, status: { type: 'string' }, all: { type: 'boolean' }, label: { type: 'string' } });
-      if (a.positionals.length) die('usage: idea list [--client C] [--status S[,S...]] [--label L] [--all]');
+      const a = args(more, { workspace: { type: 'string' }, status: { type: 'string' }, all: { type: 'boolean' }, label: { type: 'string' } });
+      if (a.positionals.length) die('usage: idea list [--workspace W] [--status S[,S...]] [--label L] [--all]');
       let status: IdeaStatus[] | undefined;
       if (a.values.status !== undefined) {
         const ss = a.values.status.split(',').map((x) => x.trim()).filter(Boolean);
@@ -1544,15 +1547,15 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
         if (bad.length || !ss.length) die(`--status is one or more of ${IDEA_STATUSES.join(', ')}, not ${bad.join(', ') || '(none)'}`);
         status = ss as IdeaStatus[];
       }
-      const f = { client: a.values.client, status, all: !!a.values.all && !status, label: a.values.label };
+      const f = { client: a.values.workspace, status, all: !!a.values.all && !status, label: a.values.label };
       say(ideaListText(ideaViews(db, f), f));
       return;
     }
     case 'show': {
-      const a = args(more, { client: { type: 'string' } });
+      const a = args(more, { workspace: { type: 'string' } });
       const [ref, ...extra] = a.positionals;
       if (!ref || extra.length) die('usage: idea show I<n>');
-      const idea = attempt(() => ideaOf(db, ref, a.values.client));
+      const idea = attempt(() => ideaOf(db, ref, a.values.workspace));
       say(ideaShowText(ideaView(db, idea.id)!));
       return;
     }
@@ -1620,7 +1623,7 @@ function queueFromIdea(db: DB, idea: IdeaRow, opts: string[], how: string, say: 
   const ini = named[0] ?? idea.initiative;
   if (!ini) {
     const inis = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", idea.client).map((r) => r.id);
-    die(`${ideaId(idea.id)} names no initiative, so name the one the task goes in: callboard ${how} --initiative I${inis.length ? ` (client ${idea.client}'s: ${inis.join(', ')})` : ''}`);
+    die(`${ideaId(idea.id)} names no initiative, so name the one the task goes in: callboard ${how} --initiative I${inis.length ? ` (workspace ${idea.client}'s: ${inis.join(', ')})` : ''}`);
   }
   if (opts.some((o) => o === '--idea' || o.startsWith('--idea='))) die(`the task is linked to ${ideaId(idea.id)} already; leave out --idea`);
   return taskAdd(db, ini, [...withoutFlag(opts, 'initiative'), '--idea', ideaId(idea.id)], say);
@@ -1755,7 +1758,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
 /**
  * advisor ask, answer, propose, reply, checked, and briefing submit (the
  * advisor's), and remember, forget, and decline (the memory-maker's):
- * checked here first (a session that is not its client's advisor, or not its
+ * checked here first (a session that is not its workspace's advisor, or not its
  * memory-maker, is refused at once), then written to the spool, where ingest
  * checks them again.
  */
@@ -1779,7 +1782,7 @@ function advisorSignal(argv: string[]): void {
     }
   };
   const advisorOnly = (task: string | null, also?: (rdb: DB) => string | null) => {
-    if (!participant) die(`${words}: only a client's advisor runs this. To change what the advisor remembers, tell an advisor session; it proposes the change, and the client's memory-maker writes it`);
+    if (!participant) die(`${words}: only a workspace's advisor runs this. To change what the advisor remembers, tell an advisor session; it proposes the change, and the workspace's memory-maker writes it`);
     let rdb: DB;
     try {
       rdb = openDbReadOnly(dbPath());
@@ -1910,7 +1913,7 @@ function advisorSignal(argv: string[]): void {
       if (!/^N?\d+$/i.test(v.forget) || v.replaces !== undefined || v.kind !== undefined || a.positionals.length) die(usage);
       advisorOnly(v.task ?? null, maker(false));
       writeSpool('advisor-propose', { ...base, forget: v.forget, because: v.because, developer: v.developer ?? null, task: v.task ?? null });
-      process.stdout.write(`proposed: remove ${v.forget}. The client's memory-maker settles it with the other proposals, in order\n`);
+      process.stdout.write(`proposed: remove ${v.forget}. The workspace's memory-maker settles it with the other proposals, in order\n`);
       return;
     }
     const note = text();
@@ -1921,7 +1924,7 @@ function advisorSignal(argv: string[]): void {
     advisorOnly(v.task ?? null, maker(false));
     // note_kind: the spool's own kind field names the signal.
     writeSpool('advisor-propose', { ...base, note_kind: v.kind, topic: v.topic, text: note, because: v.because, replaces: v.replaces ?? null, developer: v.developer ?? null, task: v.task ?? null });
-    process.stdout.write(`proposed: ${v.replaces ? `change ${v.replaces}` : 'a new note'}. The client's memory-maker settles it with the other proposals, in order\n`);
+    process.stdout.write(`proposed: ${v.replaces ? `change ${v.replaces}` : 'a new note'}. The workspace's memory-maker settles it with the other proposals, in order\n`);
     return;
   }
   if (sub === 'decline') {
@@ -1952,8 +1955,8 @@ function advisorSignal(argv: string[]): void {
 
 /**
  * writer task, close, remember, and forget: the writer's signals. Checked
- * here first (a session that is not its client's writer is refused at once,
- * and a docs task outside its client's lane is refused with what to do),
+ * here first (a session that is not its workspace's writer is refused at once,
+ * and a docs task outside its workspace's lane is refused with what to do),
  * then written to the spool, where ingest checks them again.
  */
 function writerSignal(argv: string[]): void {
@@ -1968,7 +1971,7 @@ function writerSignal(argv: string[]): void {
   const v = a.values;
   const problem = (rdb: DB) => writerSignalProblem(rdb, participant ?? undefined);
   const writerOnly = (also?: (rdb: DB) => string | null) => {
-    if (!participant) die(`${words}: only a client's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask "<request>"`);
+    if (!participant) die(`${words}: only a workspace's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask "<request>"`);
     let rdb: DB;
     try {
       rdb = openDbReadOnly(dbPath());
@@ -2050,10 +2053,36 @@ function writerSignal(argv: string[]): void {
   process.stdout.write(`note ${v.replaces ? `${v.replaces} changed` : 'added'} on Callboard's next pass.\n`);
 }
 
+/**
+ * A workspace was called a client before: --client, --client=NAME, and the
+ * client command still work, as --workspace and workspace, and the command
+ * says the new form once. Nothing after -- is touched: it belongs to the
+ * command lanes run starts.
+ */
+export function renamedArgs(argv: string[]): { argv: string[]; note: string | null } {
+  const out = [...argv];
+  const used = new Set<string>();
+  if (out[0] === 'client') {
+    out[0] = 'workspace';
+    used.add(`callboard client ${out[1] ?? ''} is now callboard workspace ${out[1] ?? ''}`.replace(/ +$/, ''));
+  }
+  for (let i = 0; i < out.length; i++) {
+    const t = out[i]!;
+    if (t === '--') break;
+    if (t === '--client' || t.startsWith('--client=')) {
+      out[i] = `--workspace${t.slice('--client'.length)}`;
+      used.add('--client is now --workspace');
+    }
+  }
+  return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
+}
+
 export function main(argv: string[], given: CliIo = {}): void {
   io = given;
   acting = null;
-  argv = laneGate(argv);
+  const renamed = renamedArgs(argv);
+  if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
+  argv = laneGate(renamed.argv);
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write(USAGE);
@@ -2285,7 +2314,7 @@ export function main(argv: string[], given: CliIo = {}): void {
   const say = (s: string) => process.stdout.write(`${s}\n`);
 
   switch (cmd) {
-    case 'client': {
+    case 'workspace': {
       const [sub, name] = rest;
       if (sub === 'list') {
         for (const r of all<Record<string, string | null>>(db, 'SELECT * FROM clients ORDER BY name')) {
@@ -2293,24 +2322,24 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      if (sub !== 'set' || !name) die('usage: client set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
+      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
       const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
       const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
       run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
                ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
                codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
         name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
-      say(`client ${name} saved`);
+      say(`workspace ${name} saved`);
       return;
     }
     case 'initiative': {
       const [sub, id] = rest;
       if (sub === 'list') {
-        const a = args(rest.slice(1), { client: { type: 'string' } });
-        if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
-        const list = visibleInitiatives(db, a.values.client);
+        const a = args(rest.slice(1), { workspace: { type: 'string' } });
+        if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+        const list = visibleInitiatives(db, a.values.workspace);
         if (!list.length) {
-          say(`No active initiatives${a.values.client ? ` for client ${a.values.client}` : ''}. Add one: callboard initiative add <id> --client C --name N [--repo PATH]`);
+          say(`No active initiatives${a.values.workspace ? ` for workspace ${a.values.workspace}` : ''}. Add one: callboard initiative add <id> --workspace W --name N [--repo PATH]`);
           return;
         }
         const open = (ini: string) => one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tasks WHERE initiative_id = ? AND closed_at IS NULL', ini)!.n;
@@ -2319,17 +2348,17 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const r of rows) say(r.map((x, k) => (k < 4 ? x.padEnd(w[k]!) : x)).join('  '));
         return;
       }
-      if (!id) die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
+      if (!id) die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
-        const a = args(rest.slice(2), { client: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
-        if (!a.values.client || !q.client(db, a.values.client)) die(`initiative add needs --client naming a configured client`);
+        const a = args(rest.slice(2), { workspace: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
+        if (!a.values.workspace || !q.client(db, a.values.workspace)) die(`initiative add needs --workspace naming a configured workspace`);
         if (q.initiative(db, id)) die(`initiative ${id} exists already; pick another id, or see it with callboard initiative list`);
         const flag = a.values.delivery;
-        if (flag !== undefined && flag !== 'on' && flag !== 'off') die(`--delivery is on or off, not "${flag}"; leave it out to use delivery.default (callboard pref show --client ${a.values.client})`);
+        if (flag !== undefined && flag !== 'on' && flag !== 'off') die(`--delivery is on or off, not "${flag}"; leave it out to use delivery.default (callboard pref show --workspace ${a.values.workspace})`);
         // --delivery decides for this initiative; otherwise delivery.default, read now and never again.
-        const chosen = flag !== undefined ? { on: flag === 'on', from: 'flag' } : deliveryDefault(db, a.values.client!);
+        const chosen = flag !== undefined ? { on: flag === 'on', from: 'flag' } : deliveryDefault(db, a.values.workspace!);
         tx(db, () => {
-          run(db, 'INSERT INTO initiatives (id, name, client, goal, delivery, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.client!, a.values.goal ?? '', chosen.on ? 1 : 0, now());
+          run(db, 'INSERT INTO initiatives (id, name, client, goal, delivery, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, a.values.name ?? id, a.values.workspace!, a.values.goal ?? '', chosen.on ? 1 : 0, now());
           // The delivery it starts with, and why, in the event log beside each later delivery on|off.
           logEvent(db, 'delivery', `delivery ${chosen.on ? 'on' : 'off'} for ${id} when it was added (${chosen.from === 'flag' ? '--delivery' : `delivery.default, ${chosen.from}`})`);
           for (const r of a.values.repo ?? []) {
@@ -2352,8 +2381,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       // The advisor's own initiative is Callboard's: it is never archived, reopened, or given progress or scope.
-      if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a client's advisor, not your work; see it with callboard advisor status`);
-      if (q.initiative(db, id)?.lifecycle === WRITER_LIFECYCLE) die(`${id} holds a client's writer, not your work; see it with callboard writer status`);
+      if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a workspace's advisor, not your work; see it with callboard advisor status`);
+      if (q.initiative(db, id)?.lifecycle === WRITER_LIFECYCLE) die(`${id} holds a workspace's writer, not your work; see it with callboard writer status`);
       if (sub === 'archive') {
         if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
@@ -2412,7 +2441,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`scope of ${id}: ${[...scopeOf(db, id), ...repos].join(', ') || '(empty)'}`);
         return;
       }
-      die('usage: initiative list [--client C] | initiative add|archive|reopen|progress|scope <id> ...');
+      die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
     }
     case 'delivery': {
       const [mode, id] = rest;
@@ -2539,11 +2568,11 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'pref': {
       const [sub, ...more] = rest;
       if (sub !== 'set' && sub !== 'unset' && sub !== 'show') die('usage: pref set|unset|show (see callboard help)');
-      const a = args(more, { client: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' } });
+      const a = args(more, { workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' } });
       const v = a.values;
-      const layers = (['client', 'initiative', 'repo'] as const).filter((k) => v[k] !== undefined);
-      if (layers.length + (v.for !== undefined ? 1 : 0) > 1) die('name one of --client, --initiative, --repo, or --for');
-      if (v.client !== undefined && !q.client(db, v.client)) die(`no client ${v.client}`);
+      const layers = (['workspace', 'initiative', 'repo'] as const).filter((k) => v[k] !== undefined);
+      if (layers.length + (v.for !== undefined ? 1 : 0) > 1) die('name one of --workspace, --initiative, --repo, or --for');
+      if (v.workspace !== undefined && !q.client(db, v.workspace)) die(`no workspace ${v.workspace}`);
       const ini = v.initiative !== undefined ? q.initiative(db, v.initiative) : undefined;
       if (v.initiative !== undefined && !ini) die(`no initiative ${v.initiative}`);
       let repo: string | undefined;
@@ -2554,7 +2583,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           die(`${v.repo} is not a git repository`);
         }
       }
-      const scope: PrefScope = v.client !== undefined ? { layer: 'client', scope: v.client }
+      const scope: PrefScope = v.workspace !== undefined ? { layer: 'client', scope: v.workspace }
         : ini ? { layer: 'initiative', scope: ini.id }
         : repo !== undefined ? { layer: 'repo', scope: repo }
         : { layer: 'global', scope: '' };
@@ -2562,7 +2591,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'set' || sub === 'unset') {
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
-        if (!key) die(`usage: pref ${sub} [--client C | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
+        if (!key) die(`usage: pref ${sub} [--workspace W | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
         if (sub === 'set' && !words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
         if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
         try {
@@ -2589,7 +2618,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
         return;
       }
-      if (a.positionals.length) die('usage: pref show [--client C | --initiative I | --repo PATH | --for <task>]');
+      if (a.positionals.length) die('usage: pref show [--workspace W | --initiative I | --repo PATH | --for <task>]');
       let chain: PrefChain = {};
       let header = 'Global preferences';
       let task: ReturnType<typeof q.task>;
@@ -2597,16 +2626,16 @@ export function main(argv: string[], given: CliIo = {}): void {
         task = q.task(db, v.for);
         if (!task) die(`no task ${v.for}`);
         chain = chainForTask(db, task);
-        header = `Preferences in effect for ${task.id} (client ${chain.client}, initiative ${chain.initiative}, repo ${chain.repo})`;
+        header = `Preferences in effect for ${task.id} (workspace ${chain.client}, initiative ${chain.initiative}, repo ${chain.repo})`;
       } else if (scope.layer === 'client') {
         chain = { client: scope.scope };
-        header = `Preferences in effect for client ${scope.scope}`;
+        header = `Preferences in effect for workspace ${scope.scope}`;
       } else if (ini) {
         chain = { client: ini.client, initiative: ini.id };
-        header = `Preferences in effect for initiative ${ini.id} (client ${ini.client})`;
+        header = `Preferences in effect for initiative ${ini.id} (workspace ${ini.client})`;
       } else if (repo !== undefined) {
         chain = { repo };
-        header = `Preferences set globally or on repo ${repo}; a task also gets its client's and initiative's (see --for)`;
+        header = `Preferences set globally or on repo ${repo}; a task also gets its workspace's and initiative's (see --for)`;
       }
       const eff = prefsFor(db, chain);
       say(`${header}:`);
@@ -2614,7 +2643,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       // privacy.names is shown only in the developer's unscoped view.
       const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
       for (const e of eff) {
-        // lanes.env may hold tokens: its values are shown only to the developer, for one client.
+        // lanes.env may hold tokens: its values are shown only to the developer, for one workspace.
         const raw = unscoped || (e.key === 'lanes.env' && scope.layer === 'client' && !process.env['CALLBOARD_PARTICIPANT']);
         const [first, ...cont] = (e.value === null ? '-' : raw ? e.value : maskedValue(e.key, e.value)).split('\n');
         say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
@@ -2834,19 +2863,19 @@ export function main(argv: string[], given: CliIo = {}): void {
       const [sub, ...more] = rest;
       if (sub === 'show') {
         const [client, extra] = more;
-        if (extra !== undefined) die('usage: lanes show [<client>]');
-        if (client !== undefined && !q.client(db, client)) die(`no client ${client}`);
+        if (extra !== undefined) die('usage: lanes show [<workspace>]');
+        if (client !== undefined && !q.client(db, client)) die(`no workspace ${client}`);
         say(lanesShowText(db, client));
         return;
       }
       if (sub === 'run') {
-        // As the developer, in a terminal: what the client's sessions would see. Its exit status is the command's.
+        // As the developer, in a terminal: what the workspace's sessions would see. Its exit status is the command's.
         const dash = more.indexOf('--');
         const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
         const [client] = a.positionals;
         const cmd = dash < 0 ? [] : more.slice(dash + 1);
-        if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <client> [--cwd DIR] -- <command> [args...]');
-        if (!q.client(db, client)) die(`no client ${client}`);
+        if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <workspace> [--cwd DIR] -- <command> [args...]');
+        if (!q.client(db, client)) die(`no workspace ${client}`);
         const bw = bwrapStatus();
         if ('problem' in bw) die(bw.problem);
         const cwd = resolve(expandHome(a.values.cwd ?? process.cwd()));
@@ -2866,19 +2895,19 @@ export function main(argv: string[], given: CliIo = {}): void {
         process.exitCode = r.status ?? 1;
         return;
       }
-      die('usage: lanes show [<client>] | lanes run <client> [--cwd DIR] -- <command> [args...]');
+      die('usage: lanes show [<workspace>] | lanes run <workspace> [--cwd DIR] -- <command> [args...]');
     }
     case 'advisor': {
       const [sub] = rest;
       // consult, consults, item, and check take their own arguments, below.
       const own = ['consult', 'consults', 'item', 'check'].includes(sub ?? '');
-      const a = args(own ? [] : rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' } });
+      const a = args(own ? [] : rest.slice(1), { workspace: { type: 'string' }, log: { type: 'boolean' } });
       const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
-      if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
-      const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
+      if (a.values.workspace !== undefined && !clients.includes(a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      const pick = (what: string) => a.values.workspace ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --workspace: ${clients.length ? `one of ${clients.join(', ')}` : 'no workspace is set up'}`));
       if (sub === 'status') {
-        const shown = a.values.client ? [a.values.client] : clients;
-        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        const shown = a.values.workspace ? [a.values.workspace] : clients;
+        if (!shown.length) die('no workspace is set up: callboard workspace set <name> ...');
         say(shown.map((cl) => statusLines(c, cl).join('\n')).join('\n\n'));
         return;
       }
@@ -2887,8 +2916,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'briefings') {
-        const shown = a.values.client ? [a.values.client] : clients;
-        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        const shown = a.values.workspace ? [a.values.workspace] : clients;
+        if (!shown.length) die('no workspace is set up: callboard workspace set <name> ...');
         say(shown.map((cl) => evidenceText(db, cl)).join('\n\n'));
         return;
       }
@@ -2935,14 +2964,14 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(checkText(db, id));
         return;
       }
-      die('usage: advisor status|memory|briefings|restart [--client C] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
+      die('usage: advisor status|memory|briefings|restart [--workspace W] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
     }
     case 'writer': {
       const [sub] = rest;
-      const a = args(rest.slice(1), { client: { type: 'string' }, log: { type: 'boolean' }, file: { type: 'string' } });
+      const a = args(rest.slice(1), { workspace: { type: 'string' }, log: { type: 'boolean' }, file: { type: 'string' } });
       const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
-      if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
-      const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
+      if (a.values.workspace !== undefined && !clients.includes(a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      const pick = (what: string) => a.values.workspace ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --workspace: ${clients.length ? `one of ${clients.join(', ')}` : 'no workspace is set up'}`));
       // What the writer's functions throw is the developer's to read. Checks that exit run outside it.
       const attempt = <T>(f: () => T): T => {
         try {
@@ -2952,8 +2981,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
       };
       if (sub === 'status') {
-        const shown = a.values.client ? [a.values.client] : clients;
-        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        const shown = a.values.workspace ? [a.values.workspace] : clients;
+        if (!shown.length) die('no workspace is set up: callboard workspace set <name> ...');
         say(attempt(() => shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n')));
         return;
       }
@@ -2971,7 +3000,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (sub === 'track' || sub === 'untrack') {
         const [repo] = a.positionals;
-        if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
+        if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--workspace W]`);
         const client = pick(`writer ${sub}`);
         say(attempt(() => (sub === 'track' ? trackRepo(db, client, repo) : untrackRepo(db, client, repo))));
         return;
@@ -2987,7 +3016,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(attempt(() => retryInput(db, ref)));
         return;
       }
-      die('usage: writer status|memory|restart [--client C] (memory: [--log]) | writer ask [--client C] "<request>" | --file F|- | writer track|untrack <repo> [--client C] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
+      die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
     }
     case 'briefing': {
       const [sub, task, which] = rest;
@@ -3008,14 +3037,14 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'resources': {
-      const a = args(rest, { client: { type: 'string' } });
-      // Refused before the client is looked up, so the answer says nothing about which clients exist.
-      const own = agentClient(db);
-      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) {
-        die("a session Callboard launched sees only its own client's resources; run callboard resources without --client");
+      const a = args(rest, { workspace: { type: 'string' } });
+      // Refused before the workspace is looked up, so the answer says nothing about which workspaces exist.
+      const own = agentWorkspace(db);
+      if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) {
+        die("a session Callboard launched sees only its own workspace's resources; run callboard resources without --workspace");
       }
-      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
-      say(resourcesText(c, a.values.client));
+      if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      say(resourcesText(c, a.values.workspace));
       return;
     }
     case 'cleanup': {
@@ -3041,12 +3070,12 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(done);
         return;
       }
-      if (rest[0] !== undefined && !rest[0].startsWith('-')) die('usage: tests [--client C] [--json] | tests first <task>|<pid> [--undo]');
-      const a = args(rest, { client: { type: 'string' }, json: { type: 'boolean' } });
-      const own = agentClient(db);
-      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's test runs; run callboard tests without --client");
-      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
-      const view = testQueueView(db, { client: a.values.client ?? null });
+      if (rest[0] !== undefined && !rest[0].startsWith('-')) die('usage: tests [--workspace W] [--json] | tests first <task>|<pid> [--undo]');
+      const a = args(rest, { workspace: { type: 'string' }, json: { type: 'boolean' } });
+      const own = agentWorkspace(db);
+      if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's test runs; run callboard tests without --workspace");
+      if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      const view = testQueueView(db, { client: a.values.workspace ?? null });
       say(a.values.json ? JSON.stringify(view, null, 2) : testsText(view));
       return;
     }
@@ -3266,8 +3295,8 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'ack': {
       // Acknowledges the converged round or the finished report, not the task: a later one is news again.
-      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, report: { type: 'string' } });
-      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack <task> --report R<n> | ack --all [--client C] [--initiative I]');
+      const a = args(rest, { all: { type: 'boolean' }, workspace: { type: 'string' }, initiative: { type: 'string' }, report: { type: 'string' } });
+      const ids = namedTasks('ack', a.positionals, a.values, 'ack <task>... | ack <task> --report R<n> | ack --all [--workspace W] [--initiative I]');
       // Bound to the report the developer read: refused if another one is the task's news now.
       if (a.values.report !== undefined) {
         if (ids.length !== 1) die('--report goes with one task: ack <task> --report R<n>');
@@ -3362,9 +3391,9 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'close': {
       const a = args(rest, {
         abandon: { type: 'boolean' }, reason: { type: 'string' }, force: { type: 'boolean' },
-        all: { type: 'boolean' }, client: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' }, report: { type: 'string' },
+        all: { type: 'boolean' }, workspace: { type: 'string' }, initiative: { type: 'string' }, yes: { type: 'boolean' }, report: { type: 'string' },
       });
-      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close <task> --report R<n> [--force] | close --all [--client C] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
+      const ids = namedTasks('close', a.positionals, a.values, 'close <task>... [--force] | close <task> --report R<n> [--force] | close --all [--workspace W] [--initiative I] [--yes] [--force] | close <task> --abandon --reason TEXT [--force]');
       // Bound to the report the developer read: refused if another one is the task's news now.
       if (a.values.report !== undefined) {
         if (ids.length !== 1 || a.values.abandon) die('--report goes with one finished task: close <task> --report R<n>');
@@ -3574,35 +3603,35 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'status': {
-      const a = args(rest, { all: { type: 'boolean' }, client: { type: 'string' } });
-      say(statusText(c, { all: a.values.all, client: a.values.client }));
+      const a = args(rest, { all: { type: 'boolean' }, workspace: { type: 'string' } });
+      say(statusText(c, { all: a.values.all, client: a.values.workspace }));
       return;
     }
     case 'agents': {
-      const a = args(rest, { client: { type: 'string' }, all: { type: 'boolean' }, task: { type: 'string' }, state: { type: 'string' }, profile: { type: 'string' }, sort: { type: 'string' } });
-      const own = agentClient(db);
-      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's agents; run callboard agents without --client");
-      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+      const a = args(rest, { workspace: { type: 'string' }, all: { type: 'boolean' }, task: { type: 'string' }, state: { type: 'string' }, profile: { type: 'string' }, sort: { type: 'string' } });
+      const own = agentWorkspace(db);
+      if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's agents; run callboard agents without --workspace");
+      if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
       const sort = a.values.sort ?? 'task';
       if (!(AGENT_SORTS as string[]).includes(sort)) die(`--sort takes ${AGENT_SORTS.join(', ')}`);
       if (a.values.state !== undefined && !(AGENT_STATES as string[]).includes(a.values.state)) die(`--state takes ${AGENT_STATES.join(', ')}`);
-      say(agentsText(c, { client: a.values.client, all: a.values.all, task: a.values.task, state: a.values.state, profile: a.values.profile, sort: sort as AgentSort }));
+      say(agentsText(c, { client: a.values.workspace, all: a.values.all, task: a.values.task, state: a.values.state, profile: a.values.profile, sort: sort as AgentSort }));
       return;
     }
     case 'usage': {
       const a = args(rest, {
         rows: { type: 'string', multiple: true }, by: { type: 'string', multiple: true }, cols: { type: 'string' }, where: { type: 'string', multiple: true },
         measure: { type: 'string' }, top: { type: 'string' }, 'list-missing': { type: 'string' }, per: { type: 'string' },
-        since: { type: 'string' }, until: { type: 'string' }, client: { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, turns: { type: 'boolean' },
+        since: { type: 'string' }, until: { type: 'string' }, workspace: { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, turns: { type: 'boolean' },
       });
-      // export is a word, not a flag: the lane gate may put --client before it.
+      // export is a word, not a flag: the lane gate may put --workspace before it.
       const exporting = a.positionals[0] === 'export';
       if (a.positionals.length > (exporting ? 1 : 0)) die(`usage: usage [--rows D[,D…]] [--cols D] [--where D=V[,V…]]… [--measure ${MEASURES.join('|')}] … | usage export --csv|--json (see callboard help)`);
-      const own = agentClient(db);
-      if (own !== undefined && a.values.client !== undefined && a.values.client !== own) die("a session Callboard launched sees only its own client's usage; run callboard usage without --client");
-      if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
+      const own = agentWorkspace(db);
+      if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's usage; run callboard usage without --workspace");
+      if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
       const dims = (flag: string, vs: string[] | undefined) => {
-        const out = (vs ?? []).flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+        const out = (vs ?? []).flatMap((v) => v.split(',')).map((v) => dimensionName(v.trim())).filter(Boolean);
         for (const d of out) if (!(DIMENSIONS as readonly string[]).includes(d)) die(`--${flag} takes ${DIMENSIONS.join(', ')}`);
         return out as Dimension[];
       };
@@ -3632,10 +3661,10 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       const query: UsageQuery = {
         rows: rowsNamed.length ? rowsNamed : undefined, per: (per ?? null) as Period | null, cols: cols ? cols[0]! : null, where,
-        measure: measure as Measure, top, skill: missing ?? null, since, until, client: viewOf(db, a.values.client).client,
+        measure: measure as Measure, top, skill: missing ?? null, since, until, client: viewOf(db, a.values.workspace).client,
       };
       if (exporting) {
-        if (a.values.csv === a.values.json) die('usage: usage export --csv|--json [--turns] [--where D=V]… [--since WHEN] [--until WHEN] [--client C]');
+        if (a.values.csv === a.values.json) die('usage: usage export --csv|--json [--turns] [--where D=V]… [--since WHEN] [--until WHEN] [--workspace W]');
         const what = a.values.turns ? 'turns' : 'calls';
         let recs: ReturnType<typeof usageExport> = [];
         try {
@@ -3670,8 +3699,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'attention': {
-      const a = args(rest, { client: { type: 'string' }, delegated: { type: 'boolean' } });
-      say(attentionText(c, a.values.client, { delegated: a.values.delegated }));
+      const a = args(rest, { workspace: { type: 'string' }, delegated: { type: 'boolean' } });
+      say(attentionText(c, a.values.workspace, { delegated: a.values.delegated }));
       return;
     }
     case 'delegated': {
@@ -3684,8 +3713,8 @@ export function main(argv: string[], given: CliIo = {}): void {
         r.lines.forEach((l) => say(l));
         return;
       }
-      const a = args(rest, { client: { type: 'string' } });
-      say(attentionText(c, a.values.client, { delegated: true }));
+      const a = args(rest, { workspace: { type: 'string' } });
+      say(attentionText(c, a.values.workspace, { delegated: true }));
       return;
     }
     case 'docs': {
@@ -3758,10 +3787,10 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'derive': {
       const [sub, x] = rest;
       if (sub === 'list') {
-        const a = args(rest.slice(1), { client: { type: 'string' } });
+        const a = args(rest.slice(1), { workspace: { type: 'string' } });
         const rows = all<DerivationRow & { client: string }>(db,
           `SELECT d.*, i.client FROM derivations d JOIN tasks t ON t.id = d.source_task JOIN initiatives i ON i.id = t.initiative_id
-           ${a.values.client ? 'WHERE i.client = ?' : ''} ORDER BY d.id`, ...(a.values.client ? [a.values.client] : []));
+           ${a.values.workspace ? 'WHERE i.client = ?' : ''} ORDER BY d.id`, ...(a.values.workspace ? [a.values.workspace] : []));
         for (const d of rows) say(`D${d.id} ${d.at} ${d.source_task} → ${d.branch} in ${d.remote ?? d.repo}: ${d.status}${d.task_id ? ` as ${d.task_id}` : ''}${d.reason ? ` (${d.reason})` : ''}`);
         if (!rows.length) say('no derived tasks');
         return;
@@ -3838,16 +3867,16 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'delegate': {
       const [sub, agent] = rest;
       if (sub === 'list') {
-        const a = args(rest.slice(1), { client: { type: 'string' } });
-        if (a.values.client !== undefined && !q.client(db, a.values.client)) die(`no client ${a.values.client}`);
-        say(delegationsText(db, a.values.client));
+        const a = args(rest.slice(1), { workspace: { type: 'string' } });
+        if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+        say(delegationsText(db, a.values.workspace));
         return;
       }
-      if (sub !== 'add' && sub !== 'rm') die('usage: delegate add <agent> --what <kind>[,<kind>...] (--client C | --initiative I | --repo PATH) | delegate rm <agent> [--what ...] [scope] | delegate list [--client C]');
+      if (sub !== 'add' && sub !== 'rm') die('usage: delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH) | delegate rm <agent> [--what ...] [scope] | delegate list [--workspace W]');
       if (!agent || agent.startsWith('-')) die(`delegate ${sub} needs the agent's name, for example claude-lead`);
-      const a = args(rest.slice(2), { what: { type: 'string' }, client: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' } });
+      const a = args(rest.slice(2), { what: { type: 'string' }, workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' } });
       const kinds = kindsOf(a.values.what, sub === 'add');
-      const named = a.values.client !== undefined || a.values.initiative !== undefined || a.values.repo !== undefined;
+      const named = a.values.workspace !== undefined || a.values.initiative !== undefined || a.values.repo !== undefined;
       let scope = null;
       try {
         scope = sub === 'add' || named ? delegationScope(db, { ...a.values, repo: a.values.repo === undefined ? undefined : repoRoot(resolve(expandHome(a.values.repo))) }) : null;
@@ -3857,7 +3886,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'add') {
         say(addDelegation(db, agent, kinds!, scope!));
         for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
-        say(`Never delegated: delivery on|off, client and profile settings, preferences, answers to a task's question, verdicts, and another client's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
+        say(`Never delegated: delivery on|off, workspace and profile settings, preferences, answers to a task's question, verdicts, and another workspace's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
       } else {
         say(removeDelegation(db, agent, kinds, scope));
       }
@@ -3929,7 +3958,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'console': {
-      const a = args(rest, { port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
+      const a = args(rest, { port: { type: 'string' }, workspace: { type: 'string' }, 'new-token': { type: 'boolean' } });
       const o = consoleOpts(db, a.values);
       // No tick lock: the console only reads, and runs beside a watcher.
       startConsole(o).then((h) => {
@@ -3942,8 +3971,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'watch': {
-      const a = args(rest, { interval: { type: 'string' }, console: { type: 'boolean' }, port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
-      if (!a.values.console && (a.values.port !== undefined || a.values.client !== undefined || a.values['new-token'])) die('--port, --client, and --new-token go with --console');
+      const a = args(rest, { interval: { type: 'string' }, console: { type: 'boolean' }, port: { type: 'string' }, workspace: { type: 'string' }, 'new-token': { type: 'boolean' } });
+      if (!a.values.console && (a.values.port !== undefined || a.values.workspace !== undefined || a.values['new-token'])) die('--port, --workspace, and --new-token go with --console');
       const ms = Number(a.values.interval ?? '3') * 1000;
       const o = a.values.console ? consoleOpts(db, a.values) : null;
       if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);

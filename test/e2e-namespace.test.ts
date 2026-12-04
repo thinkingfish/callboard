@@ -1,5 +1,5 @@
-// Namespaced lanes: with lanes.enabled on, a client's sessions run in a
-// bubblewrap lane that cannot read the database, another client's
+// Namespaced lanes: with lanes.enabled on, a workspace's sessions run in a
+// bubblewrap lane that cannot read the database, another workspace's
 // repositories, worktrees, and profiles, credentials, or the tmux socket;
 // the exchange still runs end to end with the fake harness inside one.
 // The tests that start bwrap skip, saying why, where it cannot make a
@@ -31,39 +31,39 @@ function gitRepo(e: Env, name: string): string {
   return dir;
 }
 
-/** Two clients: iop (in the test's repo) and customer (in a repository of its own), with customer's lane on. */
-function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
+/** Two workspaces: iop (in the test's repo) and customer (in a repository of its own), with customer's lane on. */
+function twoWorkspaces(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
   const e = setup(t);
   const custRepo = gitRepo(e, 'customer-repo');
   const iopProfile = e.profile('iop');
   const custProfile = e.profile('customer', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   writeFileSync(join(iopProfile, 'iop-login.json'), 'IOP-PROFILE-SECRET\n');
-  e.cb('client', 'set', 'iop', '--fake', iopProfile);
-  e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--repo', e.repo, '--delivery', 'off');
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
+  e.cb('workspace', 'set', 'iop', '--fake', iopProfile);
+  e.cb('workspace', 'set', 'customer', '--fake', custProfile);
+  e.cb('initiative', 'add', 'iopwork', '--workspace', 'iop', '--name', 'Iop Work', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--workspace', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.enabled', 'on');
   // Each lane's scratch goes under the test's directory, not /var/tmp.
   e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
   return { e, custRepo, custProfile, iopProfile };
 }
 
-/** Where the test's lanes keep their scratch, by client and session. */
+/** Where the test's lanes keep their scratch, by workspace and session. */
 const scratchLanes = (e: Env) => join(realpathSync(join(e.dir, 'scratch')), 'lanes');
 const mode = (p: string) => statSync(p).mode & 0o777;
 
-/** Runs a shell script in a client's lane with callboard lanes run; its output, and whether it exited 0. */
+/** Runs a shell script in a workspace's lane with callboard lanes run; its output, and whether it exited 0. */
 function inLane(e: Env, client: string, cwd: string, script: string, extra: Record<string, string> = {}): { ok: boolean; out: string } {
   const r = e.cbRaw(extra, 'lanes', 'run', client, '--cwd', cwd, '--', 'sh', '-c', script);
   return { ok: r.status === 0, out: r.out };
 }
 
 test('nothing leaks: a customer lane reads none of the database, iop\'s repository, worktree, or profile, credentials, other processes, or the tmux socket', { skip: noBwrap }, (t) => {
-  const { e, custRepo, iopProfile } = twoClients(t);
-  e.cb('pref', 'set', '--client', 'iop', 'lanes.env', 'IOP_VAULT_PATH=~/workspace/vault');
+  const { e, custRepo, iopProfile } = twoWorkspaces(t);
+  e.cb('pref', 'set', '--workspace', 'iop', 'lanes.env', 'IOP_VAULT_PATH=~/workspace/vault');
   e.git('worktree', 'add', '-q', join(e.repo, '.callboard-worktrees', 'iop-wt'), '-b', 'iop-wt');
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
   // A tmux server for the test, so its socket exists to be hidden.
@@ -109,7 +109,7 @@ test('nothing leaks: a customer lane reads none of the database, iop\'s reposito
   assert.equal(existsSync(join(e.repo, 'from-customer')), false);
   assert.match(r.out, /own repo readable/);
   assert.match(r.out, /signal queued/);
-  assert.match(r.out, /status: Callboard's views are not available in this session: it runs in client customer's lane/);
+  assert.match(r.out, /status: Callboard's views are not available in this session: it runs in workspace customer's lane/);
   // The signal went to customer's own spool directory, and ingest takes it.
   assert.equal(readdirSync(join(e.home, 'spool', 'customer')).filter((n) => n.includes('-ask-')).length, 1);
   e.cb('tick');
@@ -129,7 +129,7 @@ function authorWorktree(e: Env, custRepo: string): string {
 }
 
 test('a lane\'s /tmp and home are its session\'s own directory on disk, mode 0700, that no other lane sees; the host\'s /tmp is hidden; it goes when the run ends', { skip: noBwrap }, async (t) => {
-  const { e, custRepo } = twoClients(t);
+  const { e, custRepo } = twoWorkspaces(t);
   // The run waits for this file, in customer's toolchain cache, which its lane writes and the test can reach.
   const gate = join(e.home, 'lanes', 'customer', 'cache', 'go');
   const script = `echo t > /tmp/probe && echo h > "$HOME/probe" && echo "tmp entries: $(ls -A /tmp | tr '\\n' ' ')" && while [ ! -e '${gate}' ]; do sleep 0.05; done`;
@@ -147,7 +147,7 @@ test('a lane\'s /tmp and home are its session\'s own directory on disk, mode 070
   assert.equal(readFileSync(join(scratch, 'tmp', 'probe'), 'utf8'), 't\n');
   assert.equal(readFileSync(join(scratch, 'home', 'probe'), 'utf8'), 'h\n');
   for (const d of [scratch, join(scratch, 'tmp'), join(scratch, 'home'), join(scratchLanes(e), 'customer'), scratchLanes(e)]) assert.equal(mode(d), 0o700, d);
-  // Another client's lane, and another session of the same client, see neither it nor where it lies.
+  // Another workspace's lane, and another session of the same workspace, see neither it nor where it lies.
   const hidden = `if ls '${scratch}' >/dev/null 2>&1 || ls '${scratchLanes(e)}' >/dev/null 2>&1; then echo SEEN; else echo hidden; fi; cat /tmp/probe 2>/dev/null || echo "own /tmp"`;
   for (const [client, cwd] of [['iop', e.repo], ['customer', custRepo]] as const) {
     const r = inLane(e, client, cwd, hidden);
@@ -166,7 +166,7 @@ test('a lane\'s /tmp and home are its session\'s own directory on disk, mode 070
 });
 
 test('git and the review bridge work in a lane: commits with the repository\'s identity in its worktree, notes in .git/review-feedback, and a PR body beside it', { skip: noBwrap }, (t) => {
-  const { e, custRepo } = twoClients(t);
+  const { e, custRepo } = twoWorkspaces(t);
   const wt = authorWorktree(e, custRepo);
   const body = join(custRepo, '.callboard-worktrees', 'pr-bodies', 'feat-cust.md');
   const script = [
@@ -188,7 +188,7 @@ test('git and the review bridge work in a lane: commits with the repository\'s i
 });
 
 test('a lane cannot plant what git runs outside it: hooks, config, commondir, a worktree\'s pointers, the bridge script, or a new worktree', { skip: noBwrap }, (t) => {
-  const { e, custRepo } = twoClients(t);
+  const { e, custRepo } = twoWorkspaces(t);
   const secret = join(e.home, 'host-only-secret');
   writeFileSync(secret, 'HOST-ONLY-SECRET\n');
   const stolen = join(custRepo, 'stolen-marker');
@@ -226,8 +226,8 @@ test('a lane cannot plant what git runs outside it: hooks, config, commondir, a 
 });
 
 test('the exchange runs to convergence with both sessions in the customer lane, each with its scratch on disk, removed when it ends', { skip: noBwrap }, async (t) => {
-  const { e, custProfile, custRepo } = twoClients(t);
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
+  const { e, custProfile, custRepo } = twoWorkspaces(t);
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const shown = e.cb('plan', 'show', 'custwork.1');
   assert.match(shown, /lane command +\S*bwrap --unshare-pid/);
@@ -271,12 +271,12 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
   assert.ok(hooks.length > 0);
   assert.ok(hooks.every((h) => h.spool_name.startsWith('customer/')), JSON.stringify(hooks.slice(0, 3)));
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
-  assert.match(e.cb('log', 'custwork.1'), /in client customer's lane/);
+  assert.match(e.cb('log', 'custwork.1'), /in workspace customer's lane/);
   // The briefing told each session about its lane: in the first prompt, or in the file it names when it was too long for the command line.
   const transcripts = readdirSync(join(custProfile, 'projects'), { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl'))
     .map((f) => join(custProfile, 'projects', f));
   const files = launches.map((l) => join(e.home, 'briefings', `L${l.id}.md`)).filter((f) => existsSync(f));
-  assert.ok([...transcripts, ...files].some((f) => readFileSync(f, 'utf8').includes("runs in client customer's lane")));
+  assert.ok([...transcripts, ...files].some((f) => readFileSync(f, 'utf8').includes("runs in workspace customer's lane")));
   assert.match(e.cb('status'), /Lane +namespaced: \d+ paths, 0 shared \(callboard lanes show customer\)/);
   assert.match(e.cb('status'), /Lane +off: sessions run as you/);
 
@@ -302,8 +302,8 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
   assert.equal(existsSync(otherHome), true, 'another home\'s scratch is that home\'s to remove');
 });
 
-test('the advisor briefs from inside the client\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {
-  const { e, custProfile } = twoClients(t);
+test('the advisor briefs from inside the workspace\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {
+  const { e, custProfile } = twoWorkspaces(t);
   const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
     "Questions the advisor couldn't settle", 'What collaborators need to know'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
@@ -316,8 +316,8 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
   ] }]));
   writeFileSync(join(custProfile, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
-  e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'advisor.standby', '1');
+  e.cb('pref', 'set', '--workspace', 'customer', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'customer', 'advisor.standby', '1');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
@@ -329,7 +329,7 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     ['advisor-customer-memory.advisor']);
   for (const who of ['advisor-customer.advisor', 'advisor-customer-memory.advisor']) {
     const [l] = rows<{ adapter_ref: string; temp_dir: string; status: string }>(e, 'SELECT adapter_ref, temp_dir, status FROM launches WHERE participant_id = ? ORDER BY id DESC', who);
-    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = ?", who)[0]!.detail, /in client customer's lane/, who);
+    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = ?", who)[0]!.detail, /in workspace customer's lane/, who);
     if (!['started', 'confirmed'].includes(l!.status)) continue;
     const pid = e.tmux('display-message', '-p', '-t', `=${l!.adapter_ref}:`, '#{pane_pid}').trim();
     if (!pid) continue;
@@ -337,19 +337,19 @@ test('the advisor briefs from inside the client\'s lane: its session runs in bwr
     assert.ok(readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').startsWith('--unshare-pid\0'), who);
   }
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-customer.advisor'")[0]!.detail,
-    /advisor fake under .* in client customer's lane/);
+    /advisor fake under .* in workspace customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
   const [b] = rows<{ checkout: string }>(e, "SELECT checkout FROM briefings WHERE task_id = 'custwork.1'");
   assert.equal(readFileSync(join(b!.checkout, 'advisor-build.out'), 'utf8'), 'built in the lane');
   // With advisor.standby 1, the lane keeps none: a standby session's lane, fixed at its start, would not hold the next task's checkout.
   assert.deepEqual(rows(e, "SELECT id FROM launches WHERE participant_id NOT IN ('advisor-customer.advisor', 'advisor-customer-memory.advisor') AND participant_id LIKE 'advisor-%'"), []);
-  assert.match(e.cb('advisor', 'status', '--client', 'customer'), /none kept on standby in its lane/);
+  assert.match(e.cb('advisor', 'status', '--workspace', 'customer'), /none kept on standby in its lane/);
   assert.match(rows<{ docs_note: string }>(e, "SELECT docs_note FROM briefings WHERE task_id = 'custwork.1'")[0]!.docs_note, /# Explain lanes/);
 });
 
 test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
-  const { e, custProfile, custRepo } = twoClients(t);
+  const { e, custProfile, custRepo } = twoWorkspaces(t);
   const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
     "Questions the advisor couldn't settle", 'What collaborators need to know'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
@@ -368,7 +368,7 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
     ...AUTHOR_STD,
     { match: 'draft the PR body', do: [{ askDoc: { file: join(bodies, 'feat-cust.md'), text: '## Summary\n\nThe author drafted this.\n', question: 'Approve the PR body?' } }] },
   ]));
-  e.cb('pref', 'set', '--client', 'customer', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'customer', 'advisor.harness', 'fake');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
@@ -388,13 +388,13 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
 });
 
 test('with lanes.enabled on and no bubblewrap, a launch is blocked and says how to fix it; plan and lanes show say so too', (t) => {
-  const { e } = twoClients(t);
+  const { e } = twoWorkspaces(t);
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const env = { CALLBOARD_BWRAP: join(e.dir, 'no-such-bwrap') };
   const r = e.cbRaw(env, 'start', 'custwork.1');
-  assert.match(r.out, /blocked: client customer's sessions start in a lane \(lanes\.enabled on\), but bubblewrap is not installed .*; install it \(on Ubuntu: sudo apt install bubblewrap\)\. Fix that, or turn the lane off: callboard pref unset --client customer lanes\.enabled/);
+  assert.match(r.out, /blocked: workspace customer's sessions start in a lane \(lanes\.enabled on\), but bubblewrap is not installed .*; install it \(on Ubuntu: sudo apt install bubblewrap\)\. Fix that, or turn the lane off: callboard pref unset --workspace customer lanes\.enabled/);
   assert.deepEqual(rows(e, 'SELECT 1 FROM launches'), []);
-  assert.match(e.cbRaw(env, 'plan', 'show', 'custwork.1').out, /lane +BLOCKED: client customer's sessions start in a lane/);
+  assert.match(e.cbRaw(env, 'plan', 'show', 'custwork.1').out, /lane +BLOCKED: workspace customer's sessions start in a lane/);
   assert.match(e.cbRaw(env, 'lanes', 'show', 'customer').out, /BLOCKED: bubblewrap is not installed/);
   assert.match(e.cbRaw(env, 'status').out, /Lane +on, but no session can start: bubblewrap is not installed/);
   // iop's lane is off: its sessions start as before, bwrap or not.
@@ -402,8 +402,8 @@ test('with lanes.enabled on and no bubblewrap, a launch is blocked and says how 
   assert.match(e.cbRaw(env, 'start', 'iopwork.1', '--role', 'author').out, /started/);
 });
 
-test('the writer decides from inside its client\'s lane: it reads the client\'s repositories, drafts in its directory, and starts a docs task through the lane\'s spool', { skip: noBwrap }, async (t) => {
-  const { e, custRepo, custProfile } = twoClients(t);
+test('the writer decides from inside its workspace\'s lane: it reads the workspace\'s repositories, drafts in its directory, and starts a docs task through the lane\'s spool', { skip: noBwrap }, async (t) => {
+  const { e, custRepo, custProfile } = twoWorkspaces(t);
   writeFileSync(join(custProfile, 'writer.script.json'), JSON.stringify([{ match: 'labeled docs \\(open', do: [
     { write: { file: '{brief-file}', text: '# Explain the spec\n\nSay what spec.md asks for.\n' } },
     { cb: ['writer', 'task', '{input}', '--brief-file', '{brief-file}', '--repo', custRepo, '--reader', 'an operator who reads the spec'] },
@@ -412,36 +412,36 @@ test('the writer decides from inside its client\'s lane: it reads the client\'s 
     { gate: 'bound' },
   ] }]));
   e.cb('template', 'set', 'docs', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'writer.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'writer', 'on');
-  e.cb('idea', 'add', 'Explain the spec', '--client', 'customer', '--initiative', 'custwork');
+  e.cb('pref', 'set', '--workspace', 'customer', 'writer.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'customer', 'writer', 'on');
+  e.cb('idea', 'add', 'Explain the spec', '--workspace', 'customer', '--initiative', 'custwork');
   e.cb('idea', 'label', 'I1', 'docs');
-  // Another task's checkout, which the client's other sessions write: the writer's lane must not.
+  // Another task's checkout, which the workspace's other sessions write: the writer's lane must not.
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const [wt] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'custwork.1.author'");
   execFileSync('git', ['worktree', 'add', '-q', wt!.worktree, '-b', 'feat/cust'], { cwd: custRepo, stdio: 'pipe' });
-  // A docs task that reads a separate source repository (--track), outside the client's repositories and worktrees.
+  // A docs task that reads a separate source repository (--track), outside the workspace's repositories and worktrees.
   const source = gitRepo(e, 'customer-source');
   mkdirSync(join(source, 'gen'));
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'docs/source', '--title', 'Document the source', '--brief', 'Explain it.', '--track', source);
-  // Writable paths the client's lane names inside its repository and that source: the client's other sessions write there, the writer does not.
+  // Writable paths the workspace's lane names inside its repository and that source: the workspace's other sessions write there, the writer does not.
   mkdirSync(join(custRepo, 'build'));
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw\n${source}:rw\n${join(source, 'gen')}:rw`);
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.paths', `${join(custRepo, 'build')}:rw\n${source}:rw\n${join(source, 'gen')}:rw`);
 
   await e.tickUntil('W1 tasked', () => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = 1')[0]?.status === 'tasked');
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
   assert.deepEqual(rows<{ brief: string }>(e, "SELECT t.brief FROM tasks t JOIN writer_inputs w ON w.task_id = t.id WHERE w.id = 1").map((r) => r.brief), ['# Explain the spec\n\nSay what spec.md asks for.']);
   await e.tickUntil('the note kept', () => rows(e, 'SELECT 1 FROM writer_notes').length === 1);
-  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'writer-customer.writer'")[0]!.detail, /in client customer's lane/);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'writer-customer.writer'")[0]!.detail, /in workspace customer's lane/);
   const [l] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'writer-customer.writer' ORDER BY id");
   const options = readFileSync(join(l!.temp_dir, 'bwrap.args'), 'utf8').split('\0');
   const bound = (path: string) => options.flatMap((o, i) => (o.startsWith('--') && options[i + 1] === path ? [o] : []));
-  // Its directory is its own to write; the client's repository is read-only; the other client's is not there.
+  // Its directory is its own to write; the workspace's repository is read-only; the other workspace's is not there.
   const [home] = rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = 'writer-customer.writer'");
   assert.ok(bound(realpathSync(home!.worktree)).some((o) => /^--bind/.test(o)), 'the writer\'s directory is bound read-write');
-  assert.ok(bound(realpathSync(custRepo)).some((o) => /^--ro-bind/.test(o)), 'the client\'s repository is bound read-only');
-  assert.deepEqual(bound(realpathSync(e.repo)), [], 'the other client\'s repository is not bound');
-  // Nothing under the client's repository is writable: not its git metadata, not another task's checkout or its git directory.
+  assert.ok(bound(realpathSync(custRepo)).some((o) => /^--ro-bind/.test(o)), 'the workspace\'s repository is bound read-only');
+  assert.deepEqual(bound(realpathSync(e.repo)), [], 'the other workspace\'s repository is not bound');
+  // Nothing under the workspace's repository is writable: not its git metadata, not another task's checkout or its git directory.
   assert.ok(bound(realpathSync(wt!.worktree)).length > 0 && bound(realpathSync(wt!.worktree)).every((o) => /^--ro-bind/.test(o)), 'the task\'s checkout is bound read-only');
   const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
   assert.deepEqual(writable.filter((x) => x === realpathSync(custRepo) || x.startsWith(realpathSync(custRepo) + '/')), []);
@@ -467,11 +467,11 @@ test('park and resume inside a lane: each note comes through the lane\'s spool, 
     author: [{ match: 'This session resumes your part in task[\\s\\S]*NOTE-author: in the lane', do: [] }, note('author')],
     reviewer: [{ match: 'This session resumes your part in task[\\s\\S]*NOTE-reviewer: in the lane', do: [] }, note('reviewer')],
   });
-  e.cb('client', 'set', 'customer', '--fake', prof);
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
+  e.cb('workspace', 'set', 'customer', '--fake', prof);
+  e.cb('initiative', 'add', 'custwork', '--workspace', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.enabled', 'on');
   e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
@@ -492,12 +492,12 @@ test('park and resume inside a lane: each note comes through the lane\'s spool, 
   for (const role of ['author', 'reviewer']) {
     await e.tickUntil(`the ${role} resumed from its note`, () => agentDid(prof, 'turn-end', { role, detail: /^This session resumes/ }));
     const [l] = rows<{ id: number }>(e, 'SELECT id FROM launches WHERE participant_id = ? ORDER BY id DESC', `custwork.1.${role}`);
-    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND detail LIKE ?", `L${l!.id} %`)[0]!.detail, /in client customer's lane/);
+    assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND detail LIKE ?", `L${l!.id} %`)[0]!.detail, /in workspace customer's lane/);
   }
 });
 
 test('an author in a lane, with no credential, gets its PR opened: Callboard pushes and opens it from outside the lane', { skip: noBwrap }, async (t) => {
-  const { e, custRepo, custProfile } = twoClients(t);
+  const { e, custRepo, custProfile } = twoWorkspaces(t);
   const gh = fakeGh(e, 'https://github.com/acme/iop.git');
   // The customer's repository on the fake GitHub; its pushes go to a bare repository, as the test's own do.
   const origin = 'https://github.com/acme/cust.git';
@@ -521,6 +521,6 @@ test('an author in a lane, with no credential, gets its PR opened: Callboard pus
   const head = execFileSync('git', ['rev-parse', 'feat/cust'], { cwd: custRepo, encoding: 'utf8' }).trim();
   assert.equal(execFileSync('git', ['rev-parse', 'refs/heads/feat/cust'], { cwd: bare, encoding: 'utf8' }).trim(), head);
   assert.ok(gh.calls().some((c) => c.startsWith('pr create --repo acme/cust --base main --head feat/cust ')));
-  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'custwork.1.author'")[0]?.detail ?? '', /in client customer's lane/);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'custwork.1.author'")[0]?.detail ?? '', /in workspace customer's lane/);
   assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
 });

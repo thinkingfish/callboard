@@ -20,7 +20,7 @@ export const ROOT = resolve(import.meta.dirname, '..');
 /**
  * The identity of a session Callboard launched (an agent running these
  * tests). Code under test that runs in the test process reads it too, and an
- * agent's views are scoped to its own client, so it goes: the suite behaves
+ * agent's views are scoped to its own workspace, so it goes: the suite behaves
  * the same from an agent session as from the developer's shell.
  */
 export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
@@ -596,15 +596,15 @@ export const REVIEWER_STD = [
 ];
 
 /**
- * A client, an initiative, and one queued task. The initiative starts with
+ * A workspace, an initiative, and one queued task. The initiative starts with
  * delivery off unless opts.delivery says on: the tests turn delivery on at
  * the step they mean to, as they did when every initiative started in shadow.
  */
 export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string; delivery?: 'on' | 'off' }): string {
   const id = opts.id ?? 'demo';
   const client = opts.client ?? 'acme';
-  e.cb('client', 'set', client, '--fake', opts.profileDir);
-  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
+  e.cb('workspace', 'set', client, '--fake', opts.profileDir);
+  e.cb('initiative', 'add', id, '--workspace', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
   e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   return `${id}.1`;

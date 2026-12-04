@@ -15,11 +15,11 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   const acmeCodex = join(e.dir, 'acme-codex');
   mkdirSync(acmeClaude);
   mkdirSync(acmeCodex);
-  e.cb('client', 'set', 'acme', '--claude', acmeClaude, '--codex', acmeCodex);
-  e.cb('client', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex);
-  e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One', '--repo', e.repo);
-  e.cb('initiative', 'add', 'two', '--client', 'acme', '--name', 'Two', '--repo', e.repo);
-  e.cb('initiative', 'add', 'three', '--client', 'ghost', '--name', 'Three', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--claude', acmeClaude, '--codex', acmeCodex);
+  e.cb('workspace', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex);
+  e.cb('initiative', 'add', 'one', '--workspace', 'acme', '--name', 'One', '--repo', e.repo);
+  e.cb('initiative', 'add', 'two', '--workspace', 'acme', '--name', 'Two', '--repo', e.repo);
+  e.cb('initiative', 'add', 'three', '--workspace', 'ghost', '--name', 'Three', '--repo', e.repo);
   e.cb('task', 'add', 'one', '--repo', e.repo, '--branch', 'feat/one');
   e.cb('task', 'add', 'two', '--repo', e.repo, '--branch', 'feat/two');
   e.cb('task', 'add', 'three', '--repo', e.repo, '--branch', 'feat/three');
@@ -28,19 +28,19 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   const p2 = e.cb('plan', 'two.1', '--swap');
   assert.match(p1, /AUTHOR[\s\S]*harness\s+claude[\s\S]*REVIEWER[\s\S]*harness\s+codex/);
   assert.match(p2, /AUTHOR[\s\S]*harness\s+codex[\s\S]*REVIEWER[\s\S]*harness\s+claude/);
-  for (const f of ['harness', 'model', 'permission mode', 'worktree', 'agent name', 'client profile', 'command']) assert.match(p1, new RegExp(f));
+  for (const f of ['harness', 'model', 'permission mode', 'worktree', 'agent name', 'workspace profile', 'command']) assert.match(p1, new RegExp(f));
   assert.match(p1, /model\s+gpt-test/);
   assert.match(p1, new RegExp(`CLAUDE_CONFIG_DIR=${acmeClaude}`));
   assert.match(p1, new RegExp(`CODEX_HOME=${acmeCodex}`));
   assert.equal(e.sessions().length, 0, 'previewing starts zero sessions');
 
-  // Missing client profile: blocked, called out, and no other profile used.
+  // Missing workspace profile: blocked, called out, and no other profile used.
   const p3 = e.cb('plan', 'three.1');
-  assert.match(p3, /client profile\s+BLOCKED: profile directory .*no-such-profile.* does not exist/);
+  assert.match(p3, /workspace profile\s+BLOCKED: profile directory .*no-such-profile.* does not exist/);
   const att = e.cb('attention');
   assert.match(att, /\[profile\].*three\.1[\s\S]*No other profile will be used/);
   // Starting it uses the fake harness for the reviewer, so no real agent CLI runs.
-  e.cb('client', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex, '--fake', e.profile('ghost-fake', {}));
+  e.cb('workspace', 'set', 'ghost', '--claude', join(e.dir, 'no-such-profile'), '--codex', acmeCodex, '--fake', e.profile('ghost-fake', {}));
   e.cb('template', 'set', 'claude-fake', '--author', 'claude', '--reviewer', 'fake');
   e.cb('task', 'add', 'three', '--repo', e.repo, '--branch', 'feat/three-b');
   e.cb('plan', 'three.2', '--template', 'claude-fake');
@@ -135,15 +135,15 @@ test('interrupted after the reviewer starts: restart reconciles one reviewer; am
   assert.match(e.cb('retry', 'demo.2.reviewer'), /refused: launch L\d+ is ambiguous/);
 });
 
-test('template on two clients, reversed, partial second launch reuses its author', async (t) => {
+test('template on two workspaces, reversed, partial second launch reuses its author', async (t) => {
   const e = setup(t);
   const pa = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const pb = e.profile('bolt', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('client', 'set', 'acme', '--fake', pa);
-  e.cb('client', 'set', 'bolt', '--fake', pb);
-  e.cb('initiative', 'add', 'a', '--client', 'acme', '--name', 'A', '--repo', e.repo);
-  e.cb('initiative', 'add', 'b', '--client', 'bolt', '--name', 'B', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--fake', pa);
+  e.cb('workspace', 'set', 'bolt', '--fake', pb);
+  e.cb('initiative', 'add', 'a', '--workspace', 'acme', '--name', 'A', '--repo', e.repo);
+  e.cb('initiative', 'add', 'b', '--workspace', 'bolt', '--name', 'B', '--repo', e.repo);
   e.cb('task', 'add', 'a', '--repo', e.repo, '--branch', 'feat/a');
   e.cb('task', 'add', 'b', '--repo', e.repo, '--branch', 'feat/b');
   assert.match(e.cb('plan', 'a.1', '--template', 'fakepair'), new RegExp(`FAKE_PROFILE=${pa}`));

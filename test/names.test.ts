@@ -13,14 +13,14 @@ test('a name is the text on one line, at most 32 characters, never empty', () =>
 });
 
 test("a task without a name shows its title's first words, marked as cut; without a title, its branch", () => {
-  const title = "Runs each client's sessions in a bubblewrap namespace, so an agent cannot read another client's files.";
-  assert.equal(titleWords(title), "Runs each client's sessions…");
+  const title = "Runs each workspace's sessions in a bubblewrap namespace, so an agent cannot read another workspace's files.";
+  assert.equal(titleWords(title), "Runs each workspace's sessions…");
   assert.equal(titleWords('Fixes the gate.'), 'Fixes the gate', 'a short title is whole, without its full stop');
   assert.equal(titleWords('Supercalifragilisticexpialidocious-and-more-words-joined'), 'Supercalifragilisticexpialidoci…');
   assert.ok(titleWords('Abcdefghijklmnop qrstuvwxyzabcdef ghijk').length <= NAME_MAX);
-  assert.equal(taskName({ name: 'lanes', title, branch: 'each-client-s' }), 'lanes');
-  assert.equal(taskName({ name: '', title, branch: 'each-client-s' }), "Runs each client's sessions…");
-  assert.equal(taskName({ name: '', title: '', branch: 'each-client-s' }), 'each-client-s', 'never nothing');
+  assert.equal(taskName({ name: 'lanes', title, branch: 'each-workspace-s' }), 'lanes');
+  assert.equal(taskName({ name: '', title, branch: 'each-workspace-s' }), "Runs each workspace's sessions…");
+  assert.equal(taskName({ name: '', title: '', branch: 'each-workspace-s' }), 'each-workspace-s', 'never nothing');
   assert.equal(taskLabel({ id: 'callboard.48', name: 'lanes', title, branch: 'b' }), 'callboard.48 lanes');
   assert.equal(taskLabel({ id: 'demo.1' }), 'demo.1');
   // The title is shown after the name only when it says more: never the same words twice.

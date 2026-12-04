@@ -1,7 +1,7 @@
 // The developer's ideas from the CLI: add, edit, label, split, queue (twice,
 // two linked tasks), the shown status from the tasks, done, drop, and reopen;
-// an agent's proposal, in its own client only; and the console's ideas,
-// kept to its --client, with its actions run as callboard idea.
+// an agent's proposal, in its own workspace only; and the console's ideas,
+// kept to its --workspace, with its actions run as callboard idea.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -19,8 +19,8 @@ const idea = (e: Env, n: number) => rows<IdeaRow>(e, 'SELECT * FROM ideas WHERE 
 test('the developer adds, edits, labels, splits, queues, finishes, and drops ideas; the list shows each one\'s status from its tasks', (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  // With one client, an idea is that client's; first discussed defaults to today.
-  assert.match(e.cb('idea', 'add', 'Lets you choose work from one list', '--source', 'a conversation'), /^idea I1 added for client acme: Lets you choose work from one list/);
+  // With one workspace, an idea is that workspace's; first discussed defaults to today.
+  assert.match(e.cb('idea', 'add', 'Lets you choose work from one list', '--source', 'a conversation'), /^idea I1 added for workspace acme: Lets you choose work from one list/);
   assert.equal(idea(e, 1).client, 'acme');
   assert.match(idea(e, 1).first_discussed, /^\d{4}-\d{2}-\d{2}$/);
   const brief = join(e.dir, 'brief.md');
@@ -48,7 +48,7 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   assert.match(e.cb('idea', 'label', 'I2', 'console', '--remove'), /I2 labels: soon/);
   assert.match(e.cbRaw({}, 'idea', 'label', 'I2', 'two words').out, /"two words": a label is one word/);
 
-  // Split: stages under I1, with its client, initiative, first discussed day, and source.
+  // Split: stages under I1, with its workspace, initiative, first discussed day, and source.
   assert.match(e.cb('idea', 'split', 'I1', 'Keeps the ideas', 'Shows them'), /I1 split into I3, I4/);
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT id, parent, source, first_discussed = (SELECT first_discussed FROM ideas WHERE id = 1) AS same FROM ideas WHERE parent = 1 ORDER BY id').map((r) => ({ ...r })),
     [{ id: 3, parent: 1, source: 'a conversation', same: 1 }, { id: 4, parent: 1, source: 'a conversation', same: 1 }]);
@@ -63,7 +63,7 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
     { id: 'demo.3', idea: 2, title: 'Filters the ideas tab', brief: '# Ideas tab\n\nShow the ideas in the console.\n' },
   ]);
   // A brief that is a document: the task's brief is its text, read when the task is added. A stage names no initiative: --initiative does.
-  assert.match(e.cbRaw({}, 'idea', 'queue', 'I3').out, /I3 names no initiative, so name the one the task goes in: callboard idea queue I3 --initiative I \(client acme's: demo\)/);
+  assert.match(e.cbRaw({}, 'idea', 'queue', 'I3').out, /I3 names no initiative, so name the one the task goes in: callboard idea queue I3 --initiative I \(workspace acme's: demo\)/);
   e.cb('idea', 'queue', 'I1', '--initiative', 'demo', '--branch', 'feat/one-list');
   assert.equal(rows<{ brief: string }>(e, "SELECT brief FROM tasks WHERE idea = 1")[0]!.brief, '# Design\n\nThe whole design.\n');
 
@@ -104,22 +104,22 @@ test('the developer adds, edits, labels, splits, queues, finishes, and drops ide
   assert.deepEqual(rows<{ template: string }>(e, 'SELECT template FROM tasks WHERE idea = 5 ORDER BY id').map((r) => r.template), ['docs', 'pair']);
 });
 
-test('an agent proposes an idea in its own client, which the developer accepts or drops; another client is refused', (t) => {
+test('an agent proposes an idea in its own workspace, which the developer accepts or drops; another workspace is refused', (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'other', '--client', 'globex', '--name', 'Other', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'globex', '--name', 'Other', '--repo', e.repo);
   e.cb('task', 'add', 'other', '--branch', 'feat/other', '--brief', 'x');
   e.cb('plan', task, '--template', 'fakepair');
-  e.cb('idea', 'add', 'A globex idea', '--client', 'globex');
+  e.cb('idea', 'add', 'A globex idea', '--workspace', 'globex');
   const as = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task };
   writeFileSync(join(e.dir, 'note.md'), 'Found while reviewing: the list should page.\n');
 
-  // Its own task: queued in the spool, then a proposed idea in its client, with the agent and the task as its source.
+  // Its own task: queued in the spool, then a proposed idea in its workspace, with the agent and the task as its source.
   const ok = e.cbRaw(as, 'idea', 'propose', '--task', task, 'Pages the ideas list', '--note-file', join(e.dir, 'note.md'));
   assert.equal(ok.status, 0, ok.out);
   assert.match(ok.out, /proposed from demo\.1; Callboard adds it to the developer's ideas on its next pass, for the developer to accept or drop\. Keep working on demo\.1, and leave this out of the PR body/);
-  // Another task, and so another client: refused when it runs.
+  // Another task, and so another workspace: refused when it runs.
   const other = e.cbRaw(as, 'idea', 'propose', '--task', 'other.1', 'Something for globex');
   assert.equal(other.status, 2);
   assert.match(other.out, /a session sends signals only for its own task, demo\.1/);
@@ -131,7 +131,7 @@ test('an agent proposes an idea in its own client, which the developer accepts o
   assert.deepEqual([p.client, p.initiative, p.title, p.status, p.proposed_by, p.source, p.brief],
     ['acme', 'demo', 'Pages the ideas list', 'proposed', 'fake-author', 'proposed by fake-author (author on demo.1)', 'Found while reviewing: the list should page.\n']);
   assert.equal(rows(e, 'SELECT 1 FROM ideas').length, 2, 'nothing proposed for globex');
-  // The agent sees its own client's ideas only; proposed ones come first.
+  // The agent sees its own workspace's ideas only; proposed ones come first.
   const seen = e.cbRaw(as, 'idea', 'list');
   assert.match(seen.out, /^I2 {2}proposed by fake-author/);
   assert.doesNotMatch(seen.out, /globex/);
@@ -194,7 +194,7 @@ test('idea answer keeps the answer with the question and clears it; with --queue
   // A task add that is refused leaves the idea as it was, so the same command can run again.
   const refused = e.cbRaw({}, 'idea', 'answer', 'I3', 'demo', '--queue', '--branch', 'feat/stage');
   assert.equal(refused.status, 2);
-  assert.match(refused.out, /I3 names no initiative, so name the one the task goes in: callboard idea answer I3 "<text>" --queue --initiative I \(client acme's: demo\)/);
+  assert.match(refused.out, /I3 names no initiative, so name the one the task goes in: callboard idea answer I3 "<text>" --queue --initiative I \(workspace acme's: demo\)/);
   assert.deepEqual([answers(3), idea(e, 3).blocker_kind], [[], 'decision']);
   // From a file, or stdin; an answer that starts with a dash goes after --.
   const r = e.cbIn('- keep it in demo\n- one task\n', {}, 'idea', 'answer', 'I3', '--answer-file', '-');
@@ -239,28 +239,28 @@ function http(c: Console, method: string, path: string, body?: unknown): Promise
 
 const act = (c: Console, cmd: string, args: string[]) => http(c, 'POST', '/api/action', { cmd, args });
 
-test('the console shows only its client\'s ideas, reads one with its brief, and runs the ideas view\'s actions as callboard idea', async (t) => {
+test('the console shows only its workspace\'s ideas, reads one with its brief, and runs the ideas view\'s actions as callboard idea', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush');
   const brief = join(e.dir, 'brief.md');
   writeFileSync(brief, '# Tab\n\nAn ideas tab.\n');
   e.cb('idea', 'add', 'Shows ideas in the console', '--initiative', 'demo', '--brief-file', brief);
-  e.cb('idea', 'add', 'Hush secret idea', '--client', 'globex', '--blocker-kind', 'decision', '--blocker', 'a secret question');
+  e.cb('idea', 'add', 'Hush secret idea', '--workspace', 'globex', '--blocker-kind', 'decision', '--blocker', 'a secret question');
 
-  const c = await startConsole(e, '--client', 'acme');
+  const c = await startConsole(e, '--workspace', 'acme');
   const board = (await http(c, 'GET', '/api/board')).json as { ideas: { id: string; title: string; brief: string | null; hasBrief: boolean }[]; counts: { proposed: number } };
-  assert.deepEqual(board.ideas.map((i) => [i.id, i.title, i.brief, i.hasBrief]), [['I1', 'Shows ideas in the console', null, true]], 'the board carries no brief text and no other client\'s idea');
+  assert.deepEqual(board.ideas.map((i) => [i.id, i.title, i.brief, i.hasBrief]), [['I1', 'Shows ideas in the console', null, true]], 'the board carries no brief text and no other workspace\'s idea');
   assert.equal(board.counts.proposed, 0);
-  // One idea, with its brief; another client's is refused as one that does not exist.
+  // One idea, with its brief; another workspace's is refused as one that does not exist.
   const one = await http(c, 'GET', '/api/idea?id=I1');
   assert.equal(one.status, 200);
   assert.equal((one.json['idea'] as { brief: string }).brief, '# Tab\n\nAn ideas tab.\n');
   for (const id of ['I2', 'I9']) {
     const r = await http(c, 'GET', `/api/idea?id=${id}`);
     assert.equal(r.status, 404);
-    assert.equal(r.json['error'], `no idea ${id} for client acme`);
+    assert.equal(r.json['error'], `no idea ${id} for workspace acme`);
   }
   assert.equal((await act(c, 'idea', ['drop', 'I2', '--reason=leak'])).status, 404);
   assert.equal(rows<{ status: string }>(e, 'SELECT status FROM ideas WHERE id = 2')[0]!.status, 'open');
@@ -274,7 +274,7 @@ test('the console shows only its client\'s ideas, reads one with its brief, and 
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT title, brief, blocker_kind, blocker FROM ideas WHERE id = 1').map((x) => ({ ...x })),
     [{ title: '-Shows ideas, first', brief: '# Tab\n\nAn ideas tab, with filters.\n', blocker_kind: 'decision', blocker: 'which order' }]);
   // Answer: the dialog's text reaches the CLI on stdin.
-  assert.equal((await act(c, 'idea', ['answer', 'I2', 'leak'])).status, 404, 'another client\'s idea cannot be answered here');
+  assert.equal((await act(c, 'idea', ['answer', 'I2', 'leak'])).status, 404, 'another workspace\'s idea cannot be answered here');
   assert.equal((await act(c, 'idea', ['answer', 'I1'])).status, 400, 'an answer needs its text');
   r = await act(c, 'idea', ['answer', 'I1', '-By status, then\nby age.']);
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
@@ -296,13 +296,13 @@ test('the console shows only its client\'s ideas, reads one with its brief, and 
   r = await act(c, 'idea', ['split', 'I1', 'The table', 'The filters']);
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.equal(rows(e, 'SELECT 1 FROM ideas WHERE parent = 1').length, 2);
-  // Queue: the new-task form runs task add with --idea; another client's idea is refused before anything runs.
+  // Queue: the new-task form runs task add with --idea; another workspace's idea is refused before anything runs.
   r = await act(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=feat/tab', '--template=fakepair', '--brief=Build the tab.', '--idea=I1']);
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.match(String(r.json['output']), /demo\.2 is linked to idea I1/);
   const leak = await act(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=feat/leak', '--brief=x', '--idea=I2']);
   assert.equal(leak.status, 404);
-  assert.equal(leak.json['error'], 'no idea I2 for client acme');
+  assert.equal(leak.json['error'], 'no idea I2 for workspace acme');
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT id, idea FROM tasks WHERE idea IS NOT NULL').map((x) => ({ ...x })), [{ id: 'demo.2', idea: 1 }]);
   const after1 = (await http(c, 'GET', '/api/board')).json as { ideas: { id: string; shown: string; progress: string; labels: string[] }[] };
   assert.deepEqual(after1.ideas.find((i) => i.id === 'I1'), { ...after1.ideas.find((i) => i.id === 'I1'), shown: 'in progress', progress: '1 task: 1 queued; 2 stages: 2 open', labels: ['console', 'soon'] });

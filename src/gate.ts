@@ -54,11 +54,11 @@ export const dirs = (n: number, what = '') => `${n} ${what ? `${what} ` : ''}dir
 const LIVE_PARTS = "('launching', 'running', 'unconfirmed', 'ambiguous')";
 
 /**
- * Callboard's live sessions, of one client or of all. The standing ones, the
+ * Callboard's live sessions, of one workspace or of all. The standing ones, the
  * advisors' and the writer's, are counted apart (advisors: 'only'), or with
  * the rest (advisors: 'too'): resources.max-sessions limits the others,
  * advisor.max-sessions the advisors (initiatives with lifecycle 'advisor',
- * src/advisor.ts), and a client has one writer (lifecycle 'writer',
+ * src/advisor.ts), and a workspace has one writer (lifecycle 'writer',
  * src/writer.ts).
  */
 export function sessionCount(db: DB, client?: string | null, o: { advisors?: 'apart' | 'only' | 'too' } = {}): number {
@@ -67,11 +67,11 @@ export function sessionCount(db: DB, client?: string | null, o: { advisors?: 'ap
     WHERE p.status IN ${LIVE_PARTS} ${which} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]))!.n;
 }
 
-export function clientOfTask(db: DB, task: TaskRow): string {
+export function workspaceOfTask(db: DB, task: TaskRow): string {
   return q.initiative(db, task.initiative_id)!.client;
 }
 
-/** Memory the other clients have reserved (resources.reserve on their client layers), which a launch for this client must leave free. */
+/** Memory the other workspaces have reserved (resources.reserve on their workspace layers), which a launch for this workspace must leave free. */
 export function reservedByOthers(db: DB, client: string): number {
   return all<{ value: string }>(db, "SELECT value FROM prefs WHERE layer = 'client' AND key = 'resources.reserve' AND scope != ?", client)
     .reduce((n, r) => n + parseBytes('resources.reserve', r.value), 0);
@@ -80,44 +80,44 @@ export function reservedByOthers(db: DB, client: string): number {
 // ---------------------------------------------------------------- whose view
 
 /**
- * Who a resource view is for. The developer sees every client unless they
- * ask for one with --client. A command run from a session Callboard
+ * Who a resource view is for. The developer sees every workspace unless they
+ * ask for one with --workspace. A command run from a session Callboard
  * launched (CALLBOARD_PARTICIPANT set) is an agent's, and an agent works
- * only in its own client's lane: it sees its own client in detail, and
+ * only in its own workspace's lane: it sees its own workspace in detail, and
  * everything else as one figure.
  */
 export interface View {
   /**
-   * The one client shown in detail; null for the developer's full view.
-   * '' matches no client: a launched session whose participant this
-   * Callboard home does not know sees no client's detail.
+   * The one workspace shown in detail; null for the developer's full view.
+   * '' matches no workspace: a launched session whose participant this
+   * Callboard home does not know sees no workspace's detail.
    */
   client: string | null;
 }
 
-/** The client of the session Callboard launched that this process runs in: undefined outside one, '' when this home does not know it. */
-export function agentClient(db: DB): string | undefined {
+/** The workspace of the session Callboard launched that this process runs in: undefined outside one, '' when this home does not know it. */
+export function agentWorkspace(db: DB): string | undefined {
   const pid = process.env['CALLBOARD_PARTICIPANT'];
   if (!pid) return undefined;
   const p = q.participant(db, pid);
   const task = p && q.task(db, p.task_id);
-  return task ? clientOfTask(db, task) : '';
+  return task ? workspaceOfTask(db, task) : '';
 }
 
 /**
- * The agent's own client comes first: a --client flag never widens or
+ * The agent's own workspace comes first: a --workspace flag never widens or
  * moves an agent's view. Outside a launched session, the developer's flag
- * picks the client, and no flag means the full view.
+ * picks the workspace, and no flag means the full view.
  */
 export function viewOf(db: DB, client?: string): View {
-  const agent = agentClient(db);
+  const agent = agentWorkspace(db);
   if (agent !== undefined) return { client: agent };
   return { client: client ?? null };
 }
 
-/** How a scoped view names its client. */
-export function clientLabel(v: View): string {
-  return v.client === '' ? 'this session\'s client (unknown to this Callboard home)' : `client ${v.client}`;
+/** How a scoped view names its workspace. */
+export function workspaceLabel(v: View): string {
+  return v.client === '' ? 'this session\'s workspace (unknown to this Callboard home)' : `workspace ${v.client}`;
 }
 
 export interface Gate {
@@ -134,13 +134,13 @@ export interface Gate {
 /**
  * Whether a launch for this task may start now. It decides on the machine's
  * figures (available memory and pressure) and the limits of the task's own
- * client: its session limit, and the memory other clients reserved, which
+ * workspace: its session limit, and the memory other workspaces reserved, which
  * it names only as "memory reserved for other work". An unknown figure
  * never holds a launch.
  */
 export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): Gate {
   const t = thresholds(prefsForTask(db, task));
-  const client = clientOfTask(db, task);
+  const client = workspaceOfTask(db, task);
   // An advisor's launch is limited by advisor.max-sessions, which src/advisor.ts keeps, and the writer is one session (src/writer.ts);
   // both by the machine, not by resources.max-sessions.
   const advisor = ['advisor', 'writer'].includes(q.initiative(db, task.initiative_id)!.lifecycle);
@@ -160,7 +160,7 @@ export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): G
     keys.push('resources.max-pressure');
   }
   if (!advisor && t.maxSessions !== null && sessions >= t.maxSessions) {
-    reasons.push(`${sessions} ${sessions === 1 ? 'session' : 'sessions'} of client ${client} ${sessions === 1 ? 'is' : 'are'} running, the limit set by resources.max-sessions`);
+    reasons.push(`${sessions} ${sessions === 1 ? 'session' : 'sessions'} of workspace ${client} ${sessions === 1 ? 'is' : 'are'} running, the limit set by resources.max-sessions`);
     keys.push('resources.max-sessions');
   }
   return { ok: reasons.length === 0, reasons, keys, mem, t, sessions };
@@ -216,7 +216,7 @@ export interface TaskUse {
   uses: SessionUse[];
 }
 
-/** Callboard's live sessions with the memory each holds, for one client, or for all when client is null or omitted. */
+/** Callboard's live sessions with the memory each holds, for one workspace, or for all when workspace is null or omitted. */
 export function sessionUses(c: Ctx, client?: string | null): SessionUse[] {
   const rows = all<ParticipantRow & { client: string }>(c.db,
     `SELECT p.*, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
@@ -285,13 +285,13 @@ const ELSE = 'everything else on this machine';
 /**
  * The largest consumers in one line. The developer's full view names
  * Callboard's sessions by task, then tmpfs; a scoped view names only its
- * client's sessions. Both end with everything else as one figure, which
+ * workspace's sessions. Both end with everything else as one figure, which
  * says nothing about what it holds.
  */
 function consumersLine(v: View, tasks: TaskUse[], tmpfs: Tmpfs[], mem: Memory, n = 3): string {
   const bits = tasks.slice(0, n).map(taskUseText);
   if (tasks.length > n) bits.push(`${tasks.length - n} more task(s) ${fmt(tasks.slice(n).reduce((s, t) => s + t.total, 0))}`);
-  const whose = v.client === null ? 'Callboard sessions' : `${clientLabel(v)}'s sessions`;
+  const whose = v.client === null ? 'Callboard sessions' : `${workspaceLabel(v)}'s sessions`;
   const sessions = bits.length ? `${whose} by task: ${bits.join('; ')}` : `no ${whose} are running`;
   const fs = v.client === null ? tmpfs.filter((f) => f.used >= 64 * 1024 * 1024).map((f) => `${f.mount} ${fmt(f.used)}`) : [];
   const rest = everythingElse(mem, tasks.reduce((s, t) => s + t.total, 0));
@@ -328,7 +328,7 @@ export interface WatcherHealth {
 export function watcherHealth(db: DB, client?: string | null): WatcherHealth {
   const lastPass = getSetting(db, LAST_PASS, '') || null;
   const intervalS = Number(getSetting(db, WATCH_INTERVAL, '3')) || 3;
-  // Counted for the view's client only, so a scoped view says nothing of other work.
+  // Counted for the view's workspace only, so a scoped view says nothing of other work.
   const live = all<{ requested_at: string }>(db,
     `SELECT l.requested_at FROM participants p JOIN launches l ON l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id)
      JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
@@ -347,7 +347,7 @@ export function watchCommand(h: WatcherHealth): string {
 }
 
 export function watcherLine(h: WatcherHealth, v: View = { client: null }): string {
-  const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
+  const whose = v.client === null ? 'Callboard session' : `session of ${workspaceLabel(v)}`;
   return `The watcher is not running: the last pass was ${h.lastPass ? `at ${clock(h.lastPass)} (${ago(h.lastPass)})` : 'never'}, while ${h.sessions} ${h.sessions === 1 ? whose : whose.replace('session', 'sessions')} ${h.sessions === 1 ? 'runs' : 'run'}. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered.`;
 }
 
@@ -406,7 +406,7 @@ export function stuckAction(h: Holder): string {
   return `free it, if process ${h.pid} is stuck: kill ${h.pid}`;
 }
 
-/** [lock]: the tick lock held much longer than a pass takes. It stops every client's work, so every view lists it. */
+/** [lock]: the tick lock held much longer than a pass takes. It stops every workspace's work, so every view lists it. */
 function lockItem(db: DB): AttentionItem | null {
   const h = stuckHolder(db);
   if (!h) return null;
@@ -575,8 +575,8 @@ function sessionAlive(c: Ctx, name: string): boolean {
 
 /**
  * Removes this home's lane scratch whose session has ended: under each
- * lanes directory, <client>/<tmux session> when no live session has that
- * name and its launch is not still starting, and <client>/<tag>run-<pid>
+ * lanes directory, <workspace>/<tmux session> when no live session has that
+ * name and its launch is not still starting, and <workspace>/<tag>run-<pid>
  * when that lanes run has exited. Another home's scratch is that home's to
  * remove. Every pass looks under the current root; the sweep also looks
  * where earlier launches recorded theirs, should lanes.scratch have moved.
@@ -585,10 +585,10 @@ export function removeEndedScratch(c: Ctx, lanesDirs: readonly string[]): string
   const tag = homeTagOf(callboardHome());
   const removed: string[] = [];
   for (const lanes of new Set(lanesDirs)) {
-    for (const clientDir of safeList(lanes)) {
-      for (const name of safeList(join(lanes, clientDir))) {
+    for (const workspaceDir of safeList(lanes)) {
+      for (const name of safeList(join(lanes, workspaceDir))) {
         if (!name.startsWith(tag)) continue;
-        const dir = join(lanes, clientDir, name);
+        const dir = join(lanes, workspaceDir, name);
         const ran = RUN_SCRATCH.exec(name.slice(tag.length));
         const l = ran ? undefined : one<{ id: number; status: string; participant_id: string; task_id: string }>(c.db,
           'SELECT l.id, l.status, l.participant_id, p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.adapter_ref = ? ORDER BY l.id DESC LIMIT 1', name);
@@ -665,7 +665,7 @@ function measure(c: Ctx, v: View): Measured {
   return { mem: readMemory(), tmpfs: tmpfsUsage(), tasks: byTask(sessionUses(c, v.client)) };
 }
 
-/** The thresholds that apply to a view: the global layer, or the view's client layer. */
+/** The thresholds that apply to a view: the global layer, or the view's workspace layer. */
 function viewThresholds(db: DB, v: View): Thresholds {
   return thresholds(prefsFor(db, v.client === null ? {} : { client: v.client }));
 }
@@ -683,8 +683,8 @@ export function trackMemory(db: DB): void {
 
 /**
  * [watcher], [waiting: memory], [memory], and [cleanup], for the view (see
- * viewOf): the developer's full view lists every client's; a scoped view
- * lists only its client's sessions, waits, and leftovers, and puts the rest
+ * viewOf): the developer's full view lists every workspace's; a scoped view
+ * lists only its workspace's sessions, waits, and leftovers, and puts the rest
  * of the machine in one figure.
  */
 export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
@@ -712,7 +712,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
     const ini = q.initiative(c.db, task.initiative_id)!;
     const g = launchGate(c.db, task, m!.mem);
     const keys = g.keys.length ? g.keys : ['resources.min-available'];
-    // Another client's reservation is not this view's to change, so no command for it.
+    // Another workspace's reservation is not this view's to change, so no command for it.
     const raise = keys.filter((k) => k !== 'resources.reserve')
       .map((k) => `callboard pref set ${k} <${k === 'resources.max-sessions' ? 'more sessions' : k === 'resources.max-pressure' ? 'higher percentage' : 'smaller size'}>`).join(' or ');
     const state = g.ok ? 'the thresholds are met now; the next pass starts it' : g.reasons.join('; ');
@@ -725,11 +725,11 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   if (m && lowNow(m.mem) && sessions > 0) {
     const since = getSetting(c.db, LOW_SINCE, '') || null;
     const own = m.tasks.reduce((s, x) => s + x.total, 0);
-    const whose = v.client === null ? 'Callboard session' : `session of ${clientLabel(v)}`;
+    const whose = v.client === null ? 'Callboard session' : `session of ${workspaceLabel(v)}`;
     items.push({
       key: `memory:${since ?? 'now'}`, kind: 'memory', initiative: '-', task: '-', at: since,
       text: `${fmt(m.mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available), while ${sessions} ${sessions === 1 ? whose : whose.replace('session', 'sessions')} ${sessions === 1 ? 'runs' : 'run'}${own ? ` holding ${fmt(own)}` : ''}. Largest consumers: ${consumersLine(v, m.tasks, m.tmpfs, m.mem)}. New launches wait until memory is available.`,
-      action: [...freeingActions(m.tasks), `see everything: callboard resources${v.client && agentClient(c.db) === undefined ? ` --client ${v.client}` : ''}`].join('; or '),
+      action: [...freeingActions(m.tasks), `see everything: callboard resources${v.client && agentWorkspace(c.db) === undefined ? ` --workspace ${v.client}` : ''}`].join('; or '),
     });
   }
   // Ended tasks whose sessions have sat idle longer than idle-after.
@@ -748,7 +748,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
       action: `if you are done with it: callboard close ${x.task.id}`,
     });
   }
-  // The sweep's findings: all of them for the developer; for a scoped view, only those known to be its client's.
+  // The sweep's findings: all of them for the developer; for a scoped view, only those known to be its workspace's.
   const findings = v.client === null
     ? all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings ORDER BY size DESC')
     : all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings WHERE client = ? ORDER BY size DESC', v.client);
@@ -766,8 +766,8 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
 
 /**
  * callboard resources: the machine's memory, and Callboard's share. The
- * developer's full view breaks Callboard's sessions down by client and task,
- * with tmpfs and test temp space. A scoped view shows its client's sessions
+ * developer's full view breaks Callboard's sessions down by workspace and task,
+ * with tmpfs and test temp space. A scoped view shows its workspace's sessions
  * and everything else on the machine as one figure.
  */
 export function resourcesText(c: Ctx, client?: string): string {
@@ -786,26 +786,26 @@ export function resourcesText(c: Ctx, client?: string): string {
   }
   const sessions = sessionCount(c.db, v.client);
   const advisors = sessionCount(c.db, v.client, { advisors: 'only' });
-  const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per client (resources.max-sessions)`) +
-    (advisors ? `; and ${plural(advisors, 'advisor or writer session')}, which it does not count: advisor.max-sessions limits the advisors, and a client has one writer` : '');
+  const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per workspace (resources.max-sessions)`) +
+    (advisors ? `; and ${plural(advisors, 'advisor or writer session')}, which it does not count: advisor.max-sessions limits the advisors, and a workspace has one writer` : '');
   const own = m.tasks.reduce((s, x) => s + x.total, 0);
   if (v.client === null) {
     out.push(`${pad('Sessions')}${plural(sessions, 'Callboard session')} running; ${limit}`);
     out.push(`${pad('tmpfs')}${m.tmpfs.length ? m.tmpfs.map((f) => `${f.mount} ${fmt(f.used)} of ${fmt(f.size)}`).join(', ') : 'none in use'}`);
-    const byClient = new Map<string, { n: number; bytes: number }>();
+    const byWorkspace = new Map<string, { n: number; bytes: number }>();
     for (const x of m.tasks) for (const u of x.uses) {
-      const b = byClient.get(u.client) ?? { n: 0, bytes: 0 };
+      const b = byWorkspace.get(u.client) ?? { n: 0, bytes: 0 };
       b.n++;
       b.bytes += u.rss ?? 0;
-      byClient.set(u.client, b);
+      byWorkspace.set(u.client, b);
     }
-    const clients = [...byClient].sort((a, b) => b[1].bytes - a[1].bytes).map(([cl, b]) => `${cl} ${fmt(b.bytes)} (${plural(b.n, 'session')})`);
-    out.push(`${pad('Callboard')}sessions ${fmt(own)}${clients.length ? `; by client: ${clients.join(', ')}` : ''}`);
+    const clients = [...byWorkspace].sort((a, b) => b[1].bytes - a[1].bytes).map(([cl, b]) => `${cl} ${fmt(b.bytes)} (${plural(b.n, 'session')})`);
+    out.push(`${pad('Callboard')}sessions ${fmt(own)}${clients.length ? `; by workspace: ${clients.join(', ')}` : ''}`);
     const reserves = all<{ scope: string; value: string }>(c.db, "SELECT scope, value FROM prefs WHERE layer = 'client' AND key = 'resources.reserve' ORDER BY scope");
-    if (reserves.length) out.push(`${pad('Reserved')}${reserves.map((r) => `${r.value} for client ${r.scope}`).join(', ')} (resources.reserve); other clients' launches leave it free`);
+    if (reserves.length) out.push(`${pad('Reserved')}${reserves.map((r) => `${r.value} for workspace ${r.scope}`).join(', ')} (resources.reserve); other workspaces' launches leave it free`);
   } else {
-    out.push(`${pad('Sessions')}${sessions} ${sessions === 1 ? 'session' : 'sessions'} of ${clientLabel(v)} running; ${limit}`);
-    out.push(`${pad('Callboard')}${clientLabel(v)}'s sessions ${fmt(own)}`);
+    out.push(`${pad('Sessions')}${sessions} ${sessions === 1 ? 'session' : 'sessions'} of ${workspaceLabel(v)} running; ${limit}`);
+    out.push(`${pad('Callboard')}${workspaceLabel(v)}'s sessions ${fmt(own)}`);
   }
   if (m.tasks.length) out.push(`${pad('')}by task, those done and idle first:`);
   for (const x of m.tasks) out.push(`${pad('')}  ${taskUseText(x)}${x.done ? ` → ${closeCommand(x)}` : ''}`);
@@ -827,7 +827,7 @@ export function resourcesText(c: Ctx, client?: string): string {
   return out.join('\n');
 }
 
-/** The console status bar's line: available memory, swap, pressure, Callboard's sessions (or the view client's), and everything else. */
+/** The console status bar's line: available memory, swap, pressure, Callboard's sessions (or the view workspace's), and everything else. */
 export function resourceSummary(c: Ctx, client?: string): { text: string; tone: 'go' | 'hold' | 'bad' | 'dim' } {
   const v = viewOf(c.db, client);
   const mem = readMemory();
@@ -840,6 +840,6 @@ export function resourceSummary(c: Ctx, client?: string): { text: string; tone: 
   const tests = tt && tt.bytes >= 64 * 1024 * 1024 ? ` · tests ${fmt(tt.bytes)}` : '';
   const rest = everythingElse(mem, own);
   const low = mem.available < t.minAvailable || (mem.pressure ?? 0) > t.maxPressure;
-  const mine = v.client === null ? `callboard ${fmt(own)}` : `${v.client || 'this client'} ${fmt(own)}`;
+  const mine = v.client === null ? `callboard ${fmt(own)}` : `${v.client || 'this workspace'} ${fmt(own)}`;
   return { text: `mem ${fmt(mem.available)} free${swap}${psi} · ${mine}${tests}${rest === null ? '' : ` · everything else ${fmt(rest)}`}`, tone: low ? 'bad' : 'dim' };
 }

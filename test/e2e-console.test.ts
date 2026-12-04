@@ -267,7 +267,7 @@ const getJson = async <T>(c: Console, path: string): Promise<{ status: number } 
 test('from the repositories view: a pair task is added, planned, and started, another is queued behind it, and the queued one\'s brief is edited', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme', { author: AUTHOR_STD }) });
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as {
     templates: { name: string; shape: string }[]; clients: { name: string; profiles: { harness: string; profile: string }[] }[];
     repos: { path: string; defaultBranch: string; quiet: boolean }[];
@@ -293,7 +293,7 @@ test('from the repositories view: a pair task is added, planned, and started, an
   assert.deepEqual({ ...rows<object>(e, "SELECT brief, title, template FROM tasks WHERE id = 'demo.2'")[0] }, { brief: 'Build the form.\nWith two lines.', title: 'Adds the form to the console', template: 'fakepair' });
   const plan = await action(c, 'plan', ['demo.2', '--template=fakepair']);
   assert.equal(plan.ok, true, plan.output);
-  assert.match(plan.output!, /Launch plan for demo\.2[\s\S]*Branch adds-the-form in .*: new, made from main[\s\S]*client profile/);
+  assert.match(plan.output!, /Launch plan for demo\.2[\s\S]*Branch adds-the-form in .*: new, made from main[\s\S]*workspace profile/);
   const start = await action(c, 'start', ['demo.2']);
   assert.equal(start.ok, true, start.output);
   assert.match(start.output!, /demo\.2\.author: started/);

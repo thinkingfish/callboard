@@ -1,4 +1,4 @@
-// The client's writer end to end, with the fake harness: one session at a
+// The workspace's writer end to end, with the fake harness: one session at a
 // time takes its queue oldest first, starts a docs task from a docs idea
 // under the ready delegation's rules, closes a request that needs nothing
 // with a reason, keeps its notes, and ends when nothing waits. From its
@@ -20,7 +20,7 @@ function writerWorld(e: Env, writer: unknown[]): string {
   writeFileSync(join(prof, 'writer.script.json'), JSON.stringify(writer));
   basicInitiative(e, { profileDir: prof });
   e.cb('template', 'set', 'docs', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'writer.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer.harness', 'fake');
   return prof;
 }
 
@@ -43,24 +43,24 @@ test('one writer session at a time takes the queue oldest first: a docs task fro
       { cb: ['writer', 'close', '{input}', '--because', 'The watcher restarts itself; no doc tells anyone to restart it.'] },
     ] },
   ]);
-  e.cb('idea', 'add', 'Explain the setup', '--client', 'acme', '--initiative', 'demo');
+  e.cb('idea', 'add', 'Explain the setup', '--workspace', 'acme', '--initiative', 'demo');
   e.cb('idea', 'label', 'I1', 'docs');
 
   // Off by default: nothing happens until the developer turns it on.
   e.cb('tick');
   assert.deepEqual(rows(e, 'SELECT id FROM writer_inputs'), []);
-  e.cb('pref', 'set', '--client', 'acme', 'writer', 'on');
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer', 'on');
 
   await e.tickUntil('the writer at its gate on W1', () => agentDid(prof, 'waiting', { role: 'writer', detail: 'idea' }) > 0);
   assert.equal(input(e, 1)!.status, 'working');
   // The developer's request queues behind it, and no second session starts for it.
-  assert.match(e.cb('writer', 'ask', '--client', 'acme', 'Say how to restart the watcher.'), /^W2 queued for the writer of acme, after 1 input ahead of it\./);
+  assert.match(e.cb('writer', 'ask', '--workspace', 'acme', 'Say how to restart the watcher.'), /^W2 queued for the writer of acme, after 1 input ahead of it\./);
   e.cb('tick');
   e.cb('tick');
-  assert.equal(writerSessions(e).length, 1, 'one writer session per client');
+  assert.equal(writerSessions(e).length, 1, 'one writer session per workspace');
   assert.equal(writerLaunches(e).length, 1);
   assert.equal(input(e, 2)!.status, 'waiting');
-  const status = e.cb('writer', 'status', '--client', 'acme');
+  const status = e.cb('writer', 'status', '--workspace', 'acme');
   assert.match(status, /queue \(1 input waiting, oldest first;.*\n {4}W1 idea I1 "Explain the setup", .*: the writer is on it\n {4}W2 your request "Say how to restart the watcher\.", .*: waiting/);
 
   openGate(prof, 'idea');
@@ -90,11 +90,11 @@ test('one writer session at a time takes the queue oldest first: a docs task fro
   assert.equal(writerLaunches(e)[1]!.cause, 'idle: no input waits');
   await e.tickUntil('no writer session in tmux', () => writerSessions(e).length === 0);
 
-  const after = e.cb('writer', 'status', '--client', 'acme');
+  const after = e.cb('writer', 'status', '--workspace', 'acme');
   assert.match(after, /W1 idea I1 "Explain the setup", .*: started demo\.2 \(/);
   assert.match(after, /W2 your request "Say how to restart the watcher\.", .*: closed: The watcher restarts itself/);
   assert.match(after, /memory: 1 note, 1 change/);
-  assert.match(e.cb('writer', 'memory', '--client', 'acme', '--log'), /N1 add \(W1\): readers \[new users\] New users read the setup guide first\.\n {4}because: idea I1 asked for setup docs/);
+  assert.match(e.cb('writer', 'memory', '--workspace', 'acme', '--log'), /N1 add \(W1\): readers \[new users\] New users read the setup guide first\.\n {4}because: idea I1 asked for setup docs/);
   // The writer's own initiative is not the developer's work: status --all leaves it out.
   assert.doesNotMatch(e.cb('status', '--all'), /writer-acme/);
 });
@@ -102,9 +102,9 @@ test('one writer session at a time takes the queue oldest first: a docs task fro
 test("from the writer's session, the developer's steps are refused, with a delegation too; its own reads and questions go through", async (t) => {
   const e = setup(t);
   const prof = writerWorld(e, [{ match: 'You are the writer', do: [{ gate: 'never' }] }]);
-  e.cb('pref', 'set', '--client', 'acme', 'writer', 'on');
-  e.cb('delegate', 'add', 'fake-writer', '--what', 'ready,converged', '--client', 'acme');
-  e.cb('writer', 'ask', '--client', 'acme', 'Document the config.');
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer', 'on');
+  e.cb('delegate', 'add', 'fake-writer', '--what', 'ready,converged', '--workspace', 'acme');
+  e.cb('writer', 'ask', '--workspace', 'acme', 'Document the config.');
   await e.tickUntil('the writer at its gate', () => agentDid(prof, 'waiting', { role: 'writer', detail: 'never' }) > 0);
   e.cb('plan', 'demo.1', '--template', 'fakepair');
   const me = { CALLBOARD_PARTICIPANT: 'writer-acme.writer', CALLBOARD_TASK: 'writer-acme', CALLBOARD_LAUNCH: String(writerLaunches(e)[0]!.id) };
@@ -126,19 +126,19 @@ test("from the writer's session, the developer's steps are refused, with a deleg
   refused(['submit', '--task', 'writer-acme', '--revision', 'HEAD'], /the writer sends no task signal but callboard ask/);
 
   // Its own reads, and its question to the developer, go through.
-  assert.match(e.cbRaw(me, 'writer', 'status').out, /Writer for client acme/);
+  assert.match(e.cbRaw(me, 'writer', 'status').out, /Writer for workspace acme/);
   const asked = e.cbRaw(me, 'ask', '--task', 'writer-acme', 'Should the config doc cover the defaults?');
   assert.equal(asked.status, 0, asked.out);
   await e.tickUntil('the question recorded', () => rows(e, "SELECT 1 FROM questions WHERE task_id = 'writer-acme' AND status = 'open'").length > 0);
-  assert.match(e.cb('attention').replace(/\s+/g, ' '), /Q\d+ from the writer fake-writer for client acme, about the docs: Should the config doc cover the defaults\?/);
+  assert.match(e.cb('attention').replace(/\s+/g, ' '), /Q\d+ from the writer fake-writer for workspace acme, about the docs: Should the config doc cover the defaults\?/);
 
   // The writer's signals are its own: another session, and the developer, are refused them.
   const author = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '999' };
   const r = e.cbRaw(author, 'writer', 'close', 'W1', '--because', 'nothing');
   assert.notEqual(r.status, 0);
-  assert.match(r.out, /only a client's writer sends this/);
+  assert.match(r.out, /only a workspace's writer sends this/);
   const dev = e.cbRaw({}, 'writer', 'close', 'W1', '--because', 'nothing');
   assert.notEqual(dev.status, 0);
-  assert.match(dev.out, /only a client's writer runs this/);
+  assert.match(dev.out, /only a workspace's writer runs this/);
   assert.equal(input(e, 1)!.status, 'working');
 });

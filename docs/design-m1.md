@@ -270,7 +270,7 @@ exchange rounds until delivery was turned on. New initiatives are now
 delivered by default.
 
 - **The preference.** `delivery.default` is `on` (the default) or
-  `shadow`, set globally or per client (`callboard pref set [--client C]
+  `shadow`, set globally or per workspace (`callboard pref set [--workspace W]
   delivery.default shadow`). It is read once, when `initiative add` runs,
   so it has no initiative or repository layer. No briefing carries it.
 - **The flag.** `initiative add --delivery on|off` decides for that
@@ -285,11 +285,11 @@ delivered by default.
 - **Nothing migrates.** Initiatives that existed before keep their
   delivery, and changing `delivery.default` later never changes an
   initiative already added.
-- **Callboard's own initiatives.** The advisor's (`advisor-<client>`) and
-  the writer's (`writer-<client>`) are created by Callboard with delivery
+- **Callboard's own initiatives.** The advisor's (`advisor-<workspace>`) and
+  the writer's (`writer-<workspace>`) are created by Callboard with delivery
   on, as they always were, whatever `delivery.default` says: their
   sessions take Callboard's prompts and have no one to relay for them.
-- **Tests.** The end-to-end helper `basicInitiative`, and the two-client
+- **Tests.** The end-to-end helper `basicInitiative`, and the two-workspace
   setups of the lane tests, add their initiatives with `--delivery off`,
   so tests that turn delivery on at a chosen step keep doing so.
 
@@ -416,10 +416,47 @@ the other cases (`src/speakers.ts`).
   optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status
   70 at that point.
 
+## Workspaces (callboard.71, requested by Yao on 2026-12-03)
+
+A workspace is the boundary Callboard keeps between bodies of work: its
+profiles, its repositories and initiatives, its advisor pool,
+memory-maker, and writer and their memories, its lane, its spool
+directory, and its layer of preferences. It was called a client until
+callboard.71. Yao chose the new word because "client" assumes you work for
+someone; a solo developer keeps personal, work, and open-source work apart
+the same way. Every command, view, prompt, and message says workspace;
+a lane is still the namespace a workspace's sessions run in.
+
+- **The old forms still work.** `--client` and `--client=NAME` are read as
+  `--workspace`, and `callboard client set|list` as `callboard workspace
+  set|list`; the command prints the new form once, on standard error
+  (`renamedArgs` in `src/cli.ts`, which leaves everything after `--` to
+  the command `lanes run` starts). The console's `initiative add` takes
+  `--client=`, its memory API takes `client=`, and `usage` takes `client`
+  as a dimension, each as the new name. These aliases go in a later change,
+  once nothing calls them.
+- **What keeps the old name.** The database: the `clients` table, each
+  `client` column, and the `client` layer stored in `prefs` and
+  `delegations`. A watcher or console of the earlier version keeps running
+  through an upgrade, until it is restarted, and reads and writes the same
+  database; renamed tables would break it, and its `CREATE TABLE IF NOT
+  EXISTS clients` would add an empty table beside the renamed one. Keeping
+  the names keeps every saved value, preferences included, in effect with
+  no migration. Text shows the layer as a workspace's (`layerName` in
+  `src/core/prefs.ts`). In the code, `client` stays the name of that column
+  and of the values read from it; functions, types, and the CLI's option
+  values say workspace.
+- **What does not change.** Workspace names, session tags, adapter refs,
+  and the directories named after a workspace (`spool/<name>`,
+  `status/<name>`, `lanes/<name>`). An initiative or task Callboard created
+  earlier keeps the title it was given ("Advisor for client acme").
+- **Not here.** The public site, callboard.cc, is the developer's
+  repository and still says client.
+
 ## Profiles
 
-- **Client bindings.** `callboard client set` stores one binding per
-  harness. Launch plans resolve the binding from the initiative's client.
+- **Workspace bindings.** `callboard workspace set` stores one binding per
+  harness. Launch plans resolve the binding from the initiative's workspace.
   A missing directory blocks that role and shows a `[profile]` attention
   item. No other profile is tried.
 - **Claude's default profile.** It is selected by leaving
@@ -456,7 +493,7 @@ the other cases (`src/speakers.ts`).
 - **Sessions are not shared (decided with Yao).** A session Callboard
   launches serves exactly one task and role. Sessions are reused by
   people for other work, so one session must not carry prompts for two
-  tasks or two clients. Several tasks may name the same external session
+  tasks or two workspaces. Several tasks may name the same external session
   in shadow mode; Callboard treats them as separate participants and never
   delivers to them.
 - **Templates.** A template declares its roles, and a task's shape
@@ -629,12 +666,12 @@ changed only with SQL, and so could a title.
   were `COUNT(*) + 1`, which a removed task would have made collide.
 - **Missing IDs.** A command that names an initiative there is none of
   says `no initiative hub.0` and lists the active initiatives the caller
-  may see (a session sees its own client's), or suggests `initiative
+  may see (a session sees its own workspace's), or suggests `initiative
   add` when there are none. A missing task is named the same way
   (`no task nope.9`) by `start`, `cap`, `assign`, `verdict`, `pr seen`,
   `private-name dismiss`, and `relay show|done`, which had folded
-  it into their usage line. `initiative list [--client C]` prints each
-  active initiative's id, name, client, delivery, and open tasks; it is
+  it into their usage line. `initiative list [--workspace W]` prints each
+  active initiative's id, name, workspace, delivery, and open tasks; it is
   a read, scoped like `status`.
 - **The brief and the title.** `task brief <task> --brief-file F` (`-`
   reads stdin) replaces the brief while no session of the task has
@@ -674,11 +711,11 @@ repository opens a dialog:
 
 - *Initiative*: the initiatives that use the repository, or every active
   one in view for a repository none uses. One is chosen for you only
-  when exactly one uses it. When the choices span clients, none is
-  chosen, and each choice shows its client and the profiles that client
-  binds; under `--client` the board holds only that client's. "A new
-  initiative…" asks for an id, name, goal, and client, and runs
-  `initiative add --repo`. The line under the choice names the client
+  when exactly one uses it. When the choices span workspaces, none is
+  chosen, and each choice shows its workspace and the profiles that workspace
+  binds; under `--workspace` the board holds only that workspace's. "A new
+  initiative…" asks for an id, name, goal, and workspace, and runs
+  `initiative add --repo`. The line under the choice names the workspace
   and its profiles; nothing in the form names a profile.
 - *Title*, *branch* (named from the title as you type, until you edit
   it, and checked free here and on origin through `GET /api/branch`, which
@@ -692,7 +729,7 @@ repository opens a dialog:
   form keeps its other fields the same way, per repository, until the
   task is added. The change-brief task's PR-body editor reuses `Editor`.
 
-The form refuses a missing initiative, client, brief, or reader (docs),
+The form refuses a missing initiative, workspace, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs
 `task add --hold` (the brief on stdin) and `plan`, and shows the plan as
 `plan` prints it. The task is added held so that no delegate with `ready`
@@ -714,20 +751,20 @@ session. `/` opens a search bar matching repository names and paths as
 you type (`GET /api/repos`): every repository Callboard knows (the
 `repos` table and every task's repository) and the git repositories at
 most two levels under the `repos.roots` preference (global or per
-client), scanned again on `:rescan`, when the roots change, and at most
+workspace), scanned again on `:rescan`, when the roots change, and at most
 every ten minutes otherwise. Each result shows its path, its
-initiatives with their clients, and its open pull requests (for the
+initiatives with their workspaces, and its open pull requests (for the
 first ten). Enter shows a result's repository pane; `space` marks
 results; `n` starts a task in the focused or marked ones: a docs
 template writes to the first and tracks the rest, and another template
-adds one task in each, from each one's default branch. Under `--client`
-the search keeps that client's repositories and the ones no initiative
-uses; a repository another client's initiatives use is left out, and
+adds one task in each, from each one's default branch. Under `--workspace`
+the search keeps that workspace's repositories and the ones no initiative
+uses; a repository another workspace's initiatives use is left out, and
 every action naming one (`--repo`, `--track`, and the branch check), or
 `task add` with no `--repo` in an initiative whose one repository is such
 a repository, is refused as if it did not exist. The check uses the repository the CLI
 records, its root (`repoRoot`), so a subdirectory or a linked worktree of
-another client's repository is refused too.
+another workspace's repository is refused too.
 
 ## Derived tasks (decided with Yao)
 
@@ -750,7 +787,7 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   `initiative add` seeds it with the owner of each initiative repo, and
   every repo already used by one of the initiative's tasks is in scope too.
   The derived task joins the source task's initiative, so it keeps the
-  same client and profiles.
+  same workspace and profiles.
 - **When Callboard starts it.** In scope, with delivery on, and fewer than
   `derive-limit` (default 2) derived tasks already started from that source
   task: Callboard creates the task, plans it from `derive-template`
@@ -875,12 +912,12 @@ every queued brief. You now set them once with `callboard pref`, and every
 briefing carries the values in effect for its task.
 
 - **Layers.** A preference is set on one layer: global (no flag),
-  `--client C`, `--initiative I`, or `--repo PATH`. For a task, the most
-  specific layer wins: global, then the task's client, then its
+  `--workspace W`, `--initiative I`, or `--repo PATH`. For a task, the most
+  specific layer wins: global, then the task's workspace, then its
   initiative, then its repository. `pref unset` removes the value from
   that layer only, so the next less specific layer applies again. A
   repository preference applies to every task in that repository,
-  whichever client the task belongs to.
+  whichever workspace the task belongs to.
 - **Keys.** The keys are listed once, in `PREF_KEYS` in
   `src/core/prefs.ts`. Unknown keys are refused, so adding one is a
   reviewed change. `skills.<work>` names the skill for one kind of work:
@@ -893,11 +930,11 @@ briefing carries the values in effect for its task.
   may not contain control characters or tabs, because briefings are typed
   into a terminal. The `resources.*` keys are the memory thresholds
   described under [Memory and cleanup](#memory-and-cleanup-decided-with-yao);
-  no briefing carries them. `repos.roots` (global or per client) names
+  no briefing carries them. `repos.roots` (global or per workspace) names
   the directories the console's repository search looks under, and
   `review.max-rounds` is the [round cap](#pauses-caps-and-signatures)
   (default 10); no briefing carries either. `delivery.default` (global or
-  per client) is the delivery a new initiative starts with (see [Delivery
+  per workspace) is the delivery a new initiative starts with (see [Delivery
   for a new initiative](#delivery-for-a-new-initiative-callboard86-requested-by-yao-on-2026-12-03)).
 - **Briefings.** The author, reviewer, and worker briefings each carry a
   "Developer preferences" section with the values in effect for the task.
@@ -928,11 +965,11 @@ briefing carries the values in effect for its task.
   workers.
 - **Who sets them.** Only the developer. `pref set` and `pref unset` are
   developer actions, refused in a session Callboard launched (see Agent
-  lanes). From a session, `pref show` shows only its own client's
+  lanes). From a session, `pref show` shows only its own workspace's
   values. The refusal does not cover a session Callboard did not launch,
   because nothing marks one.
-- **Client isolation.** A task's briefings and handoffs get only its own
-  client's and initiative's layers. `pref show --client C` shows global and
+- **Workspace isolation.** A task's briefings and handoffs get only its own
+  workspace's and initiative's layers. `pref show --workspace W` shows global and
   C's values; `pref show` with no flag shows global values only. Each
   change is logged as a `pref-set` or `pref-unset` event with no task, so no
   task's `log` shows it.
@@ -942,7 +979,7 @@ briefing carries the values in effect for its task.
 
 ## Agent lanes (decided with Yao)
 
-Decided on 2026-11-29: the developer's views may show every client, and
+Decided on 2026-11-29: the developer's views may show every workspace, and
 the agents doing the work stay in their lanes. A session Callboard
 launched carries `CALLBOARD_PARTICIPANT`, `CALLBOARD_TASK`, and
 `CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli.ts`
@@ -950,7 +987,7 @@ checks them:
 
 - **Who runs the command.** `resolveCaller` returns the developer when
   `CALLBOARD_PARTICIPANT` is unset. Otherwise it returns the participant
-  and its task, and, from the database, its initiative and client. A
+  and its task, and, from the database, its initiative and workspace. A
   participant Callboard does not know, or one whose task is closed, may
   still send signals, which ingest judges as before. It may do nothing
   else.
@@ -962,32 +999,32 @@ checks them:
 - **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
-  From a session, a read runs as if `--client <its client>` were given. A
-  `--client` that names any other client is refused with the same
-  message whether that client exists or not. Scoping is the default: a
+  From a session, a read runs as if `--workspace <its workspace>` were given. A
+  `--workspace` that names any other workspace is refused with the same
+  message whether that workspace exists or not. Scoping is the default: a
   read added later, such as `agents`, runs scoped unless its entry opts
-  out, so it must take `--client`. Only a command that prints no client's
+  out, so it must take `--workspace`. Only a command that prints no workspace's
   data opts out (`scope: 'none'`, as `help` and `template list` do).
   `resources` keeps its own scoping (`viewOf` in `src/gate.ts`): a
-  session sees its own client in detail and the rest as one figure, and
-  another client's `--client` is refused. `pref show` scopes itself: `--for` and
+  session sees its own workspace in detail and the rest as one figure, and
+  another workspace's `--workspace` is refused. `pref show` scopes itself: `--for` and
   `--initiative` must name a task or an initiative of the session's own
-  client, and `--repo` is refused, because a repository layer applies to
-  every client with a task there. `docs show <task>` scopes itself too:
-  another client's task is refused with the same message as one that does
+  workspace, and `--repo` is refused, because a repository layer applies to
+  every workspace with a task there. `docs show <task>` scopes itself too:
+  another workspace's task is refused with the same message as one that does
   not exist, so its tracked repositories and pins never show. `docs
   readers` and `docs helped` are the developer's. `private-check` reads
   too, for the session's own task only, which it checks itself: it opens
   the database read-only, and the scoped reads above open it to write,
   which a sandbox may refuse. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
-  `client list`, and `config show`. They count as the developer's.
-- **Links to another client's work.** A task can wait for a task of
-  another client (`task after`). A view scoped to one client, whether
-  from a session or with `--client`, calls that task "a task of another
-  client" and says only whether it is done. Its ID and how it ended
+  `workspace list`, and `config show`. They count as the developer's.
+- **Links to another workspace's work.** A task can wait for a task of
+  another workspace (`task after`). A view scoped to one workspace, whether
+  from a session or with `--workspace`, calls that task "a task of another
+  workspace" and says only whether it is done. Its ID and how it ended
   appear only in the developer's full view. Derived tasks cannot cross
-  clients, because a derived task joins its source's initiative.
+  workspaces, because a derived task joins its source's initiative.
 - **Signals.** `submit`, `ask`, `done`, `derive`, and `pr --task` must name the
   session's own task (`CALLBOARD_TASK`). The CLI checks this when the
   command runs, and ingest checks it again against the participant the
@@ -1006,24 +1043,24 @@ checks them:
   spool, which a sandboxed agent can write. The next pass logs it as a
   `lane-refused` event with the participant. After two refusals from one
   session, attention shows a `[signal-rejected]` item under that
-  session's initiative and task, so `--client` for that client shows it
+  session's initiative and task, so `--workspace` for that workspace shows it
   too. `callboard signal dismiss` clears the item, and two more refusals
   raise it again. A refusal from a participant Callboard does not know
   raises the item at once. The spool records only the command and its
   subcommand, never the text passed with them.
 - **Briefings and prompts.** A briefing or a handoff carries only its own
-  client's data. `test/e2e-lanes.test.ts` runs an exchange next to
-  another client's question, preferences, and derived task, and checks
+  workspace's data. `test/e2e-lanes.test.ts` runs an exchange next to
+  another workspace's question, preferences, and derived task, and checks
   every prompt the sessions received.
 
 **The limit.** This is a check on Callboard's own commands, keyed on the
 environment Callboard sets. Every session runs as the same Unix user. An
 agent can get past the check by unsetting the variables, by opening
 `~/.local/share/callboard/callboard.db` directly, or by reading another
-client's worktrees or profiles, because Claude Code's auto mode and
+workspace's worktrees or profiles, because Claude Code's auto mode and
 Codex's workspace-write sandbox both allow reading across the home
 directory. The check catches mistakes and keeps well-behaved agents in
-their lanes. Real separation needs the operating system: a client with
+their lanes. Real separation needs the operating system: a workspace with
 `lanes.enabled` on gets it from a namespaced lane, described in the next
 section.
 
@@ -1035,23 +1072,23 @@ well. Run developer commands from your own shell.
 
 Yao, 2026-11-29: "we can give agents the equivalent of namespaces";
 2026-11-30, on idea I4: "as for I4, we can use bubblewrap". With
-`lanes.enabled` on for a client, each of its sessions runs in a Linux
+`lanes.enabled` on for a workspace, each of its sessions runs in a Linux
 mount namespace made by bubblewrap (`bwrap`, found on `PATH` at run time;
 0.11.1 at `/usr/bin/bwrap` on the developer's machine). The preference is
-per client and off by default: a client whose lane is off runs exactly as
+per workspace and off by default: a workspace whose lane is off runs exactly as
 before. Ubuntu's `bwrap-userns-restrict` AppArmor profile lets bwrap
 create the namespace. `src/lanes.ts` gathers what a lane binds;
 `src/core/lanes.ts` builds the bwrap command.
 
 ### What a lane sees
 
-Callboard starts each session of client C as
+Callboard starts each session of workspace C as
 `sh -c 'f=$1; shift; exec env -i TERM=… "$0" --args 3 -- "$@" 3<"$f"' bwrap <args file> <harness>`
 in its tmux pane. bwrap reads C's lane, every option up to `--chdir`,
 NUL-separated from the arguments file, `bwrap.args` in the session's
 scratch (below), mode 0600. On the command line the options grew by about
 700 bytes per worktree of C, and tmux takes at most 16364 bytes, so a
-client with about 16 worktrees could not launch at all (review round 6).
+workspace with about 16 worktrees could not launch at all (review round 6).
 The file also keeps `lanes.env` values off the command line. The shell keeps the pane's terminal type and starts bwrap
 with no other variable: bwrap's own `--clearenv` is not enough, because a
 process's starting environment stays readable in `/proc/<pid>/environ`,
@@ -1084,9 +1121,9 @@ worktree paths, and git metadata mean the same thing on both sides.
 | `$CALLBOARD_HOME/status/<C>`, bound at `$CALLBOARD_HOME/status` | read-write | the status line's figures (`callboard statusline`) |
 | `$CALLBOARD_HOME/lanes/<C>/cache` | read-write | toolchain caches |
 | the launch's briefing file, when it has one | read-only | the first prompt names it |
-| the rest of `$CALLBOARD_HOME`, other clients' repositories, worktrees, and profiles | absent | |
+| the rest of `$CALLBOARD_HOME`, other workspaces' repositories, worktrees, and profiles | absent | |
 
-`<C>` is the client's name when it is letters, digits, `.`, `_`, and `-`,
+`<C>` is the workspace's name when it is letters, digits, `.`, `_`, and `-`,
 not starting with `_` or `.`; any other name is `_` and its bytes in hex.
 Binds mount parents first, so a read-only bind inside a read-write one
 (a worktree's `.git` file) stays read-only. A path that no longer exists
@@ -1103,14 +1140,14 @@ its empty home), the lane gets the same link.
   `CALLBOARD_LAUNCH`) and profile variable, the cache variables
   (`CARGO_HOME`, `npm_config_cache`, `XDG_CACHE_HOME`, under the lane's
   cache), and C's `lanes.env`. A variable in the developer's shell, such
-  as `IOP_VAULT_PATH` or a token, never reaches another client's lane.
+  as `IOP_VAULT_PATH` or a token, never reaches another workspace's lane.
   The tmux server's name is not passed: its socket is not there.
 - **Network** stays shared, because the harnesses call their APIs. The
   lane is not a network boundary. IPC is unshared (`--unshare-ipc`).
 - **Credentials.** `~/.ssh`, `~/.config/gh`, and git's credential helper
   hold the developer's credentials for every organization, so the lane
   does not bind them, and a session in it cannot push or open a PR.
-  `plan`, `lanes show`, and the session's briefing say so. A client whose
+  `plan`, `lanes show`, and the session's briefing say so. A workspace whose
   sessions must push gets a credential of its own in its `lanes.paths`,
   set by the developer. Until then, pushes happen from the developer's
   shell, where `push.policy ask` already sends them.
@@ -1140,7 +1177,7 @@ tmpfs pages. The developer asked to keep them on disk instead.
   mode; `lanes/` under it is still 0700. A problem blocks the launch with
   what to do. No lane binds the root, so no lane sees another session's
   scratch. `pref set lanes.scratch` refuses a directory inside one that
-  lanes see (a system or tool directory, a shared path, a client's
+  lanes see (a system or tool directory, a shared path, a workspace's
   repository, worktree, profile, or `lanes.paths`, Callboard's home) or one
   holding the home directory, and the launch checks again.
 - **Removed.** Callboard makes the directory just before tmux starts the
@@ -1160,7 +1197,7 @@ tmpfs pages. The developer asked to keep them on disk instead.
 A lane is a boundary only if nothing it writes runs outside it. Review
 round 1 found that it did: with the repositories read-write, a session
 could write `.git/hooks/post-checkout`, and Callboard's own
-`git worktree add` for the client's next task ran it as the developer,
+`git worktree add` for the workspace's next task ran it as the developer,
 with no namespace. `.git/config` (`core.fsmonitor`, which a plain
 `git status` runs, filter drivers, `core.sshCommand`, aliases) works the
 same way, and so does a `commondir` file, which git honours even in a main
@@ -1168,15 +1205,15 @@ repository's `.git` and which points git at a config of the lane's
 choosing. The developer's shell is exposed as much as Callboard: a prompt
 that shows git status runs `core.fsmonitor`.
 
-So a repository is read-only in its client's lane, `.git` included, and
+So a repository is read-only in its workspace's lane, `.git` included, and
 only what git writes is bound read-write (the table above). A worktree's
 `.git` file and its git directory's `commondir` are read-only, so a
 worktree cannot be pointed elsewhere either. A worktree Callboard makes
 after a session started is not in that session's lane at all: it lies
 in the read-only repository, so the running session cannot change it
 before Callboard runs git there. The Callboard checkout itself is one
-client's repository; its `src/` and `bin/`, which the developer's
-`callboard` and the watcher run, are read-only in that client's lane
+workspace's repository; its `src/` and `bin/`, which the developer's
+`callboard` and the watcher run, are read-only in that workspace's lane
 like the rest of the checkout. A session cannot run `git worktree add`
 or `git config`, nor commit in a main checkout, inside a lane; `git push
 -u` cannot record its upstream; `git gc` cannot pack refs. Callboard
@@ -1192,27 +1229,27 @@ What remains:
   git only at a worktree's top.
 - **Submodules.** A worktree's submodules keep their git directories
   under its git directory, which is read-write, so their config is the
-  lane's. None of this build's clients' repositories has submodules.
+  lane's. None of this build's workspaces' repositories has submodules.
 - **Profiles the developer also uses.** A profile is read-write so the
   harness can log in and write its transcripts. When it is the default
   (`~/.claude` with `~/.claude.json`, or `~/.codex`, which the
   developer's own sessions and the lead use outside any lane), the lane
   can read the transcripts and memory of every project in it, other
-  clients' included, and write settings, hooks, MCP servers, or Codex's
+  workspaces' included, and write settings, hooks, MCP servers, or Codex's
   `notify` command, which the developer's next session outside a lane
-  runs. The same holds for a profile another client shares whose lane is
+  runs. The same holds for a profile another workspace shares whose lane is
   off. Who binds which profile is the developer's choice; `lanes show`
-  and `plan` warn about both, and a client in a lane should have
+  and `plan` warn about both, and a workspace in a lane should have
   profiles of its own.
 - **Derived tasks.** `derive` may name any repository, and a started
   derived task adds its repository to the initiative, which binds it into
   the lane. A derive from a lane's spool directory into a repository that
-  is not already the client's waits for the developer, whatever the
-  scope and delivery say, and its reason names the other client when the
-  repository is, holds, or lies inside one of that client's.
+  is not already the workspace's waits for the developer, whatever the
+  scope and delivery say, and its reason names the other workspace when the
+  repository is, holds, or lies inside one of that workspace's.
 - **Status figures.** A session can write any name in its lane's status
   directory, so Callboard reads a launch's figures only from that
-  launch's own client's directory.
+  launch's own workspace's directory.
 
 ### A shared layer
 
@@ -1227,19 +1264,19 @@ safe to share, can we make those globally visible?" Yes:
   is the developer's action, and no lane can reach the database. `pref
   set` refuses a shared path that is `$HOME` or holds it, that is or holds
   or lies under `$CALLBOARD_HOME`, or that is or holds or lies under any
-  client's repository or profile, and says which one. It judges a path
+  workspace's repository or profile, and says which one. It judges a path
   where it really is, links resolved, since bwrap follows links: a link
   to Callboard's home is refused as Callboard's home. A lane checks again
-  when it is built, since a client may add a repository under a shared
+  when it is built, since a workspace may add a repository under a shared
   path later; `lanes show` lists a path skipped that way and why.
-- **`lanes.paths`** and **`lanes.env`**, on a client's layer only, add the
-  paths and the variables only that client's lane gets. `lanes.paths`
-  refuses `$HOME`, `$CALLBOARD_HOME`, and other clients' repositories and
+- **`lanes.paths`** and **`lanes.env`**, on a workspace's layer only, add the
+  paths and the variables only that workspace's lane gets. `lanes.paths`
+  refuses `$HOME`, `$CALLBOARD_HOME`, and other workspaces' repositories and
   profiles. `lanes.env` is `NAME=value` lines; a leading `~/` in a value
   is expanded, and the lane's own variables (`HOME`, `TMPDIR`, `TERM`,
   `CALLBOARD_*`, the profile variables) are refused. Its values may be
   tokens, so the event log and every view but the developer's own `pref
-  show --client C` show its names only.
+  show --workspace W` show its names only.
 - **Toolchains need somewhere to write.** Shared read-only, cargo and npm
   still write caches; each lane's go under its own cache directory.
 
@@ -1252,7 +1289,7 @@ iop's company knowledge and not open source. They find the vault through
 directory that holds `SCHEMA.md` or a `scopes`, `briefs`, or `arcs`
 directory (`locate_vault`, `src/vault/index.rs:298` in skills-mcp). So:
 
-- iop's client layer sets `lanes.paths` to `~/workspace/knowledge-iop`
+- iop's workspace layer sets `lanes.paths` to `~/workspace/knowledge-iop`
   (read-only, unless iop's agents write vault notes) and `lanes.env` to
   `IOP_VAULT_PATH=~/workspace/knowledge-iop`.
 - In Customer's lane the vault directory is absent and `IOP_VAULT_PATH`
@@ -1263,16 +1300,16 @@ directory (`locate_vault`, `src/vault/index.rs:298` in skills-mcp). So:
   walk from a Callboard worktree stops there, not at the vault. iop's
   lane sets `IOP_VAULT_PATH`, which takes precedence over the walk.
 
-**Showing it.** `callboard lanes show [<client>]` lists every path a
+**Showing it.** `callboard lanes show [<workspace>]` lists every path a
 lane binds, with its mode and source (system, tool, Callboard,
-repository, worktree, tracked repository, profile, shared, client path,
+repository, worktree, tracked repository, profile, shared, workspace path,
 spool, status line, toolchain cache), marks a missing one, and names
 (never the values of) the variables it sets. It says whether the lane is
-on, what the lane cannot do, which shared or client paths it skipped, and
-warns when a repository or profile is also another client's (that client's
+on, what the lane cannot do, which shared or workspace paths it skipped, and
+warns when a repository or profile is also another workspace's (that workspace's
 worktrees in the repository, or its transcripts in the profile, are then
 visible), and when a profile is one the developer's own sessions use
-outside lanes. `status` shows one `Lane` line per client, under its first
+outside lanes. `status` shows one `Lane` line per workspace, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
 or `off: sessions run as you and can read all your files`. `lanes show`
@@ -1282,17 +1319,17 @@ preview prints the bwrap command as if its options were on the command
 line, with `<session>` in the scratch path, with the harness flags the launch
 sets in a lane and `lanes.env` values as `<from lanes.env>`, and what the
 lane cannot do.
-`callboard lanes run <client> [--cwd DIR] -- <command>` runs a command in
-the client's lane in the developer's terminal, to see what its sessions
+`callboard lanes run <workspace> [--cwd DIR] -- <command>` runs a command in
+the workspace's lane in the developer's terminal, to see what its sessions
 would see; the nothing-leaks test uses it. All three are the developer's
 actions.
 
-**Without bubblewrap.** A launch of a client whose lane is on, on a
+**Without bubblewrap.** A launch of a workspace whose lane is on, on a
 machine where bwrap is missing or cannot make a namespace, is blocked:
-`blocked: client C's sessions start in a lane (lanes.enabled on), but
+`blocked: workspace C's sessions start in a lane (lanes.enabled on), but
 bubblewrap is not installed (no bwrap on PATH); install it (on Ubuntu:
 sudo apt install bubblewrap). Fix that, or turn the lane off: callboard
-pref unset --client C lanes.enabled`. Callboard never falls back to
+pref unset --workspace W lanes.enabled`. Callboard never falls back to
 starting it outside the lane. `plan`, `lanes show`, and `status` say the
 same. `CALLBOARD_BWRAP` names another bwrap (the tests use it).
 
@@ -1304,7 +1341,7 @@ lane, and `laneGate` then lets through only the signals (`submit`, `ask`,
 `done`, `derive`, `pr`, `idea propose`, `hook`, `statusline`) and the
 commands that open no database (`help`, `journal`). A read says:
 `status: Callboard's views are not available in this session: it runs in
-client C's lane, which cannot reach Callboard's database. Your prompts
+workspace C's lane, which cannot reach Callboard's database. Your prompts
 carry what you need; callboard submit, ask, done, and derive work as
 usual`. `private-check` says to ask the developer to run it before a
 push. A developer action is refused as from any session, and a session in
@@ -1317,7 +1354,7 @@ Two of the advisor's steps need the database, and in a lane Callboard
 carries what they would read instead:
 
 - **The item of a question or check.** Follow the path or command in the
-  prompt. Callboard chooses between them from the client's `lanes.enabled`
+  prompt. Callboard chooses between them from the workspace's `lanes.enabled`
   setting at assignment. The advisor session keeps the lane it started in
   until it is relaunched.
 
@@ -1343,7 +1380,7 @@ carries what they would read instead:
   report the blocked read in `answer-C4.md` and send it with the prompt's
   `callboard advisor reply C4 --file <answer-path>` command. The lane
   allows this reply because it is a signal. To have a fresh
-  session answer, the developer can run `callboard advisor restart --client <client>`.
+  session answer, the developer can run `callboard advisor restart --workspace <workspace>`.
   Callboard reassigns waiting questions. If C4 already has a
   reply, the developer can ask again.
 
@@ -1372,8 +1409,8 @@ carries what they would read instead:
   reaches ingest, which refuses it for the developer.
 
 The memory needs nothing more. Advisors propose changes with `advisor
-propose`, a signal, and the client's memory-maker, which runs in the
-client's lane like every advisor session, applies or declines them. Its
+propose`, a signal, and the workspace's memory-maker, which runs in the
+workspace's lane like every advisor session, applies or declines them. Its
 prompt carries the memory as it stands and the proposals, and when
 ingest refuses one of its changes, the next batch says so, so a lane
 loses nothing there. Its start prompt also names `callboard advisor
@@ -1381,12 +1418,12 @@ memory`, which a lane refuses; the batch carries what it would read.
 
 A later build may add the socket: the watcher serves
 `$CALLBOARD_HOME/lanes/<C>.sock`, bound into C's lane, runs only commands
-in the read lane, scoped to the socket's client (taken from the socket,
+in the read lane, scoped to the socket's workspace (taken from the socket,
 never from the request), and returns the text.
 
-**Reading the advisor pool after enabling a lane.** Suppose your client
+**Reading the advisor pool after enabling a lane.** Suppose your workspace
 has two standby sessions, you have typed into one, and you enable the lane.
-Follow the sessions in `callboard advisor status --client <client>`.
+Follow the sessions in `callboard advisor status --workspace <workspace>`.
 
 1. **Find your conversation.** On the next `callboard tick`, Callboard treats
    `advisor.standby` as 0 and ends the untouched session before assigning work.
@@ -1405,8 +1442,8 @@ Follow the sessions in `callboard advisor status --client <client>`.
    a fresh session with the task's checkout mounted read-write.
    A lane's mounts are fixed at launch, so a standby
    session started in a lane could not write a later task's checkout, and
-   could not see it at all if the repository became the client's later.
-   The client runs at most `advisor.max-sessions`
+   could not see it at all if the repository became the workspace's later.
+   The workspace runs at most `advisor.max-sessions`
    advisor sessions, one per slot. While fewer are live, the briefing's
    session starts in an empty slot. At the limit, it replaces the idle
    session that took its work longest ago. A session that is writing,
@@ -1456,11 +1493,11 @@ Follow the sessions in `callboard advisor status --client <client>`.
 - **Hooks and signals.** The harness runs `callboard hook ...` inside the
   lane; it needs node, the Callboard files above, and C's spool, and it
   opens no database. Ingest reads the spool and each lane's directory
-  under it (`readSpool` in `src/spool.ts`), and takes the client from the
-  directory: a signal in C's directory that names another client's task,
-  participant, or launch is rejected (`ownClientOnly` in
+  under it (`readSpool` in `src/spool.ts`), and takes the workspace from the
+  directory: a signal in C's directory that names another workspace's task,
+  participant, or launch is rejected (`ownWorkspaceOnly` in
   `src/engine.ts`), whatever it says, and so is one in a directory that
-  belongs to no client.
+  belongs to no workspace.
 - **The harnesses' own sandboxes.** Measured on 2026-11-29 on this
   machine (kernel 7.0.0-44, bwrap 0.11.1,
   `kernel.apparmor_restrict_unprivileged_userns = 1`), and again on
@@ -1484,7 +1521,7 @@ Follow the sessions in `callboard advisor status --client <client>`.
   for later: a local AppArmor
   profile that lets bwrap's children make user namespaces (keeps the
   harness sandboxes, loosens a system-wide protection, needs root), and
-  one Unix user per client.
+  one Unix user per workspace.
 
 ### Tests
 
@@ -1518,18 +1555,18 @@ flags) are in `test/cli-namespace.test.ts`:
    `lanes.env` while the command line does not;
    every hook event came through Customer's spool directory; nothing is
    rejected; the briefing carries the lane section.
-5. **The client comes from the directory.** A signal in Customer's spool
+5. **The workspace comes from the directory.** A signal in Customer's spool
    directory naming iop's task or participant is rejected, and so is one
-   in a directory of no client. This and the next four need no bwrap.
+   in a directory of no workspace. This and the next four need no bwrap.
 6. **A derive from the lane** into iop's repository, or into one of no
-   client, waits for the developer, with the lane's reason.
-7. **Status figures** a lane wrote for another client's launch are not
+   workspace, waits for the developer, with the lane's reason.
+7. **Status figures** a lane wrote for another workspace's launch are not
    read.
 8. **The shared layer's refusals**, a link to Callboard's home or to
    iop's profile refused where it leads, the default-profile warning, and
    `lanes.env` kept out of the log.
 9. **No bubblewrap.** The launch is blocked with the message above, and
-   a client whose lane is off still starts.
+   a workspace whose lane is off still starts.
 10. **Scratch on disk.** A `lanes run` writes `/tmp` and `$HOME`; both
     land in its directory under the root, every level mode 0700; iop's
     lane and another Customer lane see neither it nor the root, and each
@@ -1540,7 +1577,7 @@ flags) are in `test/cli-namespace.test.ts`:
     the other's stays, and after `lanes.scratch` moves, the sweep removes
     the old root's ended and crashed scratch but not another home's.
 11. **`lanes.scratch` refusals**: a system directory, a repository,
-    Callboard's home, a shared path, `/home`, and a client layer.
+    Callboard's home, a shared path, `/home`, and a workspace layer.
 
 `test/namespace.test.ts` checks the pure parts: mount order, the
 preferences, the refusals, and that inside a lane the harness sandboxes
@@ -1560,19 +1597,19 @@ The one thing that needed the developer, approving the PR body, had no
 item. This is task callboard.24.
 
 **A delegation** lets one agent, by name, take one kind of developer
-action for the work of one client. Only the developer's shell sets it:
+action for the work of one workspace. Only the developer's shell sets it:
 
 ```
 callboard delegate add claude-lead --what converged,ready,own-holds,cleanup --initiative callboard
-callboard delegate rm claude-lead [--what <kind>[,...]] [--client C | --initiative I | --repo PATH]
-callboard delegate list [--client C]
+callboard delegate rm claude-lead [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
+callboard delegate list [--workspace W]
 ```
 
-A delegation names a client, an initiative, or a repository. A
-repository can hold more than one client's tasks; then `--client` must
+A delegation names a workspace, an initiative, or a repository. A
+repository can hold more than one workspace's tasks; then `--workspace` must
 say whose. A delegation with no scope is refused, so no delegation
-covers every client at once. Each change is logged as a `delegation`
-event. `delegate list --client C` shows only that client's delegations.
+covers every workspace at once. Each change is logged as a `delegation`
+event. `delegate list --workspace W` shows only that workspace's delegations.
 All three are developer actions: a session Callboard launched can
 neither set nor list delegations, even one that holds a delegation.
 
@@ -1584,7 +1621,7 @@ Each kind names the items it covers and the actions it allows:
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
-| `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
+| `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
 
 A launch the developer started, or one from before Callboard recorded
@@ -1599,15 +1636,15 @@ on it". A task that waits for a converged task becomes `[ready]` only
 once that task closes or merges, and starting it is a `ready` action, so
 `[ready]` is covered by `ready` alone: under `converged` alone, the
 delegate could not act on it. Tmux sessions and test directories the
-sweep finds belong to no client, so they stay the developer's.
+sweep finds belong to no workspace, so they stay the developer's.
 
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
-`delivery on|off`; `client`; `pref set|unset`; `answer` and `answered`
+`delivery on|off`; `workspace`; `pref set|unset`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
 `behavior-change accept|reject` and `skills accept|return`; `docs helped` and `docs readers`;
 `private-name dismiss`; `pr seen`; `delegate add|rm`; and another
-client's work, since every delegation
-names one client. Each is
+workspace's work, since every delegation
+names one workspace. Each is
 refused with `<command>: <what> stays the developer's; no delegation
 covers it, whatever kinds it names`.
 
@@ -1623,8 +1660,8 @@ it in the task's thread, and `callboard log` lists it.
 
 **Agent lanes.** A session Callboard launched may take a developer
 action only when its own agent name holds a delegation that covers it,
-within its own client. `--as`, if it passes one, must be its agent
-name. A session whose name holds no delegation in its client gets the
+within its own workspace. `--as`, if it passes one, must be its agent
+name. A session whose name holds no delegation in its workspace gets the
 plain lane refusal. External agents, such as the lead agent, name
 themselves with `--as`.
 
@@ -1632,7 +1669,7 @@ themselves with `--as`.
 runs as the same Unix user, so any process can pass any `--as` name or
 set `CALLBOARD_PARTICIPANT`, and can open the database. A delegation
 keeps well-behaved agents to what the developer allowed and records who
-did what. Namespaced lanes (above) are the real boundary, for a client
+did what. Namespaced lanes (above) are the real boundary, for a workspace
 whose lane is on.
 
 **Attention.** `markDelegated` marks each item a delegation covers with
@@ -1668,7 +1705,7 @@ Delegated to claude-lead (1 item):
    → to take it back: callboard delegated take callboard.18
 ```
 
-Both are reads, scoped to the agent's own client from a launched
+Both are reads, scoped to the agent's own workspace from a launched
 session, like `attention`.
 
 The delegate posts that status with
@@ -1899,11 +1936,11 @@ over. (It was `[done]` before; pushed `done:` keys were carried over to
   error line, the rest are acknowledged, and the exit status is non-zero
   if any failed. `callboard ack --all` acknowledges every task with a
   `[converged]` or `[finished]` item: open, in an active initiative,
-  converged or finished, and not yet acknowledged. `--client <name>` and `--initiative <id>` narrow it.
+  converged or finished, and not yet acknowledged. `--workspace <name>` and `--initiative <id>` narrow it.
   Either form prints one line per task, then a total such as
   "acknowledged 4 tasks". With nothing to acknowledge, `ack --all` says so
   and exits 0. When `attention` lists two or more such items, their
-  action also offers `callboard ack --all` (with `--client` when the view
+  action also offers `callboard ack --all` (with `--workspace` when the view
   is filtered). Agents never run `ack` or `close`, and no prompt mentions
   them.
 
@@ -1934,7 +1971,7 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
 - **One line.** The summary is the item's kind, task, and text on one
   line, at most 240 characters. A `[decision]` summary names the question
   and who asked it but leaves out the question's words, so no question
-  text or prompt text from any client reaches a notification. Read the
+  text or prompt text from any workspace reaches a notification. Read the
   question in `callboard attention`.
 
 `callboard config show` prints the command and timeout.
@@ -1984,7 +2021,7 @@ this order:
    the developer, waiting, or approved. Draft the PR body with
    `skills.pr-body` (default `pr-guide`) into `pr-bodies/<branch>.md` next to
    the worktree, run `callboard private-check --task T --file <path>`, make
-   sure nothing names a client the work is for, and ask with the decision
+   sure nothing names a workspace the work is for, and ask with the decision
    dialog's question kind, with the PR's title:
    `callboard ask --task T --kind pr-body --title "<title>" --file <path> "PR body for <branch> is ready for your approval. …"`.
    For a docs task, the prompt also says that the PR body states what
@@ -2051,7 +2088,7 @@ original sentence.
 
 If the author spots the omission while Q1 is still unanswered, they
 correct their own draft file, run `callboard private-check --task T --file <path>`,
-and make sure nothing names a client the work is for. As in step 4, they ask with
+and make sure nothing names a workspace the work is for. As in step 4, they ask with
 `callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`.
 This creates Q2 and withdraws Q1 whether Q1 was open or waiting. If the
 revision is still under review, Q2 waits until convergence. If review has
@@ -2199,7 +2236,7 @@ polled; a closed one is polled every 10 minutes.
 
 **Private names.** `privacy.names` is a list of names that must not
 appear in a public repository, set by the developer on the global or
-client layer only. For a task, the global and client lists are joined.
+workspace layer only. For a task, the global and workspace lists are joined.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the fork point (a push publishes every
 commit, so a name a later commit removed still counts), the commit
@@ -2333,7 +2370,7 @@ tasks; 1 failed (demo.1)". `--abandon` stays per task: it takes exactly
 one named task.
 
 `callboard close --all` closes every open task in an active initiative
-whose prediction is converged or finished, narrowed by `--client <name>`
+whose prediction is converged or finished, narrowed by `--workspace <name>`
 or `--initiative <id>`. It never includes any other task, and it refuses
 `--abandon`. It is never silent. It first lists what it would close: each
 task with its converged round or its report; each session it would end
@@ -2385,7 +2422,7 @@ what to check first. The session sends the note on standard input,
 writes no file, which a sandboxed harness could not do outside its
 worktree (a signal, at most 64 KiB). The note is recorded against the
 launch that sent it (`CALLBOARD_LAUNCH`), not whichever launch is latest
-when the watcher reads it. In a client's lane (`lanes.enabled`) the
+when the watcher reads it. In a workspace's lane (`lanes.enabled`) the
 command writes to the lane's spool like any other signal it may send, and
 the watcher reads it from there; the session's resume starts in the lane
 again. The request is a handoff of kind `park-note`, delivered by
@@ -2487,7 +2524,7 @@ handled by kind:
   reason "deferred: the task is parked…"; once resumed, each goes to the
   fresh session when it is idle. The developer's answers to its questions
   are such handoffs.
-  Only the task's own sessions wait: the client's advisor is in a task of
+  Only the task's own sessions wait: the workspace's advisor is in a task of
   its own and runs on, so an answer to the advisor's question goes to it at
   once. Its question to the parked author waits. Every question the
   advisor still waits on is named on the `[parked]` line with
@@ -2495,7 +2532,7 @@ handled by kind:
   author took it in before and had not answered. The developer can then
   answer for the author instead of holding the briefing until the resume. Park
   and resume never touch the advisor's sessions, standby or the
-  memory-maker: they belong to the client's advisor initiative, which is
+  memory-maker: they belong to the workspace's advisor initiative, which is
   not one park takes.
 - *Dropped and logged, not shown.* Idle turns, `[stopped]`, typed holds,
   permission prompts, held or unconfirmed handoffs, relays, launch
@@ -2530,7 +2567,7 @@ the same session loss held a briefing behind an offline advisor).
 
 ## The web console (decided with Yao)
 
-`callboard console [--port N] [--client C]` serves a local web console on
+`callboard console [--port N] [--workspace W]` serves a local web console on
 `127.0.0.1` and prints the URL to open. `callboard watch --console` serves
 the same console from the watcher. It is one self-contained page, with its
 CSS and script inline and nothing loaded from elsewhere, built with
@@ -2792,7 +2829,7 @@ empty file, and one over 64 KiB.
   commit, the view uses the task’s latest converged commit and says so.
   The console reads it on first use from `GET /api/diff?question=N`, which runs
   read-only `git diff` in the task's repository (its worktrees share the
-  commits), never takes the tick lock, and refuses another client's
+  commits), never takes the tick lock, and refuses another workspace's
   question as one that does not exist. The view names the commit, the
   round that converged on it, and the base; lists the files with lines
   added and removed; and shows each file's diff under its header, in a
@@ -2871,14 +2908,14 @@ empty file, and one over 64 KiB.
   means opening the PR with that copy's text exactly, and a comment
   means revising from it and asking again. Before pushing, the author
   runs `callboard private-check` on the copy, and makes sure the body,
-  the diff, and the commit messages name no client the work is for. The
+  the diff, and the commit messages name no workspace the work is for. The
   check covers every name the developer marked private (`privacy.names`);
   beyond it, the author looks only for names it saw in its brief, task, or
-  thread. The prompt says it cannot list clients and needs no list:
-  `callboard client list` is the developer's, and an author that tried it
-  raised a `[signal-rejected]` item each time (callboard.41). The prompts say "client", not "customer": the
-  lanes test checks that no prompt to one client's sessions contains the
-  other client's name, and its other client is named `customer`.
+  thread. The prompt says it cannot list workspaces and needs no list:
+  `callboard workspace list` is the developer's, and an author that tried it
+  raised a `[signal-rejected]` item each time (callboard.41). The prompts say "workspace", not "customer": the
+  lanes test checks that no prompt to one workspace's sessions contains the
+  other workspace's name, and its other workspace is named `customer`.
 - *The editor is reusable.* `Editor(o)` in `src/console.html` is a
   multi-line text box with optional views besides it (its edits against
   an original, a Markdown preview, and views a dialog adds) and a small
@@ -2936,7 +2973,7 @@ used to make a new token, so after a restart an open page's event stream
 was refused and the page kept showing its last board: the developer saw a
 `[ready]` item that had already cleared. The token now lives in
 `<home>/console.json` (mode 0600), with the port each console served on,
-keyed by `--client`. A restarted console takes the same token and, when
+keyed by `--workspace`. A restarted console takes the same token and, when
 it is free, the same port, so an open page reconnects by itself.
 `callboard console --new-token` (and `watch --console --new-token`)
 replaces the token. While the page can't reach the console, or the
@@ -2955,14 +2992,14 @@ can send requests to localhost, and the token and the Origin check are
 what stop it. The page sets a Content-Security-Policy that runs only its
 own script (by nonce) and connects only to itself. Agent, thread, and
 screen text goes into the page as text nodes, never as markup. With
-`--client`, the board, the screen mirror, and every action are limited to
-that client's initiatives, and a request for another client's task looks
+`--workspace`, the board, the screen mirror, and every action are limited to
+that workspace's initiatives, and a request for another workspace's task looks
 the same as one for a task that does not exist.
 
 ## Agents (callboard.22, requested by Yao on 2026-11-29)
 
 The console's agents view (`:6`, `:agents`) and `callboard agents
-[--client C] [--all] [--task T] [--state S] [--profile P] [--sort
+[--workspace W] [--all] [--task T] [--state S] [--profile P] [--sort
 task|state|profile|context|age]` show what each session Callboard launched
 is using, and each profile's quota. The data comes from `src/agents.ts`;
 the page and the CLI only render it.
@@ -2983,11 +3020,11 @@ state, or profile.
 **Follow a named advisor.** Suppose you know the session name
 `claude-advisor`. Open Agents with `:6` or `:agents` and press `1` to
 focus **sessions**. In the first column, look for the session name at the
-end of the dim second line. If several clients have a `claude-advisor`,
+end of the dim second line. If several workspaces have a `claude-advisor`,
 use the first line to tell them apart. For example, in
-`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of client
+`advisor-acme advisor · demo.1`, `advisor-acme` is the task ID of workspace
 `acme`'s advisor. The task it serves is `demo.1`. A second advisor
-for that client is named `claude-advisor-2` on task `advisor-acme-2`.
+for that workspace is named `claude-advisor-2` on task `advisor-acme-2`.
 A row labeled `advisor · standby` has its notes loaded and no assigned case.
 
 Use `j` or Down for the next row and `k` or Up for the previous one.
@@ -3000,7 +3037,7 @@ picks and opens a row. Hovering over it shows its destination.
 2  advisor or memory-maker pane     while open
    usage (or skill coverage)
    profile panes                    one per profile shown
-   writer · <client>                one per client with a writer
+   writer · <workspace>                one per workspace with a writer
 ```
 
 *Agents panes in focus order. Use `h` and `l` for the previous and next
@@ -3043,27 +3080,27 @@ appears as text, for example `demo.1 (closed)`. A case can also be an
 item such as `idea:I2`. To read that idea with the advisor, open Ideas
 (`:5`), move to `I2` with `j` and `k`, and press `b`. Your question goes
 to the advisor that serves `idea:I2`. For an item without an open task,
-`a` in the advisor's pane gives the command for the client's advisor pool.
+`a` in the advisor's pane gives the command for the workspace's advisor pool.
 
 **Standby and ended advisors.** A standby advisor's pane shows
 **standby** and **since**. If you typed into that session, **typed**
 shows when and gives the complete `callboard release` command. Run it
 as shown to put the advisor back on standby. To include ended sessions in the list, use
 `:agents all`. Opening an ended advisor's row points you to
-`callboard advisor status --client <client>` for its pool.
+`callboard advisor status --workspace <workspace>` for its pool.
 
 **Memory-maker.** Look for `<harness>-memory-maker` on task
-`advisor-<client>-memory`. Its row opens a pane titled
-`<harness>-memory-maker · memory-maker · <client>`. It shows the
-changes the client's advisors have proposed and are waiting for it to
+`advisor-<workspace>-memory`. Its row opens a pane titled
+`<harness>-memory-maker · memory-maker · <workspace>`. It shows the
+changes the workspace's advisors have proposed and are waiting for it to
 review, plus up to five latest changes and the total change count. Press
-`a` or click **memory** to open that client's advisor memory in a
+`a` or click **memory** to open that workspace's advisor memory in a
 dialog with its notes, changes, and the proposals behind each change.
 Copy the **attach** command into a terminal when available. Esc from the
 memory-maker's pane closes it and returns focus to **sessions**.
 
 **Writer and ordinary tasks.** The writer's row focuses the existing
-[writer pane for its client](#the-writer-callboard66). Press `1` there to
+[writer pane for its workspace](#the-writer-callboard66). Press `1` there to
 return to **sessions**. An ordinary task's session row opens its task
 directly in Workstreams if open, or reports that the task is closed.
 The [journal entry](journal/2026-12-03-agents-session-navigation.md#evidence)
@@ -3101,7 +3138,7 @@ read once, as it grows, and the console and the CLI read only the table.
 State comes from the hooks, as everywhere else, so it is live in the
 console; the counts are at most 30 s behind while the watcher runs.
 
-**One pane per profile.** Each profile bound to a client in view, and each
+**One pane per profile.** Each profile bound to a workspace in view, and each
 profile a recent session ran under, shows the quota windows its provider
 reports: for each, percent used, when it resets, and any model-specific
 limit; and Callboard's share, the tokens its sessions on that profile used
@@ -3130,9 +3167,9 @@ in that window, overall and by task.
   report is marked out of date.
 
 **Accounts stay separate.** Rows and panes come from the database scoped
-like every view: a console started with `--client iop` lists iop's
+like every view: a console started with `--workspace iop` lists iop's
 sessions and iop's profiles only, and an agent running `callboard agents`
-sees its own client (the command is in the read lane). Reading is limited
+sees its own workspace (the command is in the read lane). Reading is limited
 to the files of sessions Callboard launched under each profile, plus the
 end of a Codex profile's newest rollout for its rate-limit records.
 
@@ -3144,9 +3181,9 @@ number of dimensions with subtotals (`--rows`, or `--by`), one dimension
 across with a total column (`--cols`), filters on any dimension
 (`--where D=V[,V…]`, one dimension per flag), a measure (`--measure
 cost|tokens|calls|coverage`, cost by default), `--top N` per level with
-the rest folded into "other", and `--since`, `--until`, `--client`
+the rest folded into "other", and `--since`, `--until`, `--workspace`
 (lanes as every read), `--json`. The dimensions are task, initiative,
-client, role, agent, profile, harness, model, template, phase, subagent,
+workspace, role, agent, profile, harness, model, template, phase, subagent,
 turn, prompt, round, skill, day, week, and class (the token class: input,
 cache-read, cache-write-5m, cache-write-1h, output, reasoning). Rows sort
 by the measure, largest first; days, weeks, phases, rounds, and classes
@@ -3331,39 +3368,39 @@ to its launches:
 | Key | Default | Layers | A launch waits while |
 | --- | --- | --- | --- |
 | `resources.min-available` | `4GiB` | any | available memory is below it |
-| `resources.max-sessions` | none | any | the task's client runs that many Callboard sessions; set globally, it applies to each client |
+| `resources.max-sessions` | none | any | the task's workspace runs that many Callboard sessions; set globally, it applies to each workspace |
 | `resources.max-pressure` | `20%` | any | PSI `some avg10` is above it |
-| `resources.reserve` | none | client only | (on client X) a launch for another client would leave less than its threshold plus X's reserve available |
+| `resources.reserve` | none | workspace only | (on workspace X) a launch for another workspace would leave less than its threshold plus X's reserve available |
 | `resources.cleanup-size` | `500MiB` | any | (not a gate: temp directories this large are listed for cleanup) |
 
-**Clients (decided with Yao).** Memory belongs to the whole machine, so
+**Workspaces (decided with Yao).** Memory belongs to the whole machine, so
 the gate decides on machine-wide figures (available memory and pressure)
-and on the limits of the launching task's own client: its session count
-against `resources.max-sessions`, and the memory other clients reserved.
-A launch for client C waits while available memory is below C's
-`resources.min-available` plus every other client's `resources.reserve`;
-its reason says "memory reserved for other work" and names no client.
-A client's reserve never holds its own launches. `pref set` refuses
-`resources.reserve` on any layer but a client's.
+and on the limits of the launching task's own workspace: its session count
+against `resources.max-sessions`, and the memory other workspaces reserved.
+A launch for workspace C waits while available memory is below C's
+`resources.min-available` plus every other workspace's `resources.reserve`;
+its reason says "memory reserved for other work" and names no workspace.
+A workspace's reserve never holds its own launches. `pref set` refuses
+`resources.reserve` on any layer but a workspace's.
 
-Callboard and the developer may see every client. What stays separate is
-the agents: an agent works only in its own client's lane. So the
+Callboard and the developer may see every workspace. What stays separate is
+the agents: an agent works only in its own workspace's lane. So the
 developer's views (the console, and `resources` or `attention` run from
-the developer's shell) show the full breakdown, by client and task. A
-view the developer narrows with `--client C`, and any run from a session
+the developer's shell) show the full breakdown, by workspace and task. A
+view the developer narrows with `--workspace W`, and any run from a session
 Callboard launched (it carries `CALLBOARD_PARTICIPANT`), is scoped to one
-client: `resources`, the status bar line, the watcher warning, and the
-`[waiting: memory]`, `[memory]`, and `[cleanup]` items show that client's
+workspace: `resources`, the status bar line, the watcher warning, and the
+`[waiting: memory]`, `[memory]`, and `[cleanup]` items show that workspace's
 sessions, waits, and leftovers only, and the rest as one figure,
 "everything else on this machine": total memory, less available memory,
 less the sessions shown. That figure includes processes that are not
-Callboard's, and says nothing about whether other clients exist. In a
-launched session the agent's own client always wins: `--client` never
-moves its view, `resources --client` naming another client is refused
+Callboard's, and says nothing about whether other workspaces exist. In a
+launched session the agent's own workspace always wins: `--workspace` never
+moves its view, `resources --workspace` naming another workspace is refused
 before any lookup, and a participant this home does not know (a session
-pointed at another Callboard home) sees no client's detail. A
+pointed at another Callboard home) sees no workspace's detail. A
 sweep finding is shown in a scoped view only when Callboard knows it is
-that client's (the temp files of one of its ended sessions). Scoping
+that workspace's (the temp files of one of its ended sessions). Scoping
 `status`, `attention`'s other items, and the other read
 commands for agent sessions is a separate task.
 
@@ -3393,13 +3430,13 @@ The developer's own `start` is judged on its own, not queued behind
 older waits. Callboard never stops, closes, or kills anything to make
 room. Closing the task drops its waiting launches.
 
-**Reporting.** `callboard resources [--client C]` prints available memory
+**Reporting.** `callboard resources [--workspace W]` prints available memory
 and the total, swap used, pressure, the session count, each tmpfs mount,
-Callboard's sessions by client and by task with the command that closes
-each finished one, client reserves, test temp space as the sweep last
+Callboard's sessions by workspace and by task with the command that closes
+each finished one, workspace reserves, test temp space as the sweep last
 measured it, everything else on this machine, waiting launches, and the
 watcher's last pass. A scoped run leaves out tmpfs, reserves, test temp
-space, and other clients, as above. The console's status bar shows a one-line
+space, and other workspaces, as above. The console's status bar shows a one-line
 version. When available memory falls below the global
 `resources.min-available` while Callboard sessions run, attention raises
 `[memory]`, naming the largest consumers, ended and idle tasks first; each
@@ -3443,8 +3480,8 @@ a pass sweeps for what Callboard does not track and lists it as
 The findings are stored in `cleanup_findings`, replaced on each sweep.
 `callboard cleanup` removes only what the developer names: a session that
 is named like Callboard's and that this database does not track, or a path strictly inside a
-temp directory that no running session uses. With `--client`, attention
-leaves the sweep's findings out, as they belong to no client.
+temp directory that no running session uses. With `--workspace`, attention
+leaves the sweep's findings out, as they belong to no workspace.
 
 **A stopped watcher.** On 2026-11-29 the watcher was restarted with
 `tmux respawn-pane -k` and exited within seconds, most likely because the
@@ -3559,7 +3596,7 @@ status bar shows it. Each says how to free it: `kill <pid>`.
 write to the spool, and the next pass takes them in. They were never
 blocked by the watcher. A signal the pass refuses is listed in the
 developer's full attention as `[signal-rejected]`, but not in a view
-narrowed to a client, so a lead working in one does not see it; that is
+narrowed to a workspace, so a lead working in one does not see it; that is
 left for another change.
 
 The simulator needed no change: it runs whole passes and whole commands
@@ -3753,7 +3790,7 @@ its ticket. A run's lock file carries the same, its arrival, and who
 moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
 while it runs: it still takes no place and waits for nothing.
 
-`callboard tests [--client C] [--json]` (`src/testqueue.ts`) reads these
+`callboard tests [--workspace W] [--json]` (`src/testqueue.ts`) reads these
 files and changes nothing. A run is alive while its file's flock is held,
 as admission judges it, not by its pid: a session in a sandbox with a pid
 namespace of its own cannot see the runner's pid, but it can test the
@@ -3800,8 +3837,8 @@ progress free their places as they end, and each waiter with end-to-end
 files ahead takes the next place for its usual time), under the
 end-to-end limit the caller set (`CALLBOARD_TEST_E2E_RUNS`), else the one
 the latest run recorded in its ticket or run lock, else the default. From a session
-Callboard launched, and in a client's console, runs of other clients'
-tasks and runs of no task are counts only. The console shows the same
+Callboard launched, and in a workspace's console, runs of other
+workspaces' tasks and runs of no task are counts only. The console shows the same
 in a test queue pane in the agents view.
 
 `callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
@@ -4029,13 +4066,13 @@ read is the final judgment.
   published like any other: its body question waits for a converged
   review, Callboard pushes and opens the PR on approval, and a branch with
   no commits gets the no-PR decision instead (After convergence, above).
-  The client's writer session, which queues docs tasks, never pushes or
+  The workspace's writer session, which queues docs tasks, never pushes or
   opens a PR.
 - **Lanes.** `task add --track` and `--template`, `plan`, `verdict`,
   `docs readers`, and `docs helped` are the developer's actions; a skill
   reaches Callboard from a session only as a hook event, a signal. `docs
-  show` is a read scoped to the session's own client, and a docs task's
-  tracked repositories appear only in views of its own client.
+  show` is a read scoped to the session's own workspace, and a docs task's
+  tracked repositories appear only in views of its own workspace.
 - **Your read.** The `[converged]` item of a docs task asks whether it
   helped the readers it names; `callboard docs helped <task>
   yes|partly|no [--note TEXT]` records the answer with the round, and
@@ -4045,35 +4082,35 @@ read is the final judgment.
 ## The writer (callboard.66)
 
 A docs task starts when you ask for one. The writer is the standing part:
-one session per client that turns what it learns into docs tasks and sees
+one session per workspace that turns what it learns into docs tasks and sees
 them through to their PRs. It never edits docs itself. It is off until you
-turn it on: `callboard pref set --client C writer on`.
+turn it on: `callboard pref set --workspace W writer on`.
 
-- **One per client, never a pool.** The writer lives in an initiative and
-  task of its own, `writer-<client>`, with lifecycle `writer`, so the views
+- **One per workspace, never a pool.** The writer lives in an initiative and
+  task of its own, `writer-<workspace>`, with lifecycle `writer`, so the views
   of active work leave it out, as they leave out the advisor's (`status
   --all`, the repository search, `initiative`). `writer.harness` (`codex`,
   `claude`, or `fake`; default `codex`) and `writer.model` choose what it
-  runs on, under the client's profile for that harness; its agent name is
+  runs on, under the workspace's profile for that harness; its agent name is
   `<harness>-writer`. It runs beside the advisor pool, as the memory-maker
   does: it takes no `advisor.max-sessions` or standby slot, counts apart
-  from `resources.max-sessions`, since a client has one, and waits at the
+  from `resources.max-sessions`, since a workspace has one, and waits at the
   memory gate like every launch. Its directory is
-  `<home>/writers/<client>/`, where it drafts each brief. With
-  `lanes.enabled` on, it starts in its client's lane. Unlike the client's
-  other sessions, it writes only its directory: the client's repositories,
+  `<home>/writers/<workspace>/`, where it drafts each brief. With
+  `lanes.enabled` on, it starts in its workspace's lane. Unlike the workspace's
+  other sessions, it writes only its directory: the workspace's repositories,
   the ones it tracks among them, the source repositories its docs tasks
-  track, the client's worktrees, and their git
+  track, the workspace's worktrees, and their git
   metadata are all bound read-only, even where `lanes.paths` asks for a
   writable path inside them. Its prompt says the views are not
   there, and carries the text of an idea's brief document, which the lane
   may not bind; its signals go through the lane's spool. A repository the
-  writer tracks must not be another client's (one of its initiatives' or
+  writer tracks must not be another workspace's (one of its initiatives' or
   tasks', or one its writer tracks, or a directory overlapping one, unless
-  it is the very repository the client has too): `writer track` refuses
+  it is the very repository the workspace has too): `writer track` refuses
   one, and since
-  a repository can be given to another client later, the rule is checked
-  again at each use. A tracked repository another client claims is left
+  a repository can be given to another workspace later, the rule is checked
+  again at each use. A tracked repository another workspace claims is left
   out of the lane and of the drift check (`not checked: ...` in `writer
   status`), with a `writer-repo` attention item until the developer
   untracks it or settles whose it is. Its memory is its own to write,
@@ -4092,7 +4129,7 @@ turn it on: `callboard pref set --client C writer on`.
   ends, because ending the turn tells Callboard the notes are in. With
   nothing waiting, an idle session ends, unless you typed into it, it has
   an open question, or an answer is on its way to it.
-- **Three inputs.** An idea of its client labeled `docs`, proposed or open,
+- **Three inputs.** An idea of its workspace labeled `docs`, proposed or open,
   needing nothing from you, with no task queued from it, is taken in once.
   While it waits or the writer is on it, it closes, saying why, when you
   queue a task from the idea, drop it, or mark it done; and when you take
@@ -4102,7 +4139,7 @@ turn it on: `callboard pref set --client C writer on`.
   or never started (its launch is called off), and otherwise when the turn
   ends. A decision the writer sent before you changed the idea, read after,
   counts for nothing: your reason and the way back stand. The other inputs
-  are drift (below) and your request, `callboard writer ask [--client C]
+  are drift (below) and your request, `callboard writer ask [--workspace W]
   "<request>"` (or `--file`), at most 4000 characters.
 
   **An idea whose brief is a document.** Suppose your design file is
@@ -4114,7 +4151,7 @@ turn it on: `callboard pref set --client C writer on`.
   and names its readers.
 
   ```sh
-  callboard idea add "Write a first-time setup guide" --client acme --brief-path ~/design/setup.md
+  callboard idea add "Write a first-time setup guide" --workspace acme --brief-path ~/design/setup.md
   callboard idea label I12 docs
   ```
 
@@ -4152,12 +4189,12 @@ turn it on: `callboard pref set --client C writer on`.
     For a brief too long to send this way, make the file readable again.
     Restore the file or its read permissions. If it moved, update the path
     with `callboard idea edit I12 --brief-path ~/design/new-setup.md`.
-    Run `callboard writer restart --client acme` so a fresh session reads
+    Run `callboard writer restart --workspace acme` so a fresh session reads
     the file. The question stays open after restart. Answer it with the
     same ID, for example `callboard answer Q8 "I restored access to the
     setup brief. Please use the excerpt in your new prompt."`[^writer-brief]
 - **Drift, with no list to keep.** The writer tracks each repository of
-  its client where a task's PR merged, from the first such merge on,
+  its workspace where a task's PR merged, from the first such merge on,
   checked from that merge's first parent (or the default branch's tip when
   the merge is not in the repository). `writer track <repo>` adds one no
   task changed; `writer untrack <repo>` stops checking it, closes its
@@ -4182,13 +4219,13 @@ turn it on: `callboard pref set --client C writer on`.
   [--initiative I] [--title T] [--name N] [--branch B]`. It closes the
   input because nothing needs to change: `writer close W<n> --because
   "<why>"`, which you read in `writer status`. Or it asks you, `callboard
-  ask --task writer-<client> "<question>"`, and ends its turn; your answer
+  ask --task writer-<workspace> "<question>"`, and ends its turn; your answer
   is typed into its session like any answer.
 - **The docs task.** Callboard checks the ask: the input is this session's
   and in progress; the target and every tracked repository are the
-  client's (an initiative's, a task's, or one the writer tracks); at least
-  one reader; an active initiative of the client, named, or the idea's, or
-  the client's only one; and a branch no checkout, origin, or task has,
+  workspace's (an initiative's, a task's, or one the writer tracks); at least
+  one reader; an active initiative of the workspace, named, or the idea's, or
+  the workspace's only one; and a branch no checkout, origin, or task has,
   whose worktrees (named by the branch with each `/` made `-`) no other
   task maps to and no directory occupies, named or picked. Then, in one transaction, where the input and its idea
   are checked again (an idea you took elsewhere starts nothing, and closes
@@ -4206,14 +4243,14 @@ turn it on: `callboard pref set --client C writer on`.
   stands (waiting to start, running, its PR, closed) until the task closes
   or its PR merges. The PR body, the behavior-change verdict, `docs
   helped`, and merging stay yours.
-- **Memory.** One store per client, with notes of four kinds: structure,
+- **Memory.** One store per workspace, with notes of four kinds: structure,
   voice, readers, and your decisions. Each change is logged with what
   prompted it and the input the writer was on. `writer remember` and
   `forget` are the writer's; you read the notes with `writer memory
   [--log]`, and correct them by telling the writer.
-- **Lanes.** The writer reads only its client's repositories (Claude Code
+- **Lanes.** The writer reads only its workspace's repositories (Claude Code
   gets Read rules for them; Codex reads without asking) and takes in only
-  its client's ideas. Its signals are `writer task`, `close`, `remember`,
+  its workspace's ideas. Its signals are `writer task`, `close`, `remember`,
   `forget`, and `ask` on its own task. Every other task signal (`submit`,
   `pr`, `done`, `derive`, `idea propose`) is refused. It holds no
   delegation: every developer action is refused from its session, even
@@ -4235,7 +4272,7 @@ turn it on: `callboard pref set --client C writer on`.
   fresh one. The writer's questions are decisions in attention.
 - **In the console.** In Agents, click the writer's row
   (`<harness>-writer`), or pick it and press Enter. Focus moves to
-  `writer · <client>`, after the profile panes. You can reach that pane
+  `writer · <workspace>`, after the profile panes. You can reach that pane
   with `l` even when the writer has no session row. Press `1` to return to
   **sessions**. The **session** field gives the writer's status and,
   while it runs, its terminal attach command. Its **queue** lists inputs,
@@ -4294,7 +4331,7 @@ SQLite holds:
   tracked worktree, readers, skill invocations (observed or declared, with
   the launch and time), cached check results with your decisions, what
   each convergence was checked against, and your read of it
-- for each client's writer: its inputs (`writer_inputs`), the
+- for each workspace's writer: its inputs (`writer_inputs`), the
   repositories it tracks with why and the last check of each
   (`writer_repos`), and its notes and their log (`writer_notes`,
   `writer_memory_log`)
@@ -4335,7 +4372,7 @@ store no prompt text and no environment values.
 - A terminal board. `status`, `attention`, and the web console are the
   views; a tmux-pane fallback for the console is a later task, rendering
   the same view model (`src/board.ts`) as text.
-- A per-account filter beyond `status --client`.
+- A per-account filter beyond `status --workspace`.
 
 ## Ideas (callboard.44, decided with Yao on 2026-11-30)
 
@@ -4343,7 +4380,7 @@ Ideas are work discussed but not yet scheduled, kept in Callboard so the
 developer chooses the next work from one list instead of reconstructing
 it from conversations, design documents, journal entries, and PR bodies.
 `callboard idea` keeps them in the `ideas` table, each shown as `I<n>`,
-with a client (required), an optional initiative, a one-line title, a
+with a workspace (required), an optional initiative, a one-line title, a
 brief (text, or the path of a design document), a blocker (`none`,
 `decision`, `task`, `idea`, or `outside`, with the task or idea it waits
 on and what it waits for in words), the day it was first discussed, a
@@ -4365,10 +4402,10 @@ are in `src/core/ideas.ts`.
 Agents propose: `callboard idea propose --task <task> "<title>"
 [--note-file F]` is a signal, through the spool like `ask`, from the
 session's own task only; the idea lands as `proposed` in that task's
-client, with the agent in `proposed_by`. The briefings name it in one
+workspace, with the agent in `proposed_by`. The briefings name it in one
 line, so work for later goes there and not into a PR body, a reviewer's
 finding, or a worker's report. An agent reads
-`idea list` and `idea show` for its own client only; every other `idea`
+`idea list` and `idea show` for its own workspace only; every other `idea`
 command is the developer's.
 
 The console's ideas view (`:5`) is a table (labels, ID, title, status

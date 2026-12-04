@@ -465,8 +465,8 @@ for (const sentFirst of [false, true]) {
     ]));
     writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
     const task = basicInitiative(e, { profileDir: prof });
-    e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-    e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+    e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+    e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
     seededConverged(e, { task }).start();
     await e.tickUntil('the advisor at its gate', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'ask' }) > 0);
     if (sentFirst) {
@@ -493,7 +493,7 @@ for (const sentFirst of [false, true]) {
     assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
 
     // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.
-    e.cb('advisor', 'answer', '--task', task, '--question', 'A1', 'Three tries matched the old client.');
+    e.cb('advisor', 'answer', '--task', task, '--question', 'A1', 'Three tries matched the old workspace.');
     await e.tickUntil('the briefing written', () => rows(e, "SELECT 1 FROM briefings WHERE task_id = ? AND status = 'written'", task).length);
     assert.deepEqual(rows<{ kind: string; status: string }>(e, "SELECT kind, status FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id").map((h) => `${h.kind}:${h.status}`),
       [`advisor-question:${sentFirst ? 'sent' : 'cancelled'}`, 'advisor-answer:sent']);

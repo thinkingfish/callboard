@@ -216,7 +216,7 @@ function world(t: TestContext) {
   return { dir, q, db, home, author, reviewer, other, put, ticket, session, view, move, task, part };
 }
 
-test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees alike; a client sees other clients\' runs as counts', async (t) => {
+test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees alike; a workspace sees other workspaces\' runs as counts', async (t) => {
   e2eRunsSetting(t, undefined);
   const { q, author, reviewer, other, put, ticket, session, view } = world(t);
   const [r1, w1, w2, w3, w4] = [pidOf(), pidOf(), pidOf(), pidOf(), pidOf()];
@@ -266,9 +266,9 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   assert.match(text, /Outside the queue \(quick checks start at once\):\n {2}pid \d+ {2}demo\.1 title demo\.1 \(author\): quick check, with end-to-end files at fedcba9876/);
 
   const acme = view({ client: 'acme' });
-  assert.deepEqual(acme.runs.map((r) => r.task), ['demo.1', 'demo.1', 'demo.1', 'demo.1'], "only the client's own tasks' runs");
-  assert.deepEqual(acme.others, { running: 0, waiting: 2, quick: 0 }, "another client's run, and a run of no task, as counts");
-  assert.match(testsText(acme), /other clients' runs or runs of no task: 0 running, 2 waiting/);
+  assert.deepEqual(acme.runs.map((r) => r.task), ['demo.1', 'demo.1', 'demo.1', 'demo.1'], "only the workspace's own tasks' runs");
+  assert.deepEqual(acme.others, { running: 0, waiting: 2, quick: 0 }, "another workspace's run, and a run of no task, as counts");
+  assert.match(testsText(acme), /other workspaces' runs or runs of no task: 0 running, 2 waiting/);
   // While its CPU gate holds files back, a quick check says how many it runs at once.
   quickWhy(q, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
   assert.equal(view().runs[5]!.why, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
@@ -342,7 +342,7 @@ test('tests first moves a waiting run, or a task\'s next run, to the head, and s
   assert.match(testsText(v), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 title demo\.2: by the developer/);
   assert.deepEqual(readQueueFiles(q).requests.map((r) => [r.task, r.home]), [['demo.2', home]]);
   assert.ok(existsSync(join(q, `callboard-test-first-${taskKey(home, 'demo.2')}.json`)));
-  assert.deepEqual(view({ client: 'globex' }).pending, [], "another client's console does not list it");
+  assert.deepEqual(view({ client: 'globex' }).pending, [], "another workspace's console does not list it");
   assert.deepEqual(readdirSync(q).filter((n) => n.endsWith('.tmp')), [], 'written whole');
 });
 
@@ -366,7 +366,7 @@ test('undo by pid takes back the task\'s request that moved the run; a request f
 test('a task\'s pending request moves only a run of its own sessions: a worktree another task took over since gets nothing from it', async (t) => {
   const { db, reviewer, author, ticket, session, view, move, task, part } = world(t);
   assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head/, 'asked while no run of demo.1 waits');
-  // Then demo.1 closed, and side.2, another client's open task, took over its author's worktree on a new branch.
+  // Then demo.1 closed, and side.2, another workspace's open task, took over its author's worktree on a new branch.
   run(db, 'UPDATE tasks SET closed_at = ? WHERE id = ?', now(), 'demo.1');
   task('side.2', 'side', 'next-work');
   part('side.2', 'author', author);
@@ -393,10 +393,10 @@ test('a run of another Callboard home\'s session is no task of this home: not sh
   const req = taskReq('demo.1', Date.now(), elsewhere);
   writeFileSync(join(q, `callboard-test-first-${req.key}.json`), JSON.stringify({ at: req.at, by: 'developer', task: 'demo.1', home: elsewhere }));
   const v = view();
-  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.workspace, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
   assert.deepEqual(v.pending, [], 'another home\'s request is not this home\'s to list');
   const acme = view({ client: 'acme' });
-  assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 1, quick: 0 }], 'demo.1\'s client counts it as another\'s');
+  assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 1, quick: 0 }], 'demo.1\'s workspace counts it as another\'s');
   assert.deepEqual(waitingRunTask(db, foreign, q), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s for demo.1');
   assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head of the queue when it starts waiting/, 'demo.1 has no run waiting: the foreign one is not taken for it');
   assert.match(move(String(foreign), 'developer', { undo: true }), /was not moved first; nothing to undo/);
@@ -412,14 +412,14 @@ test('a session launched before homes had an identity is no task\'s: not shown a
   const { q, db, author, ticket, view, move } = world(t);
   assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head/);
   const [foreign, own] = [pidOf(), pidOf()];
-  // In demo.1's author worktree: a session of another client's task, and one of demo.1's own, both launched before the upgrade.
+  // In demo.1's author worktree: a session of another workspace's task, and one of demo.1's own, both launched before the upgrade.
   await ticket(foreign, 200_000, { cwd: author, session: { task: 'side.1', home: null, participant: 'side.1.author' } });
   await ticket(own, 100_000, { cwd: author, session: { task: 'demo.1', home: null, participant: 'demo.1.author' } });
   const v = view();
-  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first]), [[foreign, null, null, null], [own, null, null, null]], 'neither is the worktree owner\'s, nor its session\'s: its home is not known');
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.workspace, r.first]), [[foreign, null, null, null], [own, null, null, null]], 'neither is the worktree owner\'s, nor its session\'s: its home is not known');
   assert.deepEqual(v.pending.map((p) => p.task), ['demo.1'], 'and neither takes demo.1\'s request');
   const acme = view({ client: 'acme' });
-  assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 2, quick: 0 }], 'demo.1\'s client counts them as others\'');
+  assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 2, quick: 0 }], 'demo.1\'s workspace counts them as others\'');
   assert.deepEqual(waitingRunTask(db, foreign, q), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s');
 });
 

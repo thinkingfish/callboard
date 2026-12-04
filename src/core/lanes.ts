@@ -1,4 +1,4 @@
-// Namespaced lanes: what a client's bubblewrap lane binds, how the lanes.*
+// Namespaced lanes: what a workspace's bubblewrap lane binds, how the lanes.*
 // preferences read, and the bwrap command that makes the lane. Pure:
 // src/lanes.ts gathers the paths from the database and the filesystem.
 //
@@ -31,7 +31,7 @@ export interface Bind {
   make?: 'dir' | 'file';
 }
 
-/** The variable that marks a process as running in a lane, naming its client. */
+/** The variable that marks a process as running in a lane, naming its workspace. */
 export const LANE_ENV = 'CALLBOARD_LANE';
 
 /**
@@ -132,7 +132,7 @@ export function normalizeBinds(binds: readonly Bind[]): Bind[] {
 }
 
 /**
- * A client's directory under the spool, status, and lanes directories. A
+ * A workspace's directory under the spool, status, and lanes directories. A
  * name made of letters, digits, '.', '_', and '-' (not starting with '_' or
  * '.') is its own directory; any other is '_' and its UTF-8 bytes in hex,
  * which no plain name can be.
@@ -189,7 +189,7 @@ export function checkLanePaths(key: string, value: string, o: { rw: boolean }): 
   for (const p of paths) {
     if (!/^(~(\/|$)|\/)/.test(p.path)) throw new Error(`${key}: ${p.path} is not an absolute path or one under ~`);
     if (/[\u0000-\u001f\u007f]/.test(p.path)) throw new Error(`${key}: ${JSON.stringify(p.path)} contains control characters`);
-    if (p.mode === 'rw' && !o.rw) throw new Error(`${key}: every lane sees these paths read-only, so ${p.path}:rw is refused; a path one client's sessions write goes in that client's lanes.paths`);
+    if (p.mode === 'rw' && !o.rw) throw new Error(`${key}: every lane sees these paths read-only, so ${p.path}:rw is refused; a path one workspace's sessions write goes in that workspace's lanes.paths`);
   }
   return formatLanePaths(paths);
 }
@@ -211,12 +211,12 @@ export function checkLaneEnv(value: string): string {
 /** lanes.env as its readers may see it: the names, never the values, which may be tokens. */
 export function maskLaneEnv(value: string): string {
   const names = parseLaneEnv(value).map(([k]) => k);
-  return `${names.join(', ')} (values shown only in your own callboard pref show --client <client>)`;
+  return `${names.join(', ')} (values shown only in your own callboard pref show --workspace <workspace>)`;
 }
 
 /**
  * Why a path cannot go in a lane, or null. `forbidden` lists the paths the
- * lane must not see (the database's home, and other clients' repositories
+ * lane must not see (the database's home, and other workspaces' repositories
  * and profiles), with what each is. A path is refused when it is the home
  * directory or one of its parents, or when it holds or lies inside a
  * forbidden path.
@@ -233,5 +233,5 @@ export function laneRefusal(path: string, o: { home: string; forbidden: readonly
 /** What a lane cannot do without credentials, as plan, lanes show, and the briefing say it. */
 export function credentialsNote(client: string): string {
   return `no credentials: the lane binds no ~/.ssh, ~/.config/gh, or git credential helper, so its sessions cannot push or open PRs. `
-    + `To let them, bind a credential of client ${client}'s own: callboard pref set --client ${client} lanes.paths <path>`;
+    + `To let them, bind a credential of workspace ${client}'s own: callboard pref set --workspace ${client} lanes.paths <path>`;
 }

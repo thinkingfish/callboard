@@ -7,11 +7,11 @@
 // its own, and at close its note for the docs becomes the developer's idea
 // (docs/journal/2026-12-01-advisor-depth.md).
 //
-// A client's advisors are a pool of up to advisor.max-sessions sessions.
-// Each slot is a participant in a task of its own, in the client's advisor
+// A workspace's advisors are a pool of up to advisor.max-sessions sessions.
+// Each slot is a participant in a task of its own, in the workspace's advisor
 // initiative (lifecycle 'advisor'), so it launches, reports hooks, counts
-// usage, and keeps to its client's lane like every session, while the views
-// of active work leave it out. Each session starts with only the client's
+// usage, and keeps to its workspace's lane like every session, while the views
+// of active work leave it out. Each session starts with only the workspace's
 // one memory, and serves one briefing or one item's conversation; a later
 // question on the same task or idea goes to it while it lives. Up to
 // advisor.standby of them wait started and idle, with the memory loaded and
@@ -19,7 +19,7 @@
 // another is started to refill standby. Standby sessions are the first ended
 // when memory runs short.
 //
-// The memory is the client's, and one session writes it: the client's
+// The memory is the workspace's, and one session writes it: the workspace's
 // memory-maker. Advisors propose changes, each with what prompted it; the
 // memory-maker runs while proposals wait, settles them in order (applied by
 // a change that cites them, or declined), and ends when none wait.
@@ -189,8 +189,8 @@ export interface ProposalRow {
 }
 
 /**
- * The client's advisor initiative, and one slot's task and participant: the
- * first slot is advisor-<client>, the k-th advisor-<client>-<k>.
+ * The workspace's advisor initiative, and one slot's task and participant: the
+ * first slot is advisor-<workspace>, the k-th advisor-<workspace>-<k>.
  */
 export function advisorIds(client: string, slot = 1): { initiative: string; task: string; participant: string } {
   const id = `advisor-${client}`;
@@ -198,37 +198,37 @@ export function advisorIds(client: string, slot = 1): { initiative: string; task
   return { initiative: id, task, participant: `${task}.advisor` };
 }
 
-/** The client's memory-maker: a task of its own in the client's advisor initiative. */
+/** The workspace's memory-maker: a task of its own in the workspace's advisor initiative. */
 export function memoryMakerIds(client: string): { initiative: string; task: string; participant: string } {
   const id = `advisor-${client}`;
   return { initiative: id, task: `${id}-memory`, participant: `${id}-memory.advisor` };
 }
 
 /**
- * A seat's participant, only when it is the client's own: its task is in the
- * client's advisor initiative. The IDs are built from the client's name, so
- * another client's seat may carry the same one (client acme's memory-maker
- * and client acme-memory's first slot); that one is never this client's.
+ * A seat's participant, only when it is the workspace's own: its task is in the
+ * workspace's advisor initiative. The IDs are built from the workspace's name, so
+ * another workspace's seat may carry the same one (workspace acme's memory-maker
+ * and workspace acme-memory's first slot); that one is never this workspace's.
  */
 function seatOf(db: DB, ids: { initiative: string; participant: string }): ParticipantRow | undefined {
   const p = q.participant(db, ids.participant);
   return p?.role === 'advisor' && q.task(db, p.task_id)?.initiative_id === ids.initiative ? p : undefined;
 }
 
-/** Whether a seat's task ID is another client's, so the seat cannot be this client's. */
+/** Whether a seat's task ID is another workspace's, so the seat cannot be this workspace's. */
 function seatTaken(db: DB, ids: { initiative: string; task: string }): boolean {
   const t = q.task(db, ids.task);
   return !!t && t.initiative_id !== ids.initiative;
 }
 
-/** The client's memory-maker, if it was ever set up. */
+/** The workspace's memory-maker, if it was ever set up. */
 export function memoryMakerOf(db: DB, client: string): ParticipantRow | undefined {
   return seatOf(db, memoryMakerIds(client));
 }
 
-/** Whether a participant is its client's memory-maker. */
+/** Whether a participant is its workspace's memory-maker. */
 export function isMemoryMaker(db: DB, p: ParticipantRow | undefined): boolean {
-  const client = advisorClient(db, p);
+  const client = advisorWorkspace(db, p);
   return !!client && p!.id === memoryMakerIds(client).participant;
 }
 
@@ -237,12 +237,12 @@ export function advisorHome(client: string): string {
   return join(callboardHome(), 'advisors', client);
 }
 
-/** The client's first advisor slot, if one was ever set up. */
+/** The workspace's first advisor slot, if one was ever set up. */
 export function advisorOf(db: DB, client: string): ParticipantRow | undefined {
   return seatOf(db, advisorIds(client));
 }
 
-/** Every advisor slot of the client set up so far, in slot order. */
+/** Every advisor slot of the workspace set up so far, in slot order. */
 export function advisorsOf(db: DB, client: string): ParticipantRow[] {
   return all<ParticipantRow>(db, "SELECT p.* FROM participants p JOIN tasks t ON t.id = p.task_id WHERE t.initiative_id = ? AND p.role = 'advisor'", advisorIds(client).initiative)
     .map((p) => ({ p, k: slotOf(client, p) }))
@@ -251,36 +251,36 @@ export function advisorsOf(db: DB, client: string): ParticipantRow[] {
     .map((x) => x.p);
 }
 
-/** A participant's slot number among its client's advisors, or 0. */
+/** A participant's slot number among its workspace's advisors, or 0. */
 function slotOf(client: string, p: ParticipantRow): number {
   for (let k = 1; k <= 64; k++) if (advisorIds(client, k).participant === p.id) return k;
   return 0;
 }
 
-/** How many advisor sessions the client runs at once: advisor.max-sessions. */
+/** How many advisor sessions the workspace runs at once: advisor.max-sessions. */
 export function maxSessions(db: DB, client: string): number {
   return Number(valueOf(prefsFor(db, { client }), 'advisor.max-sessions') ?? DEFAULT_ADVISOR_SESSIONS) || DEFAULT_ADVISOR_SESSIONS;
 }
 
-/** The client an advisor participant advises, or null for any other participant. */
-export function advisorClient(db: DB, p: ParticipantRow | undefined): string | null {
+/** The workspace an advisor participant advises, or null for any other participant. */
+export function advisorWorkspace(db: DB, p: ParticipantRow | undefined): string | null {
   if (!p || p.role !== 'advisor') return null;
   const ini = one<{ client: string; lifecycle: string }>(db,
     'SELECT i.client, i.lifecycle FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', p.task_id);
   return ini?.lifecycle === ADVISOR_LIFECYCLE ? ini.client : null;
 }
 
-export function clientOfTask(db: DB, taskId: string): string | null {
+export function workspaceOfTask(db: DB, taskId: string): string | null {
   return one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', taskId)?.client ?? null;
 }
 
-/** The harness and model the client's advisor runs on: advisor.harness and advisor.model, on the client's layer or globally. */
+/** The harness and model the workspace's advisor runs on: advisor.harness and advisor.model, on the workspace's layer or globally. */
 export function advisorSettings(db: DB, client: string): { harness: HarnessName; model: string } {
   const eff = prefsFor(db, { client });
   return { harness: (valueOf(eff, 'advisor.harness') ?? 'codex') as HarnessName, model: valueOf(eff, 'advisor.model') ?? '' };
 }
 
-/** Whether the advisor briefs on this task: the advisor preference, by client, initiative, or globally. */
+/** Whether the advisor briefs on this task: the advisor preference, by workspace, initiative, or globally. */
 export function advisorOn(db: DB, task: TaskRow): boolean {
   return valueOf(prefsForTask(db, task), 'advisor') !== 'off';
 }
@@ -336,7 +336,7 @@ function knowsOf(db: DB, task: TaskRow, round: number): Knows {
   const rel = all<{ task_id: string; title: string; note_id: number }>(db, `SELECT DISTINCT l.task_id, t.title, l.note_id FROM advisor_memory_log l
     JOIN advisor_notes n ON n.id = l.note_id JOIN tasks t ON t.id = l.task_id
     WHERE n.client = ? AND n.removed_at IS NULL AND l.briefing_id IS NOT NULL AND l.action != 'remove' AND l.task_id != ? AND t.repo = ?
-    ORDER BY l.task_id, l.note_id`, clientOfTask(db, task.id), task.id, task.repo);
+    ORDER BY l.task_id, l.note_id`, workspaceOfTask(db, task.id), task.id, task.repo);
   const related: Knows['related'] = [];
   for (const r of rel) {
     const at = related.find((x) => x.task === r.task_id) ?? (related.push({ task: r.task_id, title: r.title, notes: [] }), related.at(-1)!);
@@ -351,20 +351,20 @@ function knowsOf(db: DB, task: TaskRow, round: number): Knows {
 const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
 
 /**
- * Sets up one of the client's advisor slots (its initiative, task, and
+ * Sets up one of the workspace's advisor slots (its initiative, task, and
  * participant) the first time it is needed, and brings its harness, model,
  * and profile up to date while it has no live session. Throws when the
- * client cannot run one: no profile bound for its harness.
+ * workspace cannot run one: no profile bound for its harness.
  */
 export function ensureAdvisor(db: DB, client: string, slot = 1): ParticipantRow {
   const ids = advisorIds(client, slot);
   return ensureSeat(db, client, ids, (h) => `${h}-advisor${slot === 1 ? '' : `-${slot}`}`, slot === 1 ? 'advisor' : `advisor-${slot}`,
-    `Advisor ${slot === 1 ? '' : `${slot} `}for client ${client}`, `client ${client} advisor ${slot}`);
+    `Advisor ${slot === 1 ? '' : `${slot} `}for workspace ${client}`, `workspace ${client} advisor ${slot}`);
 }
 
-/** Sets up the client's memory-maker, as ensureAdvisor sets up a slot. */
+/** Sets up the workspace's memory-maker, as ensureAdvisor sets up a slot. */
 export function ensureMemoryMaker(db: DB, client: string): ParticipantRow {
-  return ensureSeat(db, client, memoryMakerIds(client), (h) => `${h}-memory-maker`, 'advisor-memory', `Memory-maker for client ${client}`, `client ${client} a memory-maker`);
+  return ensureSeat(db, client, memoryMakerIds(client), (h) => `${h}-memory-maker`, 'advisor-memory', `Memory-maker for workspace ${client}`, `workspace ${client} a memory-maker`);
 }
 
 function ensureSeat(db: DB, client: string, ids: { initiative: string; task: string; participant: string }, nameOf: (h: string) => string, branch: string, title: string, what: string): ParticipantRow {
@@ -373,7 +373,7 @@ function ensureSeat(db: DB, client: string, ids: { initiative: string; task: str
   if (!prof.ok) throw new Error(prof.problem!);
   const home = advisorHome(client);
   const ini = q.initiative(db, ids.initiative);
-  if (ini && ini.lifecycle !== ADVISOR_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the advisor's; rename it to give client ${client} an advisor`);
+  if (ini && ini.lifecycle !== ADVISOR_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the advisor's; rename it to give workspace ${client} an advisor`);
   const task = q.task(db, ids.task);
   if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not an advisor's; rename it to give ${what}`);
   const name = nameOf(s.harness);
@@ -381,7 +381,7 @@ function ensureSeat(db: DB, client: string, ids: { initiative: string; task: str
     if (!ini) {
       run(db, 'INSERT INTO initiatives (id, name, client, goal, lifecycle, delivery, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
         ids.initiative, `Advisor for ${client}`, client, 'Brief the developer on each converged change', ADVISOR_LIFECYCLE, now());
-      logEvent(db, 'advisor', `advisor set up for client ${client}`, { task: ids.task });
+      logEvent(db, 'advisor', `advisor set up for workspace ${client}`, { task: ids.task });
     }
     if (!task) {
       // Tasks are unique by repository and branch: each seat's branch is its name, never a real one.
@@ -402,7 +402,7 @@ function ensureSeat(db: DB, client: string, ids: { initiative: string; task: str
   return q.participant(db, ids.participant)!;
 }
 
-/** How many of the client's slots to keep on standby: advisor.standby, within advisor.max-sessions. */
+/** How many of the workspace's slots to keep on standby: advisor.standby, within advisor.max-sessions. */
 export function standbyWanted(db: DB, client: string): number {
   // A lane is fixed when its session starts, so a standby session could not write, or even see, the checkout of the work it takes later.
   if (laneOn(db, client)) return 0;
@@ -438,13 +438,13 @@ function setBriefing(db: DB, b: BriefingRow, status: BriefingRow['status'], reas
  * Where the briefing on this convergence stands, for the author's PR-body
  * prompt: 'wait' while the advisor works on it, else what to tell the
  * author. The first call records the briefing as due; every call moves the
- * client's advisor along, so a briefing that cannot start says so in the
+ * workspace's advisor along, so a briefing that cannot start says so in the
  * same pass.
  */
 export function briefingGate(c: Ctx, task: TaskRow, round: { n: number; commit: string }): BriefingNote | 'wait' {
   let b = briefingOf(c.db, task.id, round.n);
   if (!b) {
-    const client = clientOfTask(c.db, task.id)!;
+    const client = workspaceOfTask(c.db, task.id)!;
     const on = advisorOn(c.db, task);
     const [status, reason] = on ? ['queued', null] : ['off', 'the advisor is turned off for this work'];
     run(c.db, 'INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -470,8 +470,8 @@ export function noteOf(b: BriefingRow): BriefingNote | 'wait' {
 export const FLAG_AFTER_MS = 30 * 60_000;
 
 /**
- * Every client with advisor work to start, finish, or deliver, and every
- * client whose advisor is set up (its standby and its memory-maker): the
+ * Every workspace with advisor work to start, finish, or deliver, and every
+ * workspace whose advisor is set up (its standby and its memory-maker): the
  * watcher moves each one's advisors along. Standby yields first, when memory
  * runs short.
  */
@@ -537,7 +537,7 @@ function waitingUnits(db: DB, client: string): Unit[] {
 }
 
 /**
- * Moves one client's advisors along. Briefings in progress fail when their
+ * Moves one workspace's advisors along. Briefings in progress fail when their
  * session does; a written one holds its session until its turn ends, which
  * is when its proposals are in. Standby beyond what the pool keeps ends.
  * Then each briefing due, question, and check goes, oldest first, to the
@@ -664,7 +664,7 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   return null;
 }
 
-/** The live session of the client's that serves this task (or, with no task, this item), if any. */
+/** The live session of the workspace's that serves this task (or, with no task, this item), if any. */
 function serving(c: Ctx, client: string, task: string | null, item: string): ParticipantRow | undefined {
   for (const p of advisorsOf(c.db, client)) {
     const st = slotState(c, p);
@@ -676,7 +676,7 @@ function serving(c: Ctx, client: string, task: string | null, item: string): Par
 
 /**
  * A slot that can start a fresh session now. One with no session, while the
- * client's live sessions, in any slot, are fewer than advisor.max-sessions;
+ * workspace's live sessions, in any slot, are fewer than advisor.max-sessions;
  * else the slot whose idle session started longest ago, those within the
  * maximum first, replaced so the count stays the same. Otherwise none, with
  * each session's reason: the pool is full.
@@ -714,7 +714,7 @@ function onStandby(st: ReturnType<typeof slotState>): boolean {
   return st.ours && st.live && st.s?.item === 'standby';
 }
 
-/** The client's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */
+/** The workspace's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */
 function standbySessions(c: Ctx, client: string): ParticipantRow[] {
   return advisorsOf(c.db, client)
     .map((p) => ({ p, st: slotState(c, p) }))
@@ -724,7 +724,7 @@ function standbySessions(c: Ctx, client: string): ParticipantRow[] {
     .map((x) => x.p);
 }
 
-/** Every live standby session of every client, oldest first: those shed first when memory runs short. One the developer typed into is theirs until released, and is never shed. */
+/** Every live standby session of every workspace, oldest first: those shed first when memory runs short. One the developer typed into is theirs until released, and is never shed. */
 function allStandby(c: Ctx): { p: ParticipantRow; launch: LaunchRow; client: string }[] {
   const out: { p: ParticipantRow; launch: LaunchRow; client: string; at: string }[] = [];
   for (const { client } of all<{ client: string }>(c.db, "SELECT DISTINCT client FROM initiatives WHERE lifecycle = 'advisor' ORDER BY client")) {
@@ -794,7 +794,7 @@ function memoryShort(db: DB): string | null {
 
 /**
  * Standby yields to work: while a launch waits for memory, or the machine is
- * short of it, one standby session of any client is ended each pass, the
+ * short of it, one standby session of any workspace is ended each pass, the
  * oldest first.
  */
 export function shedStandby(c: Ctx): void {
@@ -812,7 +812,7 @@ export function shedStandby(c: Ctx): void {
 /** Why standby is not refilled now, or null when it may be. */
 function refillBlocked(c: Ctx, client: string): string | null {
   const db = c.db;
-  if (valueOf(prefsFor(db, { client }), 'advisor') === 'off') return 'the advisor is off for this client';
+  if (valueOf(prefsFor(db, { client }), 'advisor') === 'off') return 'the advisor is off for this workspace';
   if (!q.initiative(db, advisorIds(client).initiative)) return 'the advisor is not set up yet';
   const prof = resolveProfile(db, client, advisorSettings(db, client).harness);
   if (!prof.ok) return prof.problem!;
@@ -826,9 +826,9 @@ function refillBlocked(c: Ctx, client: string): string | null {
 }
 
 /**
- * How many of the client's sessions stay on standby: advisor.standby, within
+ * How many of the workspace's sessions stay on standby: advisor.standby, within
  * what advisor.max-sessions leaves beside the sessions serving work, and none
- * while the advisor is off for the client; and those on standby now, oldest
+ * while the advisor is off for the workspace; and those on standby now, oldest
  * first.
  */
 function standbyTarget(c: Ctx, client: string): { want: number; on: { p: ParticipantRow; st: ReturnType<typeof slotState> }[] } {
@@ -851,7 +851,7 @@ function trimStandby(c: Ctx, client: string): void {
   const { want, on } = standbyTarget(c, client);
   if (on.length <= want) return;
   const why = laneOn(db, client)
-    ? `on standby, which a client in its lane does not keep: a standby session's lane is fixed when it starts, so it would not hold the checkout of the work it took`
+    ? `on standby, which a workspace in its lane does not keep: a standby session's lane is fixed when it starts, so it would not hold the checkout of the work it took`
     : `on standby beyond the ${want} the pool keeps (advisor.standby ${standbyWanted(db, client)}, advisor.max-sessions ${maxSessions(db, client)})`;
   for (const x of on.filter((x) => x.st.launch && !typedHold(db, x.p)).slice(0, on.length - want)) {
     endAdvisorSession(c, x.p, x.st.launch!, why);
@@ -862,9 +862,9 @@ function trimStandby(c: Ctx, client: string): void {
 }
 
 /**
- * Keeps the client's standby at its target: starts one session, in a slot
+ * Keeps the workspace's standby at its target: starts one session, in a slot
  * with none, each pass while fewer wait, within the machine's launch gate,
- * only for a client whose advisor is set up and on.
+ * only for a workspace whose advisor is set up and on.
  */
 function refillStandby(c: Ctx, client: string): void {
   const db = c.db;
@@ -910,7 +910,7 @@ function startStandby(c: Ctx, client: string, slot: number, by: 'callboard' | 'd
   return r.outcome;
 }
 
-/** Whether the advisor answers about this task's items, or (with no task) the client's. */
+/** Whether the advisor answers about this task's items, or (with no task) the workspace's. */
 function onFor(db: DB, client: string, task: TaskRow | undefined): boolean {
   return task ? advisorOn(db, task) : valueOf(prefsFor(db, { client }), 'advisor') !== 'off';
 }
@@ -1070,7 +1070,7 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   const slotTask = q.task(db, p.task_id)!;
   const task = u.task ? q.task(db, u.task) : undefined;
   const author = task ? authorOf(db, task.id) : undefined;
-  const client = advisorClient(db, p)!;
+  const client = advisorWorkspace(db, p)!;
   const dir = s?.case_dir ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
   // In a lane, advisor item is refused: the item goes in a file beside the answer, where the lane binds the session's case or directory.
@@ -1151,7 +1151,7 @@ function settleConversations(c: Ctx, client: string): void {
   }
 }
 
-/** Types what was given to the client's sessions (cases, questions, checks, proposals) into them, each when its session is free; and records their receipts. */
+/** Types what was given to the workspace's sessions (cases, questions, checks, proposals) into them, each when its session is free; and records their receipts. */
 function deliverOwn(c: Ctx, client: string): void {
   const db = c.db;
   const mm = memoryMakerOf(db, client);
@@ -1184,8 +1184,8 @@ export function checkoutPath(task: TaskRow): string {
 }
 
 /**
- * A task's case, in its client's advisor home: every advisor session of the
- * client may write there (advisorDirs), so a standby session, started before
+ * A task's case, in its workspace's advisor home: every advisor session of the
+ * workspace may write there (advisorDirs), so a standby session, started before
  * the case existed, drafts its briefing in it too.
  */
 export function caseDirOf(client: string, taskId: string): string {
@@ -1287,7 +1287,7 @@ function caseCtx(db: DB, task: TaskRow, commit: string, round: number, caseDir: 
  * briefing it starts for, or the item whose questions it answers.
  */
 export function advisorLaunchText(db: DB, p: ParticipantRow): string {
-  const client = advisorClient(db, p)!;
+  const client = advisorWorkspace(db, p)!;
   mkdirSync(advisorHome(client), { recursive: true });
   if (isMemoryMaker(db, p)) return memoryMakerStart({ client, agentName: p.agent_name, worktree: p.worktree });
   const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' ORDER BY id LIMIT 1", p.id);
@@ -1326,13 +1326,13 @@ export function forDocsPath(caseDir: string): string {
 
 /**
  * The directories outside its checkout an advisor's launch reads and writes:
- * its client's advisor home, which holds the client's cases, where it drafts
+ * its workspace's advisor home, which holds the workspace's cases, where it drafts
  * a briefing and answers; and a case written before cases moved there
  * (legacyCaseDir) that its briefing or session still reads. The
  * memory-maker writes no file.
  */
 export function advisorDirs(db: DB, p: ParticipantRow): string[] {
-  const client = advisorClient(db, p);
+  const client = advisorWorkspace(db, p);
   if (!client || isMemoryMaker(db, p)) return [];
   const home = advisorHome(client);
   mkdirSync(home, { recursive: true });
@@ -1342,7 +1342,7 @@ export function advisorDirs(db: DB, p: ParticipantRow): string[] {
   return [home, ...new Set(old)];
 }
 
-/** Where a task's case was written before cases moved into the client's advisor home: closing the task removes it too. */
+/** Where a task's case was written before cases moved into the workspace's advisor home: closing the task removes it too. */
 export function legacyCaseDir(taskId: string): string {
   return join(callboardHome(), 'cases', taskId);
 }
@@ -1430,9 +1430,9 @@ function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: Par
 
 /** The briefing the advisor is writing for this task, or an error saying why it sends nothing for it. */
 function inProgressFor(db: DB, p: ParticipantRow | undefined, taskId: string, what: string): { b: BriefingRow; client: string } {
-  const client = advisorClient(db, p);
-  if (!p || !client) throw new Error(`${what} comes only from a client's advisor; ${p ? p.id : 'this session'} is not one`);
-  if (clientOfTask(db, taskId) !== client) throw new Error(`${what} for ${taskId}: the advisor for ${client} briefs only its own client's tasks`);
+  const client = advisorWorkspace(db, p);
+  if (!p || !client) throw new Error(`${what} comes only from a workspace's advisor; ${p ? p.id : 'this session'} is not one`);
+  if (workspaceOfTask(db, taskId) !== client) throw new Error(`${what} for ${taskId}: the advisor for ${client} briefs only its own workspace's tasks`);
   const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'briefing' ORDER BY id DESC LIMIT 1", taskId);
   if (!b || b.advisor !== p.id) throw new Error(`${what} for ${taskId}: no briefing on it is in progress`);
   return { b, client };
@@ -1440,9 +1440,9 @@ function inProgressFor(db: DB, p: ParticipantRow | undefined, taskId: string, wh
 
 /** The developer's question or the check an advisor asks the author for: waiting, given to this advisor, and about this task. */
 function conversationFor(db: DB, p: ParticipantRow | undefined, taskId: string, ref: { consult?: string; check?: string }, what: string): { consult: number | null; check: number | null } {
-  const client = advisorClient(db, p);
-  if (!p || !client) throw new Error(`${what} comes only from a client's advisor; ${p ? p.id : 'this session'} is not one`);
-  if (clientOfTask(db, taskId) !== client) throw new Error(`${what} for ${taskId}: the advisor for ${client} answers only about its own client's tasks`);
+  const client = advisorWorkspace(db, p);
+  if (!p || !client) throw new Error(`${what} comes only from a workspace's advisor; ${p ? p.id : 'this session'} is not one`);
+  if (workspaceOfTask(db, taskId) !== client) throw new Error(`${what} for ${taskId}: the advisor for ${client} answers only about its own workspace's tasks`);
   const consult = ref.consult ? Number(/^C?(\d+)$/i.exec(ref.consult)?.[1]) || -1 : null;
   const check = ref.check ? Number(/^K?(\d+)$/i.exec(ref.check)?.[1]) || -1 : null;
   const row = consult !== null
@@ -1495,7 +1495,7 @@ export function ingestAdvisorAnswer(c: Ctx, d: Record<string, unknown>): void {
 /** The advisor's answer to the developer's question. */
 export function ingestReply(c: Ctx, d: Record<string, unknown>): void {
   const p = q.participant(c.db, String(d['participant'] ?? ''));
-  if (!p || !advisorClient(c.db, p)) throw new Error("advisor reply comes only from a client's advisor");
+  if (!p || !advisorWorkspace(c.db, p)) throw new Error("advisor reply comes only from a workspace's advisor");
   const id = Number(/^C?(\d+)$/i.exec(String(d['consult'] ?? ''))?.[1]) || -1;
   const x = one<ConsultRow>(c.db, 'SELECT * FROM advisor_consults WHERE id = ?', id);
   if (!x || x.status !== 'waiting' || x.advisor !== p.id) throw new Error(`advisor reply: C${id} is not waiting for your answer`);
@@ -1514,7 +1514,7 @@ export function ingestReply(c: Ctx, d: Record<string, unknown>): void {
 export function ingestChecked(c: Ctx, d: Record<string, unknown>): void {
   const db = c.db;
   const p = q.participant(db, String(d['participant'] ?? ''));
-  if (!p || !advisorClient(db, p)) throw new Error("advisor checked comes only from a client's advisor");
+  if (!p || !advisorWorkspace(db, p)) throw new Error("advisor checked comes only from a workspace's advisor");
   const id = Number(/^K?(\d+)$/i.exec(String(d['check'] ?? ''))?.[1]) || -1;
   const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id);
   if (!k || k.status !== 'waiting' || k.advisor !== p.id) throw new Error(`advisor checked: K${id} is not waiting for you`);
@@ -1607,26 +1607,26 @@ function markIngested(db: DB, spool: string | undefined): void {
 /**
  * An advisor's proposed change to the memory: a note to add, change, or
  * remove, with what prompted it, and whether the developer said so
- * themselves. Queued for the client's memory-maker, which alone writes.
+ * themselves. Queued for the workspace's memory-maker, which alone writes.
  */
 export function ingestPropose(c: Ctx, d: Record<string, unknown>, spool?: string): void {
   const db = c.db;
   if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
-  const client = advisorClient(db, p);
-  if (!p || !client) throw new Error("advisor propose comes only from a client's advisor");
+  const client = advisorWorkspace(db, p);
+  if (!p || !client) throw new Error("advisor propose comes only from a workspace's advisor");
   if (isMemoryMaker(db, p)) throw new Error('advisor propose: you are the memory-maker; change the memory with advisor remember or forget, citing the proposals');
   const because = String(d['because'] ?? '').trim();
   if (!because) throw new Error('advisor propose: --because says what prompted it');
   const taskId = d['task'] ? String(d['task']) : null;
-  if (taskId && clientOfTask(db, taskId) !== client) throw new Error(`advisor propose: ${taskId} is not a task of client ${client}`);
+  if (taskId && workspaceOfTask(db, taskId) !== client) throw new Error(`advisor propose: ${taskId} is not a task of workspace ${client}`);
   const developer = d['developer'] === null || d['developer'] === undefined ? null : String(d['developer']).trim();
   if (developer !== null && (!developer || developer.length > NOTE_LIMIT)) throw new Error(`advisor propose: --developer quotes what the developer said, in at most ${NOTE_LIMIT} characters`);
   const forget = noteRef(d['forget']);
   const replaces = noteRef(d['replaces']);
   const target = forget ?? replaces;
   const old = target ? one<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', target, client) : undefined;
-  if (target && !old) throw new Error(`advisor propose: client ${client} has no note N${String(d['forget'] ?? d['replaces']).replace(/^N/i, '')}`);
+  if (target && !old) throw new Error(`advisor propose: workspace ${client} has no note N${String(d['forget'] ?? d['replaces']).replace(/^N/i, '')}`);
   const note = forget ? null : noteFields(d, 'advisor propose');
   const action = forget ? 'remove' : replaces ? 'change' : 'add';
   const launch = q.latestLaunch(db, p.id)?.id ?? null;
@@ -1650,7 +1650,7 @@ function citedProposals(db: DB, p: ParticipantRow, client: string, ref: unknown,
   const rows: ProposalRow[] = [];
   for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
     const x = one<ProposalRow>(db, 'SELECT * FROM advisor_proposals WHERE id = ? AND client = ?', id, client);
-    if (!x) throw new Error(`${what}: client ${client} has no proposal P${id}`);
+    if (!x) throw new Error(`${what}: workspace ${client} has no proposal P${id}`);
     // A proposal this session applied may be cited again, to split it, until a later one is settled.
     const later = one<{ id: number }>(db, "SELECT id FROM advisor_proposals WHERE client = ? AND status != 'waiting' AND id > ? LIMIT 1", client, x.id);
     const again = x.status === 'applied' && x.settled_by === launch && !later;
@@ -1672,8 +1672,8 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>, spool?: string)
   const db = c.db;
   if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
-  const client = advisorClient(db, p);
-  if (!p || !client) throw new Error("advisor remember and forget come only from a client's memory-maker");
+  const client = advisorWorkspace(db, p);
+  if (!p || !client) throw new Error("advisor remember and forget come only from a workspace's memory-maker");
   if (!isMemoryMaker(db, p)) throw new Error('advisor remember and forget: only the memory-maker writes the memory; propose the change instead: callboard advisor propose');
   const action = String(d['action'] ?? '');
   if (action !== 'remember' && action !== 'forget') throw new Error(`unknown advisor memory action "${action}"`);
@@ -1681,7 +1681,7 @@ export function ingestMemory(c: Ctx, d: Record<string, unknown>, spool?: string)
   const cited = citedProposals(db, p, client, d['for'], what);
   const replaces = noteRef(d['replaces']);
   const old = replaces ? one<NoteRow>(db, 'SELECT * FROM advisor_notes WHERE id = ? AND client = ? AND removed_at IS NULL', replaces, client) : undefined;
-  if (replaces && !old) throw new Error(`${what}: client ${client} has no note N${String(d['replaces']).replace(/^N/i, '')}`);
+  if (replaces && !old) throw new Error(`${what}: workspace ${client} has no note N${String(d['replaces']).replace(/^N/i, '')}`);
   if (action === 'forget' && !old) throw new Error('advisor forget names the note to remove');
   const developer = cited.some((x) => x.source === 'developer');
   // The developer's word wins: a note that rests on it changes only with theirs.
@@ -1723,8 +1723,8 @@ export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string
   const db = c.db;
   if (ingested(db, spool)) return;
   const p = q.participant(db, String(d['participant'] ?? ''));
-  const client = advisorClient(db, p);
-  if (!p || !client || !isMemoryMaker(db, p)) throw new Error("advisor decline comes only from a client's memory-maker");
+  const client = advisorWorkspace(db, p);
+  if (!p || !client || !isMemoryMaker(db, p)) throw new Error("advisor decline comes only from a workspace's memory-maker");
   const because = String(d['because'] ?? '').trim();
   if (!because) throw new Error('advisor decline: --because says why');
   const [x] = citedProposals(db, p, client, d['proposal'], 'advisor decline');
@@ -1767,7 +1767,7 @@ function proposalView(db: DB, x: ProposalRow, takenBy: number | null = null): Pr
 }
 
 /**
- * Moves the client's memory-maker along: started while proposals wait and it
+ * Moves the workspace's memory-maker along: started while proposals wait and it
  * runs not; given the waiting proposals, in order, each time its turn is
  * over (those it left unsettled again, with the new); and ended once none
  * wait and its turn is over.
@@ -1851,9 +1851,9 @@ function nextBatch(db: DB, client: string, p: ParticipantRow, launch: LaunchRow,
 export function advisorSignalProblem(db: DB, participant: string | undefined, taskId: string | null): string | null {
   if (!participant) return null;
   const p = q.participant(db, participant);
-  const client = advisorClient(db, p);
-  if (!client) return "only a client's advisor sends this; it is not yours to run";
-  if (taskId && clientOfTask(db, taskId) !== client) return `you advise client ${client}; ${taskId} is not one of its tasks`;
+  const client = advisorWorkspace(db, p);
+  if (!client) return "only a workspace's advisor sends this; it is not yours to run";
+  if (taskId && workspaceOfTask(db, taskId) !== client) return `you advise workspace ${client}; ${taskId} is not one of its tasks`;
   return null;
 }
 
@@ -1882,7 +1882,7 @@ function proposalsOfChange(db: DB, changeId: number): ProposalRow[] {
   return all<ProposalRow>(db, 'SELECT x.* FROM advisor_proposals x JOIN advisor_change_proposals cp ON cp.proposal_id = x.id WHERE cp.change_id = ? ORDER BY x.id', changeId);
 }
 
-/** The client's proposals in a state, oldest first. */
+/** The workspace's proposals in a state, oldest first. */
 export function proposalsOf(db: DB, client: string, status: ProposalRow['status']): ProposalRow[] {
   return all<ProposalRow>(db, 'SELECT * FROM advisor_proposals WHERE client = ? AND status = ? ORDER BY id', client, status);
 }
@@ -2030,7 +2030,7 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   if (p && launch && LIVE.includes(launch.status)) {
     const idle = waiting.length && deliverable(c, p).ok && !one(db, `SELECT 1 FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, p.task_id);
     const held = idle && !nextBatch(db, client, p, launch, waiting).due
-      ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --client ${client}`
+      ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --workspace ${client}`
       : '';
     out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); settling ${plural(waiting.length, 'proposal')}${held}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   } else if (p && waitOf(db, p.id)) {
@@ -2084,7 +2084,7 @@ export type AdvisorStanding =
  */
 export function advisorStanding(c: Ctx, p: ParticipantRow): AdvisorStanding | null {
   const db = c.db;
-  const client = advisorClient(db, p);
+  const client = advisorWorkspace(db, p);
   if (!client) return null;
   if (isMemoryMaker(db, p)) {
     const log = all<LogRow>(db, 'SELECT * FROM advisor_memory_log WHERE client = ? ORDER BY id DESC LIMIT 5', client);
@@ -2113,9 +2113,9 @@ export function statusLines(c: Ctx, client: string): string[] {
   const off = valueOf(prefsFor(db, { client }), 'advisor') === 'off';
   const max = maxSessions(db, client);
   const want = standbyWanted(db, client);
-  const out = [`Advisor for client ${client}: ${s.harness}-advisor on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, up to ${plural(max, 'session')} at once, ` +
+  const out = [`Advisor for workspace ${client}: ${s.harness}-advisor on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, up to ${plural(max, 'session')} at once, ` +
     `${want ? `${want} kept on standby` : laneOn(db, client) ? 'none kept on standby in its lane, so each briefing or question starts a session' : 'none kept on standby'}` +
-    `${off ? '; turned off for this client (callboard pref set --client ' + client + ' advisor on)' : ''}`];
+    `${off ? '; turned off for this workspace (callboard pref set --workspace ' + client + ' advisor on)' : ''}`];
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
   const slots = advisorsOf(db, client);
@@ -2123,7 +2123,7 @@ export function statusLines(c: Ctx, client: string): string[] {
   const standby = live.filter((x) => onStandby(x.st)).length;
   out.push(`  pool: ${live.length - standby} serving, ${standby} on standby, of ${max}` +
     (standbyTarget(c, client).want > standby ? `; standby refills ${(() => { const why = refillBlocked(c, client); return why ? `when it may (now: ${why})` : 'on the next pass'; })()}` : ''));
-  if (!slots.length) out.push(`  sessions: none yet; one starts when a briefing is due or you ask the advisor something, or with callboard advisor restart --client ${client}`);
+  if (!slots.length) out.push(`  sessions: none yet; one starts when a briefing is due or you ask the advisor something, or with callboard advisor restart --workspace ${client}`);
   for (const p of slots) {
     const launch = q.latestLaunch(db, p.id);
     const st = slotState(c, p);
@@ -2138,7 +2138,7 @@ export function statusLines(c: Ctx, client: string): string[] {
   out.push(...memoryMakerLines(c, client));
   const notes = notesOf(db, client).length;
   const changes = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_memory_log WHERE client = ?', client)!.n;
-  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')}, read by every session, written by the memory-maker alone (callboard advisor memory --client ${client} [--log])`);
+  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')}, read by every session, written by the memory-maker alone (callboard advisor memory --workspace ${client} [--log])`);
   const open = all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE b.client = ? AND t.closed_at IS NULL
     AND b.id = (SELECT MAX(id) FROM briefings WHERE task_id = b.task_id) ORDER BY b.id`, client);
   out.push(open.length ? '  briefings on open tasks:' : '  briefings on open tasks: none');
@@ -2148,7 +2148,7 @@ export function statusLines(c: Ctx, client: string): string[] {
   const ev = briefingEvidence(db, client);
   const consults = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_consults WHERE client = ?', client)!.n;
   if (ev.rows.length || consults) {
-    out.push(`  so far: ${summaryOf(ev)}; ${plural(consults, 'question')} from you in all. Each briefing: callboard advisor briefings --client ${client}`);
+    out.push(`  so far: ${summaryOf(ev)}; ${plural(consults, 'question')} from you in all. Each briefing: callboard advisor briefings --workspace ${client}`);
   }
   return out;
 }
@@ -2171,7 +2171,7 @@ export interface BriefingEvidence {
 }
 
 /**
- * The client's written briefings, oldest first, with how often the
+ * The workspace's written briefings, oldest first, with how often the
  * developer read and questioned each and how many questions to the author
  * each took; and how many convergences were not briefed, by why.
  */
@@ -2207,10 +2207,10 @@ function summaryOf(ev: ReturnType<typeof briefingEvidence>): string {
   ].join('; ');
 }
 
-/** callboard advisor briefings: the evidence per client, each briefing a row. */
+/** callboard advisor briefings: the evidence per workspace, each briefing a row. */
 export function evidenceText(db: DB, client: string): string {
   const ev = briefingEvidence(db, client);
-  const out = [`Briefings for client ${client}: how often you read and questioned each, and how many questions to the author each took.`];
+  const out = [`Briefings for workspace ${client}: how often you read and questioned each, and how many questions to the author each took.`];
   if (!ev.rows.length && !ev.notWritten.length) return `${out[0]}\nNone yet: the advisor briefs you on each converged pair task.`;
   out.push(`${summaryOf(ev)}.`, '');
   const head = ['Task', 'Round', 'Written', 'Depth', 'Reads', 'Your questions', 'To authors', 'For the docs'];
@@ -2218,12 +2218,12 @@ export function evidenceText(db: DB, client: string): string {
     x.docs === 'open' ? 'at close' : x.docs || '-']);
   const width = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
   for (const row of [head, ...cells]) out.push(row.map((c, i) => c.padEnd(width[i]!)).join('  ').trimEnd());
-  out.push('', `If briefings prove unneeded, turn them off for a client or an initiative: callboard pref set [--client ${client} | --initiative <id>] advisor off`);
+  out.push('', `If briefings prove unneeded, turn them off for a workspace or an initiative: callboard pref set [--workspace ${client} | --initiative <id>] advisor off`);
   return out.join('\n');
 }
 
 /**
- * Every slot of a client is busy and work waits for one: the waiting work,
+ * Every slot of a workspace is busy and work waits for one: the waiting work,
  * oldest first, why (the busy sessions, as the last pass found them), and
  * the sessions the developer may free. Null otherwise.
  */
@@ -2239,7 +2239,7 @@ export function advisorsFull(db: DB, client: string): { waiting: string[]; why: 
 
 /**
  * callboard advisor free <session>, by its participant ID (the agent
- * names repeat across clients): the developer ends one busy advisor
+ * names repeat across workspaces): the developer ends one busy advisor
  * session so that the work waiting for one starts in its slot now. What the
  * session was doing goes back to wait, for the next session that is free:
  * a briefing it was writing starts again, and your question or check goes
@@ -2249,7 +2249,7 @@ export function advisorsFull(db: DB, client: string): { waiting: string[]; why: 
 export function freeAdvisor(c: Ctx, ref: string): string {
   const db = c.db;
   const p = q.participant(db, ref);
-  const client = p ? advisorClient(db, p) : null;
+  const client = p ? advisorWorkspace(db, p) : null;
   if (!p || p.role !== 'advisor' || !client) throw new Error(`no advisor session ${ref}: callboard advisor status lists them`);
   if (isMemoryMaker(db, p)) throw new Error(`${p.agent_name} is the memory-maker, not one of the pool's sessions: it holds no slot, and ends by itself once no proposal waits`);
   const latest = q.latestLaunch(db, p.id);
@@ -2290,7 +2290,7 @@ export function freeAdvisor(c: Ctx, ref: string): string {
 }
 
 /**
- * Ends every session of the client's advisors, and its memory-maker. Each
+ * Ends every session of the workspace's advisors, and its memory-maker. Each
  * briefing in progress starts again in a fresh session in its slot; your
  * questions and checks that were with a session go back to wait for one;
  * with no work at all, the first slot starts on standby, with its notes
@@ -2337,7 +2337,7 @@ export function restartAdvisor(c: Ctx, client: string): string {
   const queued = one<{ n: number }>(db, "SELECT (SELECT COUNT(*) FROM advisor_consults WHERE client = ?1 AND status = 'waiting') + (SELECT COUNT(*) FROM advisor_checks WHERE client = ?1 AND status = 'waiting') AS n", client)!.n;
   if (queued) lines.push(`${queued} of your questions and checks wait for a fresh session; the watcher starts them on its next pass`);
   if (!lines.length && laneOn(db, client)) {
-    lines.push(`nothing to start: client ${client} runs in its lane, where no session is kept on standby; the next briefing or question starts one`);
+    lines.push(`nothing to start: workspace ${client} runs in its lane, where no session is kept on standby; the next briefing or question starts one`);
   } else if (!lines.length) {
     const r = startStandby(c, client, 1, 'developer');
     lines.push(`${first.id}: ${r} (on standby, with its notes only; no briefing is in progress)`);
@@ -2369,7 +2369,7 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND status = 'waiting'", task.id)) failCheck(db, k, 'the task closed');
   const asked = run(db, 'UPDATE advisor_consults SET question = NULL, answer = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   if (asked) lines.push(`questions to the advisor: deleted (${plural(asked, 'question')})`);
-  const client = rows[0]?.client ?? clientOfTask(db, task.id);
+  const client = rows[0]?.client ?? workspaceOfTask(db, task.id);
   const checkout = rows.map((b) => b.checkout).find((x): x is string => !!x)
     ?? one<{ checkout: string | null }>(db, 'SELECT checkout FROM advisor_sessions WHERE task_id = ? AND checkout IS NOT NULL LIMIT 1', task.id)?.checkout ?? null;
   let inCheckout = false;
@@ -2402,7 +2402,7 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
 
 /**
  * At close, before the briefings are deleted: each one's note for the docs
- * becomes an idea proposed to the developer, in the task's client and
+ * becomes an idea proposed to the developer, in the task's workspace and
  * initiative, labeled docs, whose brief starts a docs task when queued. A
  * later briefing on the task covers what changed since the one before it,
  * so an earlier note is proposed too. A line per written briefing says what
@@ -2444,7 +2444,7 @@ function proposeForDocs(db: DB, task: TaskRow): string[] {
 
 // ---------------------------------------------------------------- the developer's questions and the check
 
-/** What an item is: its client, its task, and the text the developer reads. Throws, saying why, when there is no such item. */
+/** What an item is: its workspace, its task, and the text the developer reads. Throws, saying why, when there is no such item. */
 export function itemOf(db: DB, ref: string): { item: Item; client: string; task: TaskRow | null; title: string; text: string; extra: string[] } {
   const item = parseItem(ref);
   if (!item) throw new Error(`"${ref}" names nothing to ask about: briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
@@ -2462,13 +2462,13 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
     }
     case 'brief': {
       const t = taskItem(item.id);
-      return { item, client: clientOfTask(db, t.id)!, task: t, title: `The brief of ${t.id} "${t.title || t.branch}"`, text: t.brief.trim() || '(no brief)', extra: [] };
+      return { item, client: workspaceOfTask(db, t.id)!, task: t, title: `The brief of ${t.id} "${t.title || t.branch}"`, text: t.brief.trim() || '(no brief)', extra: [] };
     }
     case 'report': {
       const r = one<{ id: number; task_id: string; text: string; outcome: string; at: string }>(db, 'SELECT * FROM reports WHERE id = ?', Number(item.id.slice(1)));
       if (!r) throw new Error(`no report ${item.id}`);
       const t = taskItem(r.task_id);
-      return { item, client: clientOfTask(db, t.id)!, task: t, title: `Report ${item.id} on ${t.id} (${r.outcome}), ${r.at}`, text: r.text, extra: [] };
+      return { item, client: workspaceOfTask(db, t.id)!, task: t, title: `Report ${item.id} on ${t.id} (${r.outcome}), ${r.at}`, text: r.text, extra: [] };
     }
     case 'pr-body': {
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', Number(item.id.slice(1)));
@@ -2479,7 +2479,7 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
       if (!latest) throw new Error(`${item.id} carries no body`);
       const extra = versions.length > 1 ? ['', `The author's draft it started from (v1, ${versions[0]!.path}):`, '', versions[0]!.text] : [];
       return {
-        item, client: clientOfTask(db, t.id)!, task: t,
+        item, client: workspaceOfTask(db, t.id)!, task: t,
         title: `The PR body of ${t.id} for ${item.id}: ${latest.by === 'developer' ? "the developer's" : "the author's"} version v${latest.version} (${latest.path})`,
         text: latest.text, extra,
       };
@@ -2520,7 +2520,7 @@ export function itemText(db: DB, ref: string): string {
 export function consult(db: DB, ref: string, question: string): string {
   const it = itemOf(db, ref);
   if (it.task?.closed_at) throw new Error(`${it.task.id} is closed: its items are gone with it`);
-  if (!onFor(db, it.client, it.task ?? undefined)) throw new Error(`the advisor is off for this work (callboard pref set advisor on${it.task ? ` --initiative ${it.task.initiative_id}` : ` --client ${it.client}`})`);
+  if (!onFor(db, it.client, it.task ?? undefined)) throw new Error(`the advisor is off for this work (callboard pref set advisor on${it.task ? ` --initiative ${it.task.initiative_id}` : ` --workspace ${it.client}`})`);
   const text = question.trim();
   if (!text) throw new Error('write the question');
   if (text.length > CONSULT_LIMIT) throw new Error(`the question is longer than ${CONSULT_LIMIT} characters`);
@@ -2625,7 +2625,7 @@ export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: 
     run(db, "UPDATE advisor_checks SET decision = 'revised', decided_at = ? WHERE id = ?", now(), k.id);
   }
   const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, status, requested_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?)",
-    clientOfTask(db, qn.task_id), qn.id, qn.task_id, version, comment, now());
+    workspaceOfTask(db, qn.task_id), qn.id, qn.task_id, version, comment, now());
   logEvent(db, 'advisor-check', `K${r.lastId}: the advisor checks your body v${version} for Q${qn.id} before the approval goes`, { task: qn.task_id });
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', r.lastId)!;
 }

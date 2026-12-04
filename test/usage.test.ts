@@ -85,7 +85,7 @@ test('phases: implementation, a round per submission until the review converges,
 /** A call with every attribute; skills are those of its turn. */
 const call = (key: string, task: string, phase: string, model: string, at: string, t: Partial<Tokens>, o: Partial<Record<AttrDim, string>> = {}, skills: string[] = []): Call => ({
   key, at: T(at), tokens: tok(t), skills,
-  attrs: { task, phase, model, initiative: 'a', client: 'acme', role: 'author', agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', subagent: 'main session',
+  attrs: { task, phase, model, initiative: 'a', workspace: 'acme', role: 'author', agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', subagent: 'main session',
     turn: `${task}.author#1`, prompt: 'launch', round: 'none', ...o },
 });
 const CALLS = [
@@ -185,7 +185,7 @@ test('turns: from each prompt until the next, labeled by the round it wrote or t
 test('coverage: of the turns in each group, the share that invoked the skill; a turn with no call is left out; --list-missing', () => {
   const turn = (id: string, role: string, phase: string, skills: string[], calls = 3, at = '2026-11-30T10:00:00Z'): Turn => ({
     id, at: T(at), skills, calls, ended: null,
-    attrs: { task: 'a.1', initiative: 'a', client: 'acme', role, agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', phase, turn: id, prompt: 'launch', round: 'none' },
+    attrs: { task: 'a.1', initiative: 'a', workspace: 'acme', role, agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', phase, turn: id, prompt: 'launch', round: 'none' },
   });
   const turns = [
     turn('t1', 'author', 'follow-up', ['pr-guide']), turn('t2', 'author', 'follow-up', ['pr-guide', 'engineering-journal']),
@@ -228,9 +228,9 @@ interface World {
 }
 
 /**
- * Client acme: task a.1 (template pair) with a Claude author, whose session
+ * Workspace acme: task a.1 (template pair) with a Claude author, whose session
  * ran a subagent, and a Codex reviewer; three submissions and three reviewer
- * rounds. Client other: task o.1, whose author's transcript has one reply.
+ * rounds. Workspace other: task o.1, whose author's transcript has one reply.
  */
 function world(t: Parameters<typeof tempDir>[0]): World {
   const dir = tempDir(t);
@@ -331,7 +331,7 @@ test('each response counts once across lines and files, at its largest counts, i
   collectUsage(w.c);
   const calls = all<CallRow>(w.db, 'SELECT * FROM usage_calls ORDER BY at');
   const by = new Map(calls.map((c) => [c.key, c]));
-  assert.equal(calls.length, 7, 'msg_a, msg_x, msg_b, msg_t, two Codex counts, and the other client\'s reply; no synthetic message');
+  assert.equal(calls.length, 7, 'msg_a, msg_x, msg_b, msg_t, two Codex counts, and the other workspace\'s reply; no synthetic message');
   const a = by.get('claude:msg_a')!;
   assert.deepEqual([a.input, a.cache_read, a.cache_write, a.cache_write_1h, a.output, a.main, a.at], [2, 30000, 0, 1000, 250, 1, '2026-11-30T10:00:05.000Z']);
   const x = by.get('claude:msg_x')!;
@@ -385,7 +385,7 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   assert.deepEqual([late.cost, late.unpriced, late.tokens, late.calls], [0, 30400, 30400, 1], 'a model with no price: its tokens, and no cost');
   assert.deepEqual(r.noPrice, ['gpt-6-astra-mini']);
   assert.equal(r.estimate, true);
-  assert.equal(r.total.calls, 6, 'the other client\'s call is not in acme\'s report');
+  assert.equal(r.total.calls, 6, 'the other workspace\'s call is not in acme\'s report');
   near(r.rows.reduce((s, x) => s + (x.keys.length === 1 ? x.share ?? 0 : 0), 0), 1, 'the phases\' shares');
   assert.match(cost(['review 1', 'reviewer'])!.classes, /^input 53% · output 26% · cache read 16% · reasoning 5%$/);
 
@@ -393,14 +393,14 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   assert.deepEqual(subs.rows.filter((x) => x.keys.length === 2).map((x) => x.keys),
     [['main session', 'gpt-6-astra'], ['main session', 'claude-opus-5-5'], ['main session', 'gpt-6-astra-mini'], ['code-reviewer', 'claude-haiku-5-5']]);
 
-  // The full view has every client; a client's has only its own.
-  assert.deepEqual(usageReport(w.db, { by: ['client'] }).rows.map((x) => x.keys[0]), ['other', 'acme']);
-  assert.deepEqual(usageReport(w.db, { by: ['client'], client: 'other' }).rows.map((x) => x.keys[0]), ['other']);
+  // The full view has every workspace; a workspace's has only its own.
+  assert.deepEqual(usageReport(w.db, { by: ['workspace'] }).rows.map((x) => x.keys[0]), ['other', 'acme']);
+  assert.deepEqual(usageReport(w.db, { by: ['workspace'], client: 'other' }).rows.map((x) => x.keys[0]), ['other']);
   assert.deepEqual(usageReport(w.db, { by: ['task'], client: 'acme', since: T('2026-11-30T11:00:00Z') }).total.calls, 1, '--since');
   assert.deepEqual(usageReport(w.db, { by: ['task'], client: 'acme', until: T('2026-11-30T10:30:00Z') }).total.calls, 2, '--until, before it');
 
   const text = usageText(r);
-  assert.match(text, /^Use and estimated cost · everything recorded · client acme · by phase, then role\nCosts are estimates from list prices per token class, not a bill/);
+  assert.match(text, /^Use and estimated cost · everything recorded · workspace acme · by phase, then role\nCosts are estimates from list prices per token class, not a bill/);
   assert.match(text, /\n {2}total +100% +~\$0\.15 +6 +\d+k +input 34% · /);
   assert.match(text, /\n {2}implementation +13% +~\$0\.019 +1 +31k +cache write 1h 42% · cache read 32% · output 26%/);
   assert.match(text, /\n {4}reviewer +— +no price +1 +30k\n/, 'nested under its phase; no price, its tokens shown');
@@ -523,7 +523,7 @@ test('turns: built from launches and handoffs, ended by rounds and submissions; 
   assert.deepEqual(at('author', 'review 1').cells.map((c) => c.coverage), [0, 1, 0]);
   assert.deepEqual(at('author', 'implementation').cells.map((c) => [c.hits, c.turns]), [[2, 2], [0, 2], [0, 2]], 'a.2\'s turn counts, with its skill');
   const text = usageText(cov);
-  assert.match(text, /^Skill coverage · everything recorded · client acme · by role, then phase · across skill\nOf the turns in each group, the share that invoked the skill/);
+  assert.match(text, /^Skill coverage · everything recorded · workspace acme · by role, then phase · across skill\nOf the turns in each group, the share that invoked the skill/);
   assert.match(text, /\n {2}author +67% \(2\/3\) +33% \(1\/3\) +0% \(0\/3\) +100% \(3\/3\)\n/);
   assert.match(text, /\n {4}review 2 +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\) +0% \(0\/1\)\n/);
   assert.match(text, /A total over skills is the share of turns that invoked any of them\./);
@@ -549,7 +549,7 @@ test('the report across a column: token class across, filters, each measure; and
   assert.deepEqual(r.rows.map((x) => x.keys), [['reviewer']], 'the filter keeps the Codex reviewer');
   assert.deepEqual(r.total.cells.map((c) => c.tokens), [10000, 40000, 700, 300]);
   const text = usageText(r);
-  assert.match(text, /^Use in tokens · everything recorded · client acme · by role · across class · where harness=codex\n\n/, 'no cost, so no word on estimates');
+  assert.match(text, /^Use in tokens · everything recorded · workspace acme · by role · across class · where harness=codex\n\n/, 'no cost, so no word on estimates');
   assert.match(text, /\n {12}input +cache-read +output +reasoning +total\n {2}total +10k +40k +700 +300 +51k\n {2}reviewer +10k +40k +700 +300 +51k/);
   assert.equal(usageReport(w.db, { rows: ['task'], measure: 'calls', client: 'acme' }).total.value, 6);
   near(usageReport(w.db, { rows: ['task'], client: 'acme' }).total.value!, usageReport(w.db, { rows: ['task'], client: 'acme' }).total.cost, 'cost is the default measure');

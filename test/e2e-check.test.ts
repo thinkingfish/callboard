@@ -146,8 +146,8 @@ test('a codex session launched for a task may write its repository\'s check reco
   const codex = join(e.dir, 'acme-codex');
   mkdirSync(claude);
   mkdirSync(codex);
-  e.cb('client', 'set', 'acme', '--claude', claude, '--codex', codex);
-  e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--claude', claude, '--codex', codex);
+  e.cb('initiative', 'add', 'one', '--workspace', 'acme', '--name', 'One', '--repo', e.repo);
   e.cb('task', 'add', 'one', '--repo', e.repo, '--branch', 'feat/one');
   const records = join(commonGitDir(e.repo)!, 'callboard-checks');
   const plan = e.cb('plan', 'one.1');

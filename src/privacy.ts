@@ -121,8 +121,8 @@ export function scanBranch(repo: string, base: string, commit: string, branch: s
 }
 
 /**
- * The private names for a task: the global list and its client's, together.
- * A client's list adds to the global one rather than replacing it.
+ * The private names for a task: the global list and its workspace's, together.
+ * A workspace's list adds to the global one rather than replacing it.
  */
 export function privateNamesFor(db: DB, t: TaskRow): string[] {
   const ini = q.initiative(db, t.initiative_id)!;

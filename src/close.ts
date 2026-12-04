@@ -68,10 +68,10 @@ function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 
 export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const out: string[] = [];
   if (q.initiative(c.db, task.initiative_id)?.lifecycle === ADVISOR_LIFECYCLE) {
-    return [`${task.id} holds a client's advisor, which is never closed; to end its session and start a fresh one: callboard advisor restart`];
+    return [`${task.id} holds a workspace's advisor, which is never closed; to end its session and start a fresh one: callboard advisor restart`];
   }
   if (q.initiative(c.db, task.initiative_id)?.lifecycle === WRITER_LIFECYCLE) {
-    return [`${task.id} holds a client's writer, which is never closed; to end its session: callboard writer restart, and to stop it: callboard pref set --client <client> writer off`];
+    return [`${task.id} holds a workspace's writer, which is never closed; to end its session: callboard writer restart, and to stop it: callboard pref set --workspace <workspace> writer off`];
   }
   if (!task.closed_at) {
     let p: Prediction | null = null;
@@ -462,7 +462,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
  * Removes the temp files each of the participant's ended sessions kept, at
  * the path recorded at launch. Only a path of the shape the harness uses
  * for that session (<harness>-<uid>/<worktree slug>/<session id>), or of a
- * laned session's scratch (lanes/<client>/<tmux session>), is removed, so a
+ * laned session's scratch (lanes/<workspace>/<tmux session>), is removed, so a
  * wrong record never removes anything else. A scratch is normally gone
  * already: the pass after its session ended removed it.
  */

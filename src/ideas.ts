@@ -115,12 +115,12 @@ export function getIdea(db: DB, n: number): IdeaRow | undefined {
   return one<IdeaRow>(db, 'SELECT * FROM ideas WHERE id = ?', n);
 }
 
-/** The idea named "I3", or an error naming what went wrong. With client, another client's idea is refused as one that does not exist. */
+/** The idea named "I3", or an error naming what went wrong. With workspace, another workspace's idea is refused as one that does not exist. */
 export function ideaOf(db: DB, ref: string | undefined, client?: string): IdeaRow {
   const n = parseIdeaId(ref);
   if (n === null) throw new Error(`expected an idea like I3, got "${ref ?? ''}"`);
   const row = getIdea(db, n);
-  if (!row || (client && row.client !== client)) throw new Error(`no idea ${ideaId(n)}${client ? ` for client ${client}` : ''}; callboard idea list shows them`);
+  if (!row || (client && row.client !== client)) throw new Error(`no idea ${ideaId(n)}${client ? ` for workspace ${client}` : ''}; callboard idea list shows them`);
   return row;
 }
 
@@ -136,7 +136,7 @@ function oneLine(text: string, what: string): string {
 }
 
 /**
- * Checks fields against the idea's client and resolves them to what is
+ * Checks fields against the idea's workspace and resolves them to what is
  * stored: the brief as text or as a document's absolute path, never both;
  * the blocker's kind, reference, and text, which go together.
  */
@@ -145,7 +145,7 @@ function checked(db: DB, client: string, f: IdeaFields, self: number | null): Id
   if (f.title !== undefined) out.title = oneLine(f.title, 'title: say in one line what the idea does for you');
   if (f.initiative) {
     const i = q.initiative(db, f.initiative);
-    if (!i || i.client !== client) throw new Error(`no initiative ${f.initiative} for client ${client}`);
+    if (!i || i.client !== client) throw new Error(`no initiative ${f.initiative} for workspace ${client}`);
   }
   if (f.brief !== undefined && f.brief !== null) {
     if (!f.brief.trim()) throw new Error('the brief is empty; leave it out for none');
@@ -169,7 +169,7 @@ function checked(db: DB, client: string, f: IdeaFields, self: number | null): Id
     } else if (k === 'task') {
       if (!ref) throw new Error('a blocker of kind task names the task: --blocker-ref <task>');
       const owner = one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', ref);
-      if (owner?.client !== client) throw new Error(`no task ${ref} for client ${client}`);
+      if (owner?.client !== client) throw new Error(`no task ${ref} for workspace ${client}`);
       out.blockerRef = ref;
       out.blocker = text;
     } else if (k === 'idea') {
@@ -191,7 +191,7 @@ function checked(db: DB, client: string, f: IdeaFields, self: number | null): Id
   if (f.source !== undefined && f.source !== null) out.source = f.source.replace(/\s+/g, ' ').trim() || null;
   if (f.parent !== undefined && f.parent !== null) {
     const p = getIdea(db, f.parent);
-    if (!p || p.client !== client) throw new Error(`no idea ${ideaId(f.parent)} for client ${client}`);
+    if (!p || p.client !== client) throw new Error(`no idea ${ideaId(f.parent)} for workspace ${client}`);
     // A stage of its own stage would make a loop.
     for (let at: IdeaRow | undefined = p; at; at = at.parent ? getIdea(db, at.parent) : undefined) {
       if (at.id === self) throw new Error(`${ideaId(f.parent)} is a stage of ${ideaId(self!)}, so it cannot be its parent`);
@@ -219,7 +219,7 @@ export function insertProposal(db: DB, client: string, f: IdeaFields & { title: 
 }
 
 function insertIdea(db: DB, client: string, f: IdeaFields & { title: string }, proposedBy: string | null): number {
-  if (!q.client(db, client)) throw new Error(`no client ${client}`);
+  if (!q.client(db, client)) throw new Error(`no workspace ${client}`);
   const c = checked(db, client, { blockerKind: 'none', ...f }, null);
   const at = now();
   const r = run(db, `INSERT INTO ideas (client, initiative, title, brief, brief_path, blocker_kind, blocker_ref, blocker, first_discussed, source, status, proposed_by, parent, created_at, updated_at)
@@ -227,7 +227,7 @@ function insertIdea(db: DB, client: string, f: IdeaFields & { title: string }, p
   client, c.initiative ?? null, c.title!, c.brief ?? null, c.briefPath ?? null, c.blockerKind!, c.blockerRef ?? null, c.blocker ?? null,
   c.firstDiscussed ?? today(), c.source ?? null, proposedBy ? 'proposed' : 'open', proposedBy, c.parent ?? null, at, at);
   const n = r.lastId;
-  logEvent(db, 'idea', `${ideaId(n)} ${proposedBy ? `proposed by ${proposedBy}` : 'added'} for client ${client}: ${c.title}`);
+  logEvent(db, 'idea', `${ideaId(n)} ${proposedBy ? `proposed by ${proposedBy}` : 'added'} for workspace ${client}: ${c.title}`);
   return n;
 }
 
@@ -235,7 +235,7 @@ function insertIdea(db: DB, client: string, f: IdeaFields & { title: string }, p
 export function editIdea(db: DB, n: number, f: IdeaFields): string {
   const row = getIdea(db, n);
   if (!row) throw new Error(`no idea ${ideaId(n)}`);
-  if (f.client !== undefined && f.client !== row.client) throw new Error(`${ideaId(n)} is client ${row.client}'s; an idea stays with its client`);
+  if (f.client !== undefined && f.client !== row.client) throw new Error(`${ideaId(n)} is workspace ${row.client}'s; an idea stays with its workspace`);
   const c = checked(db, row.client, f, n);
   const cols: [keyof IdeaFields, keyof IdeaRow][] = [
     ['initiative', 'initiative'], ['title', 'title'], ['brief', 'brief'], ['briefPath', 'brief_path'], ['blockerKind', 'blocker_kind'],
@@ -395,7 +395,7 @@ export function acceptIdea(db: DB, n: number): string {
   return `${ideaId(n)} accepted: it is open`;
 }
 
-/** Child ideas under an idea, one per title: the stages of a staged design. They take its client, initiative, first discussed day, and source. */
+/** Child ideas under an idea, one per title: the stages of a staged design. They take its workspace, initiative, first discussed day, and source. */
 export function splitIdea(db: DB, n: number, titles: string[]): number[] {
   const row = getIdea(db, n);
   if (!row) throw new Error(`no idea ${ideaId(n)}`);
@@ -450,7 +450,7 @@ export function ideaView(db: DB, n: number): IdeaView | null {
   return viewsOf(db, rows).get(n) ?? null;
 }
 
-/** Views of the rows, each parent's from its children's; every child of a parent must be among the rows (one client's ideas are). */
+/** Views of the rows, each parent's from its children's; every child of a parent must be among the rows (one workspace's ideas are). */
 function viewsOf(db: DB, rows: IdeaRow[]): Map<number, IdeaView> {
   const tasks = ideaTasks(db, rows.map((r) => r.id));
   const answers = ideaAnswers(db, rows.map((r) => r.id));
@@ -499,7 +499,7 @@ function stageWord(t: IdeaTask): string {
 export function ideaListText(views: IdeaView[], f: IdeaFilter): string {
   if (!views.length) {
     const what = f.all ? '' : f.status ? ` ${f.status.join(' or ')}` : ' proposed or open';
-    return `No${what} ideas${f.label ? ` labelled ${f.label}` : ''}${f.client ? ` for client ${f.client}` : ''}.${f.all ? '' : ' --all lists every idea, done and dropped ones too.'} Add one: callboard idea add "<title>"`;
+    return `No${what} ideas${f.label ? ` labelled ${f.label}` : ''}${f.client ? ` for workspace ${f.client}` : ''}.${f.all ? '' : ' --all lists every idea, done and dropped ones too.'} Add one: callboard idea add "<title>"`;
   }
   const cols = views.map((v) => [
     v.id, v.shown === 'proposed' ? `proposed by ${v.proposedBy ?? 'an agent'}` : v.shown, v.firstDiscussed, v.title,
@@ -517,7 +517,7 @@ export function ideaShowText(v: IdeaView): string {
     `${v.id}  ${v.title}`,
     line('status', v.shown === 'proposed' ? `proposed by ${v.proposedBy ?? 'an agent'}: callboard idea accept ${v.id}, or idea drop ${v.id} --reason "<why>"` : v.shown),
     line('progress', v.progress),
-    line('client', v.client),
+    line('workspace', v.client),
     line('initiative', v.initiative),
     line('labels', v.labels.join(', ')),
     line('blocker', blockerText(v.blockerKind, v.blockerRef, v.blocker)),
@@ -536,7 +536,7 @@ export function ideaShowText(v: IdeaView): string {
 }
 
 /**
- * An agent's proposal, from the spool: a proposed idea in the client of the
+ * An agent's proposal, from the spool: a proposed idea in the workspace of the
  * proposing session's own task, with the task and the agent as its source.
  */
 export function proposeIdea(db: DB, by: ParticipantRow, title: string, note: string | null): number {

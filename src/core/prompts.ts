@@ -19,7 +19,7 @@ export interface TaskCtx {
   docs?: DocsCtx | null;
   /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
   journal: boolean;
-  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
+  /** Set when the session starts in its workspace's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
   lane?: { client: string } | null;
   /** A pair task (author and reviewer): Callboard pushes its branch, so the briefing's push rule says so. */
   pair?: boolean;
@@ -227,7 +227,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
 export function laneSection(client: string, taskId: string): string {
   return (
     `Your lane:\n` +
-    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- This session runs in workspace ${client}'s lane, a bubblewrap namespace: it sees only this workspace's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
     `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
     `- callboard check, submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
     `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
@@ -499,16 +499,16 @@ export function prBodyQuestion(t: TaskCtx): string {
 }
 
 /**
- * A public repository must not name a client, whether or not the developer
+ * A public repository must not name a workspace, whether or not the developer
  * has listed names yet. The check covers the names the developer listed
- * (privacy.names); the author cannot list clients (callboard client list is
+ * (privacy.names); the author cannot list workspaces (callboard workspace list is
  * the developer's, and a refusal lands in attention), and needs no list: it
  * looks for the names it has seen in its own work.
  */
-export const NO_CLIENT_NAMES =
+export const NO_WORKSPACE_NAMES =
   'That check already covers every name the developer marked private. Beyond it, make sure the body, the diff, and the commit messages ' +
-  'name no client the work is for that you saw in your brief, your task, or the review thread: a public repository must not name one. ' +
-  'You cannot list clients, and you need no list: do not look for one, only remove names you saw.';
+  'name no workspace the work is for that you saw in your brief, your task, or the review thread: a public repository must not name one. ' +
+  'You cannot list workspaces, and you need no list: do not look for one, only remove names you saw.';
 
 export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const head = convergedHead(t, a);
@@ -551,7 +551,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
-    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_CLIENT_NAMES}\n` +
+    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
     `   callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file ${file} "${prBodyQuestion(t)}"\n` +
     `   Callboard keeps a copy of the file as it is when you ask; the developer reads, and may edit, that copy.\n` +

@@ -48,7 +48,7 @@ import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposea
 import { remoteOf } from './derive.ts';
 import { ideaView } from './ideas.ts';
 import { type UsageQuery, queryError } from './usage.ts';
-import { DIMENSIONS, MEASURES, type Dimension, type Measure, type Where, parseWhen, parseWhere } from './core/usage.ts';
+import { DIMENSIONS, dimensionName, MEASURES, type Dimension, type Measure, type Where, parseWhen, parseWhere } from './core/usage.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
@@ -125,7 +125,7 @@ export function consoleVersion(page = pageSource()): ConsoleVersion {
   return { commit, changed, page: hash, id: `${commit}${changed ? '+' : ''}:${hash}` };
 }
 
-/** What persists across console starts: the token, and the port each console (by --client) last served on. */
+/** What persists across console starts: the token, and the port each console (by --workspace) last served on. */
 interface Saved {
   token: string;
   ports: Record<string, number>;
@@ -211,15 +211,15 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * The developer actions the console runs, each as the CLI command of the same
  * name. Agent signals (submit, ask, done, derive) are not among them. Each
  * entry checks its arguments and names what they act on, so the console can
- * keep to its --client.
+ * keep to its --workspace.
  */
-type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'client' | 'test run'; id: string };
-/** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --client scope too. */
+type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
+/** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --workspace scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
   /** task add with no --repo: the initiative whose repository the CLI will use, which is checked like a named one. */
   defaultRepoOf?: string;
-  /** What else it names, which must be in the console's --client scope too: task add --idea's idea. */
+  /** What else it names, which must be in the console's --workspace scope too: task add --idea's idea. */
   also?: Target[];
 };
 
@@ -351,7 +351,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
           }
         }
         if (f.name === 'after' && !ID.test(f.value)) throw new HttpError(400, `--after names a task, not ${f.value}`);
-        // The idea is checked like the initiative, so another client's is refused as one that does not exist.
+        // The idea is checked like the initiative, so another workspace's is refused as one that does not exist.
         if (f.name === 'idea') also.push(ideaTarget(f.value));
         argv.push(`--${f.name}=${f.value}`);
       }
@@ -441,16 +441,18 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     return { argv, target: { kind: 'task', id: task } };
   },
-  // A new initiative from the new-task form: its client decides which profiles its sessions use.
+  // A new initiative from the new-task form: its workspace decides which profiles its sessions use.
   initiative: (a) => {
     const [sub, id, ...rest] = a;
-    if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --client=C --name=N [--goal=G] [--repo=PATH]');
-    const flags = namedFlags(rest, ['client', 'name', 'goal', 'repo'], 'initiative add takes --client=, --name=, --goal=, and --repo=');
-    const client = flags.find((f) => f.name === 'client')?.value;
-    if (!client) throw new HttpError(400, 'a new initiative needs --client=<client>: it decides which profiles its sessions use');
+    if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --workspace=W --name=N [--goal=G] [--repo=PATH]');
+    // --client= is the name --workspace= had; it still works, as --workspace=, so naming both is naming it twice.
+    const named = rest.map((f) => (f.startsWith('--client=') ? `--workspace=${f.slice('--client='.length)}` : f));
+    const flags = namedFlags(named, ['workspace', 'name', 'goal', 'repo'], 'initiative add takes --workspace=, --name=, --goal=, and --repo=');
+    const client = flags.find((f) => f.name === 'workspace')?.value;
+    if (!client) throw new HttpError(400, 'a new initiative needs --workspace=<workspace>: it decides which profiles its sessions use');
     return {
       argv: ['initiative', 'add', id, ...flags.map((f) => `--${f.name}=${f.value}`)],
-      target: { kind: 'client', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
+      target: { kind: 'workspace', id: client }, repos: flags.filter((f) => f.name === 'repo').map((f) => f.value),
     };
   },
   // The advisor beside what you read: your question about an item, which reaches the CLI on stdin.
@@ -957,7 +959,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     return {
       ok: true,
       now,
-      server: { pid: process.pid, startedAt, version, node: process.version, client: o.client ?? null, pages: streams.size },
+      server: { pid: process.pid, startedAt, version, node: process.version, workspace: o.client ?? null, pages: streams.size },
       board: { building: building ? building.since : null, lastBuild, error: buildError, restarted: restarted && now - restarted.at < RESTART_NOTE_MS ? restarted.reason : null },
       requests: { inFlight: served.inFlight(), slow: served.slow().slice(0, 20) },
       stalls: served.stalls().slice(0, 20),
@@ -969,18 +971,18 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   };
 
   // ---------------------------------------------------------- scope
-  const clientOf = (t: Target): string | null => {
-    // An attention item: its task's client, or for an item of no task (a Callboard session's temp files), the finding's.
-    // A waiting test run: its task's client; one of no task is in no client's scope, so only an all-clients console moves it.
+  const workspaceOf = (t: Target): string | null => {
+    // An attention item: its task's workspace, or for an item of no task (a Callboard session's temp files), the finding's.
+    // A waiting test run: its task's workspace; one of no task is in no workspace's scope, so only an all-workspaces console moves it.
     if (t.kind === 'test run') {
       const r = waitingRunTask(db, Number(t.id));
       if (!r.found) return null;
-      return r.task ? clientOf({ kind: 'task', id: r.task }) : o.client ? null : '';
+      return r.task ? workspaceOf({ kind: 'task', id: r.task }) : o.client ? null : '';
     }
     if (t.kind === 'item') {
       const i = attention(c).find((x) => x.key === t.id);
       if (!i) return null;
-      if (i.task !== '-') return clientOf({ kind: 'task', id: i.task });
+      if (i.task !== '-') return workspaceOf({ kind: 'task', id: i.task });
       return i.key.startsWith('cleanup:') ? cleanupFinding(db, i.key.slice('cleanup:'.length))?.client ?? null : null;
     }
     const row = t.kind === 'idea'
@@ -993,21 +995,21 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
           ? one<{ client: string }>(db, 'SELECT i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', t.id)
-          : t.kind === 'client'
+          : t.kind === 'workspace'
             ? one<{ client: string }>(db, 'SELECT name AS client FROM clients WHERE name = ?', t.id)
           : one<{ client: string }>(db, 'SELECT client FROM initiatives WHERE id = ?', t.id);
     return row?.client ?? null;
   };
-  /** Refuses a target that does not exist or belongs to another client, the same way, so neither leaks. */
+  /** Refuses a target that does not exist or belongs to another workspace, the same way, so neither leaks. */
   const checkScope = (t: Target) => {
-    const client = clientOf(t);
+    const client = workspaceOf(t);
     if (client === null || (o.client && client !== o.client)) {
       const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.id;
-      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for client ${o.client}` : ''}`);
+      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for workspace ${o.client}` : ''}`);
     }
   };
   /**
-   * Refuses a repository another client's initiatives use, as one that does
+   * Refuses a repository another workspace's initiatives use, as one that does
    * not exist. The repository is the one the CLI records: a subdirectory or
    * a linked worktree is its repository's root (repoRoot), as task add and
    * --track resolve it.
@@ -1022,7 +1024,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     }
     for (const p of new Set([abs, root])) {
       const hit = repoAt(db, p, []) ?? { initiatives: [] };
-      if (!repoInScope(hit, o.client)) throw new HttpError(404, `no repository ${abs} for client ${o.client}`);
+      if (!repoInScope(hit, o.client)) throw new HttpError(404, `no repository ${abs} for workspace ${o.client}`);
     }
     return root;
   };
@@ -1122,11 +1124,12 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     if (route === 'GET /api/usage') {
       // The agents view's usage pane: a pivot of use, estimated cost, or skill coverage over a range.
       // rows=D,D (by= the same), cols=D, where=D=V,V (repeated), measure=, top=, since=.
-      const list = (k: string) => u.searchParams.getAll(k).flatMap((v) => v.split(',')).filter(Boolean);
+      const list = (k: string) => u.searchParams.getAll(k).flatMap((v) => v.split(',')).filter(Boolean).map(dimensionName);
       const rows = [...list('rows'), ...list('by')];
       const bad = [...rows, ...list('cols')].find((d) => !(DIMENSIONS as readonly string[]).includes(d));
       if (bad !== undefined) throw new HttpError(400, `rows and cols: dimensions, of ${DIMENSIONS.join(', ')}; not ${bad}`);
-      const cols = u.searchParams.get('cols');
+      const colsText = u.searchParams.get('cols');
+      const cols = colsText === null ? null : dimensionName(colsText);
       const measure = u.searchParams.get('measure') ?? 'cost';
       if (!(MEASURES as readonly string[]).includes(measure)) throw new HttpError(400, `measure: ${MEASURES.join(', ')}`);
       const topText = u.searchParams.get('top');
@@ -1140,7 +1143,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }
-      // A --client console reads only that client's sessions.
+      // A --workspace console reads only that workspace's sessions.
       const query: UsageQuery = {
         rows: (rows.length ? rows : ['task']) as Dimension[], cols: cols && cols !== 'none' ? cols as Dimension : null, where, measure: measure as Measure,
         top, since: from, client: o.client ?? null,
@@ -1166,10 +1169,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/memory') {
-      // The memory view: what a client's advisor remembers, and each change with what prompted it. Read only: the advisor changes it.
-      const client = u.searchParams.get('client') ?? o.client ?? '';
-      if (!client || !ID.test(client)) throw new HttpError(400, 'name the client whose advisor\'s memory to show: client=<name>');
-      checkScope({ kind: 'client', id: client });
+      // The memory view: what a workspace's advisor remembers, and each change with what prompted it. Read only: the advisor changes it.
+      // client= is the name workspace= had; it still works.
+      const client = u.searchParams.get('workspace') ?? u.searchParams.get('client') ?? o.client ?? '';
+      if (!client || !ID.test(client)) throw new HttpError(400, 'name the workspace whose advisor\'s memory to show: workspace=<name>');
+      checkScope({ kind: 'workspace', id: client });
       sendJson(res, 200, { ok: true, memory: memoryView(db, client) });
       return;
     }
@@ -1183,7 +1187,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/repos') {
-      // The search bar (/): repositories by name or path, each with its initiatives, their clients, and its open pull requests.
+      // The search bar (/): repositories by name or path, each with its initiatives, their workspaces, and its open pull requests.
       const hits = searchRepos(db, u.searchParams.get('q') ?? '', found(u.searchParams.get('rescan') === '1'), o.client);
       const results = hits.map((h, i) => {
         const there = existsSync(h.path);
