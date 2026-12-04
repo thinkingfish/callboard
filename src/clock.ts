@@ -10,17 +10,21 @@
 // variable is ignored, with a warning, unless CALLBOARD_HOME is inside a test
 // run's temp root, so it can never move a real home's clock.
 //
-// A test that pins a duration freezes the clock: the file then holds the
-// offset and, after a space, the real time to read in place of the real
-// clock (clockText). Time then moves only when the test advances the
-// offset, or a wait passes: as in the simulator, a wait moves the clock by
-// its own length and returns at once. No real second, however busy the
-// machine, reaches what the test asserts.
+// The file's first line is the offset; each later line, "+<ms>", adds to
+// it. Moving the clock appends a line (advanceClock), one write that no
+// other process's move can undo, as a read, change, and rewrite could.
+//
+// A test that pins a duration freezes the clock: the first line then holds
+// the offset and, after a space, the real time to read in place of the real
+// clock (clockText). Time then moves only when the test advances the clock,
+// or a wait passes: as in the simulator, a wait moves the clock by its own
+// length and returns at once. No real second, however busy the machine,
+// reaches what the test asserts.
 //
 // The deterministic simulator (test/sim/) runs Callboard in its own process
 // and replaces the clock outright with useClockSource: time then moves only
 // when the simulator moves it, and a wait hands control to the simulator.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 export const TEST_CLOCK = 'CALLBOARD_TEST_CLOCK';
@@ -71,17 +75,35 @@ export interface ClockFile {
   frozenAt: number | null;
 }
 
-/** Reads a test clock file's text: "<offset>", or "<offset> <frozen at>"; anything unreadable is no offset. */
+/**
+ * Reads a test clock file's text: a first line "<offset>", or "<offset>
+ * <frozen at>", and a line "+<ms>" for each move since. Anything unreadable
+ * is no offset.
+ */
 export function parseClock(text: string): ClockFile {
-  const [a = '', b] = text.trim().split(/\s+/);
-  const offset = Number(a);
+  const [first = '', ...moves] = text.split('\n');
+  const [a = '', b] = first.trim().split(/\s+/);
+  let offset = Number(a);
+  if (!Number.isFinite(offset)) offset = 0;
+  for (const m of moves) {
+    const n = Number(m.trim());
+    if (m.trim() && Number.isFinite(n)) offset += n;
+  }
   const at = b === undefined ? NaN : Number(b);
-  return { offset: Number.isFinite(offset) ? offset : 0, frozenAt: Number.isFinite(at) ? at : null };
+  return { offset, frozenAt: Number.isFinite(at) ? at : null };
 }
 
-/** A test clock file's text, as parseClock reads it. */
+/** A test clock file's first line, as parseClock reads it. */
 export function clockText(c: ClockFile): string {
   return c.frozenAt === null ? String(c.offset) : `${c.offset} ${c.frozenAt}`;
+}
+
+/**
+ * Moves the test clock in a file on by ms, frozen or not: one appended
+ * line, so moves made at once by several processes all count.
+ */
+export function advanceClock(path: string, ms: number): void {
+  appendFileSync(path, `\n+${ms}`);
 }
 
 /** The test clock file in effect, as read now: no offset, and running, without one or when its file is missing or unreadable. */
@@ -128,11 +150,8 @@ const STEP_MS = 50;
 function passFrozen(ms: number): boolean {
   const path = testClock();
   if (!path) return false;
-  const c = clockFile();
-  if (c.frozenAt === null) return false;
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, clockText({ ...c, offset: c.offset + Math.max(0, ms) }));
-  renameSync(tmp, path);
+  if (clockFile().frozenAt === null) return false;
+  advanceClock(path, Math.max(0, ms));
   return true;
 }
 

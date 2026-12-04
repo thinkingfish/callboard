@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, OLD_ROOT_IDLE_MS, orphaned, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
+import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -145,23 +145,45 @@ test('a run is gone only when no process has its pid, not when signalling it is 
 /** Whether bwrap can give a command a pid namespace of its own here, as a sandboxed agent's shell has. */
 const pidNamespace = spawnSync('bwrap', ['--dev-bind', '/', '/', '--unshare-pid', '--proc', '/proc', 'true']).status === 0;
 
-test('a live run\'s root is never taken for an orphan, not even by a runner in a pid namespace of its own that cannot see its pid', { skip: !pidNamespace && 'bwrap cannot make a pid namespace here' }, (t) => {
-  // This process is the run: it holds its root's lock, then writes its pid, as test/run.ts does.
+test('a live run\'s root is never taken for an orphan, from a pid namespace of its own that cannot see its pid, by this runner or one from before the lock', { skip: !pidNamespace && 'bwrap cannot make a pid namespace here' }, (t) => {
+  // This process is the run: it holds its root's lock and marks the root, as test/run.ts does.
   const root = join(tempDir(t), 'cb-run-live');
   mkdirSync(root);
   const lock = holdRoot(root);
-  writeFileSync(join(root, 'runner.pid'), String(process.pid));
-  // Another runner, started in a sandbox with a pid namespace of its own and the same temp directory, looks at it.
+  // Runners in a sandbox with a pid namespace of their own, and the same temp directory, look at it: this one, and
+  // one from before the lock (ce18f36's test/run.ts), which sweeps a root whose runner.pid names a pid it cannot see.
+  const older = `(() => { let pid = 0; try { pid = Number(fs.readFileSync(${JSON.stringify(join(root, 'runner.pid'))}, 'utf8')) || 0; } catch { return false; } return a.gone(pid); })()`;
   const look = spawnSync('bwrap', ['--dev-bind', '/', '/', '--unshare-pid', '--proc', '/proc', process.execPath, '--disable-warning=ExperimentalWarning', '--input-type=module', '-e',
-    `const a = await import(${JSON.stringify(join(import.meta.dirname, 'admission.ts'))}); console.log(JSON.stringify([a.gone(${process.pid}), a.orphaned(${JSON.stringify(root)})]));`], { encoding: 'utf8' });
+    `import * as fs from 'node:fs'; const a = await import(${JSON.stringify(join(import.meta.dirname, 'admission.ts'))}); console.log(JSON.stringify([a.gone(${process.pid}), a.orphaned(${JSON.stringify(root)}), ${older}]));`], { encoding: 'utf8' });
   assert.equal(look.status, 0, look.stderr);
-  const [pidGone, taken] = JSON.parse(look.stdout) as [boolean, boolean];
+  const [pidGone, taken, takenByOlder] = JSON.parse(look.stdout) as [boolean, boolean, boolean];
   assert.equal(pidGone, true, 'from inside, the live run\'s pid is no process: its pid is no proof');
   assert.equal(taken, false, 'its lock is held: the root is live');
+  assert.equal(takenByOlder, false, 'an older runner finds no runner.pid: a root still being made, which it leaves');
   assert.equal(orphaned(root), false, 'and from here');
   // The run ends without removing its root (kill -9): the lock goes with it, and the root is orphaned.
   lock.close();
   assert.equal(orphaned(root), true);
+});
+
+test('a root removed by another sweep while this one looks at it is not an orphan, and its lock is not made again', (t) => {
+  const dir = tempDir(t);
+  const make = (name: string) => {
+    const r = join(dir, name);
+    mkdirSync(r);
+    holdRoot(r).close();
+    return r;
+  };
+  // Removed between finding its marker and opening its lock.
+  const whole = make('cb-run-whole');
+  assert.equal(orphaned(whole, { beforeProbe: () => rmSync(whole, { recursive: true, force: true }) }), false);
+  assert.equal(existsSync(whole), false, 'nothing made again');
+  // Its lock went first, as a recursive removal may take it.
+  const part = make('cb-run-part');
+  assert.equal(orphaned(part, { beforeProbe: () => rmSync(join(part, ROOT_LOCK)) }), false);
+  assert.equal(existsSync(join(part, ROOT_LOCK)), false, 'the lock is not made again');
+  assert.equal(lockHeld(join(dir, 'missing.lock')), null);
+  assert.equal(existsSync(join(dir, 'missing.lock')), false);
 });
 
 test('a root an older runner made, with no lock, is orphaned only once its pid is gone and it has lain untouched for a while', (t) => {

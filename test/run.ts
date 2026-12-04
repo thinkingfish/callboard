@@ -283,11 +283,17 @@ const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
 const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
-for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
+// Another runner may be sweeping one at the same time: what it removes first is gone either way.
+for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) {
+  try {
+    if (orphaned(join(base, n))) sweepRun(join(base, n));
+  } catch {
+    /* removed under this sweep by another */
+  }
+}
 const root = mkdtempSync(join(base, 'cb-run-'));
-// Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan; then the pid.
+// Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan.
 const rootLock = holdRoot(root);
-writeFileSync(join(root, 'runner.pid'), String(process.pid));
 const stopBusy = reportBusy(root);
 /** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
 let gate: Gate | null = null;

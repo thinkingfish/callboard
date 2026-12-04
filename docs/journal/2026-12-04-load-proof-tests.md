@@ -165,6 +165,16 @@ files failed at once, and is filed as an idea (see Deferred).
   `advance` and `clockNow` keep a frozen clock frozen. A frozen clock was
   chosen over one captured `nowMs()` per test because the spawned hook
   commands read the clock too, and the file reaches them.
+- **Moves are appended** (review round 1). Both writers, a test's
+  `advance` and a wait on a frozen clock, first read the file, then wrote
+  it back through a rename, so a move made between another process's read
+  and its rename was lost. The reviewer forced it: a child's
+  `sleepSync(1)` paused before its rename turned a 60,000 ms advance into
+  1 ms. The clock file's first line is now the offset (and the frozen
+  time), and each move appends a line `+<ms>` (`advanceClock`), one write
+  that no other move undoes. In `clock.test.ts`, 2000 advances in this
+  process and 2000 one-millisecond waits in another all count. With
+  read, change, and rename put back, the same test lost about 435 s.
 - `speakers.test.ts` and `waiting.test.ts` run on it. `waiting.test.ts`
   drops `quietFor`'s tolerance and asserts `31m 00s` and `32m 00s`
   exactly. In `speakers.test.ts`, three tests had recorded a turn's end in
@@ -176,17 +186,32 @@ files failed at once, and is filed as an idea (see Deferred).
   `t.after` as well, so one failure cannot fail the rest of the file.
 - **Run roots live by a lock** (`test/admission.ts`, `test/run.ts`). A
   runner takes SQLite's exclusive lock on `<root>/runner.lock` (the same
-  kernel lock the tick lock uses) before it writes `runner.pid`, and holds
-  it until it exits. `orphaned(root)` calls a root orphaned once nothing
-  holds that lock, whatever pid namespace it is read from. An older
-  runner's root, which has no lock, counts as orphaned only when its pid
-  is gone and the root and its `busy` file have lain untouched for
-  30 minutes (`OLD_ROOT_IDLE_MS`). Older runners on unrebased branches
-  still sweep by pid alone until they pick this up.
-- Tests: `clock.test.ts` covers the frozen clock. `admission.test.ts`
-  covers a live root looked at from a bwrap pid namespace, where
-  `gone(pid)` is true and `orphaned` is false, and the older-root rule.
-  The namespace test fails under the old rule.
+  kernel lock the tick lock uses), then writes `runner.owner`, and holds
+  the lock until it exits. `orphaned(root)` calls a marked root orphaned
+  once nothing holds that lock, whatever pid namespace it is read from.
+  The probe (`lockHeld`) opens the lock read-only, so it never creates
+  the file. A lock or root that disappears meanwhile, because another
+  runner is sweeping it, counts as not orphaned, and the runner's sweep
+  loop also survives a removal under it. These are both from review
+  round 1: the reviewer removed a root between the existence check and
+  the open, and the probe threw ENOENT out of the startup sweep.
+- **No `runner.pid` in a new root** (review round 1). A runner from
+  before this change reads `runner.pid` alone and sweeps once its pid
+  reads as gone. With the lock and a pid file, the reviewer's run of the
+  merge base's rule inside a bwrap pid namespace still took a live root
+  for an orphan. A new root has no `runner.pid`, so an older runner takes
+  it for a root still being made and leaves it. A root an older runner
+  made has only `runner.pid`. It counts as orphaned only when its pid is
+  gone and the root and its `busy` file have lain untouched for
+  30 minutes (`OLD_ROOT_IDLE_MS`). Older runners still sweep each other's
+  roots by pid until their branches pick this up.
+- Tests: `clock.test.ts` covers the frozen clock and concurrent moves.
+  `admission.test.ts` covers a live root looked at from a bwrap pid
+  namespace, where `gone(pid)` is true and both this runner's `orphaned`
+  and ce18f36's pid rule are false. It also covers a root removed between
+  finding its marker and opening its lock, and the older-root rule. The
+  namespace test fails under the previous rules, and so does the removal
+  test.
 - AGENTS.md says how a test pins time.
 
 ## Outcome

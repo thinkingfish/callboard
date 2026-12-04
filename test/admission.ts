@@ -595,6 +595,16 @@ function put(file: string, text: string): void {
  * root it made for its tests' files (<root>/runner.lock).
  */
 export const ROOT_LOCK = 'runner.lock';
+/**
+ * The file a runner writes, its pid in it, once it holds its root's lock.
+ * Not runner.pid: a runner from before the lock reads that file alone and
+ * sweeps the root once the pid reads as gone, which from a pid namespace
+ * of its own every live pid does. Such a runner finds no runner.pid here,
+ * takes the root for one still being made, and leaves it.
+ */
+export const ROOT_OWNER = 'runner.owner';
+/** The pid file of a root a runner from before the lock made: the only liveness it records. */
+export const LEGACY_PID = 'runner.pid';
 /** How long a root an older runner made, which has no lock, must lie untouched before its pid alone may call it orphaned. */
 export const OLD_ROOT_IDLE_MS = 30 * 60_000;
 
@@ -604,10 +614,10 @@ const SQLITE_BUSY = 5;
  * Takes the kernel lock behind a file: SQLite's exclusive lock on it, a
  * POSIX record lock that the kernel lets go of when the holder exits,
  * however it exits. Every process that opens the file sees it, whatever pid
- * namespace it runs in. Null when another process holds it.
+ * namespace it runs in.
  */
-function kernelLock(file: string): DatabaseSync | null {
-  if (!existsSync(file)) closeSync(openSync(file, 'a'));
+function kernelLock(file: string): DatabaseSync {
+  closeSync(openSync(file, 'a'));
   const db = new DatabaseSync(file, { timeout: 0 });
   try {
     // Nothing is ever written to it: the journal stays in memory, not beside the file.
@@ -616,20 +626,42 @@ function kernelLock(file: string): DatabaseSync | null {
     return db;
   } catch (e) {
     db.close();
-    if ((e as { errcode?: number }).errcode === SQLITE_BUSY) return null;
     throw e;
   }
 }
 
 /**
- * Holds a root's lock until this process exits: keep the returned handle
- * referenced, as a collected one would let go. Taken before the runner
- * writes runner.pid, so a root with a pid on file has its lock held while
- * its runner lives.
+ * Whether a process holds the kernel lock behind a file that exists: true
+ * when one does, false when none does, null when the file cannot be opened
+ * (removed, as a root being swept is). Never creates the file. A reader's
+ * shared lock is refused while a holder has the exclusive one.
+ */
+export function lockHeld(file: string): boolean | null {
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: 0 });
+  } catch {
+    return null;
+  }
+  try {
+    db.prepare('SELECT COUNT(*) FROM sqlite_master').get();
+    return false;
+  } catch (e) {
+    if ((e as { errcode?: number }).errcode === SQLITE_BUSY) return true;
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Holds a root's lock until this process exits (keep the returned handle
+ * referenced, as a collected one would let go), then writes its owner
+ * marker: a root with a marker has its lock held while its runner lives.
  */
 export function holdRoot(root: string): DatabaseSync {
   const db = kernelLock(join(root, ROOT_LOCK));
-  if (!db) throw new Error(`another process holds ${join(root, ROOT_LOCK)}`);
+  writeFileSync(join(root, ROOT_OWNER), String(process.pid));
   return db;
 }
 
@@ -638,26 +670,25 @@ export function holdRoot(root: string): DatabaseSync {
  * cleanup), or finished without removing it. Runs overlap, so this must
  * never take a live run for a dead one, and a runner may run in a pid
  * namespace of its own (a sandboxed agent's shell has one) while it shares
- * the temp directory: there a live runner's pid reads as no process, so its
- * pid is no proof. The root's lock is: a root is orphaned once nothing holds
- * it. A root an older runner made has no lock; its pid counts only once the
- * root has lain untouched for OLD_ROOT_IDLE_MS (a runner writes its busy
- * file every second).
+ * the temp directory: there a live runner's pid reads as no process, so a
+ * pid is no proof. A root with an owner marker is orphaned once nothing
+ * holds its lock; one that is going meanwhile is not (another runner is
+ * sweeping it). A root an older runner made has only runner.pid; its pid
+ * counts once the root has lain untouched for OLD_ROOT_IDLE_MS (a runner
+ * writes its busy file every second). Anything else is not a runner's root,
+ * or one still being made. beforeProbe is for tests: it runs between
+ * finding the marker and opening the lock.
  */
-export function orphaned(root: string, now = Date.now()): boolean {
+export function orphaned(root: string, o: { now?: number; beforeProbe?: () => void } = {}): boolean {
+  if (existsSync(join(root, ROOT_OWNER))) {
+    o.beforeProbe?.();
+    return lockHeld(join(root, ROOT_LOCK)) === false;
+  }
   let pid = 0;
   try {
-    pid = Number(readFileSync(join(root, 'runner.pid'), 'utf8')) || 0;
+    pid = Number(readFileSync(join(root, LEGACY_PID), 'utf8')) || 0;
   } catch {
-    return false; // Not a root a runner made, or one still being made.
-  }
-  const lock = join(root, ROOT_LOCK);
-  if (existsSync(lock)) {
-    const probe = kernelLock(lock);
-    if (!probe) return false;
-    probe.exec('ROLLBACK');
-    probe.close();
-    return true;
+    return false;
   }
   const touched = Math.max(...[root, join(root, 'busy')].map((p) => {
     try {
@@ -666,7 +697,7 @@ export function orphaned(root: string, now = Date.now()): boolean {
       return 0;
     }
   }));
-  return gone(pid) && now - touched >= OLD_ROOT_IDLE_MS;
+  return gone(pid) && (o.now ?? Date.now()) - touched >= OLD_ROOT_IDLE_MS;
 }
 
 /**
