@@ -59,6 +59,12 @@ export class SimRuntime extends TmuxAdapter {
     };
   }
 
+  override status(ref: string): Omit<SessionInfo, 'screen' | 'rawScreen' | 'width'> | null {
+    const s = this.live.get(ref);
+    if (!s) return null;
+    return { tag: s.tag, launchId: s.launchId, alive: s.actor.alive, exitStatus: s.actor.alive ? null : s.actor.exitStatus };
+  }
+
   /** The real check, with its wait on the virtual clock. */
   override settledIdle(ref: string): { idle: boolean; why: string; info: SessionInfo | null } {
     const a = this.inspect(ref);

@@ -76,6 +76,15 @@ export function nowMs(): number {
   return Date.now() + offsetMs();
 }
 
+/**
+ * The real time in milliseconds, for comparing with a file's modification
+ * time, which no test clock or simulator moves. Never for a decision about
+ * the workflow: those read nowMs().
+ */
+export function fileClockMs(): number {
+  return Date.now();
+}
+
 /** The time now as an ISO 8601 string, on Callboard's clock: what Callboard records. */
 export function nowIso(): string {
   return new Date(nowMs()).toISOString();

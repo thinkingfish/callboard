@@ -2,7 +2,12 @@
 // database and git that src/queue.ts (mergedInto) reads it from. Pure: the
 // caller answers each question about refs, and none is asked unless needed.
 
-/** The work a task recorded: its latest round and latest submission, and whether it has a report. */
+/**
+ * The work a task recorded: its latest round and latest submission, and
+ * whether it has a report. A round's n is how many rounds were recorded up
+ * to and including it, the count a submission's roundsBefore is taken in:
+ * its number, unless a round was abandoned under its claim.
+ */
 export interface RecordedWork {
   round: { n: number; commit: string } | null;
   submission: { commit: string; roundsBefore: number } | null;

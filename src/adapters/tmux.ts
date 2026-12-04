@@ -199,6 +199,24 @@ export class TmuxAdapter implements RuntimeAdapter {
     this.tmux(respawnArgs(ref, cmd));
   }
 
+  /**
+   * The session's identity and whether its harness is alive, without its
+   * screen: what inspect returns, less the capture, for a caller that reads
+   * no screen (one tmux call instead of two).
+   */
+  status(ref: string): Omit<SessionInfo, 'screen' | 'rawScreen' | 'width'> | null {
+    let line: string;
+    try {
+      line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}']).trim();
+    } catch {
+      return null;
+    }
+    const [created, launch, dead, status] = line.split('\t');
+    // As in inspect: without a creation time there is no session.
+    if (!created) return null;
+    return { tag: created, launchId: launch ? Number(launch) : null, alive: dead !== '1', exitStatus: dead === '1' && status ? Number(status) : null };
+  }
+
   inspect(ref: string): SessionInfo | null {
     let line: string;
     try {

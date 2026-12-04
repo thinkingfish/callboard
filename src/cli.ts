@@ -2031,7 +2031,13 @@ export function main(argv: string[], given: CliIo = {}): void {
     const rebaseOf = a.values['rebase-of'] !== undefined ? resolveRevision(process.cwd(), a.values['rebase-of']).commit : null;
     // The thread's length now, not when Callboard's pass reads this: a round
     // signed in between comes after the submission.
-    const threadRounds = readThreadCounts(process.cwd());
+    let threadRounds: ReturnType<typeof readThreadCounts>;
+    try {
+      threadRounds = readThreadCounts(process.cwd());
+    } catch (e) {
+      // Without the count, a round signed before Callboard reads this would be taken for one before it.
+      die(`cannot count the review rounds before this submission: ${(e as Error).message}; fix that, then submit again`);
+    }
     const name = writeSpool('submit', {
       task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
       thread_rounds: threadRounds,
