@@ -110,10 +110,38 @@ function readLockFile(path: string): Holder | null {
   return { pid, since, what };
 }
 
-/** The live process holding the lock, or null when it is free or its holder has exited. */
+/**
+ * The process holding the lock, or null when it is free or its holder has
+ * exited. A holder of this Callboard holds the kernel lock while its pid is
+ * on file: a pid it left by dying may since have gone to another process,
+ * which is not named. An older Callboard's, its pid alone, is the holder
+ * while that pid lives.
+ */
 export function holderOf(name: string): Holder | null {
-  const h = readLockFile(lockPath(name));
-  return h && alive(h.pid) ? h : null;
+  const path = lockPath(name);
+  const h = readLockFile(path);
+  if (!h || !alive(h.pid)) return null;
+  if (h.what === null) return h;
+  if (h.pid === process.pid) return mine.has(name) ? h : null;
+  return kernelHeld(path) ? h : null;
+}
+
+/** Whether a process holds the kernel lock behind the lock at path: taken and let go at once if not. */
+function kernelHeld(path: string): boolean {
+  if (!existsSync(kernelPath(path))) return false;
+  const k = kernelLock(path);
+  if (!k) return true;
+  kernelUnlock(k);
+  return false;
+}
+
+function kernelPath(path: string): string {
+  return `${path}.db`;
+}
+
+/** The file behind the named lock's kernel lock: the process that holds it has it open. */
+export function kernelFile(name: string): string {
+  return kernelPath(lockPath(name));
 }
 
 /** How long the holder has held the lock, in milliseconds. */
@@ -126,23 +154,32 @@ export interface Stuck extends Holder {
   stuckSince: number;
 }
 
+/** The watcher's passes: when the last ran, on Callboard's clock (null for never), and how often it runs one. */
+export interface Passes {
+  last: number | null;
+  everyMs: number;
+}
+
 /**
  * The holder as stuck, or null when it is not. A holder of this Callboard
  * is stuck once it has held the lock much longer than a pass takes. An
  * older Callboard's watcher holds the lock for its whole life and runs its
- * passes all the while, so an older holder is stuck only once no pass has
- * run (lastPass, on Callboard's clock; null for never) for as long either.
+ * passes all the while, so an older holder is stuck only once its passes
+ * are overdue too: none for three of the watcher's intervals (as the
+ * watcher's health counts them) and the pass threshold.
  */
-export function stuck(h: Holder, lastPass: number | null): Stuck | null {
+export function stuck(h: Holder, passes: Passes | null): Stuck | null {
   if (!(h.pid > 0)) return null;
-  const since = h.what === null && lastPass !== null ? Math.max(h.since, lastPass) : h.since;
-  return nowMs() - since >= STUCK_AFTER_MS ? { ...h, stuckSince: since } : null;
+  if (h.what !== null) return nowMs() - h.since >= STUCK_AFTER_MS ? { ...h, stuckSince: h.since } : null;
+  const since = passes?.last != null ? Math.max(h.since, passes.last) : h.since;
+  const after = Math.max(STUCK_AFTER_MS, 3 * (passes?.everyMs ?? 0));
+  return nowMs() - since >= after ? { ...h, stuckSince: since } : null;
 }
 
 /** The tick lock's holder when it keeps passes from running, or null. */
-export function stuckTickHolder(lastPass: number | null): Stuck | null {
+export function stuckTickHolder(passes: Passes | null): Stuck | null {
   const h = holderOf(TICK_LOCK);
-  return h && stuck(h, lastPass);
+  return h && stuck(h, passes);
 }
 
 /**
@@ -174,13 +211,15 @@ function publish(path: string, text: string): void {
  * file is never removed, so every process locks the same one.
  */
 function kernelLock(path: string): DatabaseSync | null {
-  const file = `${path}.db`;
+  const file = kernelPath(path);
   // Created here, so a file system error is reported as one, not as SQLite's
   // "unable to open". (This process holds no lock on it: closing a file drops
   // the closing process's record locks on it.)
   if (!existsSync(file)) closeSync(openSync(file, 'a'));
   const db = new DatabaseSync(file, { timeout: 0 });
   try {
+    // Nothing is ever written to it: the journal stays in memory, not beside the file.
+    db.exec('PRAGMA journal_mode = MEMORY');
     db.exec('BEGIN EXCLUSIVE');
     return db;
   } catch (e) {
@@ -190,9 +229,13 @@ function kernelLock(path: string): DatabaseSync | null {
   }
 }
 
+/** Lets go of the kernel lock: closing the connection does, whatever the rollback does. */
 function kernelUnlock(db: DatabaseSync): void {
-  db.exec('ROLLBACK');
-  db.close();
+  try {
+    db.exec('ROLLBACK');
+  } finally {
+    db.close();
+  }
 }
 
 const SQLITE_BUSY = 5;
@@ -228,8 +271,11 @@ function take(name: string): { release: () => void } {
  *
  * Only a process holding the kernel lock touches the pid file, so two
  * processes of this Callboard never both find a holder exited and both
- * replace it. An older Callboard takes the pid file alone; it is honoured
- * while its holder lives.
+ * replace it. With the kernel lock in hand, a pid on file with a sidecar is
+ * one that died holding it, whatever process has that number now; an older
+ * Callboard's, which takes the pid file alone, is honoured while its pid
+ * lives. Once the kernel lock is taken, everything up to the return is
+ * under it, and it is let go of if anything fails.
  */
 export function acquire(name: string, what: string): Lock {
   if (mine.has(name)) return take(name);
@@ -238,12 +284,9 @@ export function acquire(name: string, what: string): Lock {
   const side = sidecar(path, process.pid);
   for (let i = 0; i < ATTEMPTS; i++) {
     const k = kernelLock(path);
-    const h = readLockFile(path);
-    if (h && alive(h.pid) && h.pid !== process.pid) {
-      if (k) kernelUnlock(k);
-      return { heldBy: h };
-    }
     if (!k) {
+      const h = readLockFile(path);
+      if (h && alive(h.pid) && h.pid !== process.pid) return { heldBy: h };
       // Its holder is between taking the kernel lock and writing its pid, or
       // between removing its pid and letting go: a moment.
       sleepSync(5);
@@ -251,6 +294,8 @@ export function acquire(name: string, what: string): Lock {
     }
     let taken = false;
     try {
+      const h = readLockFile(path);
+      if (h && h.what === null && alive(h.pid) && h.pid !== process.pid) return { heldBy: h };
       // An older Callboard creates the file, then writes its pid.
       if (h && h.pid === 0 && nowMs() - h.since < WRITING_MS) {
         sleepSync(5);
@@ -271,17 +316,25 @@ export function acquire(name: string, what: string): Lock {
       taken = true;
     } finally {
       if (!taken) {
-        rmSync(side, { force: true });
-        kernelUnlock(k);
+        try {
+          rmSync(side, { force: true });
+        } finally {
+          kernelUnlock(k);
+        }
       }
     }
-    // Removes the pid file while it is still ours, then lets go of the kernel lock.
+    // Removes the pid file while it is still ours, then lets go of the
+    // kernel lock, even if the removal fails: a pid left on file with its
+    // sidecar is cleared by the next holder.
     const release = () => {
       mine.delete(name);
       process.removeListener('exit', release);
-      if (readLockFile(path)?.pid === process.pid) rmSync(path, { force: true });
-      rmSync(side, { force: true });
-      kernelUnlock(k);
+      try {
+        if (readLockFile(path)?.pid === process.pid) rmSync(path, { force: true });
+        rmSync(side, { force: true });
+      } finally {
+        kernelUnlock(k);
+      }
     };
     process.once('exit', release);
     mine.set(name, { takes: 0, release });
@@ -337,8 +390,25 @@ export interface WaitHooks {
   onWait?: (h: Holder) => void;
   /** Called once, when a holder is found to keep passes from running. */
   onStuck?: (s: Stuck) => void;
-  /** When the last pass ran, on Callboard's clock, or null for never: how an older Callboard's watcher is told from a stuck one. */
-  lastPass?: () => number | null;
+  /** The watcher's passes: how an older Callboard's watcher is told from a stuck one. */
+  passes?: () => Passes;
+}
+
+/**
+ * The holder as stuck once it has been found stuck on two looks in a row:
+ * one look can catch a pid on file in the moment between another process
+ * taking the kernel lock and replacing a dead holder's pid, which may since
+ * have gone to another process.
+ */
+function stuckTwice(hooks: WaitHooks): (h: Holder) => Stuck | null {
+  let last = '';
+  return (h) => {
+    const s = stuck(h, hooks.passes?.() ?? null);
+    const key = s ? `${s.pid}:${s.since}` : '';
+    const twice = s && key === last ? s : null;
+    last = key;
+    return twice;
+  };
 }
 
 /**
@@ -351,6 +421,7 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
   let withdraw: (() => void) | null = null;
   let told = false;
   let toldStuck = false;
+  const seen = stuckTwice(hooks);
   try {
     for (;;) {
       const lock = acquire(name, what);
@@ -358,8 +429,8 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
       if (name === TICK_LOCK && !withdraw) withdraw = announce(end);
       if (!told) hooks.onWait?.(lock.heldBy);
       told = true;
-      const s: Stuck | null = toldStuck ? null : stuck(lock.heldBy, hooks.lastPass?.() ?? null);
-      if (s) {
+      const s = seen(lock.heldBy);
+      if (s && !toldStuck) {
         hooks.onStuck?.(s);
         toldStuck = true;
       }
@@ -379,12 +450,13 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
  */
 export async function acquireForPass(hooks: WaitHooks = {}): Promise<() => void> {
   let toldStuck: number | null = null;
+  const seen = stuckTwice(hooks);
   for (;;) {
     if (!waitersQueued()) {
       const lock = acquire(TICK_LOCK, "a watcher's pass");
       if (!('heldBy' in lock)) return lock.release;
-      const s: Stuck | null = toldStuck === lock.heldBy.pid ? null : stuck(lock.heldBy, hooks.lastPass?.() ?? null);
-      if (s) {
+      const s = seen(lock.heldBy);
+      if (s && toldStuck !== s.pid) {
         hooks.onStuck?.(s);
         toldStuck = s.pid;
       }

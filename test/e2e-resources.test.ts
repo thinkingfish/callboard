@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, clockNow, rows, setup, waitFor, type Env } from './helpers.ts';
+import { ROOT, advance, basicInitiative, clockNow, rows, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 
 interface P { id: string; status: string; state: string }
 const parts = (e: Env, task: string) => rows<P>(e, 'SELECT id, status, state FROM participants WHERE task_id = ? ORDER BY id', task);
@@ -181,12 +181,7 @@ test('status and attention say when the watcher has stopped while sessions run; 
 
   // A holder of the tick lock past the pass threshold, not a stopped watcher, is why no pass runs:
   // status, attention, and resources name it, and none says to start a watcher, which may be running.
-  const stuck = spawn('sleep', ['600']);
-  const lock = join(e.home, 'tick.lock');
-  writeFileSync(lock, String(stuck.pid));
-  const since = new Date(clockNow(e) - 5 * 60_000);
-  utimesSync(lock, since, since);
-  writeFileSync(`${lock}.${stuck.pid}`, "a watcher's pass\n");
+  const stuck = await tickLockHolder(e, "a watcher's pass", clockNow(e) - 5 * 60_000);
   for (const [cmd, first] of [['status', /^! The tick lock has been held for 5m \d\ds/], ['attention', /^1\. \[lock\] - · - · 5m ago/], ['resources', /\nTick lock {2}The tick lock has been held for 5m \d\ds/]] as const) {
     const out = e.cb(cmd);
     assert.match(out, first, cmd);

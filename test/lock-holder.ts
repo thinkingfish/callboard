@@ -6,6 +6,9 @@
 // Usage: node test/lock-holder.ts kernel
 //   takes the kernel lock alone, as a holder does before writing its pid,
 //   says "ready", and keeps it until it is killed.
+// Usage: node test/lock-holder.ts hold <lock> <what>
+//   takes the lock for what, as any command does, says "ready", and keeps
+//   it until it is killed.
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,6 +20,10 @@ if (mode === 'crash') {
   while ('heldBy' in acquire(TICK_LOCK, 'a crasher'));
   if (existsSync(marker)) appendFileSync(violations, `${process.pid} (a crasher) found a contender's marker\n`);
   process.kill(process.pid, 'SIGKILL');
+} else if (mode === 'hold') {
+  if ('heldBy' in acquire(marker, violations)) process.exit(3);
+  process.stdout.write('ready\n');
+  setInterval(() => {}, 60_000);
 } else if (mode === 'kernel') {
   const db = new DatabaseSync(join(callboardHome(), `${TICK_LOCK}.db`), { timeout: 0 });
   db.exec('BEGIN EXCLUSIVE');

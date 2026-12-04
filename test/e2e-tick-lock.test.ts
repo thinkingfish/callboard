@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, advance, agentDid, basicInitiative, clockNow, rows, setup, waitFor, type Env } from './helpers.ts';
+import { ROOT, advance, agentDid, basicInitiative, clockNow, rows, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 
 /** Runs the CLI in the background, its output gathered, stopped at cleanup if it still runs. */
 function background(e: Env, ...args: string[]) {
@@ -20,12 +20,11 @@ function background(e: Env, ...args: string[]) {
   return { proc, out: () => out, exited };
 }
 
-/** Writes the tick lock as a holder does: its pid alone, taken at since, and what for in its sidecar (none for an older Callboard). */
-function hold(e: Env, pid: number, since: number, what: string | null): void {
+/** Writes the tick lock as an older Callboard does: its pid alone, taken at since. */
+function holdOlder(e: Env, pid: number, since: number): void {
   const lock = join(e.home, 'tick.lock');
   writeFileSync(lock, String(pid));
   utimesSync(lock, new Date(since), new Date(since));
-  if (what !== null) writeFileSync(`${lock}.${pid}`, `${what}\n`);
 }
 
 function soloTask(e: Env, prof: string): string {
@@ -91,9 +90,7 @@ test('no pass runs while another process holds the tick lock; a holder kept past
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // A say that has the lock, standing in for one typing into a session.
-  const holder = spawn('sleep', ['600']);
-  t.after(() => holder.kill());
-  hold(e, holder.pid!, clockNow(e), 'callboard say');
+  const holder = await tickLockHolder(e, 'callboard say', clockNow(e));
   e.cb('ask', '--task', 'demo.1', 'Is the pass waiting?');
   assert.doesNotMatch(e.cb('attention'), /\[lock\]/, 'a hold of seconds is not reported');
 
@@ -133,7 +130,7 @@ test('a watcher from before per-pass locks, which holds the tick lock for its li
   e.cb('tick');
   const older = spawn('sleep', ['600']);
   t.after(() => older.kill());
-  hold(e, older.pid!, clockNow(e) - 60 * 60_000, null);
+  holdOlder(e, older.pid!, clockNow(e) - 60 * 60_000);
   // An hour's hold is its life, not a stuck pass: nothing reports it while its passes run.
   assert.doesNotMatch(e.cb('attention'), /\[lock\]/);
   assert.doesNotMatch(e.cb('status'), /^! /m);

@@ -17,7 +17,7 @@ import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
 import { duration } from './background.ts';
-import { type Holder, type Stuck, stuckTickHolder } from './ticklock.ts';
+import { type Holder, type Passes, type Stuck, WATCH_LOCK, kernelFile, stuckTickHolder } from './ticklock.ts';
 
 // ---------------------------------------------------------------- thresholds
 
@@ -364,15 +364,29 @@ export function holderText(h: Holder): string {
   return `callboard process ${h.pid} (${h.what ?? 'a Callboard from before per-pass locks, whose watcher holds the lock for its whole life'})`;
 }
 
-/** When the last pass ran, on Callboard's clock, or null when none has. */
-export function lastPassMs(db: DB): number | null {
+/** The watcher's passes as recorded: when the last ran, on Callboard's clock (null when none has), and how often a pass runs. */
+export function passesOf(db: DB): Passes {
   const at = getSetting(db, LAST_PASS, '');
-  return at ? Date.parse(at) : null;
+  return { last: at ? Date.parse(at) : null, everyMs: (Number(getSetting(db, WATCH_INTERVAL, '3')) || 3) * 1000 };
 }
 
 /** The tick lock's holder when it keeps passes from running, or null; an older Callboard's watcher is told by its passes. */
 export function stuckHolder(db: DB): Stuck | null {
-  return stuckTickHolder(lastPassMs(db));
+  return stuckTickHolder(passesOf(db));
+}
+
+/** What a second watcher says while it waits for the one that holds the watcher lock. */
+export function watcherWaitLine(h: Holder, waitS: number): string {
+  return h.pid > 0
+    ? `waiting up to ${waitS}s for the watcher already running (callboard process ${h.pid}) to exit`
+    : `waiting up to ${waitS}s for the watcher already running, which has not yet written its pid, to exit`;
+}
+
+/** Why a second watcher did not start; a pid to stop only when one is known. */
+export function watcherRefusal(h: Holder, waitS: number): string {
+  const keep = 'if it is a watcher you want, leave it running';
+  if (h.pid > 0) return `another watcher (callboard process ${h.pid}) is still running after ${waitS}s. If it is a watcher you meant to replace, stop it (kill ${h.pid}) and run callboard watch again; ${keep}`;
+  return `another watcher is still running after ${waitS}s, and has not written its pid. If it is a watcher you meant to replace, find its pid (fuser -v ${kernelFile(WATCH_LOCK)} names the process that has the watcher lock), stop it, and run callboard watch again; ${keep}`;
 }
 
 /** How long a holder has kept passes from running: "for 12m 05s (since 10:02)". */

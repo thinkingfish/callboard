@@ -41,7 +41,7 @@ import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, MEAS
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, lastPassMs, liveTempDirs, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
@@ -589,12 +589,12 @@ const LOCK_WAIT_S = 30;
  * pass takes.
  */
 function tickLock(db: DB, what: string, say: (s: string) => void, onWait?: (h: Holder) => void): Lock {
-  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), lastPass: () => lastPassMs(db) });
+  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), passes: () => passesOf(db) });
 }
 
 /** Why a command that needs the tick lock did not get it. */
 function notTaken(db: DB, h: Holder): string {
-  const s = stuck(h, lastPassMs(db));
+  const s = stuck(h, passesOf(db));
   return s ? `${stuckLine(s)} To ${stuckAction(s)}` : `${holderText(h)} still holds the tick lock after ${LOCK_WAIT_S}s; try again`;
 }
 
@@ -3693,11 +3693,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);
       // One watcher at a time, for its whole life. A watcher restarted in
       // place (tmux respawn-pane -k) starts while the old one is still exiting.
-      const watching = acquireWaiting(WATCH_LOCK, 'callboard watch', LOCK_WAIT_S, { onWait: (h) => say(`waiting up to ${LOCK_WAIT_S}s for the watcher already running (callboard process ${h.pid}) to exit`) });
-      if ('heldBy' in watching) {
-        const pid = watching.heldBy.pid;
-        die(`another watcher (callboard process ${pid}) is still running after ${LOCK_WAIT_S}s. If it is a watcher you meant to replace, stop it (kill ${pid}) and run callboard watch again; if it is a watcher you want, leave it running`);
-      }
+      const watching = acquireWaiting(WATCH_LOCK, 'callboard watch', LOCK_WAIT_S, { onWait: (h) => say(watcherWaitLine(h, LOCK_WAIT_S)) });
+      if ('heldBy' in watching) die(watcherRefusal(watching.heldBy, LOCK_WAIT_S));
       // A watcher from before per-pass locks takes no watcher lock: it holds
       // the tick lock, without saying what for, for its whole life. Wait for
       // it as for any watcher; an older command's hold lets go in seconds.
@@ -3731,7 +3728,7 @@ export function main(argv: string[], given: CliIo = {}): void {
               say(`${stuckLine(h)} To ${stuckAction(h)}`);
               logEvent(db, 'tick-lock', `held by ${holderText(h)}; no pass has run for ${Math.round((nowMs() - h.stuckSince) / 1000)}s; the watcher's passes wait`);
             },
-            lastPass: () => lastPassMs(db),
+            passes: () => passesOf(db),
           });
           try {
             tick(c);

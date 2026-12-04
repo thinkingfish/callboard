@@ -2888,7 +2888,11 @@ taking the lock has to be undone after a crash. A first design without
 one, a pid file broken under a guard file when its holder had exited,
 still let two processes in when one died while breaking a dead holder's
 lock: whoever removes a dead guard can always be overtaken. The `.db`
-file is never removed, so every process locks the same one. A take of a
+file is never removed, so every process locks the same one; nothing is
+written to it, and its journal is kept in memory. Once a process has the
+kernel lock, everything it does to the pid file is under it, and the
+kernel lock is let go of if any of it fails, as it is when letting go of
+the pid file fails. A take of a
 lock the process already holds (the simulator runs commands in its own
 process) counts, and the lock goes with the last.
 
@@ -2899,15 +2903,26 @@ every command can name the holder. Only the holder of the kernel lock
 writes or removes it: it clears an exited holder's file and links its own
 into place, written whole under a temporary name. The file's modification
 time is when it was taken, on Callboard's clock, and a sidecar,
-`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`). An
-older Callboard takes the pid file alone, so a live pid on file is
-honoured whoever holds the kernel lock, and an empty file less than a
+`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`). A
+pid on file with a sidecar names the holder only while some process
+holds the kernel lock: a holder that died left its pid behind, and the
+number may since have gone to an unrelated process, which is never named
+as the holder or offered to `kill`. Status, attention, and the other
+health reports check the kernel lock (taking and letting go of it at once
+when it is free) before naming such a holder, and a waiter reports one as
+stuck only when two looks in a row find it so, since a single look can
+fall in the moment before a new holder replaces the dead one's pid. An
+older Callboard takes the pid file alone, with no sidecar, so its live pid
+is honoured whoever holds the kernel lock, and an empty file less than a
 second old is an older Callboard's between creating it and writing its
 pid, and is waited for. (An older command and a new one that both find
 an exited holder's file can still race to replace it, as two older
 commands always could; only an upgrade can bring that about.) A process
 that holds the kernel lock but has not yet written its pid is
-contention like any other: a waiter waits out its time for it. A file
+contention like any other: a waiter waits out its time for it, and what
+it says names no pid. A second watcher refused by such a holder of the
+watcher lock says how to find its pid (`fuser -v <home>/watch.lock.db`)
+instead of giving one to kill. A file
 system error (no space, no permission) fails the command; it is never
 taken for the lock.
 
@@ -2917,9 +2932,11 @@ waits 30 s for such a holder, as for any watcher (an older command's hold
 lets go in seconds), then refuses with the command to stop it.
 
 When the tick lock has been held for two minutes (a pass takes seconds)
-by a holder of this Callboard, or by an older Callboard's when no pass
-has run for two minutes either (its watcher's hold is its whole life, and
-its passes run all the while), a waiter says so at once, naming the
+by a holder of this Callboard, or by an older Callboard's when its
+passes are overdue too: none for two minutes and for three of the
+watcher's recorded intervals, as the watcher's health counts them (its
+watcher's hold is its whole life, and its passes run all the while, every
+`--interval`), a waiter says so at once, naming the
 pid, what it holds the lock for, and how long (for an older Callboard's,
 how long no pass has run), and gives up after its wait with the same
 words; the watcher prints it once and logs a `tick-lock`

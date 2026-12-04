@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { useClockSource } from '../src/clock.ts';
 import { STUCK_AFTER_MS, TICK_LOCK, WATCH_LOCK, acquire, acquireForPass, acquireWaiting, holderOf, olderHolder, stuckTickHolder, waitersQueued } from '../src/ticklock.ts';
 import { once } from 'node:events';
+import { holderText, watcherRefusal, watcherWaitLine } from '../src/gate.ts';
 import { ROOT, tempDir } from './helpers.ts';
 
 const T0 = Date.parse('2026-12-03T10:00:00Z');
@@ -38,7 +39,25 @@ function other(t: TestContext): ChildProcess {
   return p;
 }
 
-/** Writes a lock as a holder does: the pid alone, taken at since, and what for in its sidecar (none for an older Callboard). */
+/**
+ * A live process of this Callboard that holds the named lock for what, as
+ * taken at since (it holds the kernel lock, as every holder does), killed
+ * when the test ends.
+ */
+async function holder(t: TestContext, home: string, name: string, what: string, since: number): Promise<ChildProcess> {
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'hold', name, what], { env: { ...process.env, CALLBOARD_HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => p.kill('SIGKILL'));
+  await once(p.stdout!, 'data');
+  utimesSync(join(home, name), new Date(since), new Date(since));
+  return p;
+}
+
+/**
+ * Writes a lock file as a holder does: the pid alone, taken at since, and
+ * what for in its sidecar (none for an older Callboard). Without the kernel
+ * lock behind it, one with a sidecar is a dead holder's, whatever process
+ * has the pid now.
+ */
 function hold(home: string, name: string, pid: number, since: number, what: string | null): void {
   writeFileSync(join(home, name), String(pid));
   utimesSync(join(home, name), new Date(since), new Date(since));
@@ -67,18 +86,30 @@ test('the lock file holds the pid alone, as older Callboards read it; its time a
   assert.equal(readFileSync(join(home, TICK_LOCK), 'utf8'), String(w.pid));
 });
 
-test('a live holder keeps the lock; an exited one loses it, sidecar and all; an older Callboard\'s says nothing of what for', (t) => {
+test('a live holder keeps the lock; an exited one loses it, sidecar and all; an older Callboard\'s says nothing of what for', async (t) => {
   const { home } = world(t);
+  const h = await holder(t, home, TICK_LOCK, "a watcher's pass", T0);
+  assert.deepEqual(acquire(TICK_LOCK, 'callboard say'), { heldBy: { pid: h.pid, since: T0, what: "a watcher's pass" } });
+  assert.deepEqual(holderOf(TICK_LOCK), { pid: h.pid, since: T0, what: "a watcher's pass" });
+  assert.deepEqual(readdirSync(home).sort(), [TICK_LOCK, `${TICK_LOCK}.${h.pid}`, `${TICK_LOCK}.db`], 'the refused take leaves no sidecar of its own');
+
+  // A holder that died holding it left its pid, which another process now has: that process is not named, and the lock is taken over.
+  h.kill('SIGKILL');
+  await once(h, 'exit');
   const w = other(t);
   hold(home, TICK_LOCK, w.pid!, T0, "a watcher's pass");
-  assert.deepEqual(acquire(TICK_LOCK, 'callboard say'), { heldBy: { pid: w.pid, since: T0, what: "a watcher's pass" } });
-  assert.deepEqual(readdirSync(home).sort(), [TICK_LOCK, `${TICK_LOCK}.${w.pid}`, `${TICK_LOCK}.db`], 'the refused take leaves no sidecar of its own');
+  assert.equal(holderOf(TICK_LOCK), null, 'no holder named while no process holds the kernel lock');
+  const over = acquire(TICK_LOCK, 'callboard say');
+  assert.ok(!('heldBy' in over));
+  assert.equal(holderOf(TICK_LOCK)?.pid, process.pid);
+  assert.equal(existsSync(join(home, `${TICK_LOCK}.${w.pid}`)), false);
+  over.release();
 
-  // An older Callboard writes the pid alone: a watcher of one holds it for its life.
+  // An older Callboard writes the pid alone, and takes no kernel lock: a watcher of one holds it for its life.
   hold(home, TICK_LOCK, w.pid!, T0 - 60_000, null);
-  writeFileSync(join(home, `${TICK_LOCK}.${w.pid}`), '');
   assert.deepEqual(holderOf(TICK_LOCK), { pid: w.pid, since: T0 - 60_000, what: null });
   assert.equal(olderHolder()?.pid, w.pid);
+  assert.deepEqual(acquire(TICK_LOCK, 'callboard say'), { heldBy: { pid: w.pid, since: T0 - 60_000, what: null } });
 
   // A holder that has exited: the lock and its sidecar are taken over.
   hold(home, TICK_LOCK, 999999999, T0, 'callboard tick');
@@ -124,6 +155,24 @@ test('a file system error is thrown, never taken for the lock', (t) => {
   writeFileSync(file, '');
   process.env['CALLBOARD_HOME'] = file;
   assert.throws(() => acquire(TICK_LOCK, 'a watcher\'s pass'), /EEXIST|ENOTDIR/);
+});
+
+test('a file system error after the kernel lock is taken, or while letting go, lets go of the kernel lock', (t) => {
+  const { home } = world(t);
+  // The pid file cannot be read: taking fails, and leaves nothing held.
+  mkdirSync(join(home, TICK_LOCK));
+  assert.throws(() => acquire(TICK_LOCK, 'callboard say'), /EISDIR/);
+  rmSync(join(home, TICK_LOCK), { recursive: true });
+  const lock = acquire(TICK_LOCK, 'callboard say');
+  assert.ok(!('heldBy' in lock), 'the retry in the same process takes it');
+  // The pid file cannot be read while letting go: the release fails, and lets go anyway.
+  rmSync(join(home, TICK_LOCK));
+  mkdirSync(join(home, TICK_LOCK));
+  assert.throws(() => lock.release(), /EISDIR/);
+  rmSync(join(home, TICK_LOCK), { recursive: true });
+  const again = acquire(TICK_LOCK, 'callboard say');
+  assert.ok(!('heldBy' in again));
+  again.release();
 });
 
 test('independent processes contending for the lock never hold it at once, while others die holding it', async (t) => {
@@ -199,6 +248,30 @@ test('a live process with the kernel lock and no pid on file yet is contention: 
   release();
 });
 
+test('a watcher waiting for, or refused by, a watcher that has not written its pid names no pid to kill', () => {
+  const unknown = { pid: 0, since: T0, what: null };
+  assert.equal(holderText(unknown), 'a callboard process that has not yet written its pid');
+  assert.equal(watcherWaitLine(unknown, 30), 'waiting up to 30s for the watcher already running, which has not yet written its pid, to exit');
+  const refused = watcherRefusal(unknown, 30);
+  assert.match(refused, /^another watcher is still running after 30s, and has not written its pid\. If it is a watcher you meant to replace, find its pid \(fuser -v \S+watch\.lock\.db names the process that has the watcher lock\), stop it/);
+  assert.doesNotMatch(refused, /kill/);
+  const known = { pid: 4242, since: T0, what: 'callboard watch' };
+  assert.equal(watcherWaitLine(known, 30), 'waiting up to 30s for the watcher already running (callboard process 4242) to exit');
+  assert.match(watcherRefusal(known, 30), /^another watcher \(callboard process 4242\) is still running after 30s\. If it is a watcher you meant to replace, stop it \(kill 4242\)/);
+});
+
+test('a holder found stuck on one look only is not reported: it may be a pid on file a moment before it is replaced', async (t) => {
+  const { home, clock } = world(t);
+  await holder(t, home, TICK_LOCK, 'callboard say', T0 - STUCK_AFTER_MS - 5000);
+  clock.onSleep = () => {
+    if (clock.sleeps === 1) utimesSync(join(home, TICK_LOCK), new Date(clock.now), new Date(clock.now));
+  };
+  const told: number[] = [];
+  const lock = acquireWaiting(TICK_LOCK, 'callboard tick', 1, { onStuck: (s) => told.push(s.pid) });
+  assert.ok('heldBy' in lock);
+  assert.deepEqual(told, []);
+});
+
 test('a take of a lock this process already holds (the simulator runs commands in its own) counts, and the lock goes with the last', (t) => {
   const { home } = world(t);
   const outer = acquire(TICK_LOCK, "a watcher's pass");
@@ -211,15 +284,20 @@ test('a take of a lock this process already holds (the simulator runs commands i
   assert.equal(existsSync(join(home, TICK_LOCK)), false);
 });
 
-test('a holder is stuck once it has held the tick lock for the pass threshold', (t) => {
+test('a holder is stuck once it has held the tick lock for the pass threshold', async (t) => {
   const { home, clock } = world(t);
-  const w = other(t);
-  hold(home, TICK_LOCK, w.pid!, T0, 'callboard say');
+  const w = await holder(t, home, TICK_LOCK, 'callboard say', T0);
   clock.now = T0 + STUCK_AFTER_MS - 1;
   assert.equal(stuckTickHolder(null), null);
   clock.now = T0 + STUCK_AFTER_MS;
   assert.deepEqual(stuckTickHolder(null), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0 });
-  assert.deepEqual(stuckTickHolder(clock.now - 1000), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0 }, 'a pass that ran before it took the lock does not excuse it');
+  assert.deepEqual(stuckTickHolder({ last: clock.now - 1000, everyMs: 300_000 }), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0 }, 'neither a pass that ran before it took the lock nor a long interval excuses it');
+  // One that died: whatever process has its pid now is not stuck holding the lock.
+  w.kill('SIGKILL');
+  await once(w, 'exit');
+  const recycled = other(t);
+  hold(home, TICK_LOCK, recycled.pid!, T0, 'callboard say');
+  assert.equal(stuckTickHolder(null), null);
   // The watcher lock is held for the watcher's whole life: it is not a stuck tick lock.
   writeFileSync(join(home, TICK_LOCK), '0');
   hold(home, WATCH_LOCK, w.pid!, T0, 'callboard watch');
@@ -230,21 +308,28 @@ test("an older Callboard's watcher holds the tick lock for its life: it is stuck
   const { home, clock } = world(t);
   const w = other(t);
   hold(home, TICK_LOCK, w.pid!, T0 - 60 * 60_000, null);
-  assert.equal(stuckTickHolder(clock.now - 3000), null, 'it passed 3s ago');
-  assert.equal(stuckTickHolder(clock.now - STUCK_AFTER_MS + 1), null);
-  assert.deepEqual(stuckTickHolder(clock.now - STUCK_AFTER_MS), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: clock.now - STUCK_AFTER_MS });
-  assert.deepEqual(stuckTickHolder(null), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: T0 - 60 * 60_000 }, 'no pass has ever run');
+  const every3s = (ago: number) => ({ last: clock.now - ago, everyMs: 3000 });
+  assert.equal(stuckTickHolder(every3s(3000)), null, 'it passed 3s ago');
+  assert.equal(stuckTickHolder(every3s(STUCK_AFTER_MS - 1)), null);
+  assert.deepEqual(stuckTickHolder(every3s(STUCK_AFTER_MS)), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: clock.now - STUCK_AFTER_MS });
+  assert.deepEqual(stuckTickHolder({ last: null, everyMs: 3000 }), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: T0 - 60 * 60_000 }, 'no pass has ever run');
+  // A watcher started with --interval 300 sleeps five minutes between passes: overdue only after three of them.
+  const every5m = (ago: number) => ({ last: clock.now - ago, everyMs: 300_000 });
+  assert.equal(stuckTickHolder(every5m(3 * 60_000)), null, 'its next pass is two minutes away');
+  assert.equal(stuckTickHolder(every5m(15 * 60_000 - 1)), null);
+  assert.equal(stuckTickHolder(every5m(15 * 60_000))?.stuckSince, clock.now - 15 * 60_000);
   // A waiter is told it may be stuck only then.
   const told: number[] = [];
-  const lock = acquireWaiting(TICK_LOCK, 'callboard say', 1, { onStuck: (s) => told.push(s.stuckSince), lastPass: () => clock.now - 3000 });
+  const lock = acquireWaiting(TICK_LOCK, 'callboard say', 1, { onStuck: (s) => told.push(s.stuckSince), passes: () => every3s(3000) });
   assert.ok('heldBy' in lock);
   assert.deepEqual(told, []);
 });
 
 test('a waiter announces itself while it waits, its ticket whole from the start, and withdraws once it has the lock', (t) => {
   const { home, clock } = world(t);
+  // An older Callboard's holder: its pid alone, which no kernel lock backs.
   const w = other(t);
-  hold(home, TICK_LOCK, w.pid!, T0, "a watcher's pass");
+  hold(home, TICK_LOCK, w.pid!, T0, null);
   const seen: string[] = [];
   clock.onSleep = () => {
     // A second process (the watcher, here) sees the waiter's ticket, named with its pid and deadline.
@@ -262,10 +347,9 @@ test('a waiter announces itself while it waits, its ticket whole from the start,
   lock.release();
 });
 
-test('a waiter gives up after its wait, saying once that a holder past the threshold may be stuck', (t) => {
+test('a waiter gives up after its wait, saying once that a holder past the threshold may be stuck', async (t) => {
   const { home } = world(t);
-  const w = other(t);
-  hold(home, TICK_LOCK, w.pid!, T0 - STUCK_AFTER_MS - 5000, 'callboard say');
+  const w = await holder(t, home, TICK_LOCK, 'callboard say', T0 - STUCK_AFTER_MS - 5000);
   const stuck: number[] = [];
   const lock = acquireWaiting(TICK_LOCK, 'callboard tick', 2, { onStuck: (h) => stuck.push(h.pid) });
   assert.ok('heldBy' in lock);
@@ -314,10 +398,9 @@ test('the watcher starts no pass while a waiter is queued, and takes the lock on
 
 test('the watcher waits for a holder, and says once when it has held the lock past the threshold', async (t) => {
   const { home, clock } = world(t);
-  const w = other(t);
-  hold(home, TICK_LOCK, w.pid!, T0, 'callboard say');
+  const w = await holder(t, home, TICK_LOCK, 'callboard say', T0);
   clock.onSleep = () => {
-    if (clock.now >= T0 + STUCK_AFTER_MS + 1000) rmSync(join(home, TICK_LOCK), { force: true });
+    if (clock.now >= T0 + STUCK_AFTER_MS + 1000) w.kill('SIGKILL');
   };
   const stuck: number[] = [];
   const release = await acquireForPass({ onStuck: (h) => stuck.push(h.pid) });
