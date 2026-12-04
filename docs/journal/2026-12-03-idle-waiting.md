@@ -91,7 +91,10 @@ out by construction).
   admission does not see. Round 3 also found that a held ticket of JSON
   `null` threw in `parseTicket` (and a run file of `null` in the run
   reader, which main already had); both now skip it, or count the run as
-  one of unknown kind.
+  one of unknown kind. Round 5 found that a command naming a ticket it
+  did not hold (`tail -f` on a leftover ticket) read as a place in line:
+  the ticket now counts only while `/proc/locks` names a process of the
+  command's tree as its lock's holder.
 - **Waiting.** `quietTurns` (`src/view.ts`) splits quiet turns into idle
   items and waiting sessions: idle on its turn, with background work that
   is not stale, for no longer than `waiting-after`. A waiting session is

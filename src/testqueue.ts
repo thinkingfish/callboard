@@ -54,33 +54,42 @@ export function flockHeld(file: string): boolean {
 }
 
 /**
- * Whether someone holds the flock on a file, from one reading of
- * /proc/locks, which takes no lock. A FLOCK line names the file as
- * <major>:<minor>:<inode>, the device's numbers in hex. Null when it
- * cannot be read (not Linux).
+ * Who holds each file's flock, from one reading of /proc/locks, which takes
+ * no lock: the holders' pids, as this process's /proc numbers them, by
+ * file. A FLOCK line names the file as <major>:<minor>:<inode>, the
+ * device's numbers in hex, after its holder's pid. Null when it cannot be
+ * read (not Linux).
  */
-export function heldInProcLocks(locks = '/proc/locks'): ((file: string) => boolean) | null {
+export function procLocks(locks = '/proc/locks'): ((file: string) => number[]) | null {
   const text = read(locks);
   if (text === null) return null;
-  const held = new Set<string>();
+  const holders = new Map<string, number[]>();
   for (const line of text.split('\n')) {
     const f = line.trim().split(/\s+/);
     // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
-    if (f[1] === 'FLOCK' && f[5]) held.add(f[5].toLowerCase());
+    if (f[1] !== 'FLOCK' || !f[5]) continue;
+    const key = f[5].toLowerCase();
+    holders.set(key, [...(holders.get(key) ?? []), Number(f[4])]);
   }
   return (file) => {
     let st;
     try {
       st = statSync(file, { bigint: true });
     } catch {
-      return false;
+      return [];
     }
     // Linux's dev_t: the major in bits 8–19 and above 32, the minor in bits 0–7 and 20–31.
     const major = ((st.dev >> 8n) & 0xfffn) | ((st.dev >> 32n) & ~0xfffn);
     const minor = (st.dev & 0xffn) | ((st.dev >> 12n) & ~0xffn);
     const hex = (n: bigint) => n.toString(16).padStart(2, '0');
-    return held.has(`${hex(major)}:${hex(minor)}:${st.ino}`);
+    return holders.get(`${hex(major)}:${hex(minor)}:${st.ino}`) ?? [];
   };
+}
+
+/** Whether someone holds the flock on a file, from one reading of /proc/locks (procLocks). */
+export function heldInProcLocks(locks = '/proc/locks'): ((file: string) => boolean) | null {
+  const holders = procLocks(locks);
+  return holders && ((file) => holders(file).length > 0);
 }
 
 export interface Waiter {
@@ -223,23 +232,28 @@ export interface QueuePlace {
 
 /**
  * The place in the test queue of a run under this process, or null when
- * none of its processes holds a ticket (or /proc/locks cannot be read):
+ * none of its processes holds a ticket's lock (or /proc/locks cannot be read):
  * the runs ahead of it as the runner's own queue() counts them, from the
  * same waiters and runs in progress, seen held in /proc/locks.
  */
 export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlace | null {
-  let held: ((file: string) => boolean) | null | undefined;
-  for (const p of treeOf(t, pid)) {
+  let holders: ((file: string) => number[]) | null | undefined;
+  const tree = treeOf(t, pid);
+  for (const p of tree) {
     const ticket = (cmdline(t, p) ?? []).find((a) => TICKET.test(basename(a)) && a.startsWith('/'));
     if (!ticket) continue;
     // The process's view of the filesystem; a fake /proc may have none, and then the paths are this machine's.
     const root = existsSync(join(t.procDir, String(p), 'root')) ? join(t.procDir, String(p), 'root') : '/';
+    // Who holds what, read once, and never by taking a lock (see the top of this file).
+    if (holders === undefined) holders = procLocks(locks);
+    if (!holders) return null;
+    // A ticket is this command's place in line only while a process of its tree holds its lock: a command that names a
+    // leftover ticket, or another run's (tail -f on it), waits for no test run.
+    if (!holders(join(root, ticket)).some((h) => tree.includes(h))) continue;
     // Gone (admitted) since the tree was read: not waiting.
     const me = parseTicket(read(join(root, ticket)) ?? '');
     if (!me) continue;
-    // Who holds what, read once, and never by taking a lock (see the top of this file).
-    if (held === undefined) held = heldInProcLocks(locks);
-    if (!held) return null;
+    const held = (file: string) => holders!(file).length > 0;
     const dir = join(root, dirname(ticket));
     const { ahead } = queue(me, waitersIn(dir, held), runsIn(dir, held));
     return { ahead, arrived: me.arrived };

@@ -196,24 +196,34 @@ test('a command the watcher has not read yet counts as making progress', (t) => 
   assert.deepEqual(listed(w), []);
 });
 
-/** Holds a file's flock, as a test run holds its ticket or lock file, until the test ends; resolves once it is held. */
-async function holdFlock(t: Cleanup, file: string): Promise<void> {
+/**
+ * Holds a file's flock, as a test run holds its ticket or lock file, until
+ * the test ends; resolves, once it is held, with the pid of the flock
+ * process that holds it, as /proc/locks names it.
+ */
+async function holdFlock(t: Cleanup, file: string): Promise<number> {
   const child = spawn('flock', [file, 'sleep', '600'], { stdio: 'ignore' });
   t.after(() => { child.kill(); });
   await waitFor(`the flock on ${file}`, () => flockHeld(file));
+  return child.pid!;
 }
 
-/** A ticket in the queue: its file, written, and held by a live runner unless `dead`. */
-async function ticket(t: Cleanup, dir: string, pid: number, w: object, dead = false): Promise<void> {
+/** A ticket in the queue: its file, written, and held by a live runner unless `dead`; the holder's pid, or 0. */
+async function ticket(t: Cleanup, dir: string, pid: number, w: object, dead = false): Promise<number> {
   const file = join(dir, ticketName(pid));
   writeFileSync(file, JSON.stringify({ pid, ...w }));
-  if (!dead) await holdFlock(t, file);
+  return dead ? 0 : holdFlock(t, file);
 }
 
-/** The flock that holds a waiting run's ticket, under npm run check and node test/run.ts, in the fake /proc. */
-const queuedTree = (lock: string, cpu: number): Proc[] => [harness, check(cpu),
+/**
+ * npm run check → node test/run.ts → the flock that holds its ticket
+ * (ticket 1003), in the fake /proc. `holder` is the real flock process
+ * that holds it: a ticket is the command's place in line only while a
+ * process of its tree holds the ticket's lock.
+ */
+const queuedTree = (lock: string, cpu: number, holder: number): Proc[] => [harness, check(cpu),
   { pid: 1002, ppid: COMMAND, args: ['node', 'test/run.ts'], stdin: '/dev/null', startTicks: 900_010, cpu: 30 },
-  { pid: 1004, ppid: 1002, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1003)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_020, cpu: 0 }];
+  { pid: holder, ppid: 1002, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1003)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_020, cpu: 0 }];
 
 test('a session in the test queue is waiting for a test run, with the runs still waiting ahead of it', async (t) => {
   const w = world(t);
@@ -223,9 +233,9 @@ test('a session in the test queue is waiting for a test run, with the runs still
   for (const [n, at] of [arrived - 3000, arrived - 2000, arrived - 1000].entries()) await ticket(t, lock, 5000 + n, { arrived: at, e2e: true, e2eRuns: 2 });
   await ticket(t, lock, 5003, { arrived: arrived - 500, e2e: true, e2eRuns: 2 }, true);
   await ticket(t, lock, 5004, { arrived: arrived + 1000, e2e: true, e2eRuns: 2 });
-  await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 });
+  const holder = await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 });
   // The runner checks the machine every few seconds: it uses CPU time.
-  const queued = (cpu: number) => writeProc(w.proc, queuedTree(lock, cpu));
+  const queued = (cpu: number) => writeProc(w.proc, queuedTree(lock, cpu, holder));
   queued(100);
   assert.deepEqual(queuePlace(processTable(w.proc)!, COMMAND), { ahead: 3, arrived });
   watch(w);
@@ -261,7 +271,6 @@ test('a session in the test queue is waiting for a test run, with the runs still
 test('the runs ahead are counted as the runner counts them: an older runner\'s slot is a run, a slot a run of this runner holds is not another', async (t) => {
   const lock = tempDir(t);
   const proc = join(tempDir(t), 'proc');
-  writeProc(proc, queuedTree(lock, 100));
   const arrived = nowMs();
   /**
    * Callboard's count, and the runner's own (test/admission.ts), for the run
@@ -282,7 +291,7 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
     return [view, queue(me, waiters(lock, false), inProgress(lock, DEFAULT, false)).ahead];
   };
   const noFlock = tempDir(t);
-  await ticket(t, lock, 1003, { arrived, e2e: false, e2eRuns: 1 });
+  writeProc(proc, queuedTree(lock, 100, await ticket(t, lock, 1003, { arrived, e2e: false, e2eRuns: 1 })));
   // An earlier run with end-to-end files, limited to one such run at once.
   await ticket(t, lock, 5000, { arrived: arrived - 1000, e2e: true, e2eRuns: 1 });
   assert.deepEqual(counts(), [1, 1], 'nothing runs: it goes first');
@@ -304,6 +313,27 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   assert.deepEqual(counts(), [0, 0]);
   writeFileSync(slot, '7000');
   assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('a command that names a ticket it does not hold waits for no test run: a leftover ticket, or another run\'s', async (t) => {
+  const w = world(t);
+  const lock = tempDir(t);
+  const arrived = nowMs();
+  // A leftover ticket, its lock free, that the command watches (tail -f on it).
+  await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 }, true);
+  const watching = (holder: number): Proc[] => [harness, check(100),
+    { pid: holder, ppid: COMMAND, args: ['tail', '-f', join(lock, ticketName(1003))], stdin: '/dev/null', startTicks: 900_010, cpu: 0 }];
+  writeProc(w.proc, watching(1002));
+  assert.equal(queuePlace(processTable(w.proc)!, COMMAND), null);
+  assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /, 'its ordinary label');
+  // Another run holds that ticket now: still not this command's place.
+  await holdFlock(t, join(lock, ticketName(1003)));
+  assert.equal(queuePlace(processTable(w.proc)!, COMMAND), null);
+  assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /);
+  // Its own runner's flock: its place, behind the other run (the same arrival, a lower pid).
+  const own = await ticket(t, lock, 1004, { arrived, e2e: true, e2eRuns: 2 });
+  writeProc(w.proc, [harness, check(100), { pid: own, ppid: COMMAND, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1004)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_010, cpu: 0 }]);
+  assert.deepEqual(queuePlace(processTable(w.proc)!, COMMAND), { ahead: 1, arrived });
 });
 
 test('/proc/locks shows the same held locks a try does, without taking one; a ticket or run file that is not an object does not stop the reading', async (t) => {

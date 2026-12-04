@@ -3058,7 +3058,10 @@ the table: the console opens the database read-only. A command with no
 CPU time for longer than `idle-after` is stale, like quiet in-harness
 work. A command waits for a test run when a process under it holds a
 ticket in the test runner's queue (`test/admission.ts`): the `flock` that
-holds `callboard-test-wait-<pid>.ticket` names it in its arguments. The
+holds `callboard-test-wait-<pid>.ticket` names it in its arguments, and
+`/proc/locks` names that process as the lock's holder. A command that
+only names a ticket (a leftover one, or another run's, as `tail -f` on it
+would) waits for no test run and keeps its ordinary label. The
 ticket's JSON gives the run's arrival. The runs ahead are counted as the
 runner counts them, by the same code (src/testqueue.ts, which
 `test/admission.ts` uses): waiters are tickets whose lock is held, runs in
