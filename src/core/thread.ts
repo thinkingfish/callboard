@@ -476,6 +476,9 @@ export function parseThreadList(text: string): Record<string, number> {
  * the published rounds readThread returns, so a count taken at submit and
  * one taken at ingest agree, and a thread that cannot be read counts null:
  * unknown, which is not zero, and leaves every other thread's count as it is.
+ * A store whose threads cannot be listed is thrown: no count is known, and
+ * null here means the legacy case, a format whose count the bridge's
+ * command could not give.
  */
 export function readThreadCounts(repo: string): Record<string, number | null> | null {
   if (bridgeVersion(repo) === 0) return null;
@@ -487,8 +490,10 @@ export function readThreadCounts(repo: string): Record<string, number | null> | 
       // The bridge's `threads/*/` glob: no hidden directory.
       slugs = readdirSync(join(store, 'threads')).filter((x) => !x.startsWith('.')).sort();
     } catch (e) {
-      // No threads directory: no thread holds a round. Any other failure: nothing is known.
-      return gone(e) ? counts : null;
+      // No threads directory: no thread holds a round. Any other failure is thrown: a count that is not known
+      // must not become the count at ingest, which would put a round signed in between before the submission.
+      if (gone(e)) return counts;
+      throw e;
     }
     for (const slug of slugs) {
       try {

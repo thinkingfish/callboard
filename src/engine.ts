@@ -1190,7 +1190,9 @@ const snapshots = new WeakMap<DB, Map<string, { key: string; value: TaskSnapshot
  * read the clock.
  */
 function snapshotKey(db: DB, task: TaskRow): string | null {
-  const thread = threadSignature(task.repo, task.branch);
+  // A solo task has no review thread, and its snapshot reads no bridge (takeSnapshot): its key reads none either.
+  const solo = !!one(db, "SELECT 1 AS x FROM participants WHERE task_id = ? AND role = 'worker'", task.id);
+  const thread = solo ? 'solo' : threadSignature(task.repo, task.branch);
   if (thread === null) return null;
   const dv = one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version;
   const tc = one<{ n: number }>(db, 'SELECT total_changes() AS n')!.n;

@@ -131,7 +131,16 @@ not the thread's length, since it is compared with the numbers of rounds
 signed later to tell whether the recipient answered. A thread that cannot
 be read when `callboard submit` counts counts as unknown (null), not
 zero; every other thread keeps its count, and a submission whose own
-thread was unknown is refused, to be sent again.
+thread was unknown is refused, to be sent again. A store whose threads
+cannot be listed at all stops `callboard submit` with the reason, before
+anything is sent, since no count is known and leaving it to ingest would
+put a round signed in between before the submission.
+
+A solo task has no review thread, and its snapshot reads no bridge, so
+its key reads none either: whether the task has a worker is checked
+first, and only a pair task's key reads the thread's signature. An
+unreadable review store therefore stops pair tasks, as on main, and not
+a solo task in the same repository.
 
 **The common dir once per repository.** `commonDir(repo)` asks git once
 for the repository at a path and keeps the answer while the path's
@@ -218,10 +227,12 @@ Open until review converges. Against the criteria, as measured so far:
 3. Tested in `test/board-speed.test.ts` (a new round, a new submission,
    a verdict and a question committed by another connection, a task row
    passed with another cap, a moved branch head, a handoff after an
-   abandoned round answered only by a later one), `test/e2e-submit.test.ts`
+   abandoned round answered only by a later one, a solo task beside an
+   unreadable store), `test/e2e-submit.test.ts`
    (a round signed between submit and ingest past an abandoned one, and
    past an unreadable thread on another branch; a submission refused when
-   its own thread cannot be read), `test/queue.test.ts` (a merge decided
+   its own thread cannot be read, and not sent when the store cannot be
+   listed), `test/queue.test.ts` (a merge decided
    past a gap in the round numbers), and `test/thread.test.ts` (a
    same-size rewrite with its mtime put back, a format read through the
    command, a round still being written, a round abandoned under its claim

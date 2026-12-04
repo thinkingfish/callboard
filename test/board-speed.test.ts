@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openDb, now, type DB } from '../src/db.ts';
 import { type HandoffRow, one, q, run } from '../src/store.ts';
@@ -234,4 +234,22 @@ test('a handoff made after a round abandoned under its claim is acknowledged onl
   // The reviewer's next round is.
   w.round(1, ROUNDS + 2, 'converged', true);
   assert.equal(deliveryEvidence(w.c, h, reviewer, snap(w, 1).rounds), `acted on: codex-reviewer signed round ${ROUNDS + 2}`);
+});
+
+test('a solo task\'s snapshot reads no review store, so one that cannot be read does not stop it', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.9', 'demo', ?, 'chore', 'main', 'A chore', ?)", w.repo, now());
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.9.worker', 'demo.9', 'worker', 'fake', ?, 'claude-worker', '/p', 'external')", w.repo);
+  const solo = () => taskSnapshot(w.c, q.task(w.db, 'demo.9')!);
+  assert.equal(solo().solo, true);
+  const version = join(w.repo, '.git', 'review-feedback', 'VERSION');
+  chmodSync(version, 0o000);
+  try {
+    assert.equal(solo().solo, true, 'warm');
+    run(w.db, "UPDATE tasks SET title = 'A chore, renamed' WHERE id = 'demo.9'");
+    assert.equal(solo().solo, true, 'taken again');
+    assert.throws(() => snap(w, 1), /EACCES/, 'a pair task still fails on its unreadable store');
+  } finally {
+    chmodSync(version, 0o644);
+  }
 });

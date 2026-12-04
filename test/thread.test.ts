@@ -412,4 +412,15 @@ test('a thread that cannot be read counts as unknown, and every other thread kee
   assert.equal(readThread(repo, 'feat/x').length, 2);
   chmodSync(file, 0o644);
   assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2, main: 1 });
+
+  // The store's threads directory searchable but not listable: no count is known, and the failure is thrown, not taken for none.
+  const threads = join(repo, '.git', 'review-feedback', 'threads');
+  chmodSync(threads, 0o111);
+  try {
+    assert.throws(() => readThreadCounts(repo), /EACCES/);
+  } finally {
+    // Listable again, so the test's directory can be removed.
+    chmodSync(threads, 0o755);
+  }
+  assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2, main: 1 });
 });

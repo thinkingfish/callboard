@@ -202,6 +202,21 @@ test('an unreadable thread on another branch leaves the submission\'s count; its
   e.cb('tick');
   assert.deepEqual(before(), [1]);
   assert.match(rejected(e).at(-1)!, /the review thread on feat\/demo could not be read when it was sent, so Callboard cannot tell which rounds came before it; submit it again/);
+
+  // The store's threads cannot be listed at all: submit says so and sends nothing, rather than leave the count to ingest.
+  const store = join(e.repo, '.git', 'review-feedback', 'threads');
+  chmodSync(store, 0o111);
+  let r: { status: number | null; out: string };
+  try {
+    r = e.cbRaw({}, 'submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  } finally {
+    chmodSync(store, 0o755);
+  }
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /cannot count the review rounds before this submission: .*EACCES.*; fix that, then submit again/);
+  note('feat/demo', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Still good');
+  e.cb('tick');
+  assert.deepEqual(before(), [1], 'nothing was submitted');
 });
 
 test('a branch named like an Object.prototype member gets its own round count', (t) => {
