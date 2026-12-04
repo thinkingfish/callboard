@@ -26,7 +26,7 @@
 // of files at once; CALLBOARD_TEST_UNIT_CONCURRENCY and
 // CALLBOARD_TEST_CONCURRENCY remain the most. CALLBOARD_TEST_CPU_GATE=off
 // leaves it out.
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
@@ -231,6 +231,22 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
       if (address === file) rmSync(file, { force: true });
     },
   };
+}
+
+/** The socket address a value of CALLBOARD_TEST_GATE names: @name is in the abstract namespace (test/cpugate-preload.ts reads it the same way). */
+export const gateAddress = (value: string) => (value.startsWith('@') ? `\0${value.slice(1)}` : value);
+
+/**
+ * Whether a gate listens at a socket address (a path, or @name), from the
+ * kernel's list of Unix sockets: an abstract address has no file to look
+ * for. Linux only.
+ */
+export function gateListening(value: string): boolean {
+  try {
+    return readFileSync('/proc/net/unix', 'utf8').split('\n').some((l) => l.endsWith(` ${value}`));
+  } catch {
+    return false;
+  }
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;

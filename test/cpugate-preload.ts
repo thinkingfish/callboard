@@ -11,7 +11,8 @@ import { connect } from 'node:net';
 const given = process.env['CALLBOARD_TEST_GATE'];
 if (given && process.env['NODE_TEST_CONTEXT']) {
   delete process.env['CALLBOARD_TEST_GATE'];
-  // @name is an address in Linux's abstract namespace, which starts with a NUL no environment can hold.
+  // @name is an address in Linux's abstract namespace, which starts with a NUL no environment can hold (gateAddress in
+  // test/cpugate.ts; not imported, so a test file's process loads nothing more than node:net before its own code).
   const address = given.startsWith('@') ? `\0${given.slice(1)}` : given;
   await new Promise<void>((go) => {
     const s = connect(address);

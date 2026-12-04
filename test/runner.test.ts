@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gateListening } from './cpugate.ts';
 import { ROOT } from './helpers.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
@@ -223,7 +224,8 @@ test('a quick check sent SIGTERM while its gate measures its first window remove
     return exited;
   });
   const roots = () => readdirSync(dir).filter((n) => n.startsWith('cb-run-'));
-  await until('the gate listens', () => roots().some((r) => existsSync(join(dir, r, 'gate.sock'))));
+  // Its socket is a file in its root, or, where that path is too long (a long CALLBOARD_TEST_TMP), an abstract name.
+  await until('the gate listens', () => gateListening(`@callboard-test-gate-${child.pid}`) || roots().some((r) => gateListening(join(dir, r, 'gate.sock'))));
   assert.ok(existsSync(join(dir, `callboard-test-quick-${child.pid}.lock`)), 'callboard tests lists it');
   child.kill('SIGTERM');
   assert.equal(await exited, 130);

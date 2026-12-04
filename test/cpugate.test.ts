@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { type CpuTimes } from '../src/resources.ts';
-import { controller, gateLine, gateWhy, GATE_MS, mayStart, openGate } from './cpugate.ts';
+import { controller, gateAddress, gateLine, gateWhy, GATE_MS, mayStart, openGate } from './cpugate.ts';
 import { tempDir } from './helpers.ts';
 
 /** A machine of 16 cores whose busy cores the test sets, and a clock the test moves; the counters advance with it. */
@@ -137,7 +137,8 @@ test('the gate grants a file over its socket, and learns that it ended when its 
   assert.ok(gate);
   t.after(() => gate.close());
   assert.equal(gate.args[0], '--import');
-  const address = gate.env['CALLBOARD_TEST_GATE']!;
+  // A path in the test's directory, or an abstract @name where that path is too long (a long CALLBOARD_TEST_TMP).
+  const address = gateAddress(gate.env['CALLBOARD_TEST_GATE']!);
   const said: string[] = [];
   const open = (name: string) => {
     const c = connect(address);
