@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-04
+prs: [92]
+beta_skills: [pr-guide]
 ---
 
 # Finding a consult item after a lane setting change
@@ -22,8 +24,24 @@ running advisor cannot use the command in the prompt.
 - Restarting the client's advisors releases waiting questions for reassignment. See `callboard@4482f98:src/advisor.ts:2299` and `callboard@4482f98:src/advisor.ts:2317`.
 - The handoff list identifies consults, and the handoff detail shows the trigger, timestamps, and prompt. See `callboard@4482f98:src/cli.ts:3366` and `callboard@4482f98:src/cli.ts:3377`.
 
+## Outcome
+
+The merge branch for [PR #92](https://github.com/thinkingfish/callboard/pull/92)
+is `consult-item-access`. The guide shows advisors which input to open and
+developers how to date a saved copy from the handoff. Review converged on
+`122a171`. Its clean-tree check passed typechecking, 523 unit tests,
+198 end-to-end tests, and cleanup.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+Opening the PR body with the later question made the effect of a delayed
+handoff concrete. The reviewer could see what the saved file would omit.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` — ordered the example around the advisor's prompt and the developer's later question.
 - `engineering-journal` — recorded the evidence for the example.
 - `review-exchange` — checked the editor's findings against the implementation.
+- `pr-guide` (beta) — drafted the PR body around the advisor's and developer's actions.
