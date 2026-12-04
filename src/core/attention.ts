@@ -2,6 +2,13 @@
 // attention view and `callboard attention` both list items under these
 // headings, in this order, each keeping attention's own order within it.
 // The page gets ATTENTION_SECTIONS put in by the server.
+//
+// The last, waiting, holds no item: it lists, dimmed and unnumbered, the
+// sessions idle on their turn that wait on work they started, which is
+// still making progress (a test run in the queue, a build). They need
+// nothing from the developer until that work ends or stops making
+// progress, or they have waited longer than waiting-after; then they are
+// idle turns, under what looks wrong.
 
 export const ATTENTION_SECTIONS = [
   { key: 'pr-body', heading: 'PR bodies to approve' },
@@ -9,6 +16,7 @@ export const ATTENTION_SECTIONS = [
   { key: 'finished', heading: 'Finished work to read' },
   { key: 'wrong', heading: 'Something looks wrong' },
   { key: 'housekeeping', heading: 'Housekeeping' },
+  { key: 'waiting', heading: 'Waiting on work they started' },
 ] as const;
 
 export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
@@ -16,9 +24,9 @@ export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
 /** Work that ended and waits for you to read it, then acknowledge it or close the task. */
 const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged']);
 
-/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher. */
+/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock. */
 const WRONG = new Set([
-  'watcher', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
+  'watcher', 'lock', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
   'close-left', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
 ]);
 

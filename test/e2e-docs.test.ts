@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fakeGh, rows, setup, type Env } from './helpers.ts';
+import { agentDid, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';
 
 const READER = 'a new user who wants to run a first review exchange';
 
@@ -117,7 +117,11 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.equal(old.status, 2);
   assert.match(old.out, /^text-only is now behavior-change; next time run: callboard verdict demo\.1 behavior-change reject\ncallboard: demo\.1 has no behavior changes listed in attention; nothing to send back\n$/);
 
-  // Close removes the tracked worktrees Callboard created, since they are unchanged.
+  // Close removes the tracked worktrees Callboard created, since they are
+  // unchanged, once the author has ended its turn on the pr-body prompt:
+  // close types /exit only into a session at rest.
+  const authorProfile = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${task}.author`)[0]!.profile;
+  await waitFor('the author to end its turn on the pr-body prompt', () => agentDid(authorProfile, 'turn-end', { role: 'author' }) >= 2, { env: e });
   const closed = e.cb('close', task);
   for (const w of wts) {
     assert.match(closed, new RegExp(`tracked worktree ${w.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: removed \\(clean, at the pinned`));

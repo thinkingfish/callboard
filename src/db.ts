@@ -284,7 +284,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
-  base_round     INTEGER NOT NULL,  -- thread length when the handoff was created
+  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created; a later round has a higher one
   commit_sha     TEXT,
   round_hash     TEXT,
   prompt         TEXT NOT NULL,
@@ -1041,6 +1041,22 @@ CREATE TABLE IF NOT EXISTS usage_subagents (
   description TEXT
 );
 
+-- The CPU time of each background command an idle session waits on, as the
+-- watcher last read it from /proc (src/background.ts), so a view can tell
+-- a command that makes progress from one that has stopped: changed_at is
+-- when its CPU time last moved (or when the watcher first saw it). A
+-- command is named by its pid and its start time, so a reused pid is
+-- another command. Rows go once the command ends or the session is no
+-- longer idle.
+CREATE TABLE IF NOT EXISTS background_cpu (
+  participant_id TEXT NOT NULL,
+  pid            INTEGER NOT NULL,
+  started        INTEGER NOT NULL,
+  cpu            INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  PRIMARY KEY (participant_id, pid, started)
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1057,6 +1073,20 @@ export type DB = DatabaseSync;
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  // A database that cannot be set up (a home made read-only) is closed
+  // here: a process that runs many commands (a test's) would otherwise keep
+  // it open, and its WAL with it.
+  try {
+    setUp(db);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  return db;
+}
+
+/** Brings an open database to the current schema. */
+function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
@@ -1136,7 +1166,6 @@ export function openDb(path: string): DB {
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('publishes_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
-  return db;
 }
 
 /**
@@ -1299,7 +1328,12 @@ export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
     const db = new DatabaseSync(path, { readOnly: true });
-    db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    try {
+      db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
     return db;
   } catch (e) {
     if (existsSync(`${path}-wal`)) throw e;

@@ -16,16 +16,27 @@
 //
 // Work that runs inside the harness, a background subagent or a task the
 // harness tracks, need not show in the tree: the watcher reads it from the
-// session's own records (src/inharness.ts), and it counts here alike. Such
-// work with no progress for longer than the idle-after setting is stale: it
-// still shows, with how long it has been quiet, but it no longer holds back
-// the items that say a session stopped, so a hung subagent does not hide a
-// stuck session.
+// session's own records (src/inharness.ts), and it counts here alike.
+//
+// Progress. Work with no progress for longer than the idle-after setting is
+// stale: it still shows, with how long it has been quiet, but it no longer
+// holds back the items that say a session stopped or sits idle, so hung
+// work does not hide a stuck session. In-harness work progresses when its
+// records move; a command when it, or a process under it, uses CPU time,
+// which the watcher reads on each pass (trackBackground) and keeps in
+// background_cpu. A command the watcher has not read yet counts as making
+// progress.
+//
+// The test queue. A command whose tree holds a ticket in the test runner's
+// queue (src/testqueue.ts) waits for a test run: it is said so, with the
+// runs ahead of it.
 import { basename } from 'node:path';
 import { type DB, getSetting } from './db.ts';
-import { type ProcTable, cmdline, processAgeS, processTable, stdinOf } from './resources.ts';
-import type { ParticipantRow } from './store.ts';
+import { nowIso } from './clock.ts';
+import { type ProcTable, cmdline, processAgeS, processTable, processTimes, stdinOf, treeCpu } from './resources.ts';
+import { type ParticipantRow, all, one, run } from './store.ts';
 import { oneLine, pendingWork, secondsSince, workLabel } from './inharness.ts';
+import { queuePlace } from './testqueue.ts';
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'busybox']);
 
@@ -36,15 +47,26 @@ export interface Background {
   ageS: number | null;
   /** Other background work besides this one. */
   more: number;
-  /** Every piece is in-harness work with no progress for longer than idle-after: it no longer holds back the stopped and idle items. */
+  /** Every piece has made no progress for longer than idle-after: it no longer holds back the stopped and idle items. */
   stale?: boolean;
   /** For stale work: seconds since its last progress. */
   quietS?: number | null;
+  /** The command waits for a test run in the test runner's queue: the runs still waiting ahead of it, and seconds since it joined. */
+  queue?: { ahead: number; waitedS: number | null };
 }
 
-/** Minutes a turn may sit without a new round before it is listed as idle; also how long in-harness work may go without progress. */
+/** Minutes a turn may sit without a new round before it is listed as idle; also how long background work may go without progress. */
 export function idleAfterMinutes(db: DB): number {
   return Number(getSetting(db, 'idle_after_min', '30'));
+}
+
+/**
+ * Minutes a session idle on its turn may wait on background work that is
+ * still making progress before it is listed among the idle turns anyway, so
+ * a session that waits forever is still seen (config set waiting-after).
+ */
+export function waitingAfterMinutes(db: DB): number {
+  return Number(getSetting(db, 'waiting_after_min', '120'));
 }
 
 /** The script a shell runs, given its arguments: the word after -c (or a flag word holding c, such as -lc). */
@@ -73,9 +95,18 @@ export function shorten(s: string, max = 60): string {
 /** Callboard's own commands that a harness runs for a hook or the status line. */
 const OWN = /\bcallboard\b\S*\s+(hook|statusline)\b/;
 
+/** A background command: what the agent ran, its process, and how long it has run. */
+export interface Command {
+  command: string;
+  ageS: number | null;
+  pid: number;
+  /** Its start time in clock ticks, which with the pid names it; null when unknown. */
+  started: number | null;
+}
+
 /** The background commands under a harness process. */
-export function commandsOf(t: ProcTable, harnessPid: number): { command: string; ageS: number | null }[] {
-  const found: { command: string; ageS: number | null }[] = [];
+export function commandsOf(t: ProcTable, harnessPid: number): Command[] {
+  const found: Command[] = [];
   for (const child of t.children.get(harnessPid) ?? []) {
     const args = cmdline(t, child);
     if (!args) continue;
@@ -85,7 +116,7 @@ export function commandsOf(t: ProcTable, harnessPid: number): { command: string;
     if (script === null && talks) continue; // an MCP server or a helper of the harness
     const command = script !== null ? commandOf(script) : args.join(' ');
     if (OWN.test(command)) continue;
-    found.push({ command, ageS: processAgeS(t, child) });
+    found.push({ command, ageS: processAgeS(t, child), pid: child, started: processTimes(t, child)?.start ?? null });
   }
   return found;
 }
@@ -100,16 +131,18 @@ interface Piece {
   ageS: number | null;
   stale: boolean;
   quietS: number | null;
+  queue?: Background['queue'];
 }
 
-/** One summary of the pieces: work still moving first, then the longest-running. */
+/** One summary of the pieces: work still moving first, then a test run in the queue, then the longest-running. */
 function summarize(found: Piece[]): Background | null {
   if (!found.length) return null;
-  found.sort((a, b) => Number(a.stale) - Number(b.stale) || (b.ageS ?? -1) - (a.ageS ?? -1));
+  found.sort((a, b) => Number(a.stale) - Number(b.stale) || Number(!a.queue) - Number(!b.queue) || (b.ageS ?? -1) - (a.ageS ?? -1));
   const top = found[0]!;
   return {
     command: shorten(top.command), ageS: top.ageS, more: found.length - 1,
     ...(top.stale ? { stale: true, quietS: top.quietS } : {}),
+    ...(top.queue ? { queue: top.queue } : {}),
   };
 }
 
@@ -125,11 +158,16 @@ export function duration(s: number | null): string {
 /**
  * "waiting on background work: npm run check, 3m 10s (and 1 more)";
  * "waiting on background work: subagent: reader trial, 52m 10s, no progress
- * for 45m 00s".
+ * for 45m 00s"; "waiting for a test run: 3 runs ahead, 42m 05s so far".
  */
 export function backgroundText(b: Background): string {
+  const more = b.more ? ` (and ${b.more} more)` : '';
+  if (b.queue && !b.stale) {
+    const ahead = b.queue.ahead ? `${b.queue.ahead} run${b.queue.ahead === 1 ? '' : 's'} ahead` : 'next in line';
+    return `waiting for a test run: ${ahead}, ${duration(b.queue.waitedS)} so far${more}`;
+  }
   const quiet = b.stale ? `, no progress for ${duration(b.quietS ?? null)}` : '';
-  return `waiting on background work: ${b.command}, ${duration(b.ageS)}${quiet}${b.more ? ` (and ${b.more} more)` : ''}`;
+  return `waiting on background work: ${b.command}, ${duration(b.ageS)}${quiet}${more}`;
 }
 
 /**
@@ -169,15 +207,70 @@ export function idleBackground(procs: () => Procs, part: ParticipantRow): Backgr
   const p = procs();
   const pid = p.pane(part.adapter_ref);
   const commands = p.table && pid ? commandsOf(p.table, pid) : [];
-  const pieces: Piece[] = commands.map((c) => ({ ...c, stale: false, quietS: null }));
+  const staleS = p.db ? idleAfterMinutes(p.db) * 60 : null;
+  const pieces: Piece[] = commands.map((c) => {
+    const place = p.table ? queuePlace(p.table, c.pid) : null;
+    const queue = place ? { queue: { ahead: place.ahead, waitedS: secondsSince(new Date(place.arrived).toISOString()) } } : {};
+    // Progress, as the watcher last read the command's CPU time.
+    const cpu = p.db && c.started !== null
+      ? one<{ changed_at: string }>(p.db, 'SELECT changed_at FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', part.id, c.pid, c.started)
+      : undefined;
+    const quietS = cpu ? secondsSince(cpu.changed_at) : null;
+    return { command: c.command, ageS: c.ageS, stale: staleS !== null && quietS !== null && quietS > staleS, quietS, ...queue };
+  });
   if (p.db) {
-    const seen = new Set(commands.map((c) => oneLine(c.command)));
-    const staleS = idleAfterMinutes(p.db) * 60;
     for (const w of pendingWork(p.db, part)) {
-      if (w.command && seen.has(w.command)) continue;
       const quietS = secondsSince(w.progress ?? w.since);
-      pieces.push({ command: workLabel(w), ageS: secondsSince(w.since), stale: quietS !== null && quietS > staleS, quietS });
+      // A task or monitor whose command the tree shows counts once, as the command, with the latest progress either shows:
+      // its CPU time, or the harness's record (a monitor's event).
+      const same = w.command ? pieces.filter((x, i) => i < commands.length && oneLine(commands[i]!.command) === w.command) : [];
+      if (same.length) {
+        for (const x of same) {
+          if (x.quietS === null || quietS === null) continue; // the command not sampled yet: making progress
+          x.quietS = Math.min(x.quietS, quietS);
+          x.stale = x.quietS > staleS!;
+        }
+        continue;
+      }
+      pieces.push({ command: workLabel(w), ageS: secondsSince(w.since), stale: quietS !== null && quietS > staleS!, quietS });
     }
   }
   return summarize(pieces);
+}
+
+/**
+ * The watcher's pass over idle sessions' background commands: each one's
+ * CPU time, with when it last moved, so a view can tell a command that
+ * makes progress from one that has stopped. A command that ended, or whose
+ * session is no longer idle, is forgotten.
+ */
+export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<string, { pid: number | null }> } }, procDir?: string): void {
+  const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status = 'running' AND state = 'idle' AND adapter_ref IS NOT NULL");
+  // Commands still to be tracked; a session the pass could not look into keeps what it had.
+  const kept = new Set<string>();
+  const unseen = new Set<string>();
+  const panes = parts.length ? c.adapter.sessions() : new Map<string, { pid: number | null }>();
+  const pidOf = (part: ParticipantRow) => panes.get(part.adapter_ref!)?.pid ?? null;
+  // One snapshot of /proc, and only when there is a pane process to look under.
+  const table = parts.some(pidOf) ? processTable(procDir) : null;
+  const at = nowIso();
+  for (const part of parts) {
+    const pid = pidOf(part);
+    if (!table || !pid) {
+      unseen.add(part.id);
+      continue;
+    }
+    for (const cmd of commandsOf(table, pid)) {
+      const cpu = cmd.started === null ? null : treeCpu(table, cmd.pid);
+      if (cpu === null) continue;
+      const was = one<{ cpu: number }>(c.db, 'SELECT cpu FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', part.id, cmd.pid, cmd.started);
+      if (!was) run(c.db, 'INSERT INTO background_cpu (participant_id, pid, started, cpu, changed_at) VALUES (?, ?, ?, ?, ?)', part.id, cmd.pid, cmd.started, cpu, at);
+      else if (was.cpu !== cpu) run(c.db, 'UPDATE background_cpu SET cpu = ?, changed_at = ? WHERE participant_id = ? AND pid = ? AND started = ?', cpu, at, part.id, cmd.pid, cmd.started);
+      kept.add(`${part.id}:${cmd.pid}:${cmd.started}`);
+    }
+  }
+  for (const r of all<{ participant_id: string; pid: number; started: number }>(c.db, 'SELECT participant_id, pid, started FROM background_cpu')) {
+    if (unseen.has(r.participant_id)) continue;
+    if (!kept.has(`${r.participant_id}:${r.pid}:${r.started}`)) run(c.db, 'DELETE FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', r.participant_id, r.pid, r.started);
+  }
 }

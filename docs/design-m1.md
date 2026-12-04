@@ -232,8 +232,11 @@ the file starts with the launch nonce, so it too reads as Callboard's
 
 **`callboard say <participant> --as <agent> "<text>"`** (or `--file F`)
 is how a delegate types into a session. It needs the `own-holds`
-delegation, and it runs under the tick lock, so no pass types into the
-session meanwhile. It refuses a session that is not idle at an empty input
+delegation, and it types under the tick lock, so no pass types into the
+session meanwhile. The watcher holds that lock only while a pass runs, so
+`say` takes it between passes; one that asks during a pass waits for that
+pass, and the watcher lets it in before starting the next (see "The tick
+lock is held per pass"). It refuses a session that is not idle at an empty input
 box, one the developer typed into and has not released, and text that
 starts with `[callboard`, holds a Callboard marker anywhere, or starts
 with another agent's tag. It types
@@ -1698,12 +1701,38 @@ stopped without a signal after Callboard's or a delegate's prompt is
 listed sooner, as `[stopped]`, and not here (see "Who is talking to a
 session").
 
-A launched session that finished its turn while a command it started still
-runs (for example `npm run check` waiting for a test slot) is idle, but not
-stuck. Its item says so: "idle on its turn since …, waiting on background
-work: npm run check, 12m 05s. It goes on once that finishes, so it may not
-be stuck." It stays listed, so a command that hangs still reaches you.
-How Callboard sees the command is under Agents below.
+**Waiting, not idle.** A launched session that finished its turn while
+work it started still runs and makes progress (for example `npm run check`
+waiting in the test queue, or a long build) needs nothing from you: it is
+waiting, not idle. It is not listed among the idle turns, so not pushed
+either (decided 2026-12-03, after four authors waiting on `npm run check`
+in the test queue, one for over an hour, showed as idle turns). It shows
+as waiting instead: a `Waiting` line in the task's `status` with what it
+waits on and since when; in `attention`, last and unnumbered, under
+"Waiting on work they started"; on the console, dimmed, under that heading
+in attention, with the task's glyph `◔`; and in `callboard delegated` and
+the console's delegated view under each delegate whose delegation covers
+the task. What it waits on reads "waiting for a test run: 3 runs ahead,
+42m 05s so far" for a run in the test queue, and "waiting on background
+work: <command>, <how long>" otherwise.
+
+It becomes an idle turn, under "Something looks wrong", once:
+
+- the work ends and the session still does not go on;
+- the work makes no progress for longer than `idle-after`: a command uses
+  no CPU time, itself or through any process under it, and in-harness work
+  writes nothing to its records (see Agents below; a command the watcher
+  has not measured yet counts as making progress); its item says the work
+  may be hung;
+- or the session has waited longer than `waiting-after` (default 120
+  minutes, `callboard config set waiting-after <minutes>`), however the
+  work goes and even when `idle-after` is the longer of the two, so a
+  session that waits forever still reaches you; its item says it has
+  waited that long on work that still makes progress.
+
+A test run in the queue polls the machine every few seconds, so it always
+uses some CPU time: `waiting-after` is what bounds its wait. How Callboard
+sees the command and the queue is under Agents below.
 
 ## Converged and finished tasks, and pushes
 
@@ -2682,11 +2711,36 @@ committed (a tick, a CLI command), after an action, and every 10 s for
 ages and idle turns, and pushes it only when it changed. Pull requests are
 fetched in the background and kept for 60 s.
 
+**No request waits on a build (callboard.100).** A board build runs `git`,
+`tmux`, and `gh` synchronously, in code the watcher's pass shares, and took
+10 to 21 s on a busy machine; on the thread that serves requests it froze
+the page, the usage pane, and actions, and left finished `gh` children
+unreaped. The console now builds the board in a `worker_threads` worker
+(`src/consoleworker.ts`) with a read-only connection of its own, running
+`buildBoard` unchanged, and serves everything else from the last board the
+worker sent. One build runs at a time: a change while one runs is covered
+by one more build after it, never a queue of them. Pull requests are still
+fetched on the main thread: a build gets a copy of their cache and names
+the sections it found missing or stale. The page gets a `state` event
+beside the board; while a build has run over 3 s, after one failed, or for
+a minute after the worker stopped and was started again, a banner says how
+old the board is and why. A worker that keeps stopping is started again
+after 1 s, then 2 s, and so on up to a minute. The usage pane's pivot runs
+in a second worker, so it waits on no build; a read that takes over 20 s
+answers with an error, and its worker is replaced. `GET /api/board`, for
+scripts and tests, answers with a board that covers every change the
+console had seen when the request came, joining the build that runs if it
+covers them. A board 10 s old answers no request, since a board shows
+more than the database (`git`, `tmux`, `gh`, ages): the request waits for
+the next build, as a page's board would be rebuilt by then. If the build
+that covers the request fails, or none finishes within 15 s, it answers
+503 and says why, rather than with an older board.
+
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
-one, where the watcher holds the lock. A `:close` behaves exactly as
+one, and takes no lock of its own. A `:close` behaves exactly as
 `callboard close` typed in a terminal, including its brief look at hook
-events when no watcher holds the lock.
+events, which it takes between the watcher's passes.
 
 **One URL across restarts (requested by Yao on 2026-11-29).** Each start
 used to make a new token, so after a restart an open page's event stream
@@ -2992,8 +3046,10 @@ the queries in `src/usage.ts`.
 
 **Idle, but waiting on background work.** A session idle while a command
 it started still runs is shown as `idle · waiting on background work:
-<command>, <how long>` in the agents view, in `status`, and on the
-console's session panes, and its idle-turn item says so (see Idle turns).
+<command>, <how long>` (or `waiting for a test run: …`) in the agents
+view, in `status`, and on the console's session panes; on its turn, it is
+waiting rather than an idle turn while that work makes progress (see Idle
+turns).
 Callboard sees the command in the session's process tree, never only on
 the screen: the pane's process is the harness, and each command an agent
 runs is a direct child of it. A child counts when it is a shell running a
@@ -3019,6 +3075,40 @@ idle-after setting shows how long it has been quiet ("no progress for
 not hide a stuck session. Codex runs its notify program at the end of a
 subagent's turn too, with the subagent's thread: only the session's own
 thread's turn ends count as its turns.
+
+**Progress and the test queue.** On each pass the watcher reads the CPU
+time of every command an idle session waits on, its own and that of the
+processes under it and the children they waited for (`utime`, `stime`,
+`cutime`, `cstime` in `/proc/<pid>/stat`), and keeps it in
+`background_cpu` with when it last moved; a command is named by its pid
+and start time, so a reused pid is another command, and the row goes
+once the command ends or the session is no longer idle. Views only read
+the table: the console opens the database read-only. A command with no
+CPU time for longer than `idle-after` is stale, like quiet in-harness
+work. A command waits for a test run when a process under it holds a
+ticket in the test runner's queue (`test/admission.ts`): the `flock` that
+holds `callboard-test-wait-<pid>.ticket` names it in its arguments, and
+`/proc/locks` names that process as the lock's holder. A command that
+only names a ticket (a leftover one, or another run's, as `tail -f` on it
+would) waits for no test run and keeps its ordinary label. The
+ticket's JSON gives the run's arrival. The runs ahead are counted as the
+runner counts them, by the same code (src/testqueue.ts, which
+`test/admission.ts` uses): waiters are tickets whose lock is held, runs in
+progress are run files whose lock is held and held slot locks of an older
+runner that name none of those runs, runs moved to the head of the queue
+(`callboard tests first`, below) go first, and a run of unit files only
+passes earlier runs the end-to-end limit holds. The runner sees a lock is held
+by trying it, under its admission lock, where a run also registers its
+ticket. The watcher never tries one: a try could take a new ticket's free
+lock just before its runner does, and an older runner's registration
+then fails (this runner waits up to 2 s for a lock it has just made). It
+reads `/proc/locks` instead, which lists held flocks by device
+and inode and takes no lock. A session in a lane runs its
+tests in a pid namespace and a `/tmp` of its own, so the queue is read
+through that `flock` process's `/proc/<pid>/root`. A background task or
+monitor that the harness records and the process tree also shows counts
+once, as the command, with the later of its last CPU time and its last
+event as its progress.
 
 ## Memory and cleanup (decided with Yao)
 
@@ -3167,14 +3257,123 @@ leaves the sweep's findings out, as they belong to no client.
 `tmux respawn-pane -k` and exited within seconds, most likely because the
 old process still held the tick lock; the pane closed with the message,
 and for 16 minutes nothing was processed. `watch` now waits up to 30 s
-for the lock's holder to exit, saying so, before it gives up with the
-command to stop the other process. Each pass records its time
+for the watcher already running to exit (it holds `watch.lock`), saying so,
+before it gives up with the command to stop the other process. Each pass records its time
 (`last_pass_at`) and `watch` its interval. When no pass has run for three
 intervals (and at least 30 s), counted from the last pass or from the
 latest launch if that is later, while Callboard sessions run, `status`
 opens with a warning, attention lists `[watcher]` first, and the console's
 status bar shows it, each with the command that starts a watcher for this
 home.
+
+**The tick lock is held per pass (2026-12-03).** The watcher used to take
+the tick lock once and keep it for its whole life, so every command that
+needs it failed while a watcher ran: `say` waited 30 s and died, `park`'s
+immediate pass and the refresh before `close` skipped their work without a
+word, and a lead's messages to a session waited hours for a gap between
+two watchers. Now two locks do the two jobs (`src/ticklock.ts`):
+
+- `watch.lock` keeps one watcher at a time; a watcher holds it for its
+  whole life, and a second `watch` waits 30 s for it, then refuses.
+- `tick.lock` keeps one process at a time reconciling and typing into
+  sessions. The watcher takes it at the start of each pass and lets it go
+  at the end, sleeping without it; `say`, `park`, `tick`, and the refresh
+  before `close` (and `archive --close-tasks`, `resume`) take it between
+  passes. A command that finds it held waits up to 30 s, and leaves a
+  ticket under `tick.waiters/` while it does; the watcher starts no pass
+  while a live ticket is there, so a waiter gets the lock within a pass.
+  The ticket's name carries the waiter's pid and deadline, so it is whole
+  the moment it appears.
+  A refresh that still could not take it says so and goes on with what the
+  last pass recorded; `park` says its requests go in on the next pass.
+
+Who holds a lock is decided by a kernel lock: SQLite's exclusive lock on
+`<lock>.db`, taken with `BEGIN EXCLUSIVE` through `node:sqlite`, so
+Callboard takes no dependency for it. It is a POSIX record lock, which the
+kernel lets go of when its process exits, however it exits, so a holder
+that crashes leaves nothing another process has to break, and no step of
+taking the lock has to be undone after a crash. A first design without
+one, a pid file broken under a guard file when its holder had exited,
+still let two processes in when one died while breaking a dead holder's
+lock: whoever removes a dead guard can always be overtaken. The `.db`
+file is never removed, so every process locks the same one; nothing is
+written to it, and its journal is kept in memory. Once a process has the
+kernel lock, everything it does to the pid file is under it, and the
+kernel lock is let go of if any of it fails, as it is when letting go of
+the pid file fails. A take of a
+lock the process already holds (the simulator runs commands in its own
+process) counts, and the lock goes with the last.
+
+Each lock is also a file holding its holder's pid alone, as every
+Callboard before this one writes and reads it, so an older command run
+against the same home still sees a held lock and never removes it, and
+every command can name the holder. Only the holder of the kernel lock
+writes or removes it: it clears an exited holder's file and links its own
+into place, written whole under a temporary name. The file's modification
+time is when it was taken, on Callboard's clock, and a sidecar,
+`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`) and
+which process instance wrote it: the boot id and the start time in
+`/proc/<pid>/stat`. A holder that died left its pid behind, and the
+number may since have gone to an unrelated process, which must never be
+named as the holder or offered to `kill`. So a pid on file with a
+sidecar names the holder only while some process holds the kernel lock
+(status, attention, and the other health reports take and let go of it
+at once when it is free) and only while the live process with that pid
+is the instance the sidecar records. A busy kernel lock alone does not
+do: its holder may be the process clearing the dead holder's pid, held
+up there. A holder that cannot be named is reported as "a callboard
+process whose pid is not on file", is never called stuck, and is offered
+no `kill`. That includes every holder whose writer cannot be shown: a
+sidecar that cannot be read, says nothing, or records no instance, and
+any holder where process identity cannot be read at all (a system
+without `/proc`, where no holder of this Callboard is named or reported
+stuck). Only a pid file with no sidecar at all is an older Callboard's. An
+older Callboard takes the pid file alone, with no sidecar, so its live pid
+is honoured whoever holds the kernel lock, and an empty file less than a
+second old is an older Callboard's between creating it and writing its
+pid, and is waited for. (An older command and a new one that both find
+an exited holder's file can still race to replace it, as two older
+commands always could; only an upgrade can bring that about.) A process
+that holds the kernel lock but has not yet written its pid is
+contention like any other: a waiter waits out its time for it, and what
+it says names no pid. A second watcher refused by such a holder of the
+watcher lock says how to find its pid (`fuser -v <home>/watch.lock.db`)
+instead of giving one to kill. A file
+system error (no space, no permission) fails the command; it is never
+taken for the lock.
+
+A watcher from before this change takes no watcher lock and holds the
+tick lock, pid alone and no sidecar, for its whole life. A new `watch`
+waits 30 s for such a holder, as for any watcher (an older command's hold
+lets go in seconds), then refuses with the command to stop it.
+
+When the tick lock has been held for two minutes (a pass takes seconds)
+by a holder of this Callboard, or by an older Callboard's when its
+passes are overdue too: none for two minutes and for three of the
+watcher's recorded intervals, as the watcher's health counts them (its
+watcher's hold is its whole life, and its passes run all the while, every
+`--interval`), a waiter says so at once, naming the
+pid, what it holds the lock for, and how long (for an older Callboard's,
+how long no pass has run), and gives up after its wait with the same
+words; the watcher prints it once and logs a `tick-lock`
+event; attention lists `[lock]` in place of `[watcher]`, first under
+"Something looks wrong", since the watcher may be running and waiting
+for it; `status` opens with it;
+`resources` shows it in place of its `Watcher` line; and the console's
+status bar shows it. Each says how to free it: `kill <pid>`.
+
+`submit`, `ask`, `done`, and the other agent signals take no lock: they
+write to the spool, and the next pass takes them in. They were never
+blocked by the watcher. A signal the pass refuses is listed in the
+developer's full attention as `[signal-rejected]`, but not in a view
+narrowed to a client, so a lead working in one does not see it; that is
+left for another change.
+
+The simulator needed no change: it runs whole passes and whole commands
+in one process, one at a time, which is the order the per-pass lock
+gives. Its passes call `tick` without the lock, and its commands take
+the lock in its own process, where a take of a lock the process already
+holds counts.
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
@@ -3367,7 +3566,11 @@ between the two. It opens every file read-only, the admission lock
 included, and makes none: a sandboxed session may see the directory
 read-only. With the admission lock busy for 2 s, or not made yet, it
 tests the locks all the same, and can miss only a run registering at
-that moment; only without flock does the pid stand in. It lists the runs
+that moment; only without flock does the pid stand in. A try of a lock
+that a run has just made never costs that run its registration: the run
+waits up to 2 s for its own ticket, run lock, or quick check's file. It
+cannot read `/proc/locks` instead, as the watcher does: in a lane's pid
+namespace, `/proc/locks` leaves out the locks of processes outside it. It lists the runs
 in progress, those waiting in queue order, and the quick checks outside
 the queue, each with its task or
 its directory, full suite or files named, its commit, how long it has

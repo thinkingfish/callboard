@@ -946,6 +946,42 @@ test('attention lists its items under a heading for each section, with its count
   assert.equal(heads(p).length, 0);
 });
 
+test('a session waiting on work it started shows dimmed, last in attention under a heading of its own, in the delegated view when delegated, and as waiting on its task', () => {
+  const p = loadPage();
+  const wait = (task: string, delegates: string[]) => ({
+    key: `waiting:${task}:${task}.author`, initiative: 'Demo', task, name: '', participant: `${task}.author`, who: 'fake-author', since: '', ago: '42m ago',
+    text: 'waiting for a test run: 3 runs ahead, 42m 05s so far', delegates, section: 'waiting', attach: "tmux attach -t '=ref'", read: "tmux capture-pane -p -J -S -80 -t '=ref:'",
+  });
+  const board = {
+    ...BOARD, waitingAfter: 120,
+    tasks: [{ ...taskView('demo.1'), state: 'waiting' }, taskView('demo.2')],
+    attention: [inSection('wrong', 'stopped', 'stopped:demo.2.author:3', 'demo.2')],
+    waiting: [wait('demo.1', ['claude-lead']), wait('demo.3', [])],
+    counts: { ...BOARD.counts, attention: 1, waiting: 2 },
+  };
+  p.run(`${LAPTOP} B = ${JSON.stringify(board)}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:stopped:demo.2.author:3', 'wait:waiting:demo.1:demo.1.author', 'wait:waiting:demo.3:demo.3.author']);
+  assert.deepEqual(heads(p).map((e) => e.text), ['Something looks wrong(1)', 'Waiting on work they started(2)']);
+  const pane = p.run('panesNow()[1]') as { title: string; tone: string; body: () => unknown[] };
+  assert.equal(pane.title, '[waiting] demo.1');
+  assert.equal(pane.tone, 'dim');
+  const text = (e: unknown): string => (e instanceof El ? e.textContent + e.children.map(text).join('') : Array.isArray(e) ? e.map(text).join('') : '');
+  const body = text(pane.body());
+  assert.match(body, /waiting for a test run: 3 runs ahead, 42m 05s so far\./);
+  assert.match(body, /delegated to claude-lead/);
+  assert.match(body, /once it has waited 120 min \(callboard config set waiting-after <minutes>\)/);
+  // a shows how to look at the session without taking over.
+  p.run("S.focus = 1; key('a');");
+  assert.match(String(p.run('S.msg')), /tmux capture-pane -p -J -S -80 -t '=ref:'/);
+  // The tab counts what needs you, not what waits; the status bar says how many wait.
+  assert.equal((p.run("tabLabel('attention')") as { text: string }).text, 'attention (1)');
+  // The delegated view: the waiting session of the delegated task only.
+  p.run("runCommand(':delegated'); render();");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['wait:waiting:demo.1:demo.1.author']);
+  // Its task, dimmed with the waiting glyph.
+  assert.equal(p.run("GLYPH['waiting'] + ' ' + STATE_TONE['waiting']"), '◔ dim');
+});
+
 test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {
   const p = loadPage();
   const attention = [
@@ -1066,6 +1102,56 @@ test('a refused event stream puts a banner across the top and dims the board; re
   assert.match(banner.text, /reconnects by itself once callboard console is running again/);
   again.fire('board', { data: JSON.stringify(BOARD) });
   assert.equal(banner.hidden, true);
+});
+
+test('while a newer board is slow to come, fails, or its worker restarts, a banner says how old the board is; the board is not dimmed', () => {
+  const p = loadPage({ search: '?token=t0' });
+  const es = p.run('ES') as FakeEvents;
+  es.fire('open');
+  const banner = p.byId('banner');
+  const state = (s: object) => es.fire('state', { data: JSON.stringify({ building: null, age: null, error: null, restarted: null, ...s }) });
+  // Before any board, the page says it is connecting: no banner about a board it does not have.
+  state({ building: 4, age: null });
+  assert.equal(banner.hidden, true);
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  assert.match(banner.text, /^This board may be out of date\. Callboard has been building a newer one for 4s, and the page shows it as soon as it is done\. Your actions still go through\.$/);
+  state({ building: 130, age: 150 });
+  assert.match(banner.text, /^This board is from 2 min ago\. Callboard has been building a newer one for 2 min/);
+  assert.equal(p.byId('app').className, 'app', 'an old board is still the board: it is not dimmed');
+  // A failed build, and a worker that stopped.
+  state({ age: 40, error: 'database is locked', restarted: 'it exited with code 1' });
+  assert.equal(banner.text, "This board is from 40s ago. Callboard could not build a newer one: database is locked. It tries again by itself. The console's board worker stopped (it exited with code 1), and Callboard started it again.");
+  // The newer board came: the banner goes.
+  state({});
+  assert.equal(banner.hidden, true);
+  // A board that is itself an error says so in the panes; the banner does not repeat it.
+  state({ error: 'no such table: tasks' });
+  es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+  assert.equal(banner.hidden, true);
+  // A lost connection says that instead.
+  es.fire('board', { data: JSON.stringify(BOARD) });
+  assert.equal(banner.hidden, false);
+  es.fire('error');
+  assert.match(banner.text, /^This page lost its connection/);
+});
+
+test('a board that could not be built shows its error to a returning viewer with open workstreams and repositories, and the next board renders as usual', () => {
+  for (const mode of ['streams', 'repos', 'attention', 'agents', 'ideas', 'delegated']) {
+    const store = memoryStore();
+    store.setItem('callboard.view', JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }));
+    const p = loadPage({ storage: store, search: '?token=t0' });
+    p.run(`S.mode = ${JSON.stringify(mode)};`);
+    const es = p.run('ES') as FakeEvents;
+    es.fire('open');
+    es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
+    assert.match(p.byId('panes').text, /cannot build the board: no such table: tasks/, mode);
+    assert.equal(String(p.run('S.conn')), 'live');
+    assert.equal(store.data.get('callboard.view'), JSON.stringify({ rule: 'auto', equal: false, open: ['demo'], openRepos: ['r'] }), 'an error board leaves the saved choices alone');
+    es.fire('board', { data: JSON.stringify(BOARD) });
+    assert.doesNotMatch(p.byId('panes').text, /cannot build the board/, mode);
+    if (mode === 'streams') assert.equal(String(p.run('panesNow().map((x) => x.key).join("|")')), 'stream:demo', mode);
+  }
 });
 
 test('after you answer, - returns from the conversation to the list, first turning off o', async () => {

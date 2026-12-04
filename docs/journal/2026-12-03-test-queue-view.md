@@ -268,6 +268,36 @@ others', are the developer's alone to move, and take no task's request.
 Each session sheds this when it is relaunched. Only a run with no
 Callboard session at all is attributed by its worktree.
 
+### Merge with main
+
+Main gained #77, #79, #81, #82 and #83 while this PR was open, and was
+merged in once, as a merge commit. Only #81 (idle versus waiting)
+touched the test queue. It moved the runner's ticket
+and run-lock readers into a `src/testqueue.ts` of its own, so the
+watcher could say how many runs wait ahead of a session's test run.
+The two `src/testqueue.ts` files are now one: #81's readers first, then
+`callboard tests`. The merge changed three things:
+
+- **One ticket format.** #81's `parseTicket` now reads this runner's
+  fields too (format, directory, session). The runner's `waiters` and
+  `firstRequests` go through `waitersIn` and a new `requestsIn`.
+- **The waiting count follows the order.** `queuePlace`, the watcher's
+  "N runs ahead", reads the requests to move a run first and counts by
+  `placeOf`, as the runner does. A run moved to the head reads "next in
+  line", and the runs it passed count it ahead of them. The test is
+  "a run moved to the head of the queue has the runs ahead of it counted
+  as the runner counts them…" (`test/waiting.test.ts`).
+- **A reader's lock try can't cost a run its registration.** #81 noted
+  that trying a lock outside the admission lock can take a new ticket's
+  lock just before its runner does, and the runner then falls back to
+  the pid lock. `callboard tests` tries locks outside the admission lock
+  when that lock stays busy for 2 s. It cannot read `/proc/locks`
+  instead: in a lane's pid namespace that file hides outside processes'
+  locks. So the runner now waits up to 2 s for a lock it has just made
+  (its ticket, run lock, or quick check's file). The test is "a reader
+  that tries a new ticket's lock as its run registers does not lose the
+  run its place…" (`test/runner.test.ts`).
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

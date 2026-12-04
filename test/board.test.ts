@@ -16,6 +16,8 @@ import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
+// This home's own, so the tick lock that attention and status read is never the developer's.
+process.env['CALLBOARD_HOME'] = dir;
 const repo = join(dir, 'repo');
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 mkdirSync(repo);
@@ -29,7 +31,8 @@ const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
 // Sessions are not real here: no tmux session exists for a ref unless a test puts it in `live`.
 const live = new Map<string, { launchId: number | null; alive: boolean }>();
-const adapter = { name: 'tmux', inspect: (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null), attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+const inspect = (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null);
+const adapter = { name: 'tmux', inspect, status: inspect, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 

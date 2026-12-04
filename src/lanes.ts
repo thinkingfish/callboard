@@ -630,7 +630,7 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneComma
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const argsFile = join(lane.scratch, LANE_ARGS_FILE);
   const argsText = laneArgsText(bwrapOptions(lane.binds, lane.home, lane.scratch, env, cmd.cwd));
-  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, argsFile, argsText };
+  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, ...(cmd.pace ? { pace: cmd.pace } : {}), argsFile, argsText };
 }
 
 /**

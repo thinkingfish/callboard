@@ -8,7 +8,7 @@ import { ATTENTION_SECTIONS, attentionSection, bySection } from '../src/core/att
 import { ROOT } from './helpers.ts';
 
 test('the sections, in order, named for what they ask of you', () => {
-  assert.deepEqual(ATTENTION_SECTIONS.map((s) => s.heading), ['PR bodies to approve', 'Questions for you', 'Finished work to read', 'Something looks wrong', 'Housekeeping']);
+  assert.deepEqual(ATTENTION_SECTIONS.map((s) => s.heading), ['PR bodies to approve', 'Questions for you', 'Finished work to read', 'Something looks wrong', 'Housekeeping', 'Waiting on work they started']);
 });
 
 test('each kind of item goes under the section for what it asks of you', () => {
@@ -16,7 +16,7 @@ test('each kind of item goes under the section for what it asks of you', () => {
     'pr-body': ['pr-body-edited'],
     question: ['decision', 'derive', 'hold-no-verdict', 'hold-round-cap', 'hold-missing-role', 'behavior-change', 'skills', 'docs-scope', 'permission', 'private-name', 'pr-review', 'pr-closed'],
     finished: ['converged', 'finished', 'no-go', 'merged'],
-    wrong: ['watcher', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
+    wrong: ['watcher', 'lock', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
       'handoff-unconfirmed', 'handoff-uncertain', 'handoff-blocked', 'advisor-waiting', 'advisor-full', 'session-ended', 'submission-warning',
       'round-changed', 'close-left', 'memory', 'waiting: memory', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish'],
     housekeeping: ['cleanup', 'typed', 'relay', 'ready', 'parked'],

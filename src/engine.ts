@@ -13,7 +13,7 @@ import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow, type QuestionRow, type PrRow,
   all, one, q, run,
 } from './store.ts';
-import { bridgeVersion, readPosition, readThread, threadSlug, type Round } from './core/thread.ts';
+import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
@@ -37,6 +37,7 @@ import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from '.
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
 import { collectUsage } from './agents.ts';
+import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import {
@@ -426,7 +427,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     }
   }
   if (missing.length) throw new Error(`submit inputs not found: ${missing.join(', ')}`);
-  const atIngest = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const thread = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch) : [];
+  const atIngest = thread.length;
   const rounds = roundsAtSubmit(task, d, atIngest);
   const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
   if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
@@ -438,7 +440,9 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
     task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
   );
-  const later = atIngest > rounds ? `; submitted before round${atIngest > rounds + 1 ? `s ${rounds + 1}-${atIngest}` : ` ${atIngest}`}, signed before this pass read it` : '';
+  // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
+  const signed = thread.slice(rounds).map((r) => r.n);
+  const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {
@@ -467,6 +471,8 @@ function roundsAtSubmit(task: TaskRow, d: Record<string, unknown>, atIngest: num
   // Own keys only: a branch may be named constructor or __proto__.
   const slug = threadSlug(task.branch);
   const n = Object.hasOwn(counts, slug) ? (counts as Record<string, unknown>)[slug] : 0;
+  // Null: the thread could not be read when the submission was sent, so where it falls in the thread is not known.
+  if (n === null) throw new Error(`submit for ${task.id}: the review thread on ${task.branch} could not be read when it was sent, so Callboard cannot tell which rounds came before it; submit it again`);
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
     throw new Error(`submit for ${task.id} counts ${JSON.stringify(n)} rounds before it on ${task.branch}; submit it again`);
   }
@@ -1168,7 +1174,66 @@ export function holdingQuestions(db: DB, taskId: string): { id: number; text: st
  * cap: the reviewer-round cap in effect, and where it came from; null for a solo task, which has no review.
  * converged: the converged round of the latest submission, whatever question is open; null while a review is under way.
  */
-export function taskSnapshot(c: Ctx, task: TaskRow): { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null; converged: Round | null } {
+export interface TaskSnapshot { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null; converged: Round | null }
+
+/** Each connection's last snapshot of each task, with the key it was taken at. */
+const snapshots = new WeakMap<DB, Map<string, { key: string; value: TaskSnapshot }>>();
+
+/**
+ * Everything a task's snapshot depends on, as one string, or null when the
+ * thread cannot be trusted unchanged (threadSignature: outside a pass, a
+ * file too fresh, or a format read through the bridge's command).
+ * The database: data_version moves when another connection commits,
+ * total_changes when this one writes. The task's row as the caller passed
+ * it. The thread: where its store is, the bridge format, each round file's
+ * stamp and each claim, or, for a thread trusted only for the current
+ * pass, that pass. The snapshot reads nothing else; prediction does not
+ * read the clock.
+ */
+function snapshotKey(db: DB, task: TaskRow): string | null {
+  // A solo task has no review thread, and its snapshot reads no bridge (takeSnapshot): its key reads none either.
+  const solo = !!one(db, "SELECT 1 AS x FROM participants WHERE task_id = ? AND role = 'worker'", task.id);
+  const thread = solo ? 'solo' : threadSignature(task.repo, task.branch);
+  if (thread === null) return null;
+  const dv = one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version;
+  const tc = one<{ n: number }>(db, 'SELECT total_changes() AS n')!.n;
+  return `${dv} ${tc}\n${JSON.stringify(task)}\n${thread}`;
+}
+
+/** A copy a caller may change without changing what another caller gets. */
+function copySnapshot(s: TaskSnapshot): TaskSnapshot {
+  return {
+    ...s,
+    rounds: s.rounds.map((r) => ({ ...r })),
+    prediction: structuredClone(s.prediction),
+    parts: s.parts.map((p) => ({ ...p })),
+    submissions: s.submissions.map((x) => ({ ...x })),
+    cap: s.cap && { ...s.cap },
+    converged: s.converged && { ...s.converged },
+  };
+}
+
+/**
+ * The task's rounds, participants, submissions, and predicted turn. A board
+ * build or a watcher pass asks for one task's snapshot from several places;
+ * while nothing it depends on has changed (snapshotKey), the last one is
+ * returned again, so a build reads each thread at most once, and not at all
+ * when no round file changed since the last.
+ */
+export function taskSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
+  let memo = snapshots.get(c.db);
+  if (!memo) snapshots.set(c.db, (memo = new Map()));
+  const key = snapshotKey(c.db, task);
+  const kept = memo.get(task.id);
+  if (key !== null && kept?.key === key) return copySnapshot(kept.value);
+  const value = takeSnapshot(c, task);
+  // Taking it can write (a docs check stores its result): keep it only if nothing moved meanwhile, so the next ask takes it again.
+  if (key !== null && snapshotKey(c.db, task) === key) memo.set(task.id, { key, value: copySnapshot(value) });
+  else memo.delete(task.id);
+  return value;
+}
+
+function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const parts = q.participantsOf(c.db, task.id);
   const started = hasStarted(c.db, parts);
   const solo = parts.some((p) => p.role === 'worker');
@@ -1325,7 +1390,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, round_hash, prompt, status, hold_reason, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
-      task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, rounds.length,
+      task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
       p.submission?.commit ?? p.round?.commit ?? null, p.round?.hash ?? null, hold, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
@@ -1344,7 +1409,7 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
     tx(c.db, () => {
       const r = run(c.db,
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-         VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, rounds.length, now());
+         VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, lastRoundNumber(rounds), now());
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
         P.answerPrompt(taskCtx(c.db, task), {
           id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer, kind: qn.kind,
@@ -1373,7 +1438,7 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  */
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
-function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
+function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) {
     if (superseded(existing)) revive(c, task, existing, null, commit, compose(existing.id));
@@ -1383,7 +1448,7 @@ function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: Pa
     // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, rounds, commit, now());
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, commit, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
   });
@@ -1410,7 +1475,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   const author = snap.parts.find((x) => x.role === 'author');
   if (!author || snap.solo) return current;
   const t = taskCtx(c.db, task);
-  const n = snap.rounds.length;
+  // The highest round number signed, each follow-up's base_round.
+  const n = lastRoundNumber(snap.rounds);
   const pr = q.pr(c.db, task.id);
   if (pr?.state === 'MERGED') {
     const key = `pr-merged:${pr.number}`;
@@ -1759,11 +1825,16 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
-  ensureAdvisorHandoffs(c, task, snap.rounds.length);
+  ensureAdvisorHandoffs(c, task, lastRoundNumber(snap.rounds));
   deliverPending(c, task, snap.prediction, followUps);
 }
 
+/** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */
 export function tick(c: Ctx): void {
+  threadPass(() => pass(c));
+}
+
+function pass(c: Ctx): void {
   ingestSpool(c);
   reconcileLaunches(c);
   refreshParticipants(c);
@@ -1790,8 +1861,10 @@ export function tick(c: Ctx): void {
   // Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
-  // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  // to their transcripts, for the agents view; background work reads the CPU
+  // time of idle sessions' commands, so a view can tell one that makes
+  // progress from one that has stopped. None stops the pass.
+  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

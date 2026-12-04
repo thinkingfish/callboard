@@ -26,13 +26,14 @@ export type CodeDiff =
     command: string;
   };
 
-const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
+/** git's environment, read for each call: a process that runs commands for several homes (a test's) changes its own. */
+const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
 /** Options that keep a user's git config from changing what the diff looks like. */
 const PLAIN = ['-c', 'core.quotePath=false', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'color.ui=false'];
 
 function git(repo: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   return new Promise((done) => {
-    execFile('git', [...PLAIN, ...args], { cwd: repo, env: GIT_ENV, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 16 << 20 },
+    execFile('git', [...PLAIN, ...args], { cwd: repo, env: gitEnv(), encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 16 << 20 },
       (err, stdout) => done({ ok: !err, out: String(stdout) }));
   });
 }
@@ -40,7 +41,7 @@ function git(repo: string, args: string[]): Promise<{ ok: boolean; out: string }
 /** git's output up to `limit` bytes, and whether that was all of it. */
 function gitCapped(repo: string, args: string[], limit: number): Promise<{ ok: boolean; out: string; complete: boolean }> {
   return new Promise((done) => {
-    const p = spawn('git', [...PLAIN, ...args], { cwd: repo, env: GIT_ENV, stdio: ['ignore', 'pipe', 'ignore'] });
+    const p = spawn('git', [...PLAIN, ...args], { cwd: repo, env: gitEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks: Buffer[] = [];
     let size = 0;
     let complete = true;

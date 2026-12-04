@@ -19,7 +19,7 @@ import { resolve, sep } from 'node:path';
 export const TEST_CLOCK = 'CALLBOARD_TEST_CLOCK';
 
 /** The test temp roots a home must be inside: CALLBOARD_TEST_TMP, or a directory test/run.ts made (cb-run-*). */
-function insideTestRoot(home: string): boolean {
+export function insideTestRoot(home: string): boolean {
   const h = resolve(home);
   const root = process.env['CALLBOARD_TEST_TMP'];
   if (root && h.startsWith(resolve(root) + sep)) return true;
@@ -74,6 +74,15 @@ export function offsetMs(): number {
 export function nowMs(): number {
   if (source) return source.nowMs();
   return Date.now() + offsetMs();
+}
+
+/**
+ * The real time in milliseconds, for comparing with a file's modification
+ * time, which no test clock or simulator moves. Never for a decision about
+ * the workflow: those read nowMs().
+ */
+export function fileClockMs(): number {
+  return Date.now();
 }
 
 /** The time now as an ISO 8601 string, on Callboard's clock: what Callboard records. */

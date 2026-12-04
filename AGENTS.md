@@ -48,7 +48,14 @@ text. Change it here, not in a harness-specific copy.
   names it exactly (`kill-session -t =<name>`); a test of cleanup runs
   against a scratch default server (`test/e2e-cleanup.test.ts`). A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
-  calls `advance(e, ms)` from `test/helpers.ts` instead. A test that
+  calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
+  commands a test runs with `e.cb` and its kin run in the test's own
+  process, against that test's environment (`test/inprocess.ts`); only
+  `watch`, `console`, `notify-run`, `lanes run`, and a simulated crash
+  (`CALLBOARD_CRASH_AT`) are spawned, and a test that checks the binary
+  itself spawns it (`cbAsync`, `spawn(BIN)`).
+  `CALLBOARD_TEST_SPAWN=1` spawns every command, and
+  `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
   `e.tickUntil` (a generous budget, stretched on a busy machine), on a
   fake-agent marker (`agentDid`) or a database row where one exists;
@@ -79,8 +86,13 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
   items under, in the console and the CLI. `src/cli.ts` holds the commands.
+- `src/console.ts` is the web console; `src/consoleworker.ts` its worker
+  threads, which build the board and read the usage pane's pivot, so no
+  request waits on either.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
+  `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
+  in the test's process, for the end-to-end tests and the simulator.
   `test/run.ts` is the runner behind `npm test` and
   `npm run check:quick`; `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
@@ -96,9 +108,14 @@ text. Change it here, not in a harness-specific copy.
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).
 - `src/testqueue.ts` is `callboard tests`: the test runs as they announce
-  themselves, and moving one to the head of the queue;
+  themselves, and moving one to the head of the queue. It also reads the
+  runner's files for the runner (tickets, run locks, requests) and finds
+  the queue place of a session's command that waits for a test run;
   `src/core/testqueue.ts` holds the order, which `test/admission.ts` reads
   too, and the estimates.
+- `src/ticklock.ts` holds the tick lock, which the watcher takes only
+  while a pass runs, so `say`, `park`, `close`, and `tick` take it between
+  passes, and the watcher lock, which keeps one watcher at a time.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
 - `src/publish.ts` is what Callboard publishes once the developer approves
@@ -129,9 +146,13 @@ text. Change it here, not in a harness-specific copy.
   session invoked (its rollout's MCP calls), the status line's quota
   figures, and each profile's windows; `src/background.ts` finds the
   background work an idle session waits on in its process tree, and
-  `src/inharness.ts` the work it waits on inside its harness (background
-  subagents and tasks), which the watcher reads from its transcript or
-  rollout.
+  whether it makes progress (the watcher samples its CPU time),
+  `src/testqueue.ts` the test-queue place of a command that waits for a
+  test run, and `src/inharness.ts` the work it waits on inside its
+  harness (background subagents and tasks), which the watcher reads from
+  its transcript or rollout. A session idle on its turn while that work
+  makes progress is waiting, not an idle turn (`quietTurns` in
+  `src/view.ts`).
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its
